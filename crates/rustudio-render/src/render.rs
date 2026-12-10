@@ -8257,9 +8257,8 @@ impl Renderer {
             mesh.draw_bound_range(pass, range, corners, &bound_mesh);
             *calls += 1;
         };
-        // Uncounted draw helper for auxiliary passes (env probe cube faces and
-        // decal depth prepass) that do not contribute to Studio's main-view
-        // SceneTriangleCount / SceneDrawcallCount.
+        // Auxiliary draw helpers for non-counted passes (environment probe faces
+        // and decal/cutout depth prepass) that should not inflate main-view stats.
         let draw_uncounted = |pass: &mut wgpu::RenderPass,
                               key: (usize, usize),
                               range: std::ops::Range<u32>,
@@ -8267,21 +8266,22 @@ impl Renderer {
             let Some(mesh) = self.meshes.get(key.0) else {
                 return;
             };
-            let tex = if key.1 < self.textures.len() { key.1 } else { 0 };
-            if bound_tex.get() != tex {
-                pass.set_bind_group(1, &self.textures[tex], &[]);
-                bound_tex.set(tex);
+            let tex_idx = if key.1 < self.textures.len() { key.1 } else { 0 };
+            if bound_tex.get() != tex_idx {
+                pass.set_bind_group(1, &self.textures[tex_idx], &[]);
+                bound_tex.set(tex_idx);
             }
-            let corners = mesh.lod_corners(lod);
-            mesh.draw_bound_range(pass, range, corners, &bound_mesh);
+            mesh.draw_bound_range(pass, range, mesh.lod_corners(lod), &bound_mesh);
         };
         let draw_scene_dynamic = |pass: &mut wgpu::RenderPass, key, range: std::ops::Range<u32>, calls: &mut usize| {
             let lod = scene_lod(key, &raw[range.start as usize..range.end as usize]);
             draw(pass, key, range, lod, calls);
         };
-        let draw_dynamic_uncounted = |pass: &mut wgpu::RenderPass, key, range: std::ops::Range<u32>| {
-            let lod = scene_lod(key, &raw[range.start as usize..range.end as usize]);
-            draw_uncounted(pass, key, range, lod);
+        let draw_dynamic_uncounted = |pass: &mut wgpu::RenderPass,
+                                      key: (usize, usize),
+                                      range: std::ops::Range<u32>| {
+            let instances = &raw[range.start as usize..range.end as usize];
+            draw_uncounted(pass, key, range, scene_lod(key, instances));
         };
         // Scene environment probe work (env_probe.rs): Studio draws one cube
         // face a frame at the probe box's centre (Studio; 90 degrees,
@@ -8412,16 +8412,15 @@ impl Renderer {
                 &viewport.see_pipes.overlay,
             )
         } else {
-            let (lt, ltc) = match frame.quality
-                .filter(|profile| profile.detail() < 2.0)
-                .zip(viewport.transparent_low.as_ref())
-            {
-                Some((profile, pipes)) => {
-                    let shadowed = usize::from(profile.shadow_tile_divisor() != 0);
-                    (&pipes[shadowed][1], &pipes[shadowed][0])
-                }
-                None => (&viewport.transparent, &viewport.transparent_culled),
-            };
+            let low_trans = frame
+                .quality
+                .filter(|q| q.detail() < 2.0)
+                .and_then(|q| {
+                    let tiers = viewport.transparent_low.as_ref()?;
+                    let shadow_slot = usize::from(q.shadow_tile_divisor() != 0);
+                    Some((&tiers[shadow_slot][1], &tiers[shadow_slot][0]))
+                });
+            let (lt, ltc) = low_trans.unwrap_or((&viewport.transparent, &viewport.transparent_culled));
             (lt, ltc, &viewport.glass, &viewport.glass_culled, &viewport.overlay)
         };
         let surface_decals = |pass: &mut wgpu::RenderPass, calls: &mut usize| {
@@ -8597,17 +8596,22 @@ impl Renderer {
 
             // Loaded meshes are two-sided unless mesh_cull_slot culls them
             // (file meshes, unless a MeshPart is DoubleSided: as Studio).
-            let low_opaque = frame.quality.filter(|profile| profile.detail() < 2.0)
-                .zip(viewport.opaque_low.as_ref());
+            let low_opaque = frame
+                .quality
+                .filter(|q| q.detail() < 2.0)
+                .and_then(|q| {
+                    let tiers = viewport.opaque_low.as_ref()?;
+                    let shadow_slot = usize::from(q.shadow_tile_divisor() != 0);
+                    Some(&tiers[shadow_slot])
+                });
             static NO_PLAIN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let no_debug_view = viewport.opaque_plain.is_some() && frame.globals.sky_rot[2] <= 0.5 && !*NO_PLAIN.get_or_init(|| std::env::var_os("RUSTUDIO_NO_PLAIN_PIPELINE").is_some());
             let plain_spec = if no_debug_view { viewport.plain_for(device, spec_mask(&globals)) } else { None };
             let opaque_pipe_flags = |key: (usize, usize), all_low: bool, all_plain: bool| {
                 let culls_back = self.culls_back(key.0);
                 if all_low {
-                    if let Some((profile, pipes)) = low_opaque {
-                        let shadowed = usize::from(profile.shadow_tile_divisor() != 0);
-                        return &pipes[shadowed][usize::from(!culls_back)];
+                    if let Some(pair) = low_opaque {
+                        return &pair[usize::from(!culls_back)];
                     }
                 }
                 // (texture mode 0 and no glass, water or ForceField kind:
@@ -8802,49 +8806,50 @@ impl Renderer {
                 }
                 unbind();
             }
-            // Opaque authored decal texels and opaque cutout SurfaceAppearance
-            // texels (>= 0.5) contribute scene depth while keeping the encoded
-            // color pass for Studio-accurate blending on fractional edges.
+            // Depth prepass for opaque decal and cutout SurfaceAppearance texels
+            // so coplanar/overlapping foliage and decals depth-sort cleanly before
+            // fractional edges blend in the color pass.
+            let decal_depth_pipe = |mesh_idx: usize| {
+                if self.culls_back(mesh_idx) {
+                    &viewport.decal_depth_culled
+                } else {
+                    &viewport.decal_depth
+                }
+            };
             if has_cutout {
                 pass.set_vertex_buffer(1, self.static_buf.slice(..));
-                for r in static_ranges.iter().filter(|r| r.0 == Pass::Cutout) {
-                    set_pipe(&mut pass, if self.culls_back(r.1 .0) {
-                        &viewport.decal_depth_culled
-                    } else {
-                        &viewport.decal_depth
-                    });
-                    draw_uncounted(&mut pass, r.1, r.2..r.3, r.4);
+                for range in static_ranges.iter().filter(|r| r.0 == Pass::Cutout) {
+                    set_pipe(&mut pass, decal_depth_pipe(range.1.0));
+                    draw_uncounted(&mut pass, range.1, range.2..range.3, range.4);
                 }
                 if !cutout_runs.is_empty() {
                     pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-                    for r in cutout_runs {
-                        set_pipe(&mut pass, if self.culls_back(r.0 .0) {
-                            &viewport.decal_depth_culled
-                        } else {
-                            &viewport.decal_depth
-                        });
-                        draw_dynamic_uncounted(&mut pass, r.0, r.1..r.2);
+                    for run in cutout_runs {
+                        set_pipe(&mut pass, decal_depth_pipe(run.0.0));
+                        draw_dynamic_uncounted(&mut pass, run.0, run.1..run.2);
                     }
                 }
             }
-            let has_blend_decals = blend_runs.iter().any(|r| {
-                raw[r.1 as usize..r.2 as usize].iter().any(|part| part.extra[3] == DECAL_TEX_MODE)
-            });
-            if !surface_decal_runs.is_empty() || has_blend_decals {
+            let mut instance_buf_bound = false;
+            if !surface_decal_runs.is_empty() {
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+                instance_buf_bound = true;
                 set_pipe(&mut pass, &viewport.decal_depth);
-                for r in surface_decal_runs {
-                    draw_dynamic_uncounted(&mut pass, r.0, r.1..r.2);
+                for run in surface_decal_runs {
+                    draw_dynamic_uncounted(&mut pass, run.0, run.1..run.2);
                 }
-                for r in blend_runs {
-                    if raw[r.1 as usize..r.2 as usize].iter().any(|part| part.extra[3] == DECAL_TEX_MODE) {
-                        set_pipe(&mut pass, if self.culls_back(r.0.0) {
-                            &viewport.decal_depth_culled
-                        } else {
-                            &viewport.decal_depth
-                        });
-                        draw_dynamic_uncounted(&mut pass, r.0, r.1..r.2);
+            }
+            for run in blend_runs {
+                let contains_decal = raw[run.1 as usize..run.2 as usize]
+                    .iter()
+                    .any(|part| part.extra[3] == DECAL_TEX_MODE);
+                if contains_decal {
+                    if !instance_buf_bound {
+                        pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+                        instance_buf_bound = true;
                     }
+                    set_pipe(&mut pass, decal_depth_pipe(run.0.0));
+                    draw_dynamic_uncounted(&mut pass, run.0, run.1..run.2);
                 }
             }
             if !encoded {
@@ -10222,28 +10227,40 @@ impl Renderer {
         // same order: f32::total_cmp is the order of these bits.
         // The row (the order the draws came in) last makes every key
         // distinct, so an unstable sort of these gives the stable order.
-        let packable = keys.iter().all(|k| k.key.0 <= i32::MAX as usize && k.key.1 <= u32::MAX as usize)
-            && rows.len() <= u32::MAX as usize;
-        if packable {
-            let mut packed: Vec<(u64, u64, u64)> = keys
+        const MAX_PACKED_MESH: u64 = i32::MAX as u64;
+        const MAX_PACKED_TEX: u64 = u32::MAX as u64;
+        const MAX_PACKED_ROW: u64 = u32::MAX as u64;
+
+        let can_pack = (rows.len() as u64) <= MAX_PACKED_ROW
+            && keys.iter().all(|k| {
+                (k.key.0 as u64) <= MAX_PACKED_MESH && (k.key.1 as u64) <= MAX_PACKED_TEX
+            });
+        if can_pack {
+            let mut sort_entries: Vec<(u64, u64, u64)> = keys
                 .iter()
                 .map(|k| {
-                    (
-                        (k.pass as u64) << 63 | (k.key.0 as u64) << 32 | k.key.1 as u64,
-                        k.cell,
-                        (!total_order_bits(k.radius) as u64) << 32 | k.row as u64,
-                    )
+                    let hi_word = ((k.pass as u64) << 63)
+                        | ((k.key.0 as u64) << 32)
+                        | (k.key.1 as u64);
+                    let lo_word = ((!total_order_bits(k.radius) as u64) << 32) | u64::from(k.row);
+                    (hi_word, k.cell, lo_word)
                 })
                 .collect();
-            packed.sort_unstable();
-            let mut sorted: Vec<Key> = Vec::with_capacity(keys.len());
-            for p in &packed {
-                let row = p.2 as u32;
-                // (keys[i].row == i: pushed in step with rows)
-                let k = &keys[row as usize];
-                sorted.push(Key { pass: k.pass, key: k.key, cell: k.cell, radius: k.radius, row });
-            }
-            keys = sorted;
+            sort_entries.sort_unstable();
+            keys = sort_entries
+                .iter()
+                .map(|&(_, _, lo_word)| {
+                    let row = lo_word as u32;
+                    let src = &keys[row as usize];
+                    Key {
+                        pass: src.pass,
+                        key: src.key,
+                        cell: src.cell,
+                        radius: src.radius,
+                        row,
+                    }
+                })
+                .collect();
         } else {
             keys.sort_by(|a, b| {
                 (a.pass, a.key, a.cell)

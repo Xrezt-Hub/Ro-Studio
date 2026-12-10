@@ -1009,10 +1009,7 @@ fn set_selection(lua: &Lua, sel: Ref, rule: SelFire, f: impl FnOnce(Vec<Ref>) ->
         // (PluginHost::tick); a Play copy has no host: at once.
         if w.mode == RunMode::Edit {
             drop(w);
-            let seq = world(lua).map(|w| w.conn_seq()).unwrap_or(0);
-            if let Some(mut v) = vm::vm(lua) {
-                v.selection_fires.push(seq);
-            }
+            vm::enqueue_selection_fire(lua);
         } else {
             w.fire(sel, "SelectionChanged", vec![]);
             w.fire(sel, "SelectionChangedThisFrame", vec![]);

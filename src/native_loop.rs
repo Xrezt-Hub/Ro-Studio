@@ -214,6 +214,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, mut event: UserEvent) {
         let _s = rustudio_core::bench::scope("loop_user_event");
+        // On mobile platforms, drop repaint requests while suspended so eframe
+        // does not try to draw onto a torn-down GPU surface; receiving the user
+        // event still wakes the loop into `about_to_wait` to service MCP work.
         #[allow(irrefutable_let_patterns)]
         if cfg!(any(target_os = "ios", target_os = "android"))
             && self.suspended
@@ -253,22 +256,7 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         if cfg!(any(target_os = "ios", target_os = "android")) && self.suspended {
-            #[cfg(target_os = "android")]
-            if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
-                if let Ok(mut app) = app.try_borrow_mut() {
-                    let now = Instant::now();
-                    if let Some(deadline) = app.tick_between_frames(now, true) {
-                        let min_floor = if app.ed.mcp.has_urgent_work() {
-                            Duration::from_millis(25)
-                        } else {
-                            Duration::from_millis(100)
-                        };
-                        event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now + min_floor)));
-                        return;
-                    }
-                }
-            }
-            event_loop.set_control_flow(ControlFlow::Wait);
+            self.tick_suspended_mobile(event_loop);
             return;
         }
         let s = rustudio_core::bench::scope("loop_about_to_wait");
@@ -330,6 +318,31 @@ impl NativeLoop<'_> {
 
     fn last_ui_frame(&self) -> Option<Instant> {
         self.app_handle.borrow().as_ref().and_then(Weak::upgrade).and_then(|app| app.borrow().last_ui_frame)
+    }
+
+    /// Drives background MCP/plugin ticking while a mobile app is suspended,
+    /// clamping the next wakeup deadline to avoid spinning the CPU when idle.
+    fn tick_suspended_mobile(&self, event_loop: &ActiveEventLoop) {
+        const URGENT_FLOOR: Duration = Duration::from_millis(25);
+        const IDLE_FLOOR: Duration = Duration::from_millis(100);
+
+        #[cfg(target_os = "android")]
+        if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
+            if let Ok(mut app) = app.try_borrow_mut() {
+                let now = Instant::now();
+                if let Some(next_due) = app.tick_between_frames(now, true) {
+                    let floor = if app.ed.mcp.has_urgent_work() {
+                        URGENT_FLOOR
+                    } else {
+                        IDLE_FLOOR
+                    };
+                    let wake_at = next_due.max(now + floor);
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
+                    return;
+                }
+            }
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
     }
 }
 

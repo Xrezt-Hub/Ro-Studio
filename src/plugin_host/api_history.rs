@@ -46,14 +46,14 @@ pub fn call(lua: &Lua, class: &str, name: &str, _this: Ref, args: &MultiValue) -
             }
         })(),
         "Undo" | "Redo" => (|| {
-            let (done, sel_before, sel_after) = {
+            let (step_result, selection_changed) = {
                 let mut w = world(lua)?;
-                let before = w.d().selection.clone();
-                let done = if name == "Undo" { w.dm().undo() } else { w.dm().redo() };
-                let after = w.d().selection.clone();
-                (done, before, after)
+                let prev_sel = w.d().selection.clone();
+                let outcome = if name == "Undo" { w.dm().undo() } else { w.dm().redo() };
+                let changed = w.d().selection != prev_sel;
+                (outcome, changed)
             };
-            if done.is_none() {
+            if step_result.is_none() {
                 return Err(rt_err(if name == "Undo" {
                     "Attempt to unplay before the change history"
                 } else {
@@ -62,11 +62,8 @@ pub fn call(lua: &Lua, class: &str, name: &str, _this: Ref, args: &MultiValue) -
             }
             let applied = world(lua)?.dm().take_applied();
             fire_applied(lua, &applied)?;
-            if sel_before != sel_after {
-                let seq = world(lua).map(|w| w.conn_seq()).unwrap_or(0);
-                if let Some(mut v) = vm::vm(lua) {
-                    v.selection_fires.push(seq);
-                }
+            if selection_changed {
+                vm::enqueue_selection_fire(lua);
             }
             ret0()
         })(),

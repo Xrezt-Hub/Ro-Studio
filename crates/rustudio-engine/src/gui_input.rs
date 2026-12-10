@@ -2604,23 +2604,29 @@ impl Gui {
     }
 
     pub fn pointer_layer_ok(&self, ctx: &egui::Context, resp_layer: egui::LayerId, p: Pos2) -> bool {
-        ctx.layer_id_at(p).is_none_or(|l| {
-            l == resp_layer
-                || (resp_layer.order == egui::Order::Background && l.order == egui::Order::Background)
-                || (self.pass_through_layers.contains(&l) && self.core_hit_at(p).is_some())
-        })
+        let Some(top_layer) = ctx.layer_id_at(p) else {
+            return true;
+        };
+        if top_layer == resp_layer {
+            return true;
+        }
+        if resp_layer.order == egui::Order::Background && top_layer.order == egui::Order::Background {
+            return true;
+        }
+        self.pass_through_layers.contains(&top_layer) && self.core_hit_at(p).is_some()
     }
 
     pub fn core_hit_at(&self, p: Pos2) -> Option<Ref> {
         self.hits
             .iter()
             .rev()
-            .find(|h| {
-                (h.painted || h.button || h.textbox || h.sink)
-                    && point_in_quad(&h.quad, p)
-                    && h.clip.is_none_or(|c| point_in_quad(&c, p))
+            .find(|hit| {
+                let interactive_or_visible = hit.painted || hit.button || hit.textbox || hit.sink;
+                interactive_or_visible
+                    && point_in_quad(&hit.quad, p)
+                    && hit.clip.is_none_or(|clip_q| point_in_quad(&clip_q, p))
             })
-            .map(|h| h.r)
+            .map(|hit| hit.r)
     }
 
     /// The last frame's mouse wheel was consumed by a GUI object.
@@ -2641,14 +2647,19 @@ impl Gui {
     /// Whether `pos` lands on an interactive GUI control (`sink` or `ScrollingFrame`)
     /// or a visible, painted, non-fullscreen `CoreGui` panel with `bg_alpha > 0.01`.
     pub fn has_interactive_or_opaque_core_at(&self, pos: egui::Pos2) -> bool {
-        self.hits.iter().rev().any(|h| {
-            if !(point_in_quad(&h.quad, pos) && h.clip.is_none_or(|c| point_in_quad(&c, pos))) {
+        self.hits.iter().rev().any(|hit| {
+            let inside = point_in_quad(&hit.quad, pos)
+                && hit.clip.is_none_or(|clip_q| point_in_quad(&clip_q, pos));
+            if !inside {
                 return false;
             }
-            if h.button || h.textbox || h.scrollbar.is_some() || h.drag || h.scrolling || h.sink {
-                return true;
-            }
-            (h.painted || h.scrolling) && h.opaque_core
+            let interactive = hit.button
+                || hit.textbox
+                || hit.scrollbar.is_some()
+                || hit.drag
+                || hit.scrolling
+                || hit.sink;
+            interactive || (hit.opaque_core && (hit.painted || hit.scrolling))
         })
     }
 
@@ -2718,16 +2729,13 @@ impl Gui {
                 .filter(|h| h.scrollbar.is_none() && point_in_quad(&h.quad, t.pos) && h.clip.is_none_or(|c| point_in_quad(&c, t.pos)))
                 .cloned()
                 .collect();
-            // Occlusion barrier: a non-scrolling modal Active Frame or TextBox (such as
-            // SettingsHub) blocks touches from leaking through to buttons behind it (like
-            // TouchGui.JumpButton), without slicing off ancestor ScrollingFrames or buttons.
-            let occlude_idx = all_under
+            // Stop touch propagation behind the topmost modal blocker (a TextBox or
+            // non-button, non-scrolling Active frame) so overlays occlude controls beneath.
+            let barrier_start = all_under
                 .iter()
-                .rposition(|h| h.textbox || (h.active && !h.button && !h.scrolling))
+                .rposition(|hit| hit.textbox || (hit.active && !hit.button && !hit.scrolling))
                 .unwrap_or(0);
-            // Only occlude behind a modal non-button Active frame if there isn't a
-            // direct parent GuiButton right below a decorative Active child label.
-            let under: Vec<Hit> = all_under[occlude_idx..].to_vec();
+            let under: Vec<Hit> = all_under[barrier_start..].to_vec();
             let now: HashSet<Ref> = under.iter().map(|h| h.r).collect();
             let input = |state: TouchState, dx: f32, dy: f32| GuiArg::Touch { id: t.id, state, x, y, dx, dy };
             match t.state {

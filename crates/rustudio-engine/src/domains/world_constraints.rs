@@ -267,6 +267,41 @@ fn sensor_value(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
 
 // ------------------------------------------------------------------ hooks
 
+fn collect_attachment_constraints(d: &Document, attachment: Ref) -> Vec<Ref> {
+    let key0 = rbx_dom_weak::ustr("Attachment0");
+    let key1 = rbx_dom_weak::ustr("Attachment1");
+    d.dom
+        .descendants()
+        .filter(|inst| doc::is_a(&inst.class, "Constraint"))
+        .filter(|inst| {
+            matches!(inst.properties.get(&key0), Some(Variant::Ref(r)) if *r == attachment)
+                || matches!(inst.properties.get(&key1), Some(Variant::Ref(r)) if *r == attachment)
+        })
+        .map(|inst| inst.referent())
+        .collect()
+}
+
+fn apply_attachment_axis(
+    lua: &Lua,
+    attachment: Ref,
+    primary: bool,
+    args: &MultiValue,
+) -> mlua::Result<MultiValue> {
+    let target = vec3_arg(args, 1)?;
+    let current_rot = xf(world(lua)?.d(), attachment, "CFrame")
+        .map(|x| x.rot)
+        .unwrap_or(Mat3::IDENTITY);
+    let updated = if primary {
+        with_axis(current_rot, target)
+    } else {
+        with_secondary(current_rot, target)
+    };
+    if let Some(rot) = updated {
+        set_rot(lua, attachment, rot)?;
+    }
+    none()
+}
+
 pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) -> Option<mlua::Result<MultiValue>> {
     Some(match name {
         "GetDebugAppliedForce" | "GetDebugAppliedTorque" if doc::is_a(class, "Constraint") => {
@@ -277,31 +312,15 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
             }
         }
         "GetConstraints" if doc::is_a(class, "Attachment") => {
-            let found = {
+            let attached = {
                 let w = world(lua).ok()?;
-                let d = w.d();
-                d.dom
-                    .descendants()
-                    .filter(|i| doc::is_a(&i.class, "Constraint"))
-                    .filter(|i| {
-                        ["Attachment0", "Attachment1"]
-                            .iter()
-                            .any(|k| matches!(i.properties.get(&rbx_dom_weak::ustr(k)), Some(Variant::Ref(x)) if *x == this))
-                    })
-                    .map(|i| i.referent())
-                    .collect::<Vec<_>>()
+                collect_attachment_constraints(w.d(), this)
             };
-            list(lua, found).map(Value::Table).and_then(one)
+            list(lua, attached).map(Value::Table).and_then(one)
         }
-        "SetAxis" | "SetSecondaryAxis" if doc::is_a(class, "Attachment") => (|| {
-            let v = vec3_arg(args, 1)?;
-            let old = xf(world(lua)?.d(), this, "CFrame").map(|x| x.rot).unwrap_or(Mat3::IDENTITY);
-            let new = if name == "SetAxis" { with_axis(old, v) } else { with_secondary(old, v) };
-            if let Some(rot) = new {
-                set_rot(lua, this, rot)?;
-            }
-            none()
-        })(),
+        "SetAxis" | "SetSecondaryAxis" if doc::is_a(class, "Attachment") => {
+            apply_attachment_axis(lua, this, name == "SetAxis", args)
+        }
         "GetLastForce" | "lastForce" if matches!(class, "BodyPosition" | "BodyVelocity") => {
             vec3(lua, Vec3::ZERO).and_then(one)
         }

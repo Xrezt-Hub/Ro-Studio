@@ -692,9 +692,9 @@ impl PluginManager {
                     self.runtime.unload(&p.id);
                     self.errors.remove(&p.id);
                 }
-                if let Some(a) = p.asset_id {
-                    if let Some(row) = self.store.cloud_row(a) {
-                        self.push_cloud_row(client, row, false);
+                if let Some(asset_id) = p.asset_id {
+                    if let Some(cloud_entry) = self.store.cloud_row(asset_id) {
+                        self.push_cloud_row(client, cloud_entry, false);
                     }
                 }
             }
@@ -702,52 +702,60 @@ impl PluginManager {
         }
     }
 
+    /// Asynchronously creates or updates a single plugin metadata row in Roblox Cloud.
     fn push_cloud_row(&self, client: Option<SharedClient>, row: rp::CloudPlugin, create: bool) {
-        let Some(client) = client else { return };
-        let expected_user = self.store.user_id;
-        if expected_user == 0 {
+        let (Some(client), expected_uid) = (client, self.store.user_id) else {
+            return;
+        };
+        if expected_uid == 0 {
             return;
         }
-        let asset_id = row.plugin_asset_id;
+        let target_asset_id = row.plugin_asset_id;
         self.spawn(move |tx| {
-            let Some((s, user_id)) = session_of(&client) else { return };
-            if user_id != expected_user {
+            let Some((session, active_uid)) = session_of(&client) else {
+                return;
+            };
+            if active_uid != expected_uid {
                 return;
             }
-            let result = if create {
-                rp::create_metadata(&s, &row)
+            let outcome = if create {
+                rp::create_metadata(&session, &row)
             } else {
-                rp::upsert_metadata(&s, &row)
+                rp::upsert_metadata(&session, &row)
             };
             let _ = tx.send(Msg::CloudMetaSynced {
-                user_id,
-                asset_ids: vec![asset_id],
-                result,
+                user_id: active_uid,
+                asset_ids: vec![target_asset_id],
+                result: outcome,
             });
         });
     }
 
+    /// Asynchronously deletes a plugin metadata row from Roblox Cloud.
     fn delete_cloud_row(&self, client: Option<SharedClient>, asset_id: u64) {
-        let Some(client) = client else { return };
-        let expected_user = self.store.user_id;
-        if expected_user == 0 {
+        let (Some(client), expected_uid) = (client, self.store.user_id) else {
+            return;
+        };
+        if expected_uid == 0 {
             return;
         }
         self.spawn(move |tx| {
-            let Some((s, user_id)) = session_of(&client) else { return };
-            if user_id != expected_user {
+            let Some((session, active_uid)) = session_of(&client) else {
+                return;
+            };
+            if active_uid != expected_uid {
                 return;
             }
-            let result = rp::delete_metadata(&s, asset_id);
+            let outcome = rp::delete_metadata(&session, asset_id);
             let _ = tx.send(Msg::CloudMetaDeleted {
-                user_id,
+                user_id: active_uid,
                 asset_id,
-                result,
+                result: outcome,
             });
         });
     }
 
-    /// Removes an installed plugin and deletes its cloud metadata row if signed in.
+    /// Uninstalls a cloud plugin locally and removes its remote metadata row when signed in.
     pub fn remove_with_sync(&mut self, client: Option<SharedClient>, asset_id: u64) {
         self.remove(asset_id);
         self.delete_cloud_row(client, asset_id);
@@ -983,24 +991,29 @@ impl PluginManager {
                 self.published.push((name, result.map_err(|f| f.describe())));
             }
             Msg::CloudMetaSynced { user_id, asset_ids, result } => {
-                if user_id == self.store.user_id {
-                    match result {
-                        Ok(()) => {
-                            for a in asset_ids {
-                                self.store.mark_cloud_synced(a);
-                            }
+                if user_id != self.store.user_id {
+                    return;
+                }
+                match result {
+                    Ok(()) => {
+                        for asset_id in asset_ids {
+                            self.store.mark_cloud_synced(asset_id);
                         }
-                        Err(e) => {
-                            self.error(format!("Cloud plugin sync failed: {e:?}"));
-                        }
+                    }
+                    Err(err) => {
+                        self.error(format!("Cloud plugin sync failed: {}", err.describe()));
                     }
                 }
             }
             Msg::CloudMetaDeleted { user_id, asset_id, result } => {
-                if user_id == self.store.user_id {
-                    if let Err(e) = result {
-                        self.error(format!("Cloud plugin delete ({asset_id}) failed: {e:?}"));
-                    }
+                if user_id != self.store.user_id {
+                    return;
+                }
+                if let Err(err) = result {
+                    self.error(format!(
+                        "Cloud plugin delete ({asset_id}) failed: {}",
+                        err.describe()
+                    ));
                 }
             }
             Msg::Note(t) => self.info(t),

@@ -133,22 +133,32 @@ impl Profile {
         let sprite = usize::from(SPRITE_QUALITY[usize::from(self.0 - 1)]);
         rustudio_core::mech::FX_PARTICLES_MAX * (sprite + 3) / 20
     }
+    /// Maximum screen-space particle overdraw (in full-viewport multiples)
+    /// allowed at this quality level, tightened on mobile and weak GPUs.
     pub fn particle_overdraw_budget(self) -> f32 {
-        let t = f32::from(SPRITE_QUALITY[usize::from(self.0 - 1)]) / 17.0;
-        if cfg!(any(target_os = "ios", target_os = "android"))
-            || rustudio_core::rustudio_settings::weak_gpu()
-        {
-            20.0 + 60.0 * t
+        const BASE_OVERDRAW: f32 = 20.0;
+        const MOBILE_OVERDRAW_RANGE: f32 = 60.0;
+        const DESKTOP_OVERDRAW_RANGE: f32 = 100.0;
+        const MAX_SPRITE_TIER: f32 = 17.0;
+
+        let normalized_tier = f32::from(SPRITE_QUALITY[usize::from(self.0 - 1)]) / MAX_SPRITE_TIER;
+        let range = if is_constrained_gpu() {
+            MOBILE_OVERDRAW_RANGE
         } else {
-            20.0 + 100.0 * t
-        }
+            DESKTOP_OVERDRAW_RANGE
+        };
+        BASE_OVERDRAW + range * normalized_tier
     }
 }
 
-pub fn default_particle_overdraw_budget() -> f32 {
-    if cfg!(any(target_os = "ios", target_os = "android"))
+fn is_constrained_gpu() -> bool {
+    cfg!(any(target_os = "ios", target_os = "android"))
         || rustudio_core::rustudio_settings::weak_gpu()
-    {
+}
+
+/// Fallback screen-space particle overdraw cap when automatic quality is off.
+pub fn default_particle_overdraw_budget() -> f32 {
+    if is_constrained_gpu() {
         96.0
     } else {
         128.0

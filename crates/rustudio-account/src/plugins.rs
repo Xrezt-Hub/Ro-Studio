@@ -1,38 +1,11 @@
-//! Plugins over the signed-in session, the calls Studio's plugin manager,
-//! Toolbox and "Publish as Plugin" make (endpoints read from the Windows
-//! build's strings and its Toolbox / PluginManagement plugins, replies
-//! recorded with `examples/plugin_probe.rs`):
+//! Roblox Cloud plugin client over the authenticated session.
 //!
-//! * the account's installed plugins (what Manage Plugins lists):
-//!   `GET apis.roblox.com/studio-user-data-api/plugin-metadata` →
-//!   `{pluginMetadata:[{pluginAssetId, assetVersionId, latestVersion,
-//!   enabled, moderated, pluginName, autoUpdateEnabled}], cursor}`;
-//! * each plugin's newest version: `GET studio-plugin-api/v1/plugins?pluginIds=a,b`
-//!   → `{data:[{id, name, description, versionId, created, updated}]}`. An
-//!   installed plugin has an update when its `assetVersionId` differs from
-//!   `versionId` (Studio's Update button);
-//! * names, creators, price: `GET toolbox-service/v1/items/details?assetIds=`;
-//! * HTTP / script-injection permissions: `GET studio-user-settings/plugin-permissions/v2/plugins?permissionType=…`
-//!   (pages via `nextCursor` / `&cursor=`; HTTP rows are keyed by host[:port]);
-//! * the plugin file: asset delivery `v2/assetVersionId/{versionId}` (or
-//!   `v2/assetId/{id}`), with the open place's context like every other
-//!   asset request ([`Session::download_asset`]);
-//! * Creator Store search: `GET toolbox-service/v2/assets:search?searchCategoryType=Plugin`;
-//! * ownership: `GET inventory.roblox.com/v1/users/{u}/items/Asset/{id}/is-owned`;
-//! * taking a free plugin (Toolbox "Get"): `POST marketplace-fiat-service/v1/product/purchase`
-//!   with `productKey {productNamespace: PRODUCT_NAMESPACE_CREATOR_MARKETPLACE_ASSET,
-//!   productType: PRODUCT_TYPE_PLUGIN, productTargetId}` and the expected price (0 USD);
-//! * publishing (the Toolbox's asset upload over the session): `POST
-//!   apis.roblox.com/assets/user-auth/v1/assets` (new) or `PATCH …/assets/{id}`
-//!   (a new version of a plugin the account owns), multipart `request` JSON
-//!   `{assetType: "Plugin", displayName, description, creationContext:{creator, expectedPrice:0}}`
-//!   + `fileContent` (model/x-rbxm), then `GET …/operations/{id}` until done
-//!   (`Data/Upload.ashx` no longer takes plugins: 307 to request-error 404).
-//!
-//! No call here changes the account's plugin list (plugin-metadata writes):
-//! rustudio keeps its own enabled / installed state on disk.
+//! Covers installed plugin metadata (batch fetch, create, upsert, delete),
+//! version info, Creator Store details/search/acquisition, plugin permissions,
+//! asset delivery downloads, and plugin publishing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -48,10 +21,15 @@ pub const PERMISSIONS_URL: &str = "https://apis.roblox.com/studio-user-settings/
 pub const SEARCH_URL: &str = "https://apis.roblox.com/toolbox-service/v2/assets:search";
 pub const PURCHASE_URL: &str = "https://apis.roblox.com/marketplace-fiat-service/v1/product/purchase";
 pub const UPLOAD_URL: &str = "https://data.roblox.com/Data/Upload.ashx";
-/// Asset type id of a plugin (Enum.AssetType.Plugin).
+pub const USER_AUTH_ASSETS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/assets";
+pub const USER_AUTH_OPERATIONS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/operations";
+/// Asset type id for `Enum.AssetType.Plugin`.
 pub const PLUGIN_ASSET_TYPE: u64 = 38;
 
-/// Why a plugin call failed, in the words Manage Plugins shows.
+const BATCH_LIMIT: usize = 50;
+const MAX_RETRY_BACKOFF_SECS: u64 = 8;
+
+/// Failure reasons surfaced to the plugin manager UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Failure {
     SignedOut,
@@ -76,7 +54,7 @@ impl Failure {
         }
     }
 
-    /// From an HTTP status and reply text (asset delivery / apis errors).
+    /// Maps an HTTP status code and response body to a structured `Failure`.
     pub fn from_reply(status: u16, body: &str) -> Failure {
         let lower = body.to_ascii_lowercase();
         if status == 401 {
@@ -96,7 +74,12 @@ impl Failure {
         }
         let msg = serde_json::from_str::<Value>(body)
             .ok()
-            .and_then(|v| v.pointer("/errors/0/message").and_then(|m| m.as_str()).map(str::to_string))
+            .and_then(|v| {
+                v.pointer("/errors/0/message")
+                    .or_else(|| v.get("message"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
             .filter(|m| !m.is_empty())
             .unwrap_or_else(|| body.chars().take(160).collect());
         Failure::Other(format!("HTTP {status}: {msg}"))
@@ -109,11 +92,15 @@ impl From<Failure> for Error {
     }
 }
 
-fn http_err(e: Error) -> Failure {
+fn transport_err(e: Error) -> Failure {
     Failure::Offline(e.0)
 }
 
-/// One row of the account's installed plugins (plugin-metadata).
+fn default_true() -> bool {
+    true
+}
+
+/// One installed plugin entry from `studio-user-data-api/plugin-metadata`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudPlugin {
@@ -122,7 +109,7 @@ pub struct CloudPlugin {
     pub asset_version_id: u64,
     #[serde(default)]
     pub latest_version: u64,
-    #[serde(default = "yes")]
+    #[serde(default = "default_true")]
     pub enabled: bool,
     #[serde(default)]
     pub moderated: bool,
@@ -132,11 +119,7 @@ pub struct CloudPlugin {
     pub auto_update_enabled: bool,
 }
 
-fn yes() -> bool {
-    true
-}
-
-/// A plugin's current version (studio-plugin-api).
+/// Plugin version metadata from `studio-plugin-api/v1/plugins`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PluginInfo {
     pub id: u64,
@@ -146,7 +129,7 @@ pub struct PluginInfo {
     pub updated: String,
 }
 
-/// Toolbox item details: creator and price.
+/// Creator Store / Toolbox item details.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ItemDetails {
     pub id: u64,
@@ -157,11 +140,11 @@ pub struct ItemDetails {
     pub creator_name: String,
     pub creator_type: u64,
     pub updated: String,
-    /// None: not for sale through the Creator Store.
+    /// `None` when not available for acquisition through the Creator Store.
     pub is_free: Option<bool>,
 }
 
-/// One permission row (HttpService domain or ScriptInjection).
+/// A single plugin permission entry (`HttpService` domain or `ScriptInjection`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct CloudPermission {
     pub plugin_id: u64,
@@ -170,7 +153,7 @@ pub struct CloudPermission {
     pub domain: Option<String>,
 }
 
-/// A Creator Store search result.
+/// A Creator Store plugin search hit.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SearchHit {
     pub id: u64,
@@ -188,61 +171,149 @@ pub struct SearchPage {
     pub next: Option<String>,
 }
 
-/// Percent-encodes a query value.
+/// RFC 3986 percent-encoding for query parameter values.
 pub fn enc(s: &str) -> String {
-    let mut o = String::new();
-    for b in s.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => o.push(b as char),
-            _ => o.push_str(&format!("%{b:02X}")),
+    let mut encoded = String::with_capacity(s.len());
+    for byte in s.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                encoded.push(byte as char);
+            }
+            _ => encoded.push_str(&format!("%{byte:02X}")),
         }
     }
-    o
+    encoded
 }
 
-/// GET with the session; a 429 (rate limited) is retried after 2, 4 and 8 s.
+/// Executes an authenticated GET request with exponential backoff on HTTP 429.
 fn get_json(s: &Session, url: &str) -> std::result::Result<Value, Failure> {
-    let mut wait = 2;
-    let (st, t) = loop {
-        let (st, t) = s.get(url).map_err(http_err)?;
-        if st != 429 || wait > 8 {
-            break (st, t);
+    let mut backoff = 2u64;
+    let (status, text) = loop {
+        let (st, body) = s.get(url).map_err(transport_err)?;
+        if st != 429 || backoff > MAX_RETRY_BACKOFF_SECS {
+            break (st, body);
         }
-        std::thread::sleep(std::time::Duration::from_secs(wait));
-        wait *= 2;
+        std::thread::sleep(Duration::from_secs(backoff));
+        backoff *= 2;
     };
-    if st != 200 {
-        return Err(Failure::from_reply(st, &t));
+    if status != 200 {
+        return Err(Failure::from_reply(status, &text));
     }
-    serde_json::from_str(&t).map_err(|e| Failure::Other(format!("{url}: {e}")))
+    serde_json::from_str(&text).map_err(|e| Failure::Other(format!("{url}: {e}")))
 }
 
-/// The account's installed plugins. One reply holds them all: its
-/// `cursor` is a change token (asking with it returns the same list), not
-/// a next page.
+/// Executes a CSRF-protected JSON request with exponential backoff on HTTP 429.
+fn send_json_csrf(
+    s: &Session,
+    method: &str,
+    url: &str,
+    body: &[u8],
+) -> std::result::Result<(u16, String), Failure> {
+    let mut backoff = 2u64;
+    loop {
+        let (st, reply) = s
+            .send_csrf(method, url, "application/json", body)
+            .map_err(transport_err)?;
+        if st != 429 || backoff > MAX_RETRY_BACKOFF_SECS {
+            return Ok((st, reply));
+        }
+        std::thread::sleep(Duration::from_secs(backoff));
+        backoff *= 2;
+    }
+}
+
+/// Builds the JSON payload for creating or updating a cloud plugin metadata entry.
+pub fn metadata_payload(row: &CloudPlugin) -> Value {
+    serde_json::json!({
+        "pluginAssetId": row.plugin_asset_id,
+        "assetVersionId": row.asset_version_id,
+        "latestVersion": row.latest_version,
+        "enabled": row.enabled,
+        "moderated": row.moderated,
+        "pluginName": row.plugin_name,
+        "autoUpdateEnabled": row.auto_update_enabled,
+    })
+}
+
+/// Builds the item URL for deleting a cloud plugin metadata entry.
+pub fn metadata_delete_url(asset_id: u64) -> String {
+    format!("{PLUGIN_METADATA_URL}/{asset_id}")
+}
+
+/// Fetches the account's installed cloud plugin metadata list, deduplicated by asset ID.
 pub fn installed(s: &Session) -> std::result::Result<Vec<CloudPlugin>, Failure> {
-    let v = get_json(s, PLUGIN_METADATA_URL)?;
-    let mut seen = std::collections::HashSet::new();
-    Ok(parse_installed(&v).into_iter().filter(|p| seen.insert(p.plugin_asset_id)).collect())
+    let reply = get_json(s, PLUGIN_METADATA_URL)?;
+    let mut seen = HashSet::new();
+    let rows = parse_installed(&reply)
+        .into_iter()
+        .filter(|row| seen.insert(row.plugin_asset_id))
+        .collect();
+    Ok(rows)
 }
 
+/// Parses a `plugin-metadata` JSON response into `CloudPlugin` rows.
 pub fn parse_installed(v: &Value) -> Vec<CloudPlugin> {
     v.get("pluginMetadata")
-        .and_then(|m| m.as_array())
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|p| serde_json::from_value(p.clone()).ok())
+        .filter_map(|item| serde_json::from_value::<CloudPlugin>(item.clone()).ok())
         .collect()
 }
 
-/// Current versions of plugins, 50 ids a request.
+/// Creates a new cloud plugin metadata entry for the signed-in account.
+/// Falls back to an upsert if the server reports 409 Conflict (entry already exists).
+pub fn create_metadata(s: &Session, row: &CloudPlugin) -> std::result::Result<(), Failure> {
+    let payload = metadata_payload(row).to_string();
+    let (status, reply) = send_json_csrf(s, "POST", PLUGIN_METADATA_URL, payload.as_bytes())?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    if status == 409 {
+        return upsert_metadata(s, row);
+    }
+    Err(Failure::from_reply(status, &reply))
+}
+
+/// Updates (or creates if missing) a cloud plugin metadata entry for the signed-in account.
+pub fn upsert_metadata(s: &Session, row: &CloudPlugin) -> std::result::Result<(), Failure> {
+    let payload = metadata_payload(row).to_string();
+    let (status, reply) = send_json_csrf(s, "PUT", PLUGIN_METADATA_URL, payload.as_bytes())?;
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    if status == 404 {
+        let (st2, reply2) = send_json_csrf(s, "POST", PLUGIN_METADATA_URL, payload.as_bytes())?;
+        if (200..300).contains(&st2) {
+            return Ok(());
+        }
+        return Err(Failure::from_reply(st2, &reply2));
+    }
+    Err(Failure::from_reply(status, &reply))
+}
+
+/// Removes a cloud plugin metadata entry from the signed-in account.
+/// Treats 404 Not Found as already deleted.
+pub fn delete_metadata(s: &Session, asset_id: u64) -> std::result::Result<(), Failure> {
+    let url = metadata_delete_url(asset_id);
+    let (status, reply) = send_json_csrf(s, "DELETE", &url, b"")?;
+    if (200..300).contains(&status) || status == 404 {
+        return Ok(());
+    }
+    Err(Failure::from_reply(status, &reply))
+}
+
+/// Batch-fetches current plugin version metadata in chunks of 50 IDs.
 pub fn plugin_info(s: &Session, ids: &[u64]) -> std::result::Result<HashMap<u64, PluginInfo>, Failure> {
-    let mut out = HashMap::new();
-    for chunk in ids.chunks(50) {
-        let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-        let v = get_json(s, &format!("{PLUGIN_INFO_URL}?pluginIds={list}"))?;
-        for p in parse_plugin_info(&v) {
-            out.insert(p.id, p);
+    let mut out = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(BATCH_LIMIT) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let joined = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let v = get_json(s, &format!("{PLUGIN_INFO_URL}?pluginIds={joined}"))?;
+        for entry in parse_plugin_info(&v) {
+            out.insert(entry.id, entry);
         }
     }
     Ok(out)
@@ -250,29 +321,32 @@ pub fn plugin_info(s: &Session, ids: &[u64]) -> std::result::Result<HashMap<u64,
 
 pub fn parse_plugin_info(v: &Value) -> Vec<PluginInfo> {
     v.get("data")
-        .and_then(|d| d.as_array())
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|p| {
+        .filter_map(|item| {
             Some(PluginInfo {
-                id: p.get("id")?.as_u64()?,
-                name: p.get("name").and_then(|n| n.as_str()).unwrap_or("").to_string(),
-                description: p.get("description").and_then(|n| n.as_str()).unwrap_or("").to_string(),
-                version_id: p.get("versionId").and_then(|n| n.as_u64()).unwrap_or(0),
-                updated: p.get("updated").and_then(|n| n.as_str()).unwrap_or("").to_string(),
+                id: item.get("id")?.as_u64()?,
+                name: item.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                description: item.get("description").and_then(Value::as_str).unwrap_or("").to_owned(),
+                version_id: item.get("versionId").and_then(Value::as_u64).unwrap_or(0),
+                updated: item.get("updated").and_then(Value::as_str).unwrap_or("").to_owned(),
             })
         })
         .collect()
 }
 
-/// Toolbox details (name, creator, type, price), 50 ids a request.
+/// Batch-fetches Toolbox / Creator Store item details in chunks of 50 IDs.
 pub fn item_details(s: &Session, ids: &[u64]) -> std::result::Result<HashMap<u64, ItemDetails>, Failure> {
-    let mut out = HashMap::new();
-    for chunk in ids.chunks(50) {
-        let list = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
-        let v = get_json(s, &format!("{ITEM_DETAILS_URL}?assetIds={list}"))?;
-        for d in parse_item_details(&v) {
-            out.insert(d.id, d);
+    let mut out = HashMap::with_capacity(ids.len());
+    for chunk in ids.chunks(BATCH_LIMIT) {
+        if chunk.is_empty() {
+            continue;
+        }
+        let joined = chunk.iter().map(u64::to_string).collect::<Vec<_>>().join(",");
+        let v = get_json(s, &format!("{ITEM_DETAILS_URL}?assetIds={joined}"))?;
+        for detail in parse_item_details(&v) {
+            out.insert(detail.id, detail);
         }
     }
     Ok(out)
@@ -280,45 +354,56 @@ pub fn item_details(s: &Session, ids: &[u64]) -> std::result::Result<HashMap<u64
 
 pub fn parse_item_details(v: &Value) -> Vec<ItemDetails> {
     v.get("data")
-        .and_then(|d| d.as_array())
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|e| {
-            let a = e.get("asset")?;
-            let c = e.get("creator");
-            let s = |v: Option<&Value>, k: &str| v.and_then(|v| v.get(k)).and_then(|x| x.as_str()).unwrap_or("").to_string();
-            let n = |v: Option<&Value>, k: &str| v.and_then(|v| v.get(k)).and_then(|x| x.as_u64()).unwrap_or(0);
+        .filter_map(|entry| {
+            let asset = entry.get("asset")?;
+            let creator = entry.get("creator");
+            let str_field = |obj: Option<&Value>, key: &str| {
+                obj.and_then(|o| o.get(key))
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned()
+            };
+            let u64_field = |obj: Option<&Value>, key: &str| {
+                obj.and_then(|o| o.get(key))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+            };
             Some(ItemDetails {
-                id: a.get("id")?.as_u64()?,
-                name: s(Some(a), "name"),
-                description: s(Some(a), "description"),
-                type_id: n(Some(a), "typeId"),
-                creator_id: n(c, "id"),
-                creator_name: s(c, "name"),
-                creator_type: n(c, "type"),
-                updated: s(Some(a), "updatedUtc"),
-                is_free: e.pointer("/fiatProduct/isFree").and_then(|f| f.as_bool()),
+                id: asset.get("id")?.as_u64()?,
+                name: str_field(Some(asset), "name"),
+                description: str_field(Some(asset), "description"),
+                type_id: u64_field(Some(asset), "typeId"),
+                creator_id: u64_field(creator, "id"),
+                creator_name: str_field(creator, "name"),
+                creator_type: u64_field(creator, "type"),
+                updated: str_field(Some(asset), "updatedUtc"),
+                is_free: entry.pointer("/fiatProduct/isFree").and_then(Value::as_bool),
             })
         })
         .collect()
 }
 
-/// The account's plugin permissions (all plugins): Studio asks once per
-/// permission type (`permissionType=HttpService`, `ScriptInjection`) and
-/// follows `nextCursor` (`&cursor=`) page by page.
+/// Fetches all cloud plugin permissions (`HttpService` and `ScriptInjection`),
+/// paginating via `nextCursor`.
 pub fn permissions(s: &Session) -> std::result::Result<Vec<CloudPermission>, Failure> {
     let mut out = Vec::new();
     for kind in ["HttpService", "ScriptInjection"] {
         let mut cursor: Option<String> = None;
         for _ in 0..200 {
             let mut url = format!("{PERMISSIONS_URL}?permissionType={kind}");
-            if let Some(c) = &cursor {
-                url.push_str(&format!("&cursor={}", enc(c)));
+            if let Some(ref c) = cursor {
+                url.push_str("&cursor=");
+                url.push_str(&enc(c));
             }
-            let v = get_json(s, &url)?;
-            out.extend(parse_permissions(&v));
-            match v.get("nextCursor").and_then(|c| c.as_str()) {
-                Some(c) if !c.is_empty() && Some(c) != cursor.as_deref() => cursor = Some(c.to_string()),
+            let page = get_json(s, &url)?;
+            out.extend(parse_permissions(&page));
+            match page.get("nextCursor").and_then(Value::as_str) {
+                Some(next) if !next.is_empty() && Some(next) != cursor.as_deref() => {
+                    cursor = Some(next.to_owned());
+                }
                 _ => break,
             }
         }
@@ -328,125 +413,144 @@ pub fn permissions(s: &Session) -> std::result::Result<Vec<CloudPermission>, Fai
 
 pub fn parse_permissions(v: &Value) -> Vec<CloudPermission> {
     let mut out = Vec::new();
-    for p in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
-        let Some(id) = p.get("pluginId").and_then(|i| i.as_u64()) else { continue };
-        for r in p.get("permissions").and_then(|d| d.as_array()).into_iter().flatten() {
+    for plugin in v.get("data").and_then(Value::as_array).into_iter().flatten() {
+        let Some(plugin_id) = plugin.get("pluginId").and_then(Value::as_u64) else {
+            continue;
+        };
+        for row in plugin
+            .get("permissions")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
             out.push(CloudPermission {
-                plugin_id: id,
-                kind: r.get("type").and_then(|t| t.as_str()).unwrap_or("").to_string(),
-                allowed: r.get("isAllowed").and_then(|t| t.as_bool()).unwrap_or(false),
-                domain: r.get("domain").and_then(|t| t.as_str()).map(str::to_string),
+                plugin_id,
+                kind: row.get("type").and_then(Value::as_str).unwrap_or("").to_owned(),
+                allowed: row.get("isAllowed").and_then(Value::as_bool).unwrap_or(false),
+                domain: row.get("domain").and_then(Value::as_str).map(str::to_owned),
             });
         }
     }
     out
 }
 
-/// A plugin's file: a given version (asset version id) or the newest. The
-/// reply's asset type must be Plugin.
+/// Downloads a plugin asset payload (specific version or latest), verifying `Plugin` asset type.
 pub fn download(s: &Session, asset_id: u64, version_id: Option<u64>) -> std::result::Result<Vec<u8>, Failure> {
     let url = match version_id {
-        Some(v) if v != 0 => format!("https://assetdelivery.roblox.com/v2/assetVersionId/{v}"),
+        Some(ver) if ver != 0 => format!("https://assetdelivery.roblox.com/v2/assetVersionId/{ver}"),
         _ => format!("https://assetdelivery.roblox.com/v2/assetId/{asset_id}"),
     };
-    let mut wait = 2;
-    let (st, body) = loop {
-        let (st, body) = s.fetch_bytes(&url, true).map_err(http_err)?;
-        if st != 429 || wait > 4 {
-            break (st, body);
+    let mut backoff = 2u64;
+    let (status, body) = loop {
+        let (st, raw) = s.fetch_bytes(&url, true).map_err(transport_err)?;
+        if st != 429 || backoff > 4 {
+            break (st, raw);
         }
-        std::thread::sleep(std::time::Duration::from_secs(wait));
-        wait *= 2;
+        std::thread::sleep(Duration::from_secs(backoff));
+        backoff *= 2;
     };
-    // A specific older version the v2 route keeps refusing (429): asset
-    // delivery v1 `?assetversionid=` answers 302 to the file.
-    if st != 200 {
-        if let Some(v) = version_id.filter(|v| *v != 0) {
-            let (st1, loc, _) = s
-                .get_with_header(&format!("https://assetdelivery.roblox.com/v1/asset/?assetversionid={v}"), "location")
-                .map_err(http_err)?;
-            if let (300..=399, Some(loc)) = (st1, loc) {
-                let (st2, bytes) = s.fetch_bytes(&loc, false).map_err(http_err)?;
+
+    // Fallback to v1 redirect when a specific older version fails on v2.
+    if status != 200 {
+        if let Some(ver) = version_id.filter(|&v| v != 0) {
+            let v1_url = format!("https://assetdelivery.roblox.com/v1/asset/?assetversionid={ver}");
+            let (st1, loc, _) = s.get_with_header(&v1_url, "location").map_err(transport_err)?;
+            if let (300..=399, Some(redirect_url)) = (st1, loc) {
+                let (st2, payload) = s.fetch_bytes(&redirect_url, false).map_err(transport_err)?;
                 if (200..300).contains(&st2) {
-                    return Ok(bytes);
+                    return Ok(payload);
                 }
             }
         }
     }
-    let text = String::from_utf8_lossy(&body).to_string();
-    let v: Value = serde_json::from_str(&text).map_err(|_| Failure::from_reply(st, &text))?;
-    if let Some(t) = v.get("assetTypeId").and_then(|t| t.as_u64()) {
-        if t != PLUGIN_ASSET_TYPE {
+
+    let text = String::from_utf8_lossy(&body);
+    let json: Value = serde_json::from_str(&text).map_err(|_| Failure::from_reply(status, &text))?;
+    if let Some(asset_type) = json.get("assetTypeId").and_then(Value::as_u64) {
+        if asset_type != PLUGIN_ASSET_TYPE {
             return Err(Failure::NotAPlugin);
         }
     }
-    let Some(loc) = v.pointer("/locations/0/location").and_then(|l| l.as_str()) else {
-        let msg = v.pointer("/errors/0/message").and_then(|m| m.as_str()).unwrap_or("");
-        let code = v.pointer("/errors/0/code").and_then(|m| m.as_u64()).unwrap_or(st as u64) as u16;
-        return Err(Failure::from_reply(if st == 200 { code } else { st }, msg));
+    let Some(location) = json.pointer("/locations/0/location").and_then(Value::as_str) else {
+        let msg = json.pointer("/errors/0/message").and_then(Value::as_str).unwrap_or("");
+        let code = json
+            .pointer("/errors/0/code")
+            .and_then(Value::as_u64)
+            .unwrap_or(status as u64) as u16;
+        return Err(Failure::from_reply(if status == 200 { code } else { status }, msg));
     };
-    let (st, bytes) = s.fetch_bytes(loc, false).map_err(http_err)?;
-    if !(200..300).contains(&st) {
-        return Err(Failure::Other(format!("plugin {asset_id}: download returned HTTP {st}")));
+    let (dl_status, payload) = s.fetch_bytes(location, false).map_err(transport_err)?;
+    if !(200..300).contains(&dl_status) {
+        return Err(Failure::Other(format!("plugin {asset_id}: download returned HTTP {dl_status}")));
     }
-    Ok(bytes)
+    Ok(payload)
 }
 
-/// Creator Store plugin search (Toolbox's Plugins tab).
+/// Searches Creator Store plugins with optional pagination token.
 pub fn search(s: &Session, query: &str, page: Option<&str>) -> std::result::Result<SearchPage, Failure> {
     let mut url = format!("{SEARCH_URL}?searchCategoryType=Plugin&maxPageSize=30&query={}", enc(query));
-    if let Some(p) = page {
-        url.push_str(&format!("&pageToken={}", enc(p)));
+    if let Some(token) = page {
+        url.push_str("&pageToken=");
+        url.push_str(&enc(token));
     }
-    Ok(parse_search(&get_json(s, &url)?))
+    let json = get_json(s, &url)?;
+    Ok(parse_search(&json))
 }
 
 pub fn parse_search(v: &Value) -> SearchPage {
     let hits = v
         .get("creatorStoreAssets")
-        .and_then(|a| a.as_array())
+        .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|e| {
-            let a = e.get("asset")?;
-            let q = e.pointer("/creatorStoreProduct/purchasePrice/quantity/significand").and_then(|x| x.as_i64());
+        .filter_map(|entry| {
+            let asset = entry.get("asset")?;
+            let price = entry
+                .pointer("/creatorStoreProduct/purchasePrice/quantity/significand")
+                .and_then(Value::as_i64);
             Some(SearchHit {
-                id: a.get("id")?.as_u64()?,
-                name: a.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                description: a.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                creator_name: e.pointer("/creator/name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-                verified: e.pointer("/creator/verified").and_then(|x| x.as_bool()).unwrap_or(false),
-                is_free: q.unwrap_or(0) == 0,
-                up_percent: e.pointer("/voting/upVotePercent").and_then(|x| x.as_u64()),
+                id: asset.get("id")?.as_u64()?,
+                name: asset.get("name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                description: asset.get("description").and_then(Value::as_str).unwrap_or("").to_owned(),
+                creator_name: entry.pointer("/creator/name").and_then(Value::as_str).unwrap_or("").to_owned(),
+                verified: entry.pointer("/creator/verified").and_then(Value::as_bool).unwrap_or(false),
+                is_free: price.unwrap_or(0) == 0,
+                up_percent: entry.pointer("/voting/upVotePercent").and_then(Value::as_u64),
             })
         })
         .collect();
-    let next = v.get("nextPageToken").and_then(|x| x.as_str()).filter(|x| !x.is_empty()).map(str::to_string);
+    let next = v
+        .get("nextPageToken")
+        .and_then(Value::as_str)
+        .filter(|tok| !tok.is_empty())
+        .map(str::to_owned);
     SearchPage { hits, next }
 }
 
-/// Whether the account owns an asset.
+/// Checks whether the given user owns an asset.
 pub fn owns(s: &Session, user_id: u64, asset_id: u64) -> std::result::Result<bool, Failure> {
-    let (st, t) = s
-        .get(&format!("https://inventory.roblox.com/v1/users/{user_id}/items/Asset/{asset_id}/is-owned"))
-        .map_err(http_err)?;
-    match st {
-        200 => Ok(t.trim() == "true"),
-        _ => Err(Failure::from_reply(st, &t)),
+    let url = format!("https://inventory.roblox.com/v1/users/{user_id}/items/Asset/{asset_id}/is-owned");
+    let (status, text) = s.get(&url).map_err(transport_err)?;
+    match status {
+        200 => Ok(text.trim() == "true"),
+        _ => Err(Failure::from_reply(status, &text)),
     }
 }
 
-/// What taking a free plugin did.
+/// Outcome of acquiring a free plugin from the Creator Store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Acquired {
     Now,
     AlreadyOwned,
 }
 
-/// The purchase request Toolbox sends for a free Creator Store plugin.
+/// Builds the purchase request body for a free Creator Store plugin.
 pub fn purchase_body(asset_id: u64) -> Value {
     serde_json::json!({
-        "expectedPrice": {"currencyCode": "USD", "quantity": {"significand": 0, "exponent": 0}},
+        "expectedPrice": {
+            "currencyCode": "USD",
+            "quantity": {"significand": 0, "exponent": 0}
+        },
         "productKey": {
             "productNamespace": "PRODUCT_NAMESPACE_CREATOR_MARKETPLACE_ASSET",
             "productType": "PRODUCT_TYPE_PLUGIN",
@@ -455,110 +559,118 @@ pub fn purchase_body(asset_id: u64) -> Value {
     })
 }
 
-/// Takes a free plugin into the account's inventory (Toolbox "Get"); a
-/// plugin with a price is refused here (rustudio sends no paid purchase).
+/// Acquires a free plugin into the user's inventory (refuses paid plugins).
 pub fn acquire_free(s: &Session, asset_id: u64) -> std::result::Result<Acquired, Failure> {
-    let d = item_details(s, &[asset_id])?;
-    let Some(item) = d.get(&asset_id) else { return Err(Failure::NotFound) };
+    let details = item_details(s, &[asset_id])?;
+    let Some(item) = details.get(&asset_id) else {
+        return Err(Failure::NotFound);
+    };
     if item.type_id != PLUGIN_ASSET_TYPE {
         return Err(Failure::NotAPlugin);
     }
     if item.is_free != Some(true) {
         return Err(Failure::Other("This plugin isn't free; buy it on the Creator Store website.".into()));
     }
-    let body = purchase_body(asset_id).to_string();
-    let (st, t) = s.post_csrf(PURCHASE_URL, "application/json", body.as_bytes()).map_err(http_err)?;
-    let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
-    let status = v.get("purchaseTransactionStatus").and_then(|x| x.as_str()).unwrap_or("");
-    match (st, status) {
+    let payload = purchase_body(asset_id).to_string();
+    let (status, text) = s
+        .post_csrf(PURCHASE_URL, "application/json", payload.as_bytes())
+        .map_err(transport_err)?;
+    let reply: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    let tx_status = reply
+        .get("purchaseTransactionStatus")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    match (status, tx_status) {
         (_, "PURCHASE_TRANSACTION_STATUS_SUCCESS") => Ok(Acquired::Now),
         (_, "PURCHASE_TRANSACTION_STATUS_ALREADY_OWNED") => Ok(Acquired::AlreadyOwned),
-        (200, _) if v.get("purchased").and_then(|p| p.as_bool()) == Some(true) => Ok(Acquired::Now),
-        (_, s2) if !s2.is_empty() => Err(Failure::Other(format!("Purchase refused: {s2}"))),
-        _ => Err(Failure::from_reply(st, &t)),
+        (200, _) if reply.get("purchased").and_then(Value::as_bool) == Some(true) => Ok(Acquired::Now),
+        (_, code) if !code.is_empty() => Err(Failure::Other(format!("Purchase refused: {code}"))),
+        _ => Err(Failure::from_reply(status, &text)),
     }
 }
 
-/// "Publish as Plugin": a new plugin asset or a new version of one.
+/// Request parameters for publishing a new plugin or overwriting an existing one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishRequest {
-    /// Some: overwrite this plugin (one the account owns).
+    /// Existing plugin asset ID to overwrite, or `None` to create a new asset.
     pub overwrite: Option<u64>,
     pub name: String,
     pub description: String,
-    /// Group to publish under (None: the signed-in user).
+    /// Optional group ID to publish under (`None` publishes under the signed-in user).
     pub group_id: Option<u64>,
 }
 
-pub const USER_AUTH_ASSETS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/assets";
-pub const USER_AUTH_OPERATIONS_URL: &str = "https://apis.roblox.com/assets/user-auth/v1/operations";
 impl PublishRequest {
-    /// The method and URL: POST …/assets (new) or PATCH …/assets/{id}.
+    /// HTTP method and target URL (`POST` for new, `PATCH` for overwrite).
     pub fn target(&self) -> (&'static str, String) {
         match self.overwrite {
             Some(id) => ("PATCH", format!("{USER_AUTH_ASSETS_URL}/{id}")),
-            None => ("POST", USER_AUTH_ASSETS_URL.to_string()),
+            None => ("POST", USER_AUTH_ASSETS_URL.to_owned()),
         }
     }
 
-    /// The `request` part: Studio's asset upload request for a Plugin, kept
-    /// off sale (expectedPrice 0, no Creator Store listing).
+    /// JSON metadata part for the multipart plugin upload.
     pub fn request_json(&self, user_id: u64) -> Value {
         let creator = match self.group_id {
-            Some(g) => serde_json::json!({"groupId": g.to_string()}),
+            Some(group_id) => serde_json::json!({"groupId": group_id.to_string()}),
             None => serde_json::json!({"userId": user_id.to_string()}),
         };
-        let mut v = serde_json::json!({
+        let mut req = serde_json::json!({
             "assetType": "Plugin",
             "displayName": self.name,
             "description": self.description,
             "creationContext": {"creator": creator, "expectedPrice": 0},
         });
         if let Some(id) = self.overwrite {
-            v["assetId"] = serde_json::json!(id.to_string());
+            req["assetId"] = serde_json::json!(id.to_string());
         }
-        v
+        req
     }
 
-    /// multipart/form-data body: `request` (JSON) and `fileContent` (the model).
+    /// Multipart form-data payload containing `request` JSON and `fileContent` `.rbxm`.
     pub fn body(&self, user_id: u64, rbxm: &[u8]) -> (String, Vec<u8>) {
         crate::asset_upload::multipart(&self.request_json(user_id), "asset.rbxm", "model/x-rbxm", rbxm)
     }
 }
 
-/// Uploads `rbxm` (a binary model of the plugin's instances) and waits for
-/// Roblox to finish. Returns the plugin's asset id (the new one, or `overwrite`).
+/// Uploads a binary plugin model and polls the async operation until completion.
 pub fn publish(s: &Session, req: &PublishRequest, rbxm: &[u8]) -> std::result::Result<u64, Failure> {
     if req.name.trim().is_empty() {
         return Err(Failure::Other("A plugin needs a name.".into()));
     }
     let (method, url) = req.target();
-    let (ct, body) = req.body(s.profile.id, rbxm);
-    let (st, t) = s.send_csrf(method, &url, &ct, &body).map_err(http_err)?;
-    if !(200..300).contains(&st) {
-        return Err(Failure::from_reply(st, &t));
+    let (content_type, body) = req.body(s.profile.id, rbxm);
+    let (status, text) = s
+        .send_csrf(method, &url, &content_type, &body)
+        .map_err(transport_err)?;
+    if !(200..300).contains(&status) {
+        return Err(Failure::from_reply(status, &text));
     }
     let op = crate::asset_upload::wait_for_operation(
-        &t,
+        &text,
         USER_AUTH_OPERATIONS_URL,
-        |url| {
-            let (status, body) = s.get(url).map_err(http_err)?;
-            if status != 200 {
-                return Err(Failure::from_reply(status, &body));
+        |poll_url| {
+            let (st, reply) = s.get(poll_url).map_err(transport_err)?;
+            if st != 200 {
+                return Err(Failure::from_reply(st, &reply));
             }
-            Ok(body)
+            Ok(reply)
         },
         Failure::Other,
     )?;
-    let id = op
+    let asset_id = op
         .pointer("/response/assetId")
         .and_then(|v| v.as_str().and_then(|s| s.parse().ok()).or_else(|| v.as_u64()))
         .or(req.overwrite);
-    id.ok_or_else(|| Failure::Other(format!("upload finished without an asset id: {}", op.to_string().chars().take(200).collect::<String>())))
+    asset_id.ok_or_else(|| {
+        Failure::Other(format!(
+            "upload finished without an asset id: {}",
+            op.to_string().chars().take(200).collect::<String>()
+        ))
+    })
 }
 
-/// An installed plugin has an update: Studio compares the installed asset
-/// version id with the plugin's current one.
+/// Returns true when a newer plugin version is available.
 pub fn has_update(installed_version: u64, current_version: u64) -> bool {
     current_version != 0 && installed_version != current_version
 }
@@ -568,44 +680,75 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_recorded_replies() {
-        let v: Value = serde_json::from_str(r#"{"pluginMetadata":[{"pluginAssetId":2268520847,"assetVersionId":12672462458357,"latestVersion":0,"enabled":true,"moderated":false,"pluginName":"Brushtool 2.1","autoUpdateEnabled":false},{"pluginAssetId":8290961982,"assetVersionId":29068666629,"latestVersion":29068666629,"enabled":false,"moderated":false,"pluginName":"Curves [Splines]","autoUpdateEnabled":false}],"cursor":""}"#).unwrap();
-        let p = parse_installed(&v);
-        assert_eq!(p.len(), 2);
-        assert_eq!(p[1].plugin_asset_id, 8290961982);
-        assert!(!p[1].enabled);
-        let v: Value = serde_json::from_str(r#"{"data":[{"id":10035824259,"name":"Time Tracker","description":"x","commentsEnabled":false,"versionId":14475959943,"created":"2022-06-26T20:25:28.99Z","updated":"2022-10-29T19:20:14.087Z"}]}"#).unwrap();
-        assert_eq!(parse_plugin_info(&v)[0].version_id, 14475959943);
-        let v: Value = serde_json::from_str(r#"{"data":[{"pluginId":4596373254,"permissions":[{"id":1,"type":"ScriptInjection","isAllowed":true,"domain":null},{"id":2,"type":"HttpService","isAllowed":false,"domain":"example.com"}]}]}"#).unwrap();
-        let perms = parse_permissions(&v);
+    fn parses_cloud_metadata_info_and_permissions() {
+        let meta: Value = serde_json::from_str(
+            r#"{"pluginMetadata":[{"pluginAssetId":2268520847,"assetVersionId":12672462458357,"latestVersion":0,"enabled":true,"moderated":false,"pluginName":"Brushtool 2.1","autoUpdateEnabled":false},{"pluginAssetId":8290961982,"assetVersionId":29068666629,"latestVersion":29068666629,"enabled":false,"moderated":false,"pluginName":"Curves [Splines]","autoUpdateEnabled":false}],"cursor":""}"#,
+        )
+        .unwrap();
+        let rows = parse_installed(&meta);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[1].plugin_asset_id, 8290961982);
+        assert!(!rows[1].enabled);
+
+        let payload = metadata_payload(&rows[0]);
+        assert_eq!(payload["pluginAssetId"], 2268520847u64);
+        assert_eq!(payload["enabled"], true);
+        assert_eq!(
+            metadata_delete_url(8290961982),
+            "https://apis.roblox.com/studio-user-data-api/plugin-metadata/8290961982"
+        );
+
+        let info_json: Value = serde_json::from_str(
+            r#"{"data":[{"id":10035824259,"name":"Time Tracker","description":"x","versionId":14475959943,"updated":"2022-10-29T19:20:14.087Z"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(parse_plugin_info(&info_json)[0].version_id, 14475959943);
+
+        let perms_json: Value = serde_json::from_str(
+            r#"{"data":[{"pluginId":4596373254,"permissions":[{"id":1,"type":"ScriptInjection","isAllowed":true,"domain":null},{"id":2,"type":"HttpService","isAllowed":false,"domain":"example.com"}]}]}"#,
+        )
+        .unwrap();
+        let perms = parse_permissions(&perms_json);
         assert_eq!(perms.len(), 2);
         assert_eq!(perms[1].domain.as_deref(), Some("example.com"));
         assert!(has_update(1, 2) && !has_update(2, 2) && !has_update(2, 0));
     }
 
     #[test]
-    fn publish_url_and_purchase_body() {
-        let r = PublishRequest { overwrite: None, name: "rustudio publish test".into(), description: "a & b".into(), group_id: None };
-        assert_eq!(r.target(), ("POST", USER_AUTH_ASSETS_URL.to_string()));
-        let j = r.request_json(7);
-        assert_eq!(j["assetType"], "Plugin");
-        assert_eq!(j.pointer("/creationContext/creator/userId").unwrap(), "7");
-        let (ct, body) = r.body(7, b"<roblox!xyz");
+    fn publish_request_and_purchase_body() {
+        let req = PublishRequest {
+            overwrite: None,
+            name: "rustudio publish test".into(),
+            description: "a & b".into(),
+            group_id: None,
+        };
+        assert_eq!(req.target(), ("POST", USER_AUTH_ASSETS_URL.to_owned()));
+        let json = req.request_json(7);
+        assert_eq!(json["assetType"], "Plugin");
+        assert_eq!(json.pointer("/creationContext/creator/userId").unwrap(), "7");
+
+        let (ct, body) = req.body(7, b"<roblox!xyz");
         assert!(ct.starts_with("multipart/form-data; boundary="));
         let text = String::from_utf8_lossy(&body);
-        assert!(text.contains("name=\"fileContent\"; filename=\"asset.rbxm\"") && text.contains("<roblox!xyz"));
-        let o = PublishRequest { overwrite: Some(99), ..r };
-        assert_eq!(o.target().0, "PATCH");
-        assert_eq!(o.request_json(7)["assetId"], "99");
-        let b = purchase_body(5);
-        assert_eq!(b.pointer("/productKey/productType").unwrap(), "PRODUCT_TYPE_PLUGIN");
-        assert_eq!(b.pointer("/productKey/productTargetId").unwrap(), "5");
+        assert!(text.contains("name=\"fileContent\"; filename=\"asset.rbxm\""));
+        assert!(text.contains("<roblox!xyz"));
+
+        let overwrite = PublishRequest { overwrite: Some(99), ..req };
+        assert_eq!(overwrite.target().0, "PATCH");
+        assert_eq!(overwrite.request_json(7)["assetId"], "99");
+
+        let purchase = purchase_body(5);
+        assert_eq!(purchase.pointer("/productKey/productType").unwrap(), "PRODUCT_TYPE_PLUGIN");
+        assert_eq!(purchase.pointer("/productKey/productTargetId").unwrap(), "5");
     }
 
     #[test]
-    fn failures() {
+    fn failure_classification() {
         assert_eq!(Failure::from_reply(401, ""), Failure::SignedOut);
-        assert_eq!(Failure::from_reply(403, r#"{"errors":[{"code":0,"message":"User is not authorized to access Asset."}]}"#), Failure::NotOwned);
+        assert_eq!(
+            Failure::from_reply(403, r#"{"errors":[{"code":0,"message":"User is not authorized to access Asset."}]}"#),
+            Failure::NotOwned
+        );
         assert_eq!(Failure::from_reply(409, "Asset is moderated"), Failure::Moderated);
     }
 }

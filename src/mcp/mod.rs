@@ -23,7 +23,6 @@
 //! polled each frame until done.
 
 pub mod bridge;
-pub mod eclipse;
 mod exec;
 mod exec_extra;
 pub mod project_apply;
@@ -309,6 +308,8 @@ impl Mcp {
         }
     }
 
+    /// Returns true when in-flight tool operations or pending user confirmations
+    /// need rapid polling on the main thread.
     pub fn has_urgent_work(&self) -> bool {
         !self.pending.is_empty() || !self.confirm.is_empty()
     }
@@ -445,9 +446,24 @@ impl Mcp {
         self.next_id
     }
 
-    /// Calls still running or waiting for user confirmation.
+    /// Returns true when background event-loop ticking should remain scheduled
+    /// for MCP execution (active operations, confirmations, or an active mobile
+    /// MCP server/tunnel).
     pub(crate) fn has_work(&self) -> bool {
-        !self.pending.is_empty() || !self.confirm.is_empty()
+        if self.has_urgent_work() {
+            return true;
+        }
+        #[cfg(target_os = "android")]
+        if self.server.is_some() || self.tunnel.is_some() {
+            return true;
+        }
+        false
+    }
+
+    /// True while the public tunnel is still establishing or syncing with the relay.
+    fn tunnel_needs_poll(&self) -> bool {
+        let ts = self.tunnel_state();
+        ts.running && (ts.connecting || (!ts.relay_registered && ts.relay_error.is_none()))
     }
 }
 
@@ -475,11 +491,9 @@ impl crate::app::Editor {
             self.mcp.doc_rev = (rev.0, rev.1, Instant::now());
         }
         self.mcp_publish_session();
-        if self.mcp.panel_open {
-            let ts = self.mcp.tunnel_state();
-            if ts.running && (ts.connecting || (!ts.relay_registered && ts.relay_error.is_none())) {
-                ctx.request_repaint_after(Duration::from_millis(250));
-            }
+        const BACKGROUND_WAKE_INTERVAL: Duration = Duration::from_millis(250);
+        if self.mcp.panel_open && self.mcp.tunnel_needs_poll() {
+            ctx.request_repaint_after(BACKGROUND_WAKE_INTERVAL);
         }
         if self.mcp.server.is_none() {
             return;
@@ -514,8 +528,8 @@ impl crate::app::Editor {
         }
         if !self.mcp.pending.is_empty() {
             ctx.request_repaint_after(Duration::from_millis(16));
-        } else if !self.mcp.confirm.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(250));
+        } else if !self.mcp.confirm.is_empty() || self.mcp.tunnel_needs_poll() {
+            ctx.request_repaint_after(BACKGROUND_WAKE_INTERVAL);
         }
     }
 

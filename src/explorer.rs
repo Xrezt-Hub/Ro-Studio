@@ -348,45 +348,50 @@ impl Editor {
         if let Some(p) = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None }) {
             self.explorer.focused = panel.contains(p);
         }
-        // During Play: which DataModel to inspect.
-        if self
+        // Active Play session: let the user choose which DataModel (Server or Client 1..N) Explorer inspects.
+        let in_play_mode = self
             .game
             .play
             .as_ref()
-            .is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play)
-        {
+            .is_some_and(|session| session.mode == rustudio_engine::runtime::RunMode::Play);
+        if in_play_mode {
             use rustudio_player::PlayViewTarget;
-            let current = self.game.play_view_target().unwrap_or(PlayViewTarget::Client(0));
-            let client_count = self.game.play_client_count().max(1);
-            let mut pick = current;
+            let active_target = self.game.play_view_target().unwrap_or(PlayViewTarget::Client(0));
+            let num_clients = self.game.play_client_count().max(1);
+            let mut chosen_target = active_target;
+
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new("View").small().color(pal.text_muted));
-                let r = ui
-                    .selectable_value(&mut pick, PlayViewTarget::Server, "Server")
-                    .on_hover_text("The server's DataModel: Scripts, ServerStorage, physics");
-                self.ui_rects.insert("view.server", r.rect);
-                for idx in 0..client_count {
-                    let target = PlayViewTarget::Client(idx);
-                    let label = if client_count <= 1 {
-                        "Client".to_string()
+                let server_btn = ui
+                    .selectable_value(&mut chosen_target, PlayViewTarget::Server, "Server")
+                    .on_hover_text("Inspect the Server DataModel (Scripts, ServerStorage, simulation)");
+                self.ui_rects.insert("view.server", server_btn.rect);
+
+                for client_idx in 0..num_clients {
+                    let candidate = PlayViewTarget::Client(client_idx);
+                    let (title, tooltip) = if num_clients == 1 {
+                        (
+                            "Client".to_string(),
+                            "Inspect the Client DataModel (replicated state and LocalScripts)".to_string(),
+                        )
                     } else {
-                        format!("Client {}", idx + 1)
+                        let ordinal = client_idx + 1;
+                        (
+                            format!("Client {ordinal}"),
+                            format!("Inspect Client {ordinal}'s DataModel (replicated state and LocalScripts)"),
+                        )
                     };
-                    let tip = if client_count <= 1 {
-                        "The client's DataModel: what replicated, plus LocalScript changes".to_string()
-                    } else {
-                        format!("Client {}'s DataModel: what replicated, plus LocalScript changes", idx + 1)
-                    };
-                    let r = ui
-                        .selectable_value(&mut pick, target, label)
-                        .on_hover_text(tip);
-                    if idx == 0 {
-                        self.ui_rects.insert("view.client", r.rect);
+                    let btn = ui
+                        .selectable_value(&mut chosen_target, candidate, title)
+                        .on_hover_text(tooltip);
+                    if client_idx == 0 {
+                        self.ui_rects.insert("view.client", btn.rect);
                     }
                 }
             });
-            if pick != current {
-                self.show_play_target(pick);
+
+            if chosen_target != active_target {
+                self.show_play_target(chosen_target);
             }
         }
         ui.horizontal(|ui| {

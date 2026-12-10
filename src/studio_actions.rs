@@ -1470,40 +1470,29 @@ impl Editor {
         self.plugin_store.ui.publish = Some(crate::plugin_store::ui::PublishDialog { name, description: String::new(), creator, overwrite: String::new(), rbxm, error: None });
     }
 
-    /// Starts the selected kind of test session (Studio's Play button).
-    pub fn start_run(&mut self, t: RunType) {
+    /// Launches the requested playtest configuration (Test, Test Here, Run, or Server & Clients).
+    pub fn start_run(&mut self, run_kind: RunType) {
         use rustudio_engine::runtime::RunMode;
-        if self.game.play.is_some() || self.game.is_starting_play() || !t.available() {
+        if self.game.play.is_some() || self.game.is_starting_play() || !run_kind.available() {
             return;
         }
-        self.ui.run_type = t;
-        match t {
-            RunType::Test => {
-                self.game.play_here = None;
-                self.ui.multi_client_split_view = false;
-                self.start_play(RunMode::Play);
-            }
-            RunType::TestHere => {
-                // The character starts where the camera is (Studio's Test Here).
-                self.game.play_here = Some(self.game.cam.pos);
-                self.ui.multi_client_split_view = false;
-                self.start_play(RunMode::Play);
-            }
-            RunType::Run => {
-                self.game.play_here = None;
-                self.ui.multi_client_split_view = false;
-                self.start_play(RunMode::Run);
-            }
+        self.ui.run_type = run_kind;
+        let (spawn_override, split_view, mode, clients) = match run_kind {
+            RunType::Test => (None, false, RunMode::Play, 1),
+            RunType::TestHere => (Some(self.game.cam.pos), false, RunMode::Play, 1),
+            RunType::Run => (None, false, RunMode::Run, 1),
             RunType::ServerClients => {
-                self.game.play_here = None;
-                let count = self.ui.server_client_count.clamp(1, 4);
-                self.ui.multi_client_split_view = count > 1;
-                self.start_play_with_clients(RunMode::Play, count);
+                let n = self.ui.server_client_count.clamp(1, 4);
+                (None, n > 1, RunMode::Play, n)
             }
+        };
+        self.game.play_here = spawn_override;
+        self.ui.multi_client_split_view = split_view;
+        if clients > 1 || run_kind == RunType::ServerClients {
+            self.start_play_with_clients(mode, clients);
+        } else {
+            self.start_play(mode);
         }
-
-        // switch window to main viewport when playtesting
-        // (the dock lives on RustudioApp, which consumes this flag in ui())
         self.switch_to_viewport = true;
     }
 

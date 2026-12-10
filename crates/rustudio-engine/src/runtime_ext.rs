@@ -290,7 +290,6 @@ pub const METHODS: &[(&str, &str)] = &[
     ("SetCoreGuiEnabled", "StarterGui"),
     ("GetCoreGuiEnabled", "StarterGui"),
     ("SetCore", "StarterGui"),
-    ("GetCore", "StarterGui"),
     ("PreloadAsync", "ContentProvider"),
     ("RegisterKeyframeSequence", "KeyframeSequenceProvider"),
     ("RegisterActiveKeyframeSequence", "KeyframeSequenceProvider"),
@@ -559,31 +558,18 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
     // a Team Create session sends to the server (and it refuses it).
     let read_only = matches!(
         name,
-        "ReadVoxels" | "ReadVoxelChannels" | "CopyRegion" | "WorldToCellPreferSolid" | "WorldToCellPreferEmpty"
+        "ReadVoxels"
+            | "ReadVoxelChannels"
+            | "CopyRegion"
+            | "WorldToCellPreferSolid"
+            | "WorldToCellPreferEmpty"
     );
-    let (mut voxels, pending) = {
-        let mut w = world(lua)?;
-        match w.terrain_edit.take() {
-            Some((r, v)) if r == this => (TerrainGrid::Own(v), true),
-            other => {
-                w.terrain_edit = other;
-                if read_only {
-                    drop(w);
-                    query_parts(lua)?;
-                    let shared = terrain_state(lua)?.map(|(_, v, _)| v);
-                    (shared.map_or_else(|| TerrainGrid::Own(Voxels::empty()), TerrainGrid::Shared), false)
-                } else {
-                    match Voxels::from_dom(&w.d().dom) {
-                        Some(Ok(v)) => (TerrainGrid::Own(v), false),
-                        _ => (TerrainGrid::Own(Voxels::empty()), false),
-                    }
-                }
+    let (mut voxels, pending) = acquire_terrain_grid(lua, this, read_only)?;
+    let keep_read = |lua: &Lua, grid: TerrainGrid| -> mlua::Result<()> {
+        if pending {
+            if let TerrainGrid::Own(v) = grid {
+                world(lua)?.terrain_edit = Some((this, v));
             }
-        }
-    };
-    let keep_read = |lua: &Lua, voxels: TerrainGrid| -> mlua::Result<()> {
-        if let (true, TerrainGrid::Own(v)) = (pending, voxels) {
-            world(lua)?.terrain_edit = Some((this, v));
         }
         Ok(())
     };
@@ -902,6 +888,36 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
 
 /// Grid handle for Terrain calls: owned copy for edits, or shared cached decoded
 /// grid from `terrain_state` for read-only calls (upstream 653d24f).
+fn acquire_terrain_grid(
+    lua: &Lua,
+    terrain_ref: Ref,
+    read_only: bool,
+) -> mlua::Result<(TerrainGrid, bool)> {
+    use rustudio_core::terrain::Voxels;
+    {
+        let mut w = world(lua)?;
+        if let Some((r, v)) = w.terrain_edit.take() {
+            if r == terrain_ref {
+                return Ok((TerrainGrid::Own(v), true));
+            }
+            w.terrain_edit = Some((r, v));
+        }
+        if !read_only {
+            let decoded = match Voxels::from_dom(&w.d().dom) {
+                Some(Ok(v)) => v,
+                _ => Voxels::empty(),
+            };
+            return Ok((TerrainGrid::Own(decoded), false));
+        }
+    }
+    query_parts(lua)?;
+    let cached = terrain_state(lua)?.map(|(_, grid, _)| grid);
+    Ok((
+        cached.map_or_else(|| TerrainGrid::Own(Voxels::empty()), TerrainGrid::Shared),
+        false,
+    ))
+}
+
 enum TerrainGrid {
     Own(rustudio_core::terrain::Voxels),
     Shared(std::sync::Arc<rustudio_core::terrain::Voxels>),
@@ -4950,28 +4966,30 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
 
         let mut boxes = Vec::new();
         let mut laid = std::mem::take(&mut w.abs_laid);
-        let mut undrawn_left = rustudio_core::mech::GUI_UNDRAWN_READS_PER_PASS;
-        let mut deferred = Vec::new();
+        let mut undrawn_budget = rustudio_core::mech::GUI_UNDRAWN_READS_PER_PASS;
+        let mut overflow = Vec::new();
         for &r in &w.gui_listening {
-            if let Some(now) = drawn_box(&w, r) {
+            if let Some(current) = drawn_box(&w, r) {
                 laid.insert(r);
-                if w.abs_seen.get(&r) != Some(&now) {
-                    boxes.push((r, Some(now)));
+                if w.abs_seen.get(&r) != Some(&current) {
+                    boxes.push((r, Some(current)));
                 }
-            } else {
-                let was_laid = laid.remove(&r);
-                if all || was_laid || w.listen_new.contains(&r) || layout_ancestor_dirty(w.d(), &roots, r) {
-                    if undrawn_left == 0 {
-                        deferred.push(r);
-                        continue;
-                    }
-                    undrawn_left -= 1;
+                continue;
+            }
+            let left_drawn = laid.remove(&r);
+            let needs_check =
+                all || left_drawn || w.listen_new.contains(&r) || layout_ancestor_dirty(w.d(), &roots, r);
+            if needs_check {
+                if undrawn_budget > 0 {
+                    undrawn_budget -= 1;
                     boxes.push((r, None));
+                } else {
+                    overflow.push(r);
                 }
             }
         }
         w.listen_new.clear();
-        w.listen_new.extend(deferred);
+        w.listen_new.extend(overflow);
         w.abs_laid = laid;
         for (r, drawn) in boxes {
             // A seeded zero box waits until it is inside a LayerCollector.
@@ -5030,33 +5048,27 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
             })
             .collect();
         for r in text_objs {
-            if w.text_seen
+            let seeded_empty = w
+                .text_seen
                 .get(&r)
-                .is_some_and(|&(tb, fits)| tb == [0.0; 2] && !fits)
-                && layer_collector(&w, r).is_none()
-            {
+                .is_some_and(|&(tb, fits)| tb == [0.0; 2] && !fits);
+            if seeded_empty && layer_collector(&w, r).is_none() {
                 continue;
             }
-            let now = if let Some(b) = w.input.gui_layout.get(&r).copied() {
-                if let Some(tb) = b.text {
-                    (tb, b.text_fits)
-                } else {
-                    let ab = abs_now(&mut w, r);
-                    let tb = crate::gui::text_bounds_now(w.d(), r, ab.size, 1.0).unwrap_or([0.0; 2]);
-                    let fits = tb[0] <= ab.size[0] + 0.5 && tb[1] <= ab.size[1] + 0.5;
-                    (tb, fits)
+            let measured = match w.input.gui_layout.get(&r).copied().and_then(|b| b.text.map(|tb| (tb, b.text_fits))) {
+                Some(cached) => cached,
+                None => {
+                    let box_now = abs_now(&mut w, r);
+                    let bounds = crate::gui::text_bounds_now(w.d(), r, box_now.size, 1.0).unwrap_or([0.0; 2]);
+                    let fits = bounds[0] <= box_now.size[0] + 0.5 && bounds[1] <= box_now.size[1] + 0.5;
+                    (bounds, fits)
                 }
-            } else {
-                let ab = abs_now(&mut w, r);
-                let tb = crate::gui::text_bounds_now(w.d(), r, ab.size, 1.0).unwrap_or([0.0; 2]);
-                let fits = tb[0] <= ab.size[0] + 0.5 && tb[1] <= ab.size[1] + 0.5;
-                (tb, fits)
             };
-            if let Some(old) = w.text_seen.insert(r, now) {
-                if old.0 != now.0 {
+            if let Some(prev) = w.text_seen.insert(r, measured) {
+                if prev.0 != measured.0 {
                     fires.push((r, "TextBounds"));
                 }
-                if old.1 != now.1 {
+                if prev.1 != measured.1 {
                     fires.push((r, "TextFits"));
                 }
             }

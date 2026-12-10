@@ -916,103 +916,105 @@ impl Game {
         self.server_front();
     }
 
-    /// Returns the currently viewed target (`Server` or `Client(idx)`), if playing.
+    /// Returns the currently active playtest view target (`Server` or `Client(index)`).
     pub fn play_view_target(&self) -> Option<PlayViewTarget> {
-        self.play.as_ref().map(|s| s.active_view)
+        self.play.as_ref().map(|session| session.active_view)
     }
 
-    /// Number of simulated clients in the current Play session (0 when stopped or RunMode::Run).
+    /// Returns the number of simulated local clients in the active Play session.
     pub fn play_client_count(&self) -> usize {
-        self.play.as_ref().map(|s| s.client_count).unwrap_or(0)
+        self.play.as_ref().map(|session| session.client_count).unwrap_or(0)
     }
 
-    /// True while playing a place with `Workspace.AuthorityMode == Enum.AuthorityMode.Server`.
+    /// Returns true when the active Play session runs with `Workspace.AuthorityMode == Server`.
     pub fn play_server_authority(&self) -> bool {
-        self.play.as_ref().is_some_and(|s| s.server_authority)
+        self.play.as_ref().is_some_and(|session| session.server_authority)
     }
 
-    /// True while a Play session can spawn an additional simulated local client (up to `MAX_LOCAL_CLIENTS`).
+    /// Returns true when another simulated local client can be spawned into the active Play session.
     pub fn can_add_play_client(&self) -> bool {
-        self.play.as_ref().is_some_and(|s| {
-            s.mode == RunMode::Play
-                && s.client_count > 0
-                && s.client_count + self.pending_play_add_clients() < MAX_LOCAL_CLIENTS
+        self.play.as_ref().is_some_and(|session| {
+            session.mode == RunMode::Play
+                && session.client_count > 0
+                && session.client_count + self.pending_play_add_clients() < MAX_LOCAL_CLIENTS
         })
     }
 
-    /// Spawns an additional simulated local client in an active Play / Local Server session,
-    /// creating its `Player` instance, firing `Players.PlayerAdded`, setting up its replicated
-    /// `DataModel` and `PlayerScripts`, and scheduling its character rig spawn.
+    /// Spawns a new simulated local client into a running Play / Server & Clients session,
+    /// initializing its replicated `DataModel`, `Player`, `PlayerAdded` signal, `PlayerScripts`,
+    /// and deferred character spawn.
     pub fn add_play_client(&mut self, host: &mut dyn GameHost) -> bool {
         if self.play_thread.is_some() {
             return self.add_worker_client(host);
         }
-        let Some((saved_loaded, new_idx)) = self.play.as_ref().and_then(|s| {
-            if s.mode == RunMode::Play && !s.clients.is_empty() && s.clients.len() < MAX_LOCAL_CLIENTS {
-                Some((s.loaded_client, s.clients.len()))
+        let Some((prev_loaded_idx, client_idx)) = self.play.as_ref().and_then(|session| {
+            if session.mode == RunMode::Play
+                && !session.clients.is_empty()
+                && session.clients.len() < MAX_LOCAL_CLIENTS
+            {
+                Some((session.loaded_client, session.clients.len()))
             } else {
                 None
             }
         }) else {
             return false;
         };
-        let new_total = new_idx + 1;
+
+        let total_clients = client_idx + 1;
         self.server_front();
-        // Flush any pending server ops to existing clients before snapshotting self.doc
-        // for the incoming client so existing and new clients start from the same state.
         self.replicate_now();
 
         let signal_mode = SignalMode::of(&self.doc);
-        let groups = self
+        let shared_groups = self
             .play
             .as_ref()
             .and_then(|s| s.server.as_ref())
             .and_then(|sv| sv.world.as_ref())
             .map(|w| w.groups.clone());
-        let arrival = self
+        let shared_arrival = self
             .play
             .as_ref()
             .and_then(|s| s.server.as_ref())
             .and_then(|sv| sv.world.as_ref())
             .and_then(|w| w.teleport_arrival.clone());
-        let base_title = self
+        let place_title = self
             .play
             .as_ref()
             .and_then(|s| s.saved_doc.as_ref())
             .map(|d| d.title.clone())
             .unwrap_or_else(|| self.doc.title.clone());
 
-        let mut new_rt = match new_side_seeded(
+        let mut client_rt = match new_side_seeded(
             RunMode::Play,
             Side::Client,
             true,
             signal_mode,
-            2 + new_idx as u64,
+            2 + client_idx as u64,
         ) {
-            Ok(c) => c,
-            Err(e) => {
+            Ok(rt) => rt,
+            Err(err) => {
                 self.shown_front();
-                self.error(format!("Could not start client {} runtime: {e}", new_idx + 1));
+                self.error(format!("Could not start client {} runtime: {err}", client_idx + 1));
                 return false;
             }
         };
-        if let Some(w) = new_rt.world.as_mut() {
-            if let Some(g) = groups {
-                w.groups = g;
+        if let Some(world) = client_rt.world.as_mut() {
+            if let Some(groups) = shared_groups {
+                world.groups = groups;
             }
-            w.teleport_arrival = arrival;
+            world.teleport_arrival = shared_arrival;
         }
 
-        let title = format!("{base_title} (Play: Client {})", new_idx + 1);
-        let (mut cdoc, cmap) = replicate::initial_client(&self.doc, title);
-        let _ = rustudio_core::doc::workspace_server_authority(&cdoc);
-        let cs = prepare_client_core_scripts(&mut cdoc);
+        let client_title = format!("{place_title} (Play: Client {})", client_idx + 1);
+        let (mut client_doc, client_map) = replicate::initial_client(&self.doc, client_title);
+        let _ = rustudio_core::doc::workspace_server_authority(&client_doc);
+        let core_scripts = prepare_client_core_scripts(&mut client_doc);
 
-        if let Some(s) = self.play.as_mut() {
-            s.clients.push(Some(PlayClient {
-                runtime: new_rt,
-                doc: Some(cdoc),
-                map: cmap,
+        if let Some(session) = self.play.as_mut() {
+            session.clients.push(Some(PlayClient {
+                runtime: client_rt,
+                doc: Some(client_doc),
+                map: client_map,
                 player: Ref::none(),
                 character: None,
                 initial_spawn_frames: None,
@@ -1031,110 +1033,114 @@ impl Game {
                 camera_relative: false,
                 game: Default::default(),
             }));
-            s.client_count = s.clients.len();
-            s.swap_loaded_client(new_idx);
+            session.client_count = session.clients.len();
+            session.swap_loaded_client(client_idx);
         }
 
         self.with_side(Side::Client, |rt, _, _| {
-            if let Err(e) = rt.bind_globals() {
-                if let Some(mut w) = rt.world_mut() {
-                    w.output
-                        .push((Level::Error, rustudio_engine::runtime::describe_error(&e)));
+            if let Err(err) = rt.bind_globals() {
+                if let Some(mut world) = rt.world_mut() {
+                    world
+                        .output
+                        .push((Level::Error, rustudio_engine::runtime::describe_error(&err)));
                 }
             }
         });
         self.with_side(Side::Client, |rt, _, _| host.load_plugins(rt));
 
-        self.create_player_for(new_idx, new_total);
+        self.create_player_for(client_idx, total_clients);
         if self.play.as_ref().is_some_and(|s| s.map.streaming()) {
-            let (position, _) = self.character_spawn_point();
-            if let Some(s) = &mut self.play {
-                s.map.set_streaming_spawn(position);
+            let (spawn_pos, _) = self.character_spawn_point();
+            if let Some(session) = self.play.as_mut() {
+                session.map.set_streaming_spawn(spawn_pos);
             }
         }
-        let player = self
+
+        let player_ref = self
             .play
             .as_ref()
-            .map(|p| p.player)
+            .map(|session| session.player)
             .unwrap_or_else(Ref::none);
-        let backpack: Vec<Ref> = ["Backpack", "PlayerGui"]
+        let player_scripts: Vec<Ref> = ["Backpack", "PlayerGui"]
             .iter()
-            .filter_map(|c| self.doc.find_child(player, c))
-            .flat_map(|f| self.server_scripts(Some(f)))
+            .filter_map(|container| self.doc.find_child(player_ref, container))
+            .flat_map(|folder| self.server_scripts(Some(folder)))
             .collect();
 
-        // Replicate the new Player and its containers to all clients before PlayerAdded fires.
+        // Ensure all clients receive the new Player hierarchy before PlayerAdded fires.
         self.replicate_now();
 
-        let players = self.doc.find_child(self.doc.dom.root_ref(), "Players");
-        let joined = self
+        let players_service = self.doc.find_child(self.doc.dom.root_ref(), "Players");
+        let player_descendants: Vec<Ref> = self
             .doc
             .dom
-            .descendants_of(player)
-            .map(|i| i.referent())
+            .descendants_of(player_ref)
+            .map(|inst| inst.referent())
             .collect();
         self.with_side(Side::Server, |rt, _, _| {
-            if let Some(p) = players {
-                rt.fire(p, "PlayerAdded", vec![rt.inst(player)]);
-                rt.notify_parent(player, Ref::none(), p, joined);
+            if let Some(players) = players_service {
+                rt.fire(players, "PlayerAdded", vec![rt.inst(player_ref)]);
+                rt.notify_parent(player_ref, Ref::none(), players, player_descendants);
             }
-            for r in backpack {
-                rt.start_collected(r);
+            for script_ref in player_scripts {
+                rt.start_collected(script_ref);
             }
             rt.dispatch();
         });
         self.replicate_now();
 
         self.with_side(Side::Client, |rt, _, _| rt.warm_queries());
-        self.setup_client_player(cs);
+        self.setup_client_player(core_scripts);
         if self.character_auto_loads() {
-            if let Some(s) = self.play.as_mut() {
-                s.initial_spawn_frames = Some(1);
+            if let Some(session) = self.play.as_mut() {
+                session.initial_spawn_frames = Some(1);
             }
         }
 
-        if let Some(s) = self.play.as_mut() {
-            s.swap_loaded_client(saved_loaded);
+        if let Some(session) = self.play.as_mut() {
+            session.swap_loaded_client(prev_loaded_idx);
         }
         self.shown_front();
         self.info(format!(
-            "Added local client Player{} ({new_total} clients active)",
-            new_idx + 1
+            "Added local client Player{} ({total_clients} clients active)",
+            client_idx + 1
         ));
         true
     }
 
-    /// Switches the editor view to `Server` or a specific `Client(idx)` (0-based).
+    /// Switches the active viewport and Explorer view between `Server` and `Client(idx)`.
     pub fn show_play_target(&mut self, target: PlayViewTarget, host: &mut dyn GameHost) {
         if self.play_thread.is_some() {
             self.show_worker_target(target, host);
             return;
         }
-        let Some(s) = self.play.as_ref() else { return };
-        if s.active_view == target {
+        let Some(session) = self.play.as_ref() else { return };
+        if session.active_view == target {
             return;
         }
         if let PlayViewTarget::Client(idx) = target {
-            if idx >= s.clients.len() || s.clients.is_empty() {
+            if session.clients.is_empty() || idx >= session.clients.len() {
                 return;
             }
         }
+
         self.server_front();
-        if let Some(s) = self.play.as_mut() {
+        if let Some(session) = self.play.as_mut() {
             match target {
                 PlayViewTarget::Server => {
-                    s.active_view = PlayViewTarget::Server;
-                    s.showing = Side::Server;
+                    session.active_view = PlayViewTarget::Server;
+                    session.showing = Side::Server;
                 }
                 PlayViewTarget::Client(idx) => {
-                    s.swap_loaded_client(idx);
-                    s.active_client = idx;
-                    s.active_view = PlayViewTarget::Client(idx);
-                    s.showing = Side::Client;
+                    session.swap_loaded_client(idx);
+                    session.active_client = idx;
+                    session.active_view = PlayViewTarget::Client(idx);
+                    session.showing = Side::Client;
                 }
             }
         }
         self.shown_front();
+
         self.doc.selection.clear();
         self.scene = rustudio_render::scene::Scene::default();
         self.draw_cache = Default::default();
@@ -1147,14 +1153,13 @@ impl Game {
         host.document_changed(&self.doc);
     }
 
-    /// Switches the editor between the server's and the active client's DataModel.
+    /// Switches the viewport between the Server DataModel and the currently active Client DataModel.
     pub fn show_play_side(&mut self, side: Side, host: &mut dyn GameHost) {
         let target = match side {
             Side::Server => PlayViewTarget::Server,
-            Side::Client => {
-                let idx = self.play.as_ref().map(|s| s.active_client).unwrap_or(0);
-                PlayViewTarget::Client(idx)
-            }
+            Side::Client => PlayViewTarget::Client(
+                self.play.as_ref().map(|session| session.active_client).unwrap_or(0),
+            ),
         };
         self.show_play_target(target, host);
     }
@@ -4033,13 +4038,17 @@ impl Game {
                 seen,
             )
         };
-        let seat_part = |doc: &Document, r: Ref| {
-            doc.class_of(r)
-                .is_some_and(|c| c == "Seat" || c == "VehicleSeat")
-                && doc.dom.get_by_ref(r).is_some_and(|i| i.parent().is_some())
+        let is_attached_seat = |doc: &Document, seat_ref: Ref| {
+            doc.class_of(seat_ref)
+                .is_some_and(|class| class == "Seat" || class == "VehicleSeat")
+                && doc
+                    .dom
+                    .get_by_ref(seat_ref)
+                    .is_some_and(|inst| inst.parent().is_some())
         };
-        let usable = |doc: &Document, r: Ref| {
-            seat_part(doc, r) && !matches!(doc.prop(r, "Disabled"), Some(Variant::Bool(true)))
+        let is_touch_usable_seat = |doc: &Document, seat_ref: Ref| {
+            is_attached_seat(doc, seat_ref)
+                && !matches!(doc.prop(seat_ref, "Disabled"), Some(Variant::Bool(true)))
         };
         // The client's Sit going from true to false (its LocalScript stood up).
         let client_sit = matches!(self.owned_humanoid_prop(humanoid, "Sit"), Some(Variant::Bool(true)));
@@ -4048,8 +4057,16 @@ impl Game {
             ch.map(|c| std::mem::replace(&mut c.client_sit, client_sit) && !client_sit).unwrap_or(false)
         };
         if let Some(seat) = seat {
-            let by_weld = self.play.as_ref().and_then(|s| s.character.as_ref()).is_some_and(|c| c.dynamic.seat_by_weld);
-            let held = if by_weld { seat_part(&self.doc, seat) } else { usable(&self.doc, seat) };
+            let seated_via_script = self
+                .play
+                .as_ref()
+                .and_then(|session| session.character.as_ref())
+                .is_some_and(|ch| ch.dynamic.seat_by_weld);
+            let held = if seated_via_script {
+                is_attached_seat(&self.doc, seat)
+            } else {
+                is_touch_usable_seat(&self.doc, seat)
+            };
             let gone = !held
                 || self.doc.find_named(seat, "SeatWeld").is_none()
                 || client_stood
@@ -4105,9 +4122,7 @@ impl Game {
             .copied()
             .filter(|r| !seen.contains(r))
             .filter(|r| cooldown <= 0.0 || Some(*r) != left)
-            .find(|r| usable(&self.doc, *r) && empty(&self.doc, *r));
-        // With the dynamic Humanoid a touch seats `SEAT_TOUCH_FRAMES` later
-        // (the server's SeatWeld on its way back: play_humanoid.rs).
+            .find(|r| is_touch_usable_seat(&self.doc, *r) && empty(&self.doc, *r));
         let touched = {
             let ch = self.play.as_mut().and_then(|s| s.character.as_mut())?;
             match (ch.dynamic.seat_wait, touched) {
@@ -4117,7 +4132,7 @@ impl Game {
                 }
                 (Some((r, 0)), _) => {
                     ch.dynamic.seat_wait = None;
-                    Some(r).filter(|r| usable(&self.doc, *r) && empty(&self.doc, *r))
+                    Some(r).filter(|r| is_touch_usable_seat(&self.doc, *r) && empty(&self.doc, *r))
                 }
                 (Some((r, n)), _) => {
                     ch.dynamic.seat_wait = Some((r, n - 1));
@@ -4126,10 +4141,10 @@ impl Game {
                 (None, None) => None,
             }
         };
-        // Seat:Sit takes a Disabled seat too (upstream 6fddde3).
-        let asked = asked.filter(|r| seat_part(&self.doc, *r));
-        let by_sit = asked.is_some_and(|r| !usable(&self.doc, r));
-        let pick = asked.or(touched)?;
+        // Explicit `Seat:Sit(humanoid)` can seat a character even when `Seat.Disabled == true`.
+        let script_seat = asked.filter(|r| is_attached_seat(&self.doc, *r));
+        let by_sit = script_seat.is_some_and(|r| !is_touch_usable_seat(&self.doc, r));
+        let pick = script_seat.or(touched)?;
         self.with_side(Side::Server, |rt, _, _| {
             rt.spawn_global(
                 "__rs_seat",
@@ -5216,27 +5231,25 @@ impl Game {
                 .filter(|&seat| self.doc.class_of(seat).as_deref() == Some("VehicleSeat"))
                 .and_then(|seat| map_s2c.get(&seat).copied().map(|cseat| (seat, cseat)));
             let vehicle_input: Option<(Ref, Ref, f32, f32, bool)> = vehicle_seat_pair.map(|(seat, cseat)| {
-                let fwd = keys.contains("W") || keys.contains("Up");
-                let back = keys.contains("S") || keys.contains("Down");
-                let right = keys.contains("D") || keys.contains("Right");
-                let left = keys.contains("A") || keys.contains("Left");
-                let mut tf = (i32::from(fwd) - i32::from(back)) as f32;
-                let mut sf = (i32::from(right) - i32::from(left)) as f32;
+                let mut tf = (i32::from(keys.contains("W") || keys.contains("Up"))
+                    - i32::from(keys.contains("S") || keys.contains("Down"))) as f32;
+                let mut sf = (i32::from(keys.contains("D") || keys.contains("Right"))
+                    - i32::from(keys.contains("A") || keys.contains("Left"))) as f32;
+
                 if tf == 0.0 && sf == 0.0 {
-                    for input in &gamepads.inputs {
-                        if input.key == "Thumbstick1" {
-                            if input.position.y.abs() > 0.14 {
-                                tf = input.position.y.clamp(-1.0, 1.0);
+                    for pad in &gamepads.inputs {
+                        if pad.key == "Thumbstick1" {
+                            if pad.position.y.abs() > 0.14 {
+                                tf = pad.position.y.clamp(-1.0, 1.0);
                             }
-                            if input.position.x.abs() > 0.14 {
-                                sf = input.position.x.clamp(-1.0, 1.0);
+                            if pad.position.x.abs() > 0.14 {
+                                sf = pad.position.x.clamp(-1.0, 1.0);
                             }
                         }
                     }
                 }
-                // Mobile touch thumbstick / ControlModule:Move fallback via client
-                // Humanoid.MoveDirection projected onto the horizontal camera basis
-                // (exact inverse of library.luau M.Move).
+
+                // Touch thumbstick / ControlModule:Move fallback via camera-projected MoveDirection.
                 if tf == 0.0 && sf == 0.0 {
                     if let (Some(ch), Some(cd)) = (
                         humanoid_client,
@@ -5261,80 +5274,62 @@ impl Game {
                                 Some(xf) => (-xf.rot.z_axis, xf.rot.y_axis),
                                 None => (self.cam.forward(), Vec3::Y),
                             };
-                            let mut flat = Vec3::new(look.x, 0.0, look.z);
-                            if flat.length() < 1e-4 {
-                                flat = Vec3::new(up.x, 0.0, up.z) * if look.y > 0.0 { -1.0 } else { 1.0 };
+                            let mut horiz = Vec3::new(look.x, 0.0, look.z);
+                            if horiz.length() < 1e-4 {
+                                horiz = Vec3::new(up.x, 0.0, up.z) * if look.y > 0.0 { -1.0 } else { 1.0 };
                             }
-                            if flat.length() > 1e-4 {
-                                let f = flat.normalize();
-                                let r = Vec3::new(-f.z, 0.0, f.x);
-                                let t = move_dir.dot(f).clamp(-1.0, 1.0);
-                                let s = move_dir.dot(r).clamp(-1.0, 1.0);
-                                if t.abs() > 1e-3 {
-                                    tf = t;
+                            if horiz.length() > 1e-4 {
+                                let fwd_basis = horiz.normalize();
+                                let right_basis = Vec3::new(-fwd_basis.z, 0.0, fwd_basis.x);
+                                let proj_t = move_dir.dot(fwd_basis).clamp(-1.0, 1.0);
+                                let proj_s = move_dir.dot(right_basis).clamp(-1.0, 1.0);
+                                if proj_t.abs() > 1e-3 {
+                                    tf = proj_t;
                                 }
-                                if s.abs() > 1e-3 {
-                                    sf = s;
+                                if proj_s.abs() > 1e-3 {
+                                    sf = proj_s;
                                 }
                             }
                         }
                     }
                 }
-                let has_input = tf.abs() > 1e-4 || sf.abs() > 1e-4;
-                let was_active = self
-                    .play
-                    .as_ref()
-                    .and_then(|s| s.vehicle_engine_active)
-                    == Some(seat);
-                if let Some(s) = self.play.as_mut() {
-                    s.vehicle_engine_active = has_input.then_some(seat);
+
+                let active_now = tf.abs() > 1e-4 || sf.abs() > 1e-4;
+                let was_active = self.play.as_ref().and_then(|s| s.vehicle_engine_active) == Some(seat);
+                if let Some(session) = self.play.as_mut() {
+                    session.vehicle_engine_active = active_now.then_some(seat);
                 }
-                (seat, cseat, tf, sf, has_input || was_active)
+                (seat, cseat, tf, sf, active_now || was_active)
             });
             if vehicle_seat_pair.is_none() {
-                if let Some(s) = self.play.as_mut() {
-                    s.vehicle_engine_active = None;
+                if let Some(session) = self.play.as_mut() {
+                    session.vehicle_engine_active = None;
                 }
             }
-            let read_vehicle_state = |d: &Document, seat_ref: Ref| -> (i32, f32, i32, f32) {
-                let i32p = |k: &str| match d.prop(seat_ref, k) {
-                    Some(Variant::Int32(n)) => n,
-                    Some(Variant::Float32(f)) => f as i32,
-                    _ => 0,
-                };
-                let f32p = |k: &str| match d.prop(seat_ref, k) {
-                    Some(Variant::Float32(f)) => f,
-                    Some(Variant::Int32(n)) => n as f32,
-                    _ => 0.0,
-                };
-                (i32p("Throttle"), f32p("ThrottleFloat"), i32p("Steer"), f32p("SteerFloat"))
-            };
             let server_vehicle_state = vehicle_seat_pair
-                .map(|(seat, _)| read_vehicle_state(&self.doc, seat));
-            let mut vehicle_changed: Option<(Ref, i32, f32, i32, f32)> = None;
+                .map(|(seat, _)| VehicleControlState::read(&self.doc, seat));
+            let mut vehicle_changed: Option<(Ref, VehicleControlState)> = None;
             let lua_sc = rustudio_core::bench::scope("p6b_lua");
             let server_doc_id = self.doc.id;
             self.with_side(Side::Client, |rt, _, _| {
                 if let Some((_, cseat, tf, sf, apply_engine)) = vehicle_input {
                     if apply_engine {
-                        let ti = if tf > 1e-4 { 1 } else if tf < -1e-4 { -1 } else { 0 };
-                        let si = if sf > 1e-4 { 1 } else if sf < -1e-4 { -1 } else { 0 };
-                        let (cur_t, cur_tf, cur_s, cur_sf) = rt
+                        let desired = VehicleControlState {
+                            throttle: VehicleControlState::quantize_axis(tf),
+                            throttle_float: tf,
+                            steer: VehicleControlState::quantize_axis(sf),
+                            steer_float: sf,
+                        };
+                        let current = rt
                             .world_mut()
-                            .map(|w| read_vehicle_state(w.d(), cseat))
-                            .unwrap_or((0, 0.0, 0, 0.0));
-                        if cur_t != ti {
-                            rt.apply_prop(cseat, "Throttle", Variant::Int32(ti));
-                        }
-                        if (cur_tf - tf).abs() > 1e-4 {
-                            rt.apply_prop(cseat, "ThrottleFloat", Variant::Float32(tf));
-                        }
-                        if cur_s != si {
-                            rt.apply_prop(cseat, "Steer", Variant::Int32(si));
-                        }
-                        if (cur_sf - sf).abs() > 1e-4 {
-                            rt.apply_prop(cseat, "SteerFloat", Variant::Float32(sf));
-                        }
+                            .map(|w| VehicleControlState::read(w.d(), cseat))
+                            .unwrap_or(VehicleControlState {
+                                throttle: 0,
+                                throttle_float: 0.0,
+                                steer: 0,
+                                steer_float: 0.0,
+                            });
+                        desired.apply_diff(rt, cseat, current);
                     }
                 }
                 if let Some(mut w) = rt.world_mut() {
@@ -5719,57 +5714,10 @@ impl Game {
                     rt.step(dt as f64);
                 }
                 if let (Some((seat, cseat)), Some(pre)) = (vehicle_seat_pair, server_vehicle_state) {
-                    if let Some(post) = rt.world_mut().map(|w| read_vehicle_state(w.d(), cseat)) {
-                        let t_changed = post.0 != pre.0;
-                        let tf_changed = (post.1 - pre.1).abs() > 1e-4;
-                        let s_changed = post.2 != pre.2;
-                        let sf_changed = (post.3 - pre.3).abs() > 1e-4;
-                        if t_changed || tf_changed || s_changed || sf_changed {
-                            let tf = if tf_changed {
-                                post.1.clamp(-1.0, 1.0)
-                            } else if t_changed {
-                                post.0.clamp(-1, 1) as f32
-                            } else {
-                                post.1.clamp(-1.0, 1.0)
-                            };
-                            let ti = if t_changed && !tf_changed {
-                                post.0.clamp(-1, 1)
-                            } else if tf > 1e-4 {
-                                1
-                            } else if tf < -1e-4 {
-                                -1
-                            } else {
-                                0
-                            };
-                            let sf = if sf_changed {
-                                post.3.clamp(-1.0, 1.0)
-                            } else if s_changed {
-                                post.2.clamp(-1, 1) as f32
-                            } else {
-                                post.3.clamp(-1.0, 1.0)
-                            };
-                            let si = if s_changed && !sf_changed {
-                                post.2.clamp(-1, 1)
-                            } else if sf > 1e-4 {
-                                1
-                            } else if sf < -1e-4 {
-                                -1
-                            } else {
-                                0
-                            };
-                            if post.0 != ti {
-                                rt.apply_prop(cseat, "Throttle", Variant::Int32(ti));
-                            }
-                            if (post.1 - tf).abs() > 1e-4 {
-                                rt.apply_prop(cseat, "ThrottleFloat", Variant::Float32(tf));
-                            }
-                            if post.2 != si {
-                                rt.apply_prop(cseat, "Steer", Variant::Int32(si));
-                            }
-                            if (post.3 - sf).abs() > 1e-4 {
-                                rt.apply_prop(cseat, "SteerFloat", Variant::Float32(sf));
-                            }
-                            vehicle_changed = Some((seat, ti, tf, si, sf));
+                    if let Some(post) = rt.world_mut().map(|w| VehicleControlState::read(w.d(), cseat)) {
+                        if let Some(reconciled) = VehicleControlState::reconcile(pre, post) {
+                            reconciled.apply_diff(rt, cseat, post);
+                            vehicle_changed = Some((seat, reconciled));
                         }
                     }
                 }
@@ -5779,12 +5727,12 @@ impl Game {
                 map_s2c.clear();
                 s.scratch_map_s2c = map_s2c;
             }
-            if let Some((seat, ti, tf, si, sf)) = vehicle_changed {
+            if let Some((seat, state)) = vehicle_changed {
                 self.with_side(Side::Server, |rt, _, _| {
-                    rt.apply_prop(seat, "Throttle", Variant::Int32(ti));
-                    rt.apply_prop(seat, "ThrottleFloat", Variant::Float32(tf));
-                    rt.apply_prop(seat, "Steer", Variant::Int32(si));
-                    rt.apply_prop(seat, "SteerFloat", Variant::Float32(sf));
+                    rt.apply_prop(seat, "Throttle", Variant::Int32(state.throttle));
+                    rt.apply_prop(seat, "ThrottleFloat", Variant::Float32(state.throttle_float));
+                    rt.apply_prop(seat, "Steer", Variant::Int32(state.steer));
+                    rt.apply_prop(seat, "SteerFloat", Variant::Float32(state.steer_float));
                     rt.dispatch();
                 });
             }
@@ -6439,6 +6387,102 @@ fn hum_shape(doc: &Document, model: Ref, root_lift: f32) -> rustudio_physics::ph
 /// RUSTUDIO_SOLVER=studio (or studio-nextgen): the Play-side changes that came with the
 /// Studio solver port (client-owned assemblies' script velocities, shift lock's turn
 /// before the frame is drawn) apply; the default rapier path keeps its old behaviour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct VehicleControlState {
+    throttle: i32,
+    throttle_float: f32,
+    steer: i32,
+    steer_float: f32,
+}
+
+impl VehicleControlState {
+    fn read(doc: &Document, seat_ref: Ref) -> Self {
+        let read_i32 = |key: &str| match doc.prop(seat_ref, key) {
+            Some(Variant::Int32(n)) => n,
+            Some(Variant::Float32(f)) => f as i32,
+            _ => 0,
+        };
+        let read_f32 = |key: &str| match doc.prop(seat_ref, key) {
+            Some(Variant::Float32(f)) => f,
+            Some(Variant::Int32(n)) => n as f32,
+            _ => 0.0,
+        };
+        Self {
+            throttle: read_i32("Throttle"),
+            throttle_float: read_f32("ThrottleFloat"),
+            steer: read_i32("Steer"),
+            steer_float: read_f32("SteerFloat"),
+        }
+    }
+
+    fn quantize_axis(val: f32) -> i32 {
+        if val > 1e-4 {
+            1
+        } else if val < -1e-4 {
+            -1
+        } else {
+            0
+        }
+    }
+
+    fn apply_diff(self, rt: &Runtime, seat_ref: Ref, current: Self) {
+        if current.throttle != self.throttle {
+            rt.apply_prop(seat_ref, "Throttle", Variant::Int32(self.throttle));
+        }
+        if (current.throttle_float - self.throttle_float).abs() > 1e-4 {
+            rt.apply_prop(seat_ref, "ThrottleFloat", Variant::Float32(self.throttle_float));
+        }
+        if current.steer != self.steer {
+            rt.apply_prop(seat_ref, "Steer", Variant::Int32(self.steer));
+        }
+        if (current.steer_float - self.steer_float).abs() > 1e-4 {
+            rt.apply_prop(seat_ref, "SteerFloat", Variant::Float32(self.steer_float));
+        }
+    }
+
+    /// Reconciles client-side changes to integer/float Throttle & Steer properties
+    /// against the pre-step server state. Returns `Some(normalized)` when any field changed.
+    fn reconcile(pre: Self, post: Self) -> Option<Self> {
+        let t_changed = post.throttle != pre.throttle;
+        let tf_changed = (post.throttle_float - pre.throttle_float).abs() > 1e-4;
+        let s_changed = post.steer != pre.steer;
+        let sf_changed = (post.steer_float - pre.steer_float).abs() > 1e-4;
+        if !(t_changed || tf_changed || s_changed || sf_changed) {
+            return None;
+        }
+        let throttle_float = if tf_changed {
+            post.throttle_float.clamp(-1.0, 1.0)
+        } else if t_changed {
+            post.throttle.clamp(-1, 1) as f32
+        } else {
+            post.throttle_float.clamp(-1.0, 1.0)
+        };
+        let throttle = if t_changed && !tf_changed {
+            post.throttle.clamp(-1, 1)
+        } else {
+            Self::quantize_axis(throttle_float)
+        };
+        let steer_float = if sf_changed {
+            post.steer_float.clamp(-1.0, 1.0)
+        } else if s_changed {
+            post.steer.clamp(-1, 1) as f32
+        } else {
+            post.steer_float.clamp(-1.0, 1.0)
+        };
+        let steer = if s_changed && !sf_changed {
+            post.steer.clamp(-1, 1)
+        } else {
+            Self::quantize_axis(steer_float)
+        };
+        Some(Self {
+            throttle,
+            throttle_float,
+            steer,
+            steer_float,
+        })
+    }
+}
+
 fn studio_path() -> bool {
     rustudio_physics::solver::kind() != rustudio_physics::solver::SolverKind::Rapier
 }

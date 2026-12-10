@@ -1143,8 +1143,8 @@ impl Game {
         let dt = (dt + std::mem::take(&mut threaded.deferred_dt)).min(rustudio_core::mech::MAX_FRAME_DT);
         let follow_input = std::mem::take(&mut threaded.follow_local_input);
         let wait_for_publication = (!cfg!(target_os = "android") && follow_input) || textbox_edit;
-        let pending_switch = threaded.pending_view_target.take();
-        let pending_adds = std::mem::take(&mut threaded.pending_add_clients);
+        let queued_target = threaded.pending_view_target.take();
+        let queued_client_adds = std::mem::take(&mut threaded.pending_add_clients);
         let edits = threaded.queued_edits.take().expect("edits scanned at this boundary");
         let input = Input::take(self, keyboard, edits);
         let mut source = threaded.source.take().expect("last snapshot was applied");
@@ -1153,19 +1153,16 @@ impl Game {
                 let _tick = rustudio_core::bench::scope("gameplay_step");
                 game.poll_assets();
                 let keyboard = input.apply(game);
-                let mut added = false;
-                for _ in 0..pending_adds {
-                    if game.add_play_client(worker_host) {
-                        added = true;
-                    }
+                let mut topology_changed = false;
+                for _ in 0..queued_client_adds {
+                    topology_changed |= game.add_play_client(worker_host);
                 }
-                let switched = if let Some(target) = pending_switch {
+                if let Some(target) = queued_target {
                     game.show_play_target(target, worker_host);
-                    true
-                } else {
-                    false
-                };
-                game.step_play(dt, worker_host, &keyboard, true) || switched || added
+                    topology_changed = true;
+                }
+                let stepped = game.step_play(dt, worker_host, &keyboard, true);
+                stepped || topology_changed
             };
             let _capture = rustudio_core::bench::scope("gameplay_capture");
             let ui = updated.then(|| worker_host.hooks.capture_play_ui(game)).flatten();
@@ -1280,70 +1277,51 @@ impl ThreadedPlay {
 }
 
 impl Game {
-    pub(super) fn show_worker_target(&mut self, target: PlayViewTarget, host: &mut dyn GameHost) {
-        let Some(mut threaded) = self.play_thread.take() else { return };
-        threaded.queue_edits(EditorEdits::take(self));
-        match threaded.receive(self, host, true) {
-            Receive::Available => {}
-            Receive::Pending => {
-                threaded.pending_view_target = Some(target);
-                self.play_thread = Some(threaded);
-                return;
-            }
-            Receive::Stopped => return,
-        }
-        let edits = threaded.queued_edits.take().expect("edits scanned before view target change");
-        let mut source = threaded.source.take().expect("last snapshot was applied");
-        let Ok(reply) = threaded.worker.submit(move |game, worker_host| {
-            edits.apply(game);
-            game.show_play_target(target, worker_host);
-            let ui = worker_host.hooks.capture_play_ui(game);
-            (Publication::capture(game, &mut source, None, true, ui), source)
-        }) else {
-            self.error("Play worker stopped before changing view target");
-            self.stop_play(host);
-            return;
-        };
-        threaded.pending = Some(reply);
-        match threaded.receive(self, host, true) {
-            Receive::Available | Receive::Pending => {
-                self.play_thread = Some(threaded);
-            }
-            Receive::Stopped => {}
-        }
-    }
-
-    pub fn has_play_worker(&self) -> bool {
-        self.play_thread.is_some()
-    }
-
-    pub(super) fn add_worker_client(&mut self, host: &mut dyn GameHost) -> bool {
-        if !self.can_add_play_client() {
+    /// Executes a synchronous control command on the gameplay worker thread (switching
+    /// active Server/Client view targets or spawning an additional local client) and
+    /// immediately publishes the resulting frame back to the main thread.
+    fn run_worker_control(
+        &mut self,
+        host: &mut dyn GameHost,
+        err_msg: &'static str,
+        on_pending: impl FnOnce(&mut ThreadedPlay),
+        action: impl FnOnce(&mut Game, &mut WorkerHost) + Send + 'static,
+    ) -> bool {
+        let Some(mut threaded) = self.play_thread.take() else {
             return false;
-        }
-        let Some(mut threaded) = self.play_thread.take() else { return false };
+        };
         threaded.queue_edits(EditorEdits::take(self));
         match threaded.receive(self, host, true) {
             Receive::Available => {}
             Receive::Pending => {
-                threaded.pending_add_clients = threaded.pending_add_clients.saturating_add(1);
+                on_pending(&mut threaded);
                 self.play_thread = Some(threaded);
                 return true;
             }
             Receive::Stopped => return false,
         }
-        let edits = threaded.queued_edits.take().expect("edits scanned before adding client");
-        let mut source = threaded.source.take().expect("last snapshot was applied");
+
+        let edits = threaded
+            .queued_edits
+            .take()
+            .expect("editor edits queued before worker control message");
+        let mut source = threaded
+            .source
+            .take()
+            .expect("snapshot source returned from prior publication");
+
         let Ok(reply) = threaded.worker.submit(move |game, worker_host| {
             edits.apply(game);
-            let _ = game.add_play_client(worker_host);
+            action(game, worker_host);
             let ui = worker_host.hooks.capture_play_ui(game);
-            (Publication::capture(game, &mut source, None, true, ui), source)
+            let frame = Publication::capture(game, &mut source, None, true, ui);
+            (frame, source)
         }) else {
-            self.error("Play worker stopped before adding local client");
+            self.error(err_msg);
             self.stop_play(host);
             return false;
         };
+
         threaded.pending = Some(reply);
         match threaded.receive(self, host, true) {
             Receive::Available | Receive::Pending => {
@@ -1354,12 +1332,44 @@ impl Game {
         }
     }
 
+    pub(super) fn show_worker_target(&mut self, target: PlayViewTarget, host: &mut dyn GameHost) {
+        self.run_worker_control(
+            host,
+            "Play worker stopped before changing view target",
+            |threaded| threaded.pending_view_target = Some(target),
+            move |game, worker_host| game.show_play_target(target, worker_host),
+        );
+    }
+
+    pub fn has_play_worker(&self) -> bool {
+        self.play_thread.is_some()
+    }
+
+    pub(super) fn add_worker_client(&mut self, host: &mut dyn GameHost) -> bool {
+        if !self.can_add_play_client() {
+            return false;
+        }
+        self.run_worker_control(
+            host,
+            "Play worker stopped before adding local client",
+            |threaded| {
+                threaded.pending_add_clients = threaded.pending_add_clients.saturating_add(1);
+            },
+            |game, worker_host| {
+                let _ = game.add_play_client(worker_host);
+            },
+        )
+    }
+
     pub fn pending_play_view_target(&self) -> Option<PlayViewTarget> {
         self.play_thread.as_ref().and_then(|t| t.pending_view_target)
     }
 
     pub fn pending_play_add_clients(&self) -> usize {
-        self.play_thread.as_ref().map(|t| t.pending_add_clients as usize).unwrap_or(0)
+        self.play_thread
+            .as_ref()
+            .map(|t| usize::from(t.pending_add_clients))
+            .unwrap_or(0)
     }
 
     pub fn queue_play_side(

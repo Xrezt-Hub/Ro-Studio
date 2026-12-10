@@ -146,12 +146,15 @@ pub fn call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<mlua:
 
 pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Option<Value>> {
     if class == "HumanoidDescription" && key == "NumberEmotesLoaded" {
-        let n = match world(lua)?.d().prop(r, key) {
-            Some(Variant::Int32(v)) => v as i64,
+        let loaded_count: i64 = match world(lua)?.d().prop(r, key) {
+            Some(Variant::Int32(v)) => i64::from(v),
             Some(Variant::Int64(v)) => v,
             _ => 0,
         };
-        return Ok(Some(Value::Number(n as f64)));
+        let lua_val = mlua::Integer::try_from(loaded_count)
+            .map(Value::Integer)
+            .unwrap_or(Value::Number(loaded_count as f64));
+        return Ok(Some(lua_val));
     }
     if let Some(v) = props::prop_get(lua, r, class, key)? {
         return Ok(Some(v));
@@ -221,7 +224,10 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         })
     })?;
     let httperr = lua.create_function(|_, status: f64| Ok(web::http_error(status as u16)))?;
-    let uid = lua.create_function(|_, ()| Ok(web::user_id() as f64))?;
+    let uid = lua.create_function(|_, ()| {
+        let id: u64 = web::user_id();
+        Ok(id as f64)
+    })?;
     let is_client = lua.create_function(|lua, ()| Ok(world(lua)?.side == Side::Client))?;
     let fire = lua.create_function(|lua, args: MultiValue| {
         let mut it = args.into_iter();

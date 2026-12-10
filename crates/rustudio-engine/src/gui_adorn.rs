@@ -52,35 +52,26 @@ fn humanoid_origin(d: &Document, a: Ref) -> Option<Vec3> {
     xform_of(d, part).map(|x| x.pos)
 }
 
+#[inline]
+fn shade_rgba(rgb: [f32; 3], gain: f32, lift: f32, alpha: f32) -> Color32 {
+    let ch = |c: f32| ((c * gain + lift).clamp(0.0, 1.0) * 255.0).round() as u8;
+    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgba_unmultiplied(ch(rgb[0]), ch(rgb[1]), ch(rgb[2]), a)
+}
+
 fn draw_shaded_sphere(painter: &egui::Painter, center: Pos2, px: f32, rgb: [f32; 3], alpha: f32) {
     if px < 1.0 {
         return;
     }
-    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let dark = Color32::from_rgba_unmultiplied(
-        (rgb[0] * 0.55 * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[1] * 0.55 * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[2] * 0.55 * 255.0).clamp(0.0, 255.0) as u8,
-        a,
-    );
-    let mid = Color32::from_rgba_unmultiplied(
-        (rgb[0] * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[1] * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[2] * 255.0).clamp(0.0, 255.0) as u8,
-        a,
-    );
-    let hi = Color32::from_rgba_unmultiplied(
-        ((rgb[0] * 0.55 + 0.45) * 255.0).clamp(0.0, 255.0) as u8,
-        ((rgb[1] * 0.55 + 0.45) * 255.0).clamp(0.0, 255.0) as u8,
-        ((rgb[2] * 0.55 + 0.45) * 255.0).clamp(0.0, 255.0) as u8,
-        ((alpha * 0.85).clamp(0.0, 1.0) * 255.0).round() as u8,
-    );
-    let spec = Color32::from_rgba_unmultiplied(255, 255, 255, ((alpha * 0.55).clamp(0.0, 1.0) * 255.0).round() as u8);
-    painter.circle_filled(center, px, dark);
-    painter.circle_filled(center - egui::vec2(px * 0.08, px * 0.08), px * 0.88, mid);
+    let shadow = shade_rgba(rgb, 0.55, 0.0, alpha);
+    let base = shade_rgba(rgb, 1.0, 0.0, alpha);
+    painter.circle_filled(center, px, shadow);
+    painter.circle_filled(center - egui::vec2(px * 0.08, px * 0.08), px * 0.88, base);
     if px >= 4.0 {
-        painter.circle_filled(center - egui::vec2(px * 0.22, px * 0.22), px * 0.52, hi);
-        painter.circle_filled(center - egui::vec2(px * 0.30, px * 0.32), px * 0.22, spec);
+        let rim = shade_rgba(rgb, 0.55, 0.45, alpha * 0.85);
+        let glint = shade_rgba([1.0, 1.0, 1.0], 1.0, 0.0, alpha * 0.55);
+        painter.circle_filled(center - egui::vec2(px * 0.22, px * 0.22), px * 0.52, rim);
+        painter.circle_filled(center - egui::vec2(px * 0.30, px * 0.32), px * 0.22, glint);
     }
 }
 
@@ -98,23 +89,11 @@ fn draw_lasso_beam(
     let Some(seg) = clip_project_segment(vp, rect, from, to) else {
         return;
     };
-    let mid = (from + to) * 0.5;
+    let mid = from.lerp(to, 0.5);
     let wpp = cam.world_per_px(rect, mid).max(1e-4);
     let px = (world_radius * 2.0 / wpp).clamp(2.5, 10.0);
-    let outer = Color32::from_rgba_unmultiplied(
-        (rgb[0] * 0.65 * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[1] * 0.65 * 255.0).clamp(0.0, 255.0) as u8,
-        (rgb[2] * 0.65 * 255.0).clamp(0.0, 255.0) as u8,
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    );
-    let core = Color32::from_rgba_unmultiplied(
-        ((rgb[0] * 0.8 + 0.2) * 255.0).clamp(0.0, 255.0) as u8,
-        ((rgb[1] * 0.8 + 0.2) * 255.0).clamp(0.0, 255.0) as u8,
-        ((rgb[2] * 0.8 + 0.2) * 255.0).clamp(0.0, 255.0) as u8,
-        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-    );
-    painter.line_segment(seg, Stroke::new(px, outer));
-    painter.line_segment(seg, Stroke::new((px * 0.5).max(1.5), core));
+    painter.line_segment(seg, Stroke::new(px, shade_rgba(rgb, 0.65, 0.0, alpha)));
+    painter.line_segment(seg, Stroke::new((px * 0.5).max(1.5), shade_rgba(rgb, 0.8, 0.2, alpha)));
 }
 
 fn adornee(d: &Document, a: Ref) -> Option<(Xform, Vec3)> {
@@ -189,63 +168,72 @@ fn then(a: &Xform, b: &Xform) -> Xform {
 
 #[inline]
 fn clip_to_screen(c: glam::Vec4, rect: Rect) -> Pos2 {
-    let ndc = c.truncate() / c.w;
+    let inv_w = 1.0 / c.w;
+    let ndc_x = c.x * inv_w;
+    let ndc_y = c.y * inv_w;
     Pos2::new(
-        rect.min.x + (ndc.x + 1.0) * 0.5 * rect.width(),
-        rect.min.y + (1.0 - ndc.y) * 0.5 * rect.height(),
+        rect.min.x + (ndc_x + 1.0) * 0.5 * rect.width(),
+        rect.min.y + (1.0 - ndc_y) * 0.5 * rect.height(),
     )
 }
 
-fn clip_project_segment(vp: glam::Mat4, rect: Rect, a: Vec3, b: Vec3) -> Option<[Pos2; 2]> {
-    let mut ca = vp * a.extend(1.0);
-    let mut cb = vp * b.extend(1.0);
-    if ca.w < ADORN_NEAR_W && cb.w < ADORN_NEAR_W {
-        return None;
-    }
-    if ca.w < ADORN_NEAR_W {
-        let t = (ADORN_NEAR_W - ca.w) / (cb.w - ca.w);
-        ca = ca + (cb - ca) * t;
-    } else if cb.w < ADORN_NEAR_W {
-        let t = (ADORN_NEAR_W - cb.w) / (ca.w - cb.w);
-        cb = cb + (ca - cb) * t;
-    }
-    Some([clip_to_screen(ca, rect), clip_to_screen(cb, rect)])
+#[inline]
+fn near_plane_t(a_w: f32, b_w: f32) -> f32 {
+    (ADORN_NEAR_W - a_w) / (b_w - a_w)
 }
 
-fn clip_project_poly(vp: glam::Mat4, rect: Rect, pts: &[Vec3]) -> Option<Vec<Pos2>> {
-    if pts.len() < 3 {
+/// Clips a 3D world-space segment against the camera near plane (`w >= ADORN_NEAR_W`)
+/// and projects both endpoints to viewport coordinates.
+fn clip_project_segment(vp: glam::Mat4, rect: Rect, start: Vec3, end: Vec3) -> Option<[Pos2; 2]> {
+    let mut p0 = vp * start.extend(1.0);
+    let mut p1 = vp * end.extend(1.0);
+    let in0 = p0.w >= ADORN_NEAR_W;
+    let in1 = p1.w >= ADORN_NEAR_W;
+    if !in0 && !in1 {
         return None;
     }
-    let clip: Vec<glam::Vec4> = pts.iter().map(|p| vp * p.extend(1.0)).collect();
-    let mut out: Vec<glam::Vec4> = Vec::with_capacity(clip.len() + 2);
-    let n = clip.len();
-    for i in 0..n {
-        let a = clip[i];
-        let b = clip[(i + 1) % n];
-        let a_in = a.w >= ADORN_NEAR_W;
-        let b_in = b.w >= ADORN_NEAR_W;
-        if a_in {
-            out.push(a);
-            if !b_in {
-                let t = (ADORN_NEAR_W - a.w) / (b.w - a.w);
-                out.push(a + (b - a) * t);
-            }
-        } else if b_in {
-            let t = (ADORN_NEAR_W - a.w) / (b.w - a.w);
-            out.push(a + (b - a) * t);
+    if !in0 {
+        p0 = p0.lerp(p1, near_plane_t(p0.w, p1.w));
+    } else if !in1 {
+        p1 = p1.lerp(p0, near_plane_t(p1.w, p0.w));
+    }
+    Some([clip_to_screen(p0, rect), clip_to_screen(p1, rect)])
+}
+
+/// Sutherland-Hodgman polygon clipping against the camera near plane
+/// (`w >= ADORN_NEAR_W`), normalized to positive screen-space winding.
+fn clip_project_poly(vp: glam::Mat4, rect: Rect, world_pts: &[Vec3]) -> Option<Vec<Pos2>> {
+    if world_pts.len() < 3 {
+        return None;
+    }
+    let mut clipped: Vec<glam::Vec4> = Vec::with_capacity(world_pts.len() + 2);
+    let mut prev = vp * world_pts[world_pts.len() - 1].extend(1.0);
+    let mut prev_in = prev.w >= ADORN_NEAR_W;
+    for &wp in world_pts {
+        let curr = vp * wp.extend(1.0);
+        let curr_in = curr.w >= ADORN_NEAR_W;
+        if curr_in != prev_in {
+            clipped.push(prev.lerp(curr, near_plane_t(prev.w, curr.w)));
         }
+        if curr_in {
+            clipped.push(curr);
+        }
+        prev = curr;
+        prev_in = curr_in;
     }
-    if out.len() < 3 {
+    if clipped.len() < 3 {
         return None;
     }
-    let mut screen: Vec<Pos2> = out.into_iter().map(|c| clip_to_screen(c, rect)).collect();
-    let area: f32 = (0..screen.len())
-        .map(|i| {
-            let (a, b) = (screen[i], screen[(i + 1) % screen.len()]);
+    let mut screen: Vec<Pos2> = clipped.into_iter().map(|c| clip_to_screen(c, rect)).collect();
+    let signed_twice_area: f32 = screen
+        .iter()
+        .enumerate()
+        .map(|(i, &a)| {
+            let b = screen[(i + 1) % screen.len()];
             a.x * b.y - b.x * a.y
         })
         .sum();
-    if area < 0.0 {
+    if signed_twice_area < 0.0 {
         screen.reverse();
     }
     Some(screen)
@@ -322,46 +310,68 @@ fn draw_culled_faces(
     painter: &egui::Painter,
     bounds: &mut Option<Rect>,
 ) {
-    let mut visible: Vec<(f32, Vec<Vec3>)> = faces
+    let mut front_faces: Vec<(f32, Vec<Vec3>)> = faces
         .into_iter()
         .filter_map(|poly| {
             if poly.len() < 3 {
                 return None;
             }
-            let n = (poly[1] - poly[0]).cross(poly[2] - poly[0]);
-            if n.dot(cam_pos - poly[0]) <= 0.0 {
+            let normal = (poly[1] - poly[0]).cross(poly[2] - poly[0]);
+            if normal.dot(cam_pos - poly[0]) <= 0.0 {
                 return None;
             }
-            let center: Vec3 = poly.iter().copied().sum::<Vec3>() / poly.len() as f32;
-            Some(((center - cam_pos).length_squared(), poly))
+            let centroid = poly.iter().copied().sum::<Vec3>() * (1.0 / poly.len() as f32);
+            Some((centroid.distance_squared(cam_pos), poly))
         })
         .collect();
-    visible.sort_by(|a, b| b.0.total_cmp(&a.0));
+    front_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
     let mut mesh = egui::Mesh::default();
-    for (_, poly) in visible {
-        if let Some(screen) = clip_project_poly(vp, rect, &poly) {
-            if screen.len() < 3 {
-                continue;
-            }
-            let base = mesh.vertices.len() as u32;
-            for p in &screen {
-                extend_rect(bounds, *p);
-                mesh.vertices.push(egui::epaint::Vertex {
-                    pos: *p,
-                    uv: egui::epaint::WHITE_UV,
-                    color: col,
-                });
-            }
-            for i in 1..(screen.len() as u32 - 1) {
-                mesh.indices.push(base);
-                mesh.indices.push(base + i);
-                mesh.indices.push(base + i + 1);
-            }
+    for (_, poly) in front_faces {
+        let Some(screen) = clip_project_poly(vp, rect, &poly) else { continue };
+        if screen.len() < 3 {
+            continue;
+        }
+        let first_vert = mesh.vertices.len() as u32;
+        mesh.vertices.reserve(screen.len());
+        for &pt in &screen {
+            extend_rect(bounds, pt);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pt,
+                uv: egui::epaint::WHITE_UV,
+                color: col,
+            });
+        }
+        let tri_count = (screen.len() as u32) - 2;
+        mesh.indices.reserve((tri_count * 3) as usize);
+        for k in 0..tri_count {
+            mesh.indices.extend_from_slice(&[first_vert, first_vert + 1 + k, first_vert + 2 + k]);
         }
     }
     if !mesh.is_empty() {
         painter.add(Shape::mesh(mesh));
     }
+}
+
+fn build_cone_faces(base_center: Vec3, apex: Vec3, u: Vec3, v: Vec3, radius: f32, segs: usize, flip_side: bool) -> Vec<Vec<Vec3>> {
+    let mut faces = Vec::with_capacity(segs + 1);
+    let mut cap = Vec::with_capacity(segs);
+    for i in 0..segs {
+        let a0 = (i as f32 / segs as f32) * std::f32::consts::TAU;
+        let a1 = (((i + 1) % segs) as f32 / segs as f32) * std::f32::consts::TAU;
+        let p0 = base_center + (u * a0.cos() + v * a0.sin()) * radius;
+        let p1 = base_center + (u * a1.cos() + v * a1.sin()) * radius;
+        if flip_side {
+            faces.push(vec![p1, p0, apex]);
+        } else {
+            faces.push(vec![p0, p1, apex]);
+        }
+        cap.push(p0);
+    }
+    if !flip_side {
+        cap.reverse();
+    }
+    faces.push(cap);
+    faces
 }
 
 fn draw_textured_quad(
@@ -632,20 +642,7 @@ impl Gui {
                             let up = if world_dir.y.abs() < 0.7 { Vec3::Y } else { Vec3::X };
                             let u = world_dir.cross(up).normalize_or_zero();
                             let v = world_dir.cross(u).normalize_or_zero();
-                            let segs = 12usize;
-                            let cr = 0.45;
-                            let mut cfaces = Vec::with_capacity(segs + 1);
-                            let mut cap = Vec::with_capacity(segs);
-                            for i in 0..segs {
-                                let t0 = i as f32 / segs as f32 * std::f32::consts::TAU;
-                                let t1 = ((i + 1) % segs) as f32 / segs as f32 * std::f32::consts::TAU;
-                                let p0 = base_cone + (u * t0.cos() + v * t0.sin()) * cr;
-                                let p1 = base_cone + (u * t1.cos() + v * t1.sin()) * cr;
-                                cfaces.push(vec![p0, p1, tip]);
-                                cap.push(p0);
-                            }
-                            cap.reverse();
-                            cfaces.push(cap);
+                            let cfaces = build_cone_faces(base_cone, tip, u, v, 0.45, 12, false);
                             draw_culled_faces(vp, cam.pos, rect, cfaces, col, painter, &mut hit_bounds);
                         } else if let Some(p) = proj(world_pos) {
                             let px = HANDLE_R / cam.world_per_px(rect, world_pos).max(1e-4);
@@ -868,21 +865,8 @@ impl Gui {
                             let r = num(d, a, "Radius", 1.0).max(0.0);
                             let h = num(d, a, "Height", 1.0).max(0.0);
                             if r > 1e-5 && h > 1e-5 {
-                                let segs = 24usize;
                                 let apex = base.apply(Vec3::new(0.0, 0.0, -h));
-                                let ring_pt = |i: usize| {
-                                    let t = (i as f32 / segs as f32) * std::f32::consts::TAU;
-                                    base.apply(Vec3::new(t.cos() * r, t.sin() * r, 0.0))
-                                };
-                                let mut faces = Vec::with_capacity(segs + 1);
-                                let mut base_cap = Vec::with_capacity(segs);
-                                for i in 0..segs {
-                                    let p0 = ring_pt(i);
-                                    let p1 = ring_pt((i + 1) % segs);
-                                    faces.push(vec![p1, p0, apex]);
-                                    base_cap.push(p0);
-                                }
-                                faces.push(base_cap);
+                                let faces = build_cone_faces(base.pos, apex, base.rot.x_axis, base.rot.y_axis, r, 24, true);
                                 draw_culled_faces(vp, cam.pos, rect, faces, col, painter, &mut hit_bounds);
                             }
                         }
@@ -934,5 +918,35 @@ mod tests {
         assert!(seg[0].x.is_finite() && seg[0].y.is_finite());
         assert!(seg[1].x.is_finite() && seg[1].y.is_finite());
         assert!(clip_project_segment(vp, rect, behind, cam.pos - fwd * 2.0).is_none());
+    }
+
+    #[test]
+    fn clip_project_poly_sutherland_hodgman_near_plane() {
+        let mut cam = Camera::default();
+        cam.pos = Vec3::ZERO;
+        cam.yaw = 0.0;
+        cam.pitch = 0.0;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let vp = cam.view_proj(rect);
+        let fwd = cam.forward();
+        let right = fwd.cross(Vec3::Y).normalize();
+        // Quad straddling the camera near plane should clip to a valid screen polygon.
+        let quad = [
+            cam.pos - fwd * 4.0 - right * 2.0,
+            cam.pos - fwd * 4.0 + right * 2.0,
+            cam.pos + fwd * 8.0 + right * 2.0,
+            cam.pos + fwd * 8.0 - right * 2.0,
+        ];
+        let clipped = clip_project_poly(vp, rect, &quad).expect("clipped polygon");
+        assert!(clipped.len() >= 3);
+        assert!(clipped.iter().all(|p| p.x.is_finite() && p.y.is_finite()));
+        // Quad entirely behind camera should be rejected.
+        let behind_quad = [
+            cam.pos - fwd * 6.0 - right,
+            cam.pos - fwd * 6.0 + right,
+            cam.pos - fwd * 2.0 + right,
+            cam.pos - fwd * 2.0 - right,
+        ];
+        assert!(clip_project_poly(vp, rect, &behind_quad).is_none());
     }
 }

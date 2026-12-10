@@ -2,14 +2,10 @@
 //!
 //! `begin(device, encoder)` writes a timestamp; each `mark(encoder, label)`
 //! writes another and books the GPU time since the previous one to `label`.
-//! `end_frame` resolves the frame's queries into a read-back buffer (a ring
-//! of a few, so nothing waits for the GPU) and collects frames that have
-//! finished. `take()` hands the bench the per-label milliseconds and each
-//! finished frame's total (the sum of its spans: the timed encoders only, not
-//! egui's own pass or the present). Results lag the frame they measure by a
-//! frame or two. Needs the adapter's TIMESTAMP_QUERY and
-//! TIMESTAMP_QUERY_INSIDE_ENCODERS. Automatic quality uses the scene's
-//! encoder start and end timestamps in both timing modes.
+//! `end_frame` resolves completed query slots into readback buffers strictly on
+//! the calling (drawing) thread—deferring OpenGL resolves by 3 frames to avoid
+//! CPU/GPU stalls and GL context-lock errors—and harvests finished frames.
+//! `take()` returns accumulated per-label milliseconds and per-frame totals.
 
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,16 +13,32 @@ use std::sync::{Arc, Mutex, OnceLock};
 use egui_wgpu::wgpu;
 
 const MAX_QUERIES: u32 = 256;
-const RING: usize = 4;
-const FREE: u8 = 0;
-const MAPPING: u8 = 1;
-const MAPPED: u8 = 2;
-const MAP_FAILED: u8 = 3;
-/// Recorded and submitted, its queries not resolved yet (OpenGL: see `RESOLVE_AFTER`).
-const RECORDED: u8 = 4;
-/// OpenGL: frames a slot waits before its queries are resolved so `glGetQueryObject`
-/// does not stall the CPU waiting for the current frame's GPU work to finish.
-const RESOLVE_AFTER: u64 = 3;
+const BASE_RING_SLOTS: usize = 4;
+/// Number of frames to defer timestamp query resolution on OpenGL backends so
+/// `glGetQueryObject` never stalls the drawing thread or races the GL context.
+const GL_DEFER_FRAMES: u64 = 3;
+
+#[repr(u8)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotPhase {
+    Idle = 0,
+    PendingResolve = 1,
+    Mapping = 2,
+    Ready = 3,
+    Failed = 4,
+}
+
+impl SlotPhase {
+    fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::PendingResolve,
+            2 => Self::Mapping,
+            3 => Self::Ready,
+            4 => Self::Failed,
+            _ => Self::Idle,
+        }
+    }
+}
 
 fn benchmark_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
@@ -58,104 +70,257 @@ pub fn last_scene_ms() -> Option<f32> {
     if !on() {
         return None;
     }
-    STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut()?.last_scene_ms.take()
+    STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_mut()?
+        .last_scene_ms
+        .take()
 }
 
-struct Slot {
-    set: wgpu::QuerySet,
-    resolve: wgpu::Buffer,
-    read: wgpu::Buffer,
+struct QuerySlot {
+    query_set: wgpu::QuerySet,
+    resolve_buf: wgpu::Buffer,
+    readback_buf: wgpu::Buffer,
     spans: Vec<(u32, u32, &'static str)>,
     scene_span: Option<(u32, u32)>,
-    used: u32,
-    state: Arc<AtomicU8>,
-    /// The profiler's clock when the frame's work was submitted (where its
-    /// GPU spans are placed on the timeline).
-    cpu_ns: u64,
-    /// The `State::frame` it was recorded in (`RECORDED`).
-    recorded_at: u64,
+    count: u32,
+    phase: Arc<AtomicU8>,
+    /// Profiler timestamp when the frame's work was submitted.
+    submit_cpu_ns: u64,
+    /// Frame index at which this slot transitioned to `PendingResolve`.
+    recorded_frame: u64,
 }
 
-struct State {
-    slots: Vec<Slot>,
-    cur: Option<usize>,
-    last: Option<u32>,
-    encoder_start: Option<u32>,
-    period_ns: f64,
-    results: Vec<(&'static str, f64)>,
-    totals: Vec<f64>,
-    last_scene_ms: Option<f32>,
-    /// `end_frame`s so far.
-    frame: u64,
-    /// Resolve a slot's queries `RESOLVE_AFTER` frames late (OpenGL).
-    late_resolve: bool,
-}
-
-static STATE: Mutex<Option<State>> = Mutex::new(None);
-static UNSUPPORTED: OnceLock<()> = OnceLock::new();
-
-fn init(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<State> {
-    let need = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
-    if !device.features().contains(need) {
-        UNSUPPORTED.get_or_init(|| eprintln!("RUSTUDIO_GPU_TIMING: the adapter has no timestamp queries inside encoders"));
-        return None;
-    }
-    // The bench (core) asks for the timings through this callback.
-    rustudio_core::bench::set_gpu_timing(take);
-    let bytes = MAX_QUERIES as u64 * 8;
-    let late_resolve = device.adapter_info().backend == wgpu::Backend::Gl;
-    let ring = if late_resolve { RING + RESOLVE_AFTER as usize } else { RING };
-    let slots = (0..ring)
-        .map(|_| Slot {
-            set: device.create_query_set(&wgpu::QuerySetDescriptor {
+impl QuerySlot {
+    fn new(device: &wgpu::Device) -> Self {
+        let byte_size = u64::from(MAX_QUERIES) * 8;
+        Self {
+            query_set: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("gpu timing"),
                 ty: wgpu::QueryType::Timestamp,
                 count: MAX_QUERIES,
             }),
-            resolve: device.create_buffer(&wgpu::BufferDescriptor {
+            resolve_buf: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("gpu timing resolve"),
-                size: bytes,
+                size: byte_size,
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
-            read: device.create_buffer(&wgpu::BufferDescriptor {
+            readback_buf: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("gpu timing read"),
-                size: bytes,
+                size: byte_size,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             spans: Vec::new(),
             scene_span: None,
-            used: 0,
-            state: Arc::new(AtomicU8::new(FREE)),
-            cpu_ns: 0,
-            recorded_at: 0,
-        })
-        .collect();
-    Some(State {
+            count: 0,
+            phase: Arc::new(AtomicU8::new(SlotPhase::Idle as u8)),
+            submit_cpu_ns: 0,
+            recorded_frame: 0,
+        }
+    }
+
+    fn phase(&self) -> SlotPhase {
+        SlotPhase::from_u8(self.phase.load(Ordering::Acquire))
+    }
+
+    fn set_phase(&self, next: SlotPhase) {
+        self.phase.store(next as u8, Ordering::Release);
+    }
+
+    fn clear_metadata(&mut self) {
+        self.count = 0;
+        self.spans.clear();
+        self.scene_span = None;
+    }
+
+    fn byte_len(&self) -> u64 {
+        u64::from(self.count) * 8
+    }
+
+    fn is_due_for_resolve(&self, current_frame: u64, defer_frames: u64) -> bool {
+        self.phase() == SlotPhase::PendingResolve
+            && current_frame.saturating_sub(self.recorded_frame) >= defer_frames
+    }
+}
+
+struct TimingState {
+    slots: Vec<QuerySlot>,
+    active_slot: Option<usize>,
+    prev_query: Option<u32>,
+    encoder_first_query: Option<u32>,
+    period_ns: f64,
+    results: Vec<(&'static str, f64)>,
+    totals: Vec<f64>,
+    last_scene_ms: Option<f32>,
+    frame_counter: u64,
+    defer_frames: u64,
+}
+
+impl TimingState {
+    fn write_timestamp(&mut self, encoder: &mut wgpu::CommandEncoder) -> Option<u32> {
+        let slot = self.slots.get_mut(self.active_slot?)?;
+        if slot.count >= MAX_QUERIES {
+            return None;
+        }
+        let idx = slot.count;
+        encoder.write_timestamp(&slot.query_set, idx);
+        slot.count += 1;
+        Some(idx)
+    }
+
+    fn retire_active_slot(&mut self, frame: u64) {
+        let Some(idx) = self.active_slot else { return };
+        let slot = &mut self.slots[idx];
+        if slot.count > 0 && !slot.spans.is_empty() {
+            slot.submit_cpu_ns = rustudio_core::profiler::now_ns();
+            slot.recorded_frame = frame;
+            slot.set_phase(SlotPhase::PendingResolve);
+        } else {
+            slot.clear_metadata();
+        }
+    }
+
+    /// Resolves any slots whose deferral window has elapsed. Must run on the
+    /// drawing thread so OpenGL query resolution never contends on the GL context.
+    fn resolve_due_slots(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, frame: u64) {
+        let due_indices: Vec<usize> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, slot)| slot.is_due_for_resolve(frame, self.defer_frames).then_some(i))
+            .collect();
+        if due_indices.is_empty() {
+            return;
+        }
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("gpu timing"),
+        });
+        for &idx in &due_indices {
+            let slot = &self.slots[idx];
+            encoder.resolve_query_set(&slot.query_set, 0..slot.count, &slot.resolve_buf, 0);
+            encoder.copy_buffer_to_buffer(
+                &slot.resolve_buf,
+                0,
+                &slot.readback_buf,
+                0,
+                slot.byte_len(),
+            );
+        }
+        queue.submit([encoder.finish()]);
+
+        for idx in due_indices {
+            let slot = &self.slots[idx];
+            slot.set_phase(SlotPhase::Mapping);
+            let phase_flag = Arc::clone(&slot.phase);
+            slot.readback_buf
+                .slice(..slot.byte_len())
+                .map_async(wgpu::MapMode::Read, move |res| {
+                    let next = if res.is_ok() {
+                        SlotPhase::Ready
+                    } else {
+                        SlotPhase::Failed
+                    };
+                    phase_flag.store(next as u8, Ordering::Release);
+                });
+        }
+    }
+
+    fn harvest_ready_slots(&mut self) {
+        let period = self.period_ns;
+        let bench_on = benchmark_enabled();
+        let profiler_on = rustudio_core::profiler::active();
+        for slot in &mut self.slots {
+            match slot.phase() {
+                SlotPhase::Failed => {
+                    slot.clear_metadata();
+                    slot.set_phase(SlotPhase::Idle);
+                }
+                SlotPhase::Ready => {
+                    if let Ok(mapped) = slot.readback_buf.slice(..slot.byte_len()).get_mapped_range()
+                    {
+                        let timestamps: Vec<u64> = mapped
+                            .chunks_exact(8)
+                            .map(|bytes| u64::from_le_bytes(bytes.try_into().unwrap_or([0; 8])))
+                            .collect();
+                        if profiler_on {
+                            emit_profiler_spans(slot, &timestamps, period);
+                        }
+                        let mut frame_total_ms = 0.0;
+                        for &(start_q, end_q, label) in &slot.spans {
+                            let ms = timestamps[end_q as usize]
+                                .wrapping_sub(timestamps[start_q as usize])
+                                as f64
+                                * period
+                                / 1e6;
+                            if !(0.0..1000.0).contains(&ms) {
+                                continue;
+                            }
+                            frame_total_ms += ms;
+                            if bench_on {
+                                match self.results.iter_mut().find(|entry| entry.0 == label) {
+                                    Some(entry) => entry.1 += ms,
+                                    None => self.results.push((label, ms)),
+                                }
+                            }
+                        }
+                        if let Some((start_q, end_q)) = slot.scene_span {
+                            let scene_ms = timestamps[end_q as usize]
+                                .wrapping_sub(timestamps[start_q as usize])
+                                as f64
+                                * period
+                                / 1e6;
+                            if scene_ms > 0.0 && scene_ms < 1000.0 {
+                                self.last_scene_ms = Some(scene_ms as f32);
+                            }
+                        }
+                        if bench_on {
+                            self.totals.push(frame_total_ms);
+                        }
+                    }
+                    slot.readback_buf.unmap();
+                    slot.clear_metadata();
+                    slot.set_phase(SlotPhase::Idle);
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+static STATE: Mutex<Option<TimingState>> = Mutex::new(None);
+static UNSUPPORTED: OnceLock<()> = OnceLock::new();
+
+fn init(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<TimingState> {
+    let required =
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    if !device.features().contains(required) {
+        UNSUPPORTED.get_or_init(|| {
+            eprintln!("RUSTUDIO_GPU_TIMING: the adapter has no timestamp queries inside encoders")
+        });
+        return None;
+    }
+    rustudio_core::bench::set_gpu_timing(take);
+
+    let is_gl = device.adapter_info().backend == wgpu::Backend::Gl;
+    let defer_frames = if is_gl { GL_DEFER_FRAMES } else { 0 };
+    let ring_len = BASE_RING_SLOTS + defer_frames as usize;
+    let slots = (0..ring_len).map(|_| QuerySlot::new(device)).collect();
+
+    Some(TimingState {
         slots,
-        cur: Some(0),
-        last: None,
-        encoder_start: None,
+        active_slot: Some(0),
+        prev_query: None,
+        encoder_first_query: None,
         period_ns: queue.get_timestamp_period() as f64,
         results: Vec::new(),
         totals: Vec::new(),
         last_scene_ms: None,
-        frame: 0,
-        late_resolve,
+        frame_counter: 0,
+        defer_frames,
     })
-}
-
-
-fn write(st: &mut State, encoder: &mut wgpu::CommandEncoder) -> Option<u32> {
-    let slot = &mut st.slots[st.cur?];
-    if slot.used >= MAX_QUERIES {
-        return None;
-    }
-    let i = slot.used;
-    encoder.write_timestamp(&slot.set, i);
-    slot.used += 1;
-    Some(i)
 }
 
 /// Starts a timed run of work in `encoder` (each encoder that is timed).
@@ -163,13 +328,13 @@ pub fn begin(device: &wgpu::Device, queue: &wgpu::Queue, encoder: &mut wgpu::Com
     if !on() || UNSUPPORTED.get().is_some() {
         return;
     }
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    if g.is_none() {
-        *g = init(device, queue);
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.is_none() {
+        *guard = init(device, queue);
     }
-    let Some(st) = g.as_mut() else { return };
-    st.last = write(st, encoder);
-    st.encoder_start = st.last;
+    let Some(st) = guard.as_mut() else { return };
+    st.prev_query = st.write_timestamp(encoder);
+    st.encoder_first_query = st.prev_query;
 }
 
 /// Books the GPU time since the last `begin` / `mark` in this encoder to `label`.
@@ -177,136 +342,67 @@ pub fn mark(encoder: &mut wgpu::CommandEncoder, label: &'static str) {
     if !on() || (!detailed() && label != "gpu: post") {
         return;
     }
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(st) = g.as_mut() else { return };
-    let Some(prev) = st.last else { return };
-    let Some(i) = write(st, encoder) else { return };
-    let cur = st.cur.unwrap_or(0);
-    let slot = &mut st.slots[cur];
-    slot.spans.push((prev, i, label));
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+    let Some(prev) = st.prev_query else { return };
+    let Some(curr) = st.write_timestamp(encoder) else { return };
+    let active_idx = st.active_slot.unwrap_or(0);
+    let slot = &mut st.slots[active_idx];
+    slot.spans.push((prev, curr, label));
     if label == "gpu: post" {
-        slot.scene_span = st.encoder_start.map(|start| (start, i));
+        slot.scene_span = st.encoder_first_query.map(|start| (start, curr));
     }
-    st.last = Some(i);
+    st.prev_query = Some(curr);
 }
 
-/// Once per frame, after the frame's work is submitted: resolve this frame's
-/// queries and collect earlier frames that finished.
+/// Called once per frame on the drawing thread after frame commands are submitted.
+/// Retires the current slot, resolves any slots whose deferral window has passed
+/// (3 frames on OpenGL, immediate on other backends), polls without blocking, and
+/// harvests completed readbacks.
 pub fn end_frame(device: &wgpu::Device, queue: &wgpu::Queue) {
     if !on() {
         return;
     }
     let _scope = rustudio_core::bench::scope("gpu_timing_end_frame");
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(st) = g.as_mut() else { return };
-    let frame = st.frame;
-    st.frame += 1;
-    if let Some(cur) = st.cur {
-        let slot = &mut st.slots[cur];
-        if slot.used > 0 && !slot.spans.is_empty() {
-            slot.cpu_ns = rustudio_core::profiler::now_ns();
-            slot.recorded_at = frame;
-            slot.state.store(RECORDED, Ordering::Release);
-        } else {
-            slot.used = 0;
-            slot.spans.clear();
-            slot.scene_span = None;
-        }
-    }
-    let wait = if st.late_resolve { RESOLVE_AFTER } else { 0 };
-    let due: Vec<usize> = (0..st.slots.len())
-        .filter(|&i| st.slots[i].state.load(Ordering::Acquire) == RECORDED && frame - st.slots[i].recorded_at >= wait)
-        .collect();
-    if !due.is_empty() {
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gpu timing") });
-        for &i in &due {
-            let slot = &st.slots[i];
-            enc.resolve_query_set(&slot.set, 0..slot.used, &slot.resolve, 0);
-            enc.copy_buffer_to_buffer(&slot.resolve, 0, &slot.read, 0, slot.used as u64 * 8);
-        }
-        queue.submit([enc.finish()]);
-        for i in due {
-            let slot = &st.slots[i];
-            slot.state.store(MAPPING, Ordering::Release);
-            let state = slot.state.clone();
-            slot.read.slice(..slot.used as u64 * 8).map_async(wgpu::MapMode::Read, move |r| {
-                state.store(if r.is_ok() { MAPPED } else { MAP_FAILED }, Ordering::Release);
-            });
-        }
-    }
-    st.last = None;
-    st.encoder_start = None;
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(st) = guard.as_mut() else { return };
+
+    let current_frame = st.frame_counter;
+    st.frame_counter = st.frame_counter.wrapping_add(1);
+
+    st.retire_active_slot(current_frame);
+    st.resolve_due_slots(device, queue, current_frame);
+    st.prev_query = None;
+    st.encoder_first_query = None;
+
     let _ = device.poll(wgpu::PollType::Poll);
-    let period = st.period_ns;
-    for slot in st.slots.iter_mut() {
-        let state = slot.state.load(Ordering::Acquire);
-        if state == MAP_FAILED {
-            slot.used = 0;
-            slot.spans.clear();
-            slot.scene_span = None;
-            slot.state.store(FREE, Ordering::Release);
-            continue;
-        }
-        if state != MAPPED {
-            continue;
-        }
-        if let Ok(data) = slot.read.slice(..slot.used as u64 * 8).get_mapped_range() {
-            let ts: Vec<u64> = data.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap_or([0; 8]))).collect();
-            if rustudio_core::profiler::active() {
-                profile_slot(slot, &ts, period);
-            }
-            let mut total = 0.0;
-            for (a, b, label) in &slot.spans {
-                let ms = ts[*b as usize].wrapping_sub(ts[*a as usize]) as f64 * period / 1e6;
-                // (a counter that went backwards or a bogus value: dropped)
-                if !(0.0..1000.0).contains(&ms) {
-                    continue;
-                }
-                total += ms;
-                if benchmark_enabled() {
-                    match st.results.iter_mut().find(|e| e.0 == *label) {
-                        Some(e) => e.1 += ms,
-                        None => st.results.push((label, ms)),
-                    }
-                }
-            }
-            // Detailed profiling also times effects, UI and extra submits.
-            // Feed the controller the same viewport span in both modes.
-            if let Some((a, b)) = slot.scene_span {
-                let scene = ts[b as usize].wrapping_sub(ts[a as usize]) as f64 * period / 1e6;
-                if scene > 0.0 && scene < 1000.0 {
-                    st.last_scene_ms = Some(scene as f32);
-                }
-            }
-            if benchmark_enabled() {
-                st.totals.push(total);
-            }
-        }
-        slot.read.unmap();
-        slot.used = 0;
-        slot.spans.clear();
-        slot.scene_span = None;
-        slot.state.store(FREE, Ordering::Release);
-    }
-    // The next free slot records the next frame; none free: that frame isn't timed.
-    st.cur = st.slots.iter().position(|s| s.state.load(Ordering::Acquire) == FREE && s.used == 0);
+    st.harvest_ready_slots();
+
+    st.active_slot = st
+        .slots
+        .iter()
+        .position(|slot| slot.phase() == SlotPhase::Idle && slot.count == 0);
 }
 
-/// Hands a finished frame's spans to the profiler's GPU lane. GPU and CPU
-/// clocks aren't related: the frame's first timestamp is placed at the time
-/// its work was submitted, the rest keep their offsets from it.
-fn profile_slot(slot: &Slot, ts: &[u64], period: f64) {
+/// Hands a finished frame's spans to the profiler's GPU lane.
+fn emit_profiler_spans(slot: &QuerySlot, timestamps: &[u64], period: f64) {
     use rustudio_core::profiler::{frame_at, lane_span, Cat, FrameKind};
-    let Some(base) = slot.spans.iter().map(|(a, _, _)| ts[*a as usize]).min() else { return };
-    let at = |t: u64| slot.cpu_ns + (t.wrapping_sub(base) as f64 * period) as u64;
-    frame_at(FrameKind::Gpu, slot.cpu_ns);
-    let mut spans: Vec<_> = slot.spans.iter().filter(|(a, b, _)| ts[*b as usize] >= ts[*a as usize]).collect();
-    spans.sort_by_key(|(_, b, _)| ts[*b as usize]);
-    for (a, b, label) in spans {
-        let (s, e) = (at(ts[*a as usize]), at(ts[*b as usize]));
-        // (a counter that went backwards or a bogus value: dropped)
-        if e.saturating_sub(s) < 1_000_000_000 {
-            lane_span("GPU", label, Cat::Gpu, s, e);
+    let Some(base_ts) = slot.spans.iter().map(|&(a, _, _)| timestamps[a as usize]).min() else {
+        return;
+    };
+    let to_ns = |ts: u64| slot.submit_cpu_ns + (ts.wrapping_sub(base_ts) as f64 * period) as u64;
+    frame_at(FrameKind::Gpu, slot.submit_cpu_ns);
+    let mut ordered: Vec<_> = slot
+        .spans
+        .iter()
+        .filter(|&&(a, b, _)| timestamps[b as usize] >= timestamps[a as usize])
+        .collect();
+    ordered.sort_by_key(|&&(_, b, _)| timestamps[b as usize]);
+    for &&(a, b, label) in &ordered {
+        let start_ns = to_ns(timestamps[a as usize]);
+        let end_ns = to_ns(timestamps[b as usize]);
+        if end_ns.saturating_sub(start_ns) < 1_000_000_000 {
+            lane_span("GPU", label, Cat::Gpu, start_ns, end_ns);
         }
     }
 }
@@ -317,8 +413,8 @@ pub fn take() -> (Vec<(&'static str, f64)>, Vec<f64>) {
     if !on() {
         return (Vec::new(), Vec::new());
     }
-    let mut g = STATE.lock().unwrap_or_else(|e| e.into_inner());
-    match g.as_mut() {
+    let mut guard = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    match guard.as_mut() {
         Some(st) => (std::mem::take(&mut st.results), std::mem::take(&mut st.totals)),
         None => (Vec::new(), Vec::new()),
     }
@@ -337,14 +433,25 @@ pub fn submit(
         queue.submit(bufs);
         return;
     }
-    let saved = STATE.lock().unwrap_or_else(|e| e.into_inner())
-        .as_ref().map(|s| (s.last, s.encoder_start));
-    let mut a = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gpu timing") });
-    begin(device, queue, &mut a);
-    let mut b = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("gpu timing") });
-    mark(&mut b, label);
+    let saved = STATE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .map(|s| (s.prev_query, s.encoder_first_query));
+    let mut before = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("gpu timing"),
+    });
+    begin(device, queue, &mut before);
+    let mut after = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("gpu timing"),
+    });
+    mark(&mut after, label);
     if let Some(st) = STATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
-        (st.last, st.encoder_start) = saved.unwrap_or_default();
+        (st.prev_query, st.encoder_first_query) = saved.unwrap_or_default();
     }
-    queue.submit(std::iter::once(a.finish()).chain(bufs).chain(std::iter::once(b.finish())));
+    queue.submit(
+        std::iter::once(before.finish())
+            .chain(bufs)
+            .chain(std::iter::once(after.finish())),
+    );
 }

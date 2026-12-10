@@ -226,13 +226,22 @@ impl Build {
             }
 
             let mut codegen = config.clone();
-            let native_codegen = target.starts_with("x86_64") || target.starts_with("aarch64");
+            let target_arch = env::var("CARGO_CFG_TARGET_ARCH")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| target.split('-').next().unwrap_or_default().to_string());
+            let native_codegen = matches!(target_arch.as_str(), "x86_64" | "aarch64");
             if !native_codegen {
                 codegen
                     .include(&codegen_include_dir)
                     .include(&vm_include_dir)
                     .define("LUACODEGEN_API", "extern \"C\"")
-                    .file(luau_source_dir.join("CodeGen").join("stub").join("lcodegen_unsupported.cpp"))
+                    .file(
+                        luau_source_dir
+                            .join("CodeGen")
+                            .join("stub")
+                            .join("lcodegen_unsupported.cpp"),
+                    )
                     .out_dir(&build_dir)
                     .compile(codegen_lib_name);
             } else {

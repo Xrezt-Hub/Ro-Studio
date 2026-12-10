@@ -618,7 +618,7 @@ impl<'a> Matchmaker<'a> {
             "Matchmaker timed out after {}ms (last={last:?})",
             started.elapsed().as_millis()
         ));
-        Err(NetError::MatchmakerTimeout(String::new()))
+        Err(NetError::MatchmakerTimeout(last))
     }
 }
 

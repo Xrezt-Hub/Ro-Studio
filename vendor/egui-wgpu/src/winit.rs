@@ -135,6 +135,54 @@ impl Painter {
         self.render_state.clone()
     }
 
+    /// Selects a surface-supported present mode, degrading Mailbox and
+    /// AutoNoVsync cleanly when the adapter/surface does not advertise them.
+    fn resolve_surface_present_mode(
+        requested: wgpu::PresentMode,
+        supported: &[wgpu::PresentMode],
+    ) -> wgpu::PresentMode {
+        let supports = |mode: wgpu::PresentMode| supported.contains(&mode);
+        match requested {
+            wgpu::PresentMode::Mailbox => {
+                if supports(wgpu::PresentMode::Mailbox) {
+                    wgpu::PresentMode::Mailbox
+                } else {
+                    wgpu::PresentMode::Fifo
+                }
+            }
+            wgpu::PresentMode::AutoNoVsync => {
+                if supports(wgpu::PresentMode::Immediate) {
+                    wgpu::PresentMode::AutoNoVsync
+                } else {
+                    [
+                        wgpu::PresentMode::Mailbox,
+                        wgpu::PresentMode::FifoRelaxed,
+                        wgpu::PresentMode::Fifo,
+                    ]
+                    .into_iter()
+                    .find(|&candidate| supports(candidate))
+                    .unwrap_or(wgpu::PresentMode::Fifo)
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// Releases every texture queued in `textures_delta.free` against the shared renderer.
+    fn drain_freed_textures(
+        render_state: &RenderState,
+        textures_delta: &mut epaint::textures::TexturesDelta,
+    ) {
+        if textures_delta.free.is_empty() {
+            return;
+        }
+        let mut renderer = render_state.renderer.write();
+        #[expect(clippy::iter_over_hash_type)] // Order does not affect texture release
+        for texture_id in textures_delta.free.drain() {
+            renderer.free_texture(&texture_id);
+        }
+    }
+
     fn configure_surface(
         surface_state: &SurfaceState,
         render_state: &RenderState,
@@ -161,27 +209,11 @@ impl Painter {
         if width == 0 || height == 0 {
             return;
         }
-        // rustudio: Mailbox where the surface offers it, otherwise Fifo.
-        let present_mode = if present_mode == wgpu::PresentMode::Mailbox
-            && !surface_state.present_modes.contains(&wgpu::PresentMode::Mailbox)
-        {
-            wgpu::PresentMode::Fifo
-        } else if present_mode == wgpu::PresentMode::AutoNoVsync
-            && !surface_state.present_modes.contains(&wgpu::PresentMode::Immediate)
-        {
-            if surface_state.present_modes.contains(&wgpu::PresentMode::Mailbox) {
-                wgpu::PresentMode::Mailbox
-            } else if surface_state.present_modes.contains(&wgpu::PresentMode::FifoRelaxed) {
-                wgpu::PresentMode::FifoRelaxed
-            } else {
-                wgpu::PresentMode::Fifo
-            }
-        } else {
-            present_mode
-        };
+        let present_mode =
+            Self::resolve_surface_present_mode(present_mode, &surface_state.present_modes);
         if surface_state.is_root {
             ROOT_SURFACE_MAILBOX.store(
-                present_mode == wgpu::PresentMode::Mailbox,
+                matches!(present_mode, wgpu::PresentMode::Mailbox),
                 Ordering::Relaxed,
             );
         }
@@ -806,13 +838,7 @@ impl Painter {
                         }
                     }
                 }
-                {
-                    let mut renderer = render_state.renderer.write();
-                    #[expect(clippy::iter_over_hash_type)]
-                    for id in textures_delta.free.drain() {
-                        renderer.free_texture(&id);
-                    }
-                }
+                Self::drain_freed_textures(render_state, textures_delta);
                 return vsync_sec;
             }
         };
@@ -946,13 +972,7 @@ impl Painter {
         // Free textures marked for destruction **after** queue submit since they might still be used in the current frame.
         // Calling `wgpu::Texture::destroy` on a texture that is still in use would invalidate the command buffer(s) it is used in.
         // However, once we called `wgpu::Queue::submit`, it is up for wgpu to determine how long the underlying gpu resource has to live.
-        {
-            let mut renderer = render_state.renderer.write();
-            #[expect(clippy::iter_over_hash_type)] // Order doesn't matter here
-            for id in textures_delta.free.drain() {
-                renderer.free_texture(&id);
-            }
-        }
+        Self::drain_freed_textures(render_state, textures_delta);
 
         if let Some(capture_buffer) = capture_buffer
             && let Some(screen_capture_state) = &mut self.screen_capture_state

@@ -239,65 +239,73 @@ fn load_icon(id: &str) -> Result<egui::ColorImage, String> {
     } else {
         rustudio_core::assets::content_blocking(id)?.as_ref().clone()
     };
-    match decode(&bytes) {
-        Ok(img) => Ok(img),
-        Err(e) => {
-            // A binary or XML Decal / Texture / ImageLabel wrapper: follow its inner texture id once.
-            match extract_decal_image_ref(&bytes) {
-                Some(inner) => {
-                    let uri = match inner.version {
-                        Some(v) => format!("rbxassetid://{}?version={v}", inner.id),
-                        None => format!("rbxassetid://{}", inner.id),
-                    };
-                    let b = rustudio_core::assets::content_blocking(&uri)?;
-                    decode(&b)
-                }
-                None => Err(e),
-            }
-        }
+    if let Ok(img) = decode(&bytes) {
+        return Ok(img);
     }
+    // If the fetched asset is a Decal / Texture / Image wrapper model, follow
+    // its referenced image asset once and decode that payload.
+    if let Some(target_ref) = extract_decal_image_ref(&bytes) {
+        let resolved_uri = match target_ref.version {
+            Some(ver) => format!("rbxassetid://{}?version={ver}", target_ref.id),
+            None => format!("rbxassetid://{}", target_ref.id),
+        };
+        let inner_bytes = rustudio_core::assets::content_blocking(&resolved_uri)?;
+        return decode(&inner_bytes);
+    }
+    decode(&bytes)
 }
 
-/// Extracts an inner image asset ref from a Roblox XML or binary Decal /
-/// Texture / ImageLabel / ShirtGraphic wrapper asset.
+/// Inspects a Roblox XML or binary asset wrapper (`Decal`, `Texture`,
+/// `ImageLabel`, `ImageButton`, `ShirtGraphic`) and returns the inner image
+/// `AssetRef` if one is present.
 fn extract_decal_image_ref(bytes: &[u8]) -> Option<rustudio_core::assets::AssetRef> {
-    let trimmed = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let start = trimmed.iter().position(|b| !b.is_ascii_whitespace()).unwrap_or(trimmed.len());
-    if !trimmed[start..].starts_with(b"<roblox") {
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let first_non_ws = body.iter().position(|b| !b.is_ascii_whitespace())?;
+    let payload = &body[first_non_ws..];
+    let is_rbx_model = payload.starts_with(b"<roblox");
+    if !is_rbx_model {
         return None;
     }
+
     if let Ok(dom) = rustudio_core::doc::Document::decode(bytes) {
         use rbx_dom_weak::types::Variant;
         for inst in dom.descendants() {
-            let props: &[&str] = match inst.class.as_str() {
+            let candidate_props: &[&str] = match inst.class.as_str() {
                 "Decal" => &["Texture", "TextureContent", "ColorMap", "ColorMapContent"],
                 "Texture" => &["Texture", "TextureContent"],
                 "ImageLabel" | "ImageButton" => &["Image", "ImageContent"],
                 "ShirtGraphic" => &["Graphic"],
                 _ => continue,
             };
-            for &prop in props {
-                let uri = match inst.properties.get(&prop.into()) {
-                    Some(Variant::Content(c)) => c.as_uri(),
-                    Some(Variant::ContentId(c)) => Some(c.as_str()),
-                    Some(Variant::String(s)) => Some(s.as_str()),
+            for prop_name in candidate_props {
+                let raw_uri = match inst.properties.get(&(*prop_name).into()) {
+                    Some(Variant::Content(content)) => content.as_uri(),
+                    Some(Variant::ContentId(cid)) => Some(cid.as_str()),
+                    Some(Variant::String(text)) => Some(text.as_str()),
                     _ => None,
                 };
-                if let Some(u) = uri {
-                    if let Some(aref) = rustudio_core::assets::asset_ref(u) {
-                        return Some(aref);
+                if let Some(uri) = raw_uri {
+                    if let Some(parsed) = rustudio_core::assets::asset_ref(uri) {
+                        return Some(parsed);
                     }
                 }
             }
         }
     }
-    let text = String::from_utf8_lossy(bytes);
-    ["rbxassetid://", "?id="].iter().find_map(|p| {
-        let i = text.find(p)? + p.len();
-        let n: String = text[i..].chars().take_while(|c| c.is_ascii_digit()).collect();
-        let id = n.parse::<u64>().ok()?;
-        Some(rustudio_core::assets::AssetRef { id, version: None })
-    })
+
+    let xml_text = String::from_utf8_lossy(bytes);
+    for marker in ["rbxassetid://", "?id="] {
+        if let Some(pos) = xml_text.find(marker) {
+            let digits: String = xml_text[pos + marker.len()..]
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect();
+            if let Ok(id) = digits.parse::<u64>() {
+                return Some(rustudio_core::assets::AssetRef { id, version: None });
+            }
+        }
+    }
+    None
 }
 
 fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {

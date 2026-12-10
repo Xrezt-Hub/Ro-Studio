@@ -3053,29 +3053,85 @@ impl Editor {
                 cols[1].label("My draft");egui::ScrollArea::both().id_salt(("draft_source_diff",id)).max_height(180.0).show(&mut cols[1],|ui|{ui.monospace(&draft.text);});
             });
         });}
-        if action==1 {
-            let live=self.cloud.live.as_mut().unwrap();
-            let result=live.drafts.commit_text(id,conflict).and_then(|text| {
-                let inst=self.game.doc.dom.get_by_ref(reference).ok_or("The script was removed")?;
-                let guid=inst.properties.get(&"ScriptGuid".into()).and_then(|v| match v { rbx_types::Variant::String(g) if !g.is_empty() => Some(g.clone()), _ => None });
-                if let (Some(service),Some(guid))=(live.script_service,guid) {
-                    if !live.script_configuration_sent {
-                        live.session.send_event(service,"LiveScriptingService".into(),"LiveEditingClientConfiguration".into(),vec![rustudio_net::scripts::client_configuration()]).map_err(|e|e.to_string())?;
-                        live.script_configuration_sent=true;
-                    }
-                    let request=live.next_script_request;live.next_script_request=live.next_script_request.checked_add(1).ok_or("Script request counter exhausted")?;
-                    let base=live.drafts.source(id).ok_or("The server source is unavailable")?;
-                    let args=rustudio_net::scripts::replace(request,&guid,base,&text);
-                    live.session.send_event(service,"LiveScriptingService".into(),"SendAtomicOperation".into(),args).map_err(|e|e.to_string())?;
-                    live.script_commits.insert(request,(id,std::time::Instant::now(),text));
-                    Ok(true)
-                } else {
-                    live.session.send_property(id,inst.class.to_string(),"Source".into(),rustudio_net::replicator::PropValue::String(text)).map_err(|e|e.to_string())?;
-                    live.drafts.submitted(id);Ok(false)
+        match action {
+            1 => self.submit_live_script_commit(reference, id, conflict),
+            2 => self.discard_live_draft(reference),
+            _ => {}
+        }
+    }
+
+    /// Submits a local script draft via Team Create's Jupiter OT `SendAtomicOperation`
+    /// when `LiveScriptingService` + `ScriptGuid` are available, falling back to `Source` property sync.
+    fn submit_live_script_commit(&mut self, reference: rbx_types::Ref, server_id: u64, force_replace: bool) {
+        let Some(live) = self.cloud.live.as_mut() else {
+            return;
+        };
+        let outcome: Result<bool, String> = live.drafts.commit_text(server_id, force_replace).and_then(|draft_text| {
+            let inst = self
+                .game
+                .doc
+                .dom
+                .get_by_ref(reference)
+                .ok_or_else(|| "The script was removed".to_string())?;
+            let script_guid = inst
+                .properties
+                .get(&"ScriptGuid".into())
+                .and_then(|val| match val {
+                    rbx_types::Variant::String(g) if !g.is_empty() => Some(g.clone()),
+                    _ => None,
+                });
+
+            if let (Some(service_id), Some(guid)) = (live.script_service, script_guid) {
+                if !live.script_configuration_sent {
+                    live.session
+                        .send_event(
+                            service_id,
+                            "LiveScriptingService".into(),
+                            "LiveEditingClientConfiguration".into(),
+                            vec![rustudio_net::scripts::client_configuration()],
+                        )
+                        .map_err(|err| err.to_string())?;
+                    live.script_configuration_sent = true;
                 }
-            });
-            match result {Ok(true)=>self.info("Waiting for the server to confirm the script commit"),Ok(false)=>self.info("Script draft sent; its recovery copy is retained"),Err(error)=>self.error(error)}
-        } else if action==2 {self.discard_live_draft(reference);}
+                let req_id = live.next_script_request;
+                live.next_script_request = live
+                    .next_script_request
+                    .checked_add(1)
+                    .ok_or_else(|| "Script request counter exhausted".to_string())?;
+                let server_base = live
+                    .drafts
+                    .source(server_id)
+                    .ok_or_else(|| "The server source is unavailable".to_string())?;
+                let op_args = rustudio_net::scripts::replace(req_id, &guid, server_base, &draft_text);
+                live.session
+                    .send_event(
+                        service_id,
+                        "LiveScriptingService".into(),
+                        "SendAtomicOperation".into(),
+                        op_args,
+                    )
+                    .map_err(|err| err.to_string())?;
+                live.script_commits
+                    .insert(req_id, (server_id, std::time::Instant::now(), draft_text));
+                Ok(true)
+            } else {
+                live.session
+                    .send_property(
+                        server_id,
+                        inst.class.to_string(),
+                        "Source".into(),
+                        rustudio_net::replicator::PropValue::String(draft_text),
+                    )
+                    .map_err(|err| err.to_string())?;
+                live.drafts.submitted(server_id);
+                Ok(false)
+            }
+        });
+        match outcome {
+            Ok(true) => self.info("Waiting for the server to confirm the script commit"),
+            Ok(false) => self.info("Script draft sent; its recovery copy is retained"),
+            Err(err) => self.error(err),
+        }
     }
 
     pub fn discard_live_draft(&mut self,reference:rbx_types::Ref) {
@@ -3488,31 +3544,55 @@ impl Editor {
                             }
                         }
                         if let rustudio_net::replicator::RepOp::Event {id,name,args} = &op {
-                            if Some(*id) == live.script_service && name == "LiveScriptingService.SendAtomicUpdateResponse" {
-                                if let Some((request, status)) = parse_atomic_update_response(args) {
-                                    if let Some((script, _, text)) = live.script_commits.remove(&request) {
-                                        match status {
-                                            0 => {
-                                                log::info!("Team Create (place={}): confirmed script draft commit (request={request}, script={script:#x})", live.place);
-                                                live.drafts.confirmed(script, text);
-                                                self.info("Script draft committed by the Team Create server");
+                            if Some(*id) == live.script_service
+                                && name == "LiveScriptingService.SendAtomicUpdateResponse"
+                            {
+                                match parse_atomic_update_response(args) {
+                                    Some((req_id, status_code)) => {
+                                        if let Some((script_id, _, committed_text)) =
+                                            live.script_commits.remove(&req_id)
+                                        {
+                                            match status_code {
+                                                0 => {
+                                                    log::info!(
+                                                        "Team Create (place={}): Jupiter OT commit confirmed (request={req_id}, script={script_id:#x})",
+                                                        live.place
+                                                    );
+                                                    live.drafts.confirmed(script_id, committed_text);
+                                                    self.info("Script draft committed by the Team Create server");
+                                                }
+                                                2 => {
+                                                    log::warn!(
+                                                        "Team Create (place={}): Jupiter OT commit conflict (request={req_id}, script={script_id:#x})",
+                                                        live.place
+                                                    );
+                                                    live.drafts.rejected(script_id);
+                                                    self.warn("The script changed on the server; your draft was retained for comparison");
+                                                }
+                                                code => {
+                                                    log::warn!(
+                                                        "Team Create (place={}): Jupiter OT commit rejected (request={req_id}, script={script_id:#x}, status={code})",
+                                                        live.place
+                                                    );
+                                                    live.drafts.rejected(script_id);
+                                                    self.error(format!(
+                                                        "The server rejected the script commit (status {code}); your draft was retained"
+                                                    ));
+                                                }
                                             }
-                                            2 => {
-                                                log::warn!("Team Create (place={}): script draft commit conflict (request={request}, script={script:#x}, status=2)", live.place);
-                                                live.drafts.rejected(script);
-                                                self.warn("The script changed on the server; your draft was retained for comparison");
-                                            }
-                                            other => {
-                                                log::warn!("Team Create (place={}): script draft commit rejected (request={request}, script={script:#x}, status={other})", live.place);
-                                                live.drafts.rejected(script);
-                                                self.error(format!("The server rejected the script commit (status {other}); your draft was retained"));
-                                            }
+                                        } else {
+                                            log::debug!(
+                                                "Team Create (place={}): SendAtomicUpdateResponse for untracked request={req_id} (status={status_code})",
+                                                live.place
+                                            );
                                         }
-                                    } else {
-                                        log::debug!("Team Create (place={}): SendAtomicUpdateResponse for unknown request={request} (status={status})", live.place);
                                     }
-                                } else {
-                                    log::warn!("Team Create (place={}): unexpected SendAtomicUpdateResponse args: {args:?}", live.place);
+                                    None => {
+                                        log::warn!(
+                                            "Team Create (place={}): malformed SendAtomicUpdateResponse args: {args:?}",
+                                            live.place
+                                        );
+                                    }
                                 }
                             }
 
@@ -8521,6 +8601,19 @@ fn write_live_terrain(
 /// clears sent after carving/cleanup) always overwrite the box; streamed
 /// non-empty chunks only overwrite if their LOD is at least as fine as the
 /// last applied LOD for that origin.
+#[inline]
+fn local_voxel_within_chunk_bounds(local: [i32; 3], bounds: &[([u8; 3], [u8; 3])]) -> bool {
+    bounds.is_empty()
+        || bounds.iter().any(|(lo, hi)| {
+            local[0] >= i32::from(lo[0])
+                && local[0] < i32::from(hi[0])
+                && local[1] >= i32::from(lo[1])
+                && local[1] < i32::from(hi[1])
+                && local[2] >= i32::from(lo[2])
+                && local[2] < i32::from(hi[2])
+        })
+}
+
 fn apply_live_terrain(
     grid: &mut rustudio_core::terrain::Voxels,
     lods: &mut HashMap<[i32; 3], u8>,
@@ -8529,16 +8622,26 @@ fn apply_live_terrain(
     use rustudio_core::terrain::{material_name, WATER};
     use rustudio_net::replicator::TerrainRun;
 
-    let mut applied = 0;
-    let cells = chunks.into_iter().flat_map(|mut chunk| {
-        let authoritative = chunk.runs.is_empty() || matches!(chunk.mode, None | Some(2));
-        let selected = (authoritative || lods.get(&chunk.origin).is_none_or(|lod| chunk.lod <= *lod))
-            && chunk.runs.iter().all(|run| material_name(run.material) != "Unknown");
-        if !selected {
-            return Vec::new();
+    let mut applied_count = 0usize;
+    let mut updates: Vec<([i32; 3], (u8, u8, u16))> = Vec::new();
+
+    for mut chunk in chunks {
+        let is_authoritative = chunk.runs.is_empty() || matches!(chunk.mode, None | Some(2));
+        let lod_ok = is_authoritative
+            || lods
+                .get(&chunk.origin)
+                .is_none_or(|prev_lod| chunk.lod <= *prev_lod);
+        let materials_valid = chunk
+            .runs
+            .iter()
+            .all(|run| material_name(run.material) != "Unknown");
+        if !lod_ok || !materials_valid {
+            continue;
         }
+
         lods.insert(chunk.origin, chunk.lod);
-        applied += 1;
+        applied_count += 1;
+
         if chunk.runs.is_empty() {
             chunk.runs.push(TerrainRun {
                 length: 1 << (3 * chunk.size_log2),
@@ -8547,104 +8650,134 @@ fn apply_live_terrain(
                 water: 0,
             });
         }
-        let edge = 1 << chunk.size_log2;
-        let scale = 1 << chunk.lod;
-        let mut index = 0;
-        let mut cells = Vec::with_capacity(4096);
+
+        let dim = 1i32 << chunk.size_log2;
+        let stride_y = dim * dim;
+        let step = 1i32 << chunk.lod;
+        let mut cursor = 0i32;
+
         for run in chunk.runs {
-            let water = if run.material > WATER && run.occupancy != 255 { run.water } else { 0 };
-            for cell in index..index + i32::from(run.length) {
-                let x = (cell % edge) * scale;
-                let y = (cell / (edge * edge)) * scale;
-                let z = (cell / edge % edge) * scale;
-                for local in rustudio_core::terrain_region::each([x, y, z], [scale; 3]) {
-                    if chunk.boxes.is_empty() || chunk.boxes.iter().any(|(min, max)| {
-                        (0..3).all(|axis| (i32::from(min[axis])..i32::from(max[axis])).contains(&local[axis]))
-                    }) {
-                        let position = std::array::from_fn(|axis| chunk.origin[axis] + local[axis]);
-                        cells.push((position, (run.material, run.occupancy, water)));
+            let eff_water: u16 = if run.material > WATER && run.occupancy != 255 {
+                u16::from(run.water)
+            } else {
+                0
+            };
+            let run_end = cursor + i32::from(run.length);
+            for linear in cursor..run_end {
+                let lx = (linear % dim) * step;
+                let lz = ((linear / dim) % dim) * step;
+                let ly = (linear / stride_y) * step;
+                for local in rustudio_core::terrain_region::each([lx, ly, lz], [step; 3]) {
+                    if local_voxel_within_chunk_bounds(local, &chunk.boxes) {
+                        let world_pos = [
+                            chunk.origin[0] + local[0],
+                            chunk.origin[1] + local[1],
+                            chunk.origin[2] + local[2],
+                        ];
+                        updates.push((world_pos, (run.material, run.occupancy, eff_water)));
                     }
                 }
             }
-            index += i32::from(run.length);
+            cursor = run_end;
         }
-        cells
-    });
-    grid.set_raw_many(cells);
-    applied
+    }
+
+    if !updates.is_empty() {
+        grid.set_raw_many(updates);
+    }
+    applied_count
 }
 
-/// Encodes all dirty 16x16x16 terrain chunks between `old` and `new` into
-/// Team Create `0x8d` `TerrainChunk` records (`size_log2 = 4, lod = 0`).
+/// Encodes dirty 16x16x16 sub-chunks between `previous` and `current` into Team Create
+/// `0x8d` `TerrainChunk` packets (`size_log2 = 4`, `lod = 0`, explicit `[0..16]^3` bounds).
 fn build_live_terrain_chunks(
-    old: Option<&rustudio_core::terrain::Voxels>,
-    new: &rustudio_core::terrain::Voxels,
+    previous: Option<&rustudio_core::terrain::Voxels>,
+    current: &rustudio_core::terrain::Voxels,
 ) -> Vec<rustudio_net::replicator::TerrainChunk> {
     use rustudio_net::replicator::{TerrainChunk, TerrainRun};
-    let dirty = rustudio_core::terrain::changed_chunks_exact(old, new);
-    let mut out = Vec::with_capacity(dirty.len() * 8);
-    for key in dirty {
-        for oy in [0i32, 16] {
-            for oz in [0i32, 16] {
-                for ox in [0i32, 16] {
-                    let origin = [key[0] * 32 + ox, key[1] * 32 + oy, key[2] * 32 + oz];
-                    let mut changed = old.is_none();
+    const SUB_EDGE: i32 = 16;
+    const SUB_OFFSETS: [i32; 2] = [0, SUB_EDGE];
+
+    let dirty_regions = rustudio_core::terrain::changed_chunks_exact(previous, current);
+    let mut encoded = Vec::with_capacity(dirty_regions.len() * 8);
+
+    for region_key in dirty_regions {
+        let base_origin = [region_key[0] * 32, region_key[1] * 32, region_key[2] * 32];
+        for oy in SUB_OFFSETS {
+            for oz in SUB_OFFSETS {
+                for ox in SUB_OFFSETS {
+                    let sub_origin = [
+                        base_origin[0] + ox,
+                        base_origin[1] + oy,
+                        base_origin[2] + oz,
+                    ];
+                    let mut dirty = previous.is_none();
+                    let mut has_solid = false;
                     let mut runs: Vec<TerrainRun> = Vec::new();
-                    let mut any_non_air = false;
-                    for y in 0..16 {
-                        for z in 0..16 {
-                            for x in 0..16 {
-                                let p = [origin[0] + x, origin[1] + y, origin[2] + z];
-                                let cur = new.get_raw(p);
-                                if !changed && old.is_some_and(|o| o.get_raw(p) != cur) {
-                                    changed = true;
+
+                    for y in 0..SUB_EDGE {
+                        for z in 0..SUB_EDGE {
+                            for x in 0..SUB_EDGE {
+                                let pos = [sub_origin[0] + x, sub_origin[1] + y, sub_origin[2] + z];
+                                let voxel = current.get_raw(pos);
+                                if !dirty && previous.is_some_and(|prev| prev.get_raw(pos) != voxel) {
+                                    dirty = true;
                                 }
-                                let (mat, occ, water) = cur;
+                                let (raw_mat, raw_occ, raw_water) = voxel;
+                                let mat = if raw_occ == 0 { 0 } else { raw_mat };
+                                let occ = if mat == 0 { 0 } else { raw_occ };
                                 if mat != 0 && occ != 0 {
-                                    any_non_air = true;
+                                    has_solid = true;
                                 }
-                                let cell_mat = if occ == 0 { 0 } else { mat };
-                                let cell_occ = if cell_mat == 0 { 0 } else { occ };
-                                let cell_water = if cell_mat > rustudio_core::terrain::WATER && cell_occ != 255 { water } else { 0 };
-                                if let Some(last) = runs.last_mut() {
-                                    if last.material == cell_mat
-                                        && last.occupancy == cell_occ
-                                        && last.water == cell_water
-                                        && cell_water == 0
-                                        && last.length < 256
+                                let water = if mat > rustudio_core::terrain::WATER && occ != 255 {
+                                    raw_water
+                                } else {
+                                    0
+                                };
+                                let merged = runs.last_mut().is_some_and(|tail| {
+                                    if tail.material == mat
+                                        && tail.occupancy == occ
+                                        && tail.water == water
+                                        && water == 0
+                                        && tail.length < 256
                                     {
-                                        last.length += 1;
-                                        continue;
+                                        tail.length += 1;
+                                        true
+                                    } else {
+                                        false
                                     }
-                                }
-                                runs.push(TerrainRun {
-                                    length: 1,
-                                    material: cell_mat,
-                                    occupancy: cell_occ,
-                                    water: cell_water,
                                 });
+                                if !merged {
+                                    runs.push(TerrainRun {
+                                        length: 1,
+                                        material: mat,
+                                        occupancy: occ,
+                                        water,
+                                    });
+                                }
                             }
                         }
                     }
-                    if !changed {
+
+                    if !dirty {
                         continue;
                     }
-                    if !any_non_air {
+                    if !has_solid {
                         runs.clear();
                     }
-                    out.push(TerrainChunk {
+                    encoded.push(TerrainChunk {
                         mode: Some(2),
-                        origin,
+                        origin: sub_origin,
                         size_log2: 4,
                         lod: 0,
                         runs,
-                        boxes: vec![([0, 0, 0], [16, 16, 16])],
+                        boxes: vec![([0, 0, 0], [SUB_EDGE as u8, SUB_EDGE as u8, SUB_EDGE as u8])],
                     });
                 }
             }
         }
     }
-    out
+    encoded
 }
 
 fn apply_cloud_ids(

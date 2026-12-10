@@ -169,10 +169,7 @@ pub static TOOLS: &[ToolDef] = &[
 ];
 
 pub fn all_tools() -> impl Iterator<Item = &'static ToolDef> {
-    TOOLS
-        .iter()
-        .chain(super::tools_extra::EXTRA_TOOLS.iter())
-        .chain(super::eclipse::TOOLS.iter())
+    TOOLS.iter().chain(super::tools_extra::EXTRA_TOOLS.iter())
 }
 
 pub fn find(name: &str) -> Option<&'static ToolDef> {

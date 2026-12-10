@@ -536,35 +536,37 @@ fn decode_jobs() -> &'static std::sync::mpsc::Sender<DecodeJob> {
 }
 
 thread_local! {
-    /// Compressed audio bytes decoded on this (the game) thread since the
-    /// frame's media step began.
-    static SYNC_DECODED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Cumulative compressed bytes synchronously decoded on the game thread
+    /// during the current frame.
+    static FRAME_SYNC_DECODE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn begin_frame_decodes() {
-    SYNC_DECODED.with(|c| c.set(0));
+    FRAME_SYNC_DECODE_BYTES.with(|used| used.set(0));
 }
 
-fn take_sync_decode(len: usize) -> bool {
-    SYNC_DECODED.with(|c| {
-        let used = c.get() + len;
-        let fits = used <= rustudio_core::mech::AUDIO_SYNC_DECODE_BYTES;
-        if fits {
-            c.set(used);
+fn reserve_sync_decode_budget(byte_len: usize) -> bool {
+    let budget = rustudio_core::mech::AUDIO_SYNC_DECODE_BYTES;
+    FRAME_SYNC_DECODE_BYTES.with(|used| {
+        let next = used.get().saturating_add(byte_len);
+        if next <= budget {
+            used.set(next);
+            true
+        } else {
+            false
         }
-        fits
     })
 }
 
 fn decode(id: &str, bytes: Arc<Vec<u8>>, eager: bool) -> Got {
-    // An AudioPlayer's cached asset is ready in the frame it is parented while
-    // this frame's game-thread decoding stays within AUDIO_SYNC_DECODE_BYTES;
-    // larger or later ones decode on the worker pool to avoid 150-200 ms stalls.
-    let sync = if rustudio_core::sim_clock::on() {
-        bytes.len() < 1 << 21
+    // Allow small eager clips to decode inline within the per-frame byte budget;
+    // offload larger or over-budget clips to the background worker pool.
+    let run_inline = if rustudio_core::sim_clock::on() {
+        bytes.len() < (1 << 21)
     } else {
-        eager && take_sync_decode(bytes.len())
+        eager && reserve_sync_decode_budget(bytes.len())
     };
+    let sync = run_inline;
     if sync {
         return match crate::audio::decode_pcm(&bytes) {
             Ok(p) => {

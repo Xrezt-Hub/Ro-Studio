@@ -1045,32 +1045,33 @@ impl Editor {
         }
     }
 
-    /// Manage Plugins, permission prompts, Publish as Plugin.
+    /// Renders Manage Plugins, native builtin-suite controls, permission prompts, and Publish as Plugin.
     pub fn plugins_ui(&mut self, ctx: &egui::Context) {
         let client = self.game.account.shared_client();
-        let (suite_dir, suite) = if self.plugin_store.ui.open {
-            (crate::plugin_host::source::rustudio_suite_plugins_dir(), self.suite_items())
+        let (suite_root, suite_entries) = if self.plugin_store.ui.open {
+            (
+                crate::plugin_host::source::rustudio_suite_plugins_dir(),
+                self.suite_items(),
+            )
         } else {
             (None, Vec::new())
         };
-        let suite_actions = crate::plugin_store::ui::show(
+        let pending_suite_actions = crate::plugin_store::ui::show(
             ctx,
             &mut self.plugin_store,
             client,
-            suite_dir.as_deref(),
-            &suite,
+            suite_root.as_deref(),
+            &suite_entries,
         );
-        if !suite_actions.is_empty() {
-            self.apply_suite_actions(suite_actions);
+        if !pending_suite_actions.is_empty() {
+            self.apply_suite_actions(pending_suite_actions);
         }
         if std::mem::take(&mut self.plugin_store.ui.request_import_file) {
             self.open_local_plugin_file_picker();
         }
-        // Plugin menus (ShowAsync), Customize Shortcuts, bound plugin keys.
         self.plugin_popups(ctx);
         self.customize_shortcuts_window(ctx);
         self.plugin_shortcut_keys(ctx);
-        // Dialogs plugins opened (src/plugin_host/prompts.rs).
         crate::plugin_host::prompts::ui(ctx, &self.game.doc);
     }
     pub fn warn(&mut self, t: impl Into<String>) {
@@ -1133,32 +1134,40 @@ impl Editor {
         if !self.game.use_saved_camera() {
             self.frame_all();
         }
-        // Plugins run in the place that's open: the
-        // old place's go, the new place gets them all.
+        // Rebind plugins and native builtin suite to the newly opened place.
         self.plugin_store.on_place_opened();
-        self.builtin_tools = rustudio_core::rustudio_settings::BuiltinToolChoices::from_settings();
-        if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers) {
+        self.reconcile_builtin_suite_on_open();
+    }
+
+
+    /// Refreshes native vs. Roblox built-in tool selections and synchronizes `NativePluginHost`.
+    fn reconcile_builtin_suite_on_open(&mut self) {
+        use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices};
+        let choices = BuiltinToolChoices::from_settings();
+        self.builtin_tools = choices;
+        if choices.use_roblox(BuiltinTool::Draggers) {
             if matches!(self.tool, Tool::Select | Tool::Move | Tool::Scale | Tool::Rotate) {
                 self.tool = Tool::None;
             }
         } else if self.tool == Tool::None {
             self.tool = Tool::Select;
         }
-        if !self.builtin_tools.use_native(rustudio_core::rustudio_settings::BuiltinTool::RigBuilder) {
+        if !choices.use_native(BuiltinTool::RigBuilder) {
             self.chars.open = false;
         }
-        if !self.builtin_tools.use_native(rustudio_core::rustudio_settings::BuiltinTool::TerrainEditor) {
+        if !choices.use_native(BuiltinTool::TerrainEditor) {
             self.terrain_ed.tool = None;
         }
-        if self.harness.plugins_started && !self.harness.no_plugins && !self.plugin_store.safe_mode {
-            self.plugins.replace_builtins(self.builtin_tools);
+        let plugins_active =
+            self.harness.plugins_started && !self.harness.no_plugins && !self.plugin_store.safe_mode;
+        if plugins_active {
+            self.plugins.replace_builtins(choices);
             self.sync_native_builtins();
-            if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::ViewSelector) {
+            if choices.use_roblox(BuiltinTool::ViewSelector) {
                 self.plugins.wake_plugin_by_name("ViewSelector");
             }
         }
     }
-
 
     pub fn open_path(&mut self, path: PathBuf) {
         // (the start counts as settled 20 s after this: android/storage.rs)
@@ -5691,57 +5700,60 @@ impl eframe::App for RustudioApp {
 }
 
 const PLUGIN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-/// Play's step while the window gets no redraws (Studio's 60 Hz).
+/// 60 Hz cadence for playtest stepping when the surface is occluded or minimized.
 const HIDDEN_PLAY_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
-/// Team Create alone: often enough that edits keep arriving in order.
+/// 20 Hz cadence for Team Create polling when no redraws are arriving.
 const HIDDEN_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-/// MCP calls still running (yielding Luau, Play, waits) while the window gets no redraws.
+/// Background MCP polling cadence when the window receives no presentation frames.
 const HIDDEN_MCP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl RustudioApp {
-    /// Work due between frames: plugin ticks, and while the compositor sends
-    /// no redraws (`hidden`: another workspace, minimized, covered) the
-    /// playtest, Team Create and MCP calls, which would otherwise wait for
-    /// the window to show again.
+    /// Drives non-visual work between frames: idle plugin/audio ticks, plus hidden-window
+    /// simulation, Team Create sync, and background MCP execution when no frames are presented.
     pub fn tick_between_frames(&mut self, now: Instant, hidden: bool) -> Option<Instant> {
-        let plugins = self.tick_plugins_between_frames(now);
-        let (sim, mcp) = if hidden { (self.hidden_tick(now), self.hidden_mcp_tick(now)) } else { (None, None) };
-        [plugins, sim, mcp].into_iter().flatten().min()
+        let next_plugin = self.tick_plugins_between_frames(now);
+        if !hidden {
+            return next_plugin;
+        }
+        let next_sim = self.hidden_tick(now);
+        let next_mcp = self.pump_background_mcp(now);
+        [next_plugin, next_sim, next_mcp].into_iter().flatten().min()
     }
 
-    /// MCP calls in a hidden window: run from the event loop when the surface gets no frames.
-    fn hidden_mcp_tick(&mut self, now: Instant) -> Option<Instant> {
+    /// Pumps active MCP tasks from the event loop when the window is not receiving redraws.
+    fn pump_background_mcp(&mut self, now: Instant) -> Option<Instant> {
         let ctx = self.egui_ctx.clone()?;
         self.ed.mcp_tick(&ctx);
         self.ed.mcp.has_work().then(|| now + HIDDEN_MCP_INTERVAL)
     }
 
-    /// What keeps running in a hidden window (Performance > Hidden window).
-    /// Fixed-step and harness runs stay frame-driven, so they replay the same.
+    /// Computes the background simulation cadence, or `None` when hidden ticking is disabled.
     fn hidden_interval(&self) -> Option<std::time::Duration> {
         let ed = &self.ed;
-        if rustudio_core::rustudio_settings::performance_value("background") == "pause"
-            || ed.game.fixed_dt.is_some()
+        let paused_by_pref =
+            rustudio_core::rustudio_settings::performance_value("background") == "pause";
+        let frame_locked = ed.game.fixed_dt.is_some()
             || ed.harness.run.screenshot.is_some()
             || ed.harness.run.bench.is_some()
             || ed.harness.selftest.is_some()
-            || ed.place_loading()
-        {
+            || ed.place_loading();
+        if paused_by_pref || frame_locked {
             return None;
         }
         if ed.game.play.is_some() {
             Some(HIDDEN_PLAY_INTERVAL)
+        } else if ed.live_session_open() {
+            Some(HIDDEN_LIVE_INTERVAL)
         } else {
-            ed.live_session_open().then_some(HIDDEN_LIVE_INTERVAL)
+            None
         }
     }
 
-    /// The simulation part of a frame, with nothing drawn: Play steps with no
-    /// keys held (the window lost focus), Team Create applies what arrived.
+    /// Advances simulation and Team Create without rendering while the compositor skips frames.
     fn hidden_tick(&mut self, now: Instant) -> Option<Instant> {
-        let interval = self.hidden_interval()?;
-        if now >= self.last_hidden_tick + interval {
-            let _p = rustudio_core::bench::scope("hidden_tick");
+        let cadence = self.hidden_interval()?;
+        if now.saturating_duration_since(self.last_hidden_tick) >= cadence {
+            let _scope = rustudio_core::bench::scope("hidden_tick");
             self.last_hidden_tick = now;
             self.watchdog.hidden();
             let ed = &mut self.ed;
@@ -5755,13 +5767,11 @@ impl RustudioApp {
                 ed.play_tick_hidden(step);
             }
             if let Some(ctx) = self.egui_ctx.clone() {
-                // (no overlays: nothing is drawn until the window shows)
                 ed.hud.viewport_drawn = false;
                 ed.cloud_poll(&ctx);
             }
         }
-        let interval = self.hidden_interval()?;
-        Some(self.last_hidden_tick + interval)
+        self.hidden_interval().map(|next| self.last_hidden_tick + next)
     }
 
     pub fn tick_plugins_between_frames(&mut self, now: Instant) -> Option<Instant> {

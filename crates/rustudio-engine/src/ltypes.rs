@@ -169,8 +169,11 @@ pub fn install_vector3(lua: &Lua) -> LResult<()> {
     }
     method!("Dot", LVector3, |a, o| Ok(Value::Number(a.dot(o.0) as f64)));
     method!("Cross", LVector3, |a, o| Ok(LVector3(a.cross(o.0)).into_value()));
-    method!("Lerp", (LVector3, f32), |a, (o, t)| Ok(LVector3(a.lerp(o.0, t)).into_value()));
-    method!("lerp", (LVector3, f32), |a, (o, t)| Ok(LVector3(a.lerp(o.0, t)).into_value()));
+    let lerp_v3 = |lhs: Vec3, (rhs, alpha): (LVector3, f32)| {
+        Ok(LVector3(lhs.lerp(rhs.0, alpha)).into_value())
+    };
+    method!("Lerp", (LVector3, f32), lerp_v3);
+    method!("lerp", (LVector3, f32), lerp_v3);
     method!("Abs", (), |a, ()| Ok(LVector3(a.abs()).into_value()));
     method!("Floor", (), |a, ()| Ok(LVector3(a.floor()).into_value()));
     method!("Ceil", (), |a, ()| Ok(LVector3(a.ceil()).into_value()));
@@ -228,12 +231,11 @@ impl UserData for LVector2 {
 
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_method("Dot", |_, this, o: LVector2| Ok(this.0.dot(o.0) as f64));
-        m.add_method("Lerp", |_, this, (o, a): (LVector2, f32)| {
-            Ok(LVector2(this.0.lerp(o.0, a)))
-        });
-        m.add_method("lerp", |_, this, (o, a): (LVector2, f32)| {
-            Ok(LVector2(this.0.lerp(o.0, a)))
-        });
+        for alias in ["Lerp", "lerp"] {
+            m.add_method(alias, |_, this, (target, alpha): (LVector2, f32)| {
+                Ok(LVector2(this.0.lerp(target.0, alpha)))
+            });
+        }
         // Roblox's Vector2 component-wise helpers (Min / Max take any
         // number of vectors).
         m.add_method("Min", |_, this, o: mlua::Variadic<LVector2>| {
@@ -362,48 +364,65 @@ pub unsafe fn cframe_ready(l: *mut mlua::ffi::lua_State) -> bool {
 /// data); checked on a real CFrame when the metatable is installed
 /// (`probe_cframe_header`). 0 unchecked, 1 holds, 2 doesn't (read through
 /// the stack instead).
-static CF_HEADER: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+#[cfg(not(target_arch = "x86"))]
+static CF_HEADER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// Checks the header layout on the CFrame at the top of `l`.
+/// Verifies the Luau userdata header layout for a CFrame on top of `l`.
+/// Disabled on 32-bit x86 where the raw-pointer header fast-path is skipped
+/// in favor of safe stack extraction.
+#[cfg(not(target_arch = "x86"))]
 pub(crate) unsafe fn probe_cframe_header(l: *mut mlua::ffi::lua_State) {
     use std::sync::atomic::Ordering;
     unsafe {
-        let p = mlua::ffi::lua_touserdata(l, -1) as *const u8;
-        let ok = cfg!(not(target_arch = "x86"))
-            && !p.is_null()
-            && *p.sub(13) == CFRAME_TAG as u8
-            && (p.sub(12) as *const i32).read_unaligned() == CFRAME_LEN as i32
+        let ptr = mlua::ffi::lua_touserdata(l, -1) as *const u8;
+        let header_matches = !ptr.is_null()
+            && *ptr.sub(13) == CFRAME_TAG as u8
+            && (ptr.sub(12) as *const i32).read_unaligned() == CFRAME_LEN as i32
             && mlua::ffi::lua_userdatatag(l, -1) == CFRAME_TAG
             && mlua::ffi::lua_objlen(l, -1) as usize == CFRAME_LEN;
-        let _ = CF_HEADER.compare_exchange(0, if ok { 1 } else { 2 }, Ordering::Relaxed, Ordering::Relaxed);
+        let state = if header_matches { 1 } else { 2 };
+        let _ = CF_HEADER_STATE.compare_exchange(0, state, Ordering::Relaxed, Ordering::Relaxed);
     }
 }
 
-/// The CFrame in an mlua userdata value, if it is one.
+#[cfg(target_arch = "x86")]
+pub(crate) unsafe fn probe_cframe_header(_l: *mut mlua::ffi::lua_State) {}
+
+/// Extracts the `Xform` payload from a Luau `CFrame` userdata, using the
+/// probed header fast-path on non-x86 targets and safe stack extraction on x86.
 pub fn cframe_of(u: &mlua::AnyUserData) -> Option<Xform> {
-    use std::sync::atomic::Ordering;
-    if CF_HEADER.load(Ordering::Relaxed) == 1 {
-        let p = u.to_pointer() as *const u8;
-        if p.is_null() {
-            return None;
-        }
-        // SAFETY: every full userdata has the probed header before its data.
-        unsafe {
-            if *p.sub(13) != CFRAME_TAG as u8 || (p.sub(12) as *const i32).read_unaligned() != CFRAME_LEN as i32 {
+    #[cfg(not(target_arch = "x86"))]
+    {
+        use std::sync::atomic::Ordering;
+        if CF_HEADER_STATE.load(Ordering::Relaxed) == 1 {
+            let ptr = u.to_pointer() as *const u8;
+            if ptr.is_null() {
                 return None;
             }
-            return Some((p as *const Xform).read_unaligned());
+            // SAFETY: header offsets were verified by `probe_cframe_header`.
+            unsafe {
+                if *ptr.sub(13) != CFRAME_TAG as u8
+                    || (ptr.sub(12) as *const i32).read_unaligned() != CFRAME_LEN as i32
+                {
+                    return None;
+                }
+                return Some((ptr as *const Xform).read_unaligned());
+            }
         }
     }
-    let found = std::cell::Cell::new(None);
-    // SAFETY: the value is pushed and read on the same stack.
+    cframe_of_stack(u)
+}
+
+fn cframe_of_stack(u: &mlua::AnyUserData) -> Option<Xform> {
+    let extracted = std::cell::Cell::new(None);
+    // SAFETY: `u` is pushed and inspected on the same Lua stack before clearing.
     unsafe {
         let _ = u.weak_lua().upgrade().exec_raw::<()>(u, |l| {
-            found.set(cframe_at(l, -1));
+            extracted.set(cframe_at(l, -1));
             mlua::ffi::lua_settop(l, 0);
         });
     }
-    found.get()
+    extracted.get()
 }
 
 /// A userdata's `__type` for error messages (natively stored CFrames

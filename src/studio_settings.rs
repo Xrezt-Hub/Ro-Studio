@@ -585,43 +585,43 @@ pub fn studio(prop: &str, or: f64) -> f64 {
     num("Studio", prop, or)
 }
 
-/// Studio Settings > Camera > Camera Speed: fly studs/s (mech::FLY_SPEED at 1.5).
+/// Studio Settings > Camera > Camera Speed converted to fly studs per second.
 pub fn fly_speed() -> f32 {
-    rustudio_core::mech::FLY_BASE_STEP * studio("Camera Speed", rustudio_core::mech::CAMERA_SPEED as f64) as f32 * rustudio_core::mech::FLY_TICK_HZ
+    let speed_factor = studio("Camera Speed", rustudio_core::mech::CAMERA_SPEED as f64) as f32;
+    rustudio_core::mech::FLY_BASE_STEP * speed_factor * rustudio_core::mech::FLY_TICK_HZ
 }
 
-/// Camera > Shift Speed: the wheel's studs per notch with Shift, and the
-/// fly speed factor with Shift.
+/// Camera > Shift Speed multiplier applied when Shift is held during fly or wheel zoom.
 pub fn camera_shift_speed() -> f32 {
     studio("Camera Shift Speed", rustudio_core::mech::FLY_SHIFT_FACTOR as f64) as f32
 }
 
-/// Camera > Scroll Speed: studs per wheel notch.
+/// Camera > Scroll Speed in studs per mouse-wheel notch.
 pub fn camera_scroll_speed() -> f32 {
     studio("Camera Mouse Wheel Speed", rustudio_core::mech::WHEEL_STEP as f64) as f32
 }
 
-/// Camera > Scroll Towards Cursor Position.
+/// Camera > Scroll Towards Cursor Position toggle.
 pub fn camera_zoom_to_mouse() -> bool {
     flag("Studio", "Camera Zoom to Mouse Position", rustudio_core::mech::WHEEL_ZOOM_TO_MOUSE)
 }
 
-/// Camera > Pan Speed (a factor, default 1).
+/// Camera > Pan Speed scale factor (non-negative, defaults to 1.0).
 pub fn camera_pan_speed() -> f32 {
-    studio("Camera Pan Speed", 1.0).max(0.0) as f32
+    (studio("Camera Pan Speed", 1.0) as f32).max(0.0)
 }
 
-/// The Camera page as the camera reads it (camera.rs takes a CameraPrefs:
-/// the store is not reachable from the renderer).
+/// Builds a renderer-facing `CameraPrefs` snapshot from Studio and Rustudio camera settings.
 pub fn camera_prefs() -> rustudio_render::camera::CameraPrefs {
+    use rustudio_core::rustudio_settings as rs;
     rustudio_render::camera::CameraPrefs {
         fly_speed: fly_speed(),
         shift_speed: camera_shift_speed(),
         scroll_speed: camera_scroll_speed(),
         zoom_to_mouse: camera_zoom_to_mouse(),
         pan_speed: camera_pan_speed(),
-        look_sensitivity: rustudio_core::rustudio_settings::camera_sensitivity(),
-        invert_y: rustudio_core::rustudio_settings::camera_invert_y(),
+        look_sensitivity: rs::camera_sensitivity(),
+        invert_y: rs::camera_invert_y(),
     }
 }
 
@@ -854,7 +854,7 @@ impl Dialog {
         if q.is_empty() {
             return true;
         }
-        "themes dark light rose pine christmas xml import export palette color appearance".contains(&q)
+        "themes dark light midnight forge christmas xml import export palette color appearance".contains(&q)
             || RUSTUDIO_PAGE_NAME.contains(&q)
     }
 
@@ -1617,7 +1617,7 @@ impl Dialog {
                 let mut builtins: Vec<(&str, &str, Option<&str>, theme::ThemePalette)> = vec![
                     ("dark", "Dark", None, theme::dark_palette()),
                     ("light", "Light", None, theme::light_palette()),
-                    ("rose-pine", "Rosé Pine", None, theme::rose_pine_palette()),
+                    ("midnight-forge", "Midnight Forge", None, theme::midnight_forge_palette()),
                 ];
                 if show_christmas {
                     let badge = if theme::is_christmas_season() { Some("NEW!") } else { None };
@@ -1971,37 +1971,18 @@ impl Dialog {
                             }
                         }
                         (OptKind::Float { default, min, max, slider_min, slider_max, log }, Shown::Float(current)) => {
-                            let mut val = current;
-                            let is_default = (val - default).abs() <= 1e-4;
-                            let mut reset = false;
-                            let mut child = ui.new_child(
-                                egui::UiBuilder::new()
-                                    .max_rect(vr.shrink2(Vec2::new(4.0, 1.0)))
-                                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                            paint_float_option_control(
+                                ui,
+                                vr,
+                                o.key,
+                                current,
+                                default,
+                                (min, max),
+                                (slider_min, slider_max),
+                                log,
+                                disabled,
+                                t.text_dim,
                             );
-                            child.spacing_mut().item_spacing.x = 6.0;
-                            let reset_w = if !is_default && !disabled { 42.0 } else { 0.0 };
-                            let slider_w = (child.available_width() - 64.0 - reset_w).clamp(60.0, 180.0);
-                            child.spacing_mut().slider_width = slider_w;
-                            let slider = egui::Slider::new(&mut val, slider_min..=slider_max)
-                                .logarithmic(log)
-                                .clamping(egui::SliderClamping::Never)
-                                .custom_formatter(|n, _| rs::format_float(n as f32))
-                                .custom_parser(|s| rs::parse_float(s, min, max).map(f64::from));
-                            let resp = child.add_enabled(!disabled, slider);
-                            if resp.changed() {
-                                rs::set_float(o.key, val, default, min, max);
-                            }
-                            if !is_default && !disabled
-                                && child
-                                    .add(egui::Button::new(egui::RichText::new("Reset").size(11.0).color(crate::studio_ui::theme::current().text_dim)).frame(false))
-                                    .clicked()
-                            {
-                                reset = true;
-                            }
-                            if reset {
-                                rs::set_float(o.key, default, default, min, max);
-                            }
                         }
                         (OptKind::Choice(items), Shown::Choice(_)) if o.key == "fps" => {
                             let ei = DEFS.len() + i;
@@ -2313,6 +2294,64 @@ fn paint_category(ui: &egui::Ui, r: Rect, cat: &str, open: bool) {
 
 // ------------------------------------------------------------------ Luau (settings())
 
+/// Clamps a 64-bit signed integer into the active target's `mlua::Integer` range
+/// so 32-bit platforms never overflow or wrap when exposing settings to Luau.
+#[inline]
+fn clamp_i64_to_lua_int(value: i64) -> mlua::Integer {
+    value.clamp(mlua::Integer::MIN as i64, mlua::Integer::MAX as i64) as mlua::Integer
+}
+
+/// Renders an editable float slider with an inline Reset button for Rustudio float options.
+#[allow(clippy::too_many_arguments)]
+fn paint_float_option_control(
+    ui: &mut egui::Ui,
+    value_rect: Rect,
+    key: &str,
+    current: f32,
+    default: f32,
+    bounds: (f32, f32),
+    slider_bounds: (f32, f32),
+    logarithmic: bool,
+    disabled: bool,
+    dim_color: Color32,
+) {
+    use rustudio_core::rustudio_settings as rs;
+    let (min_v, max_v) = bounds;
+    let (s_min, s_max) = slider_bounds;
+    let mut edited = current;
+    let at_default = (edited - default).abs() <= 1e-4;
+    let show_reset = !at_default && !disabled;
+
+    let mut row_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(value_rect.shrink2(Vec2::new(4.0, 1.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    row_ui.spacing_mut().item_spacing.x = 6.0;
+    let reserved_reset = if show_reset { 42.0 } else { 0.0 };
+    row_ui.spacing_mut().slider_width =
+        (row_ui.available_width() - 64.0 - reserved_reset).clamp(60.0, 180.0);
+
+    let control = egui::Slider::new(&mut edited, s_min..=s_max)
+        .logarithmic(logarithmic)
+        .clamping(egui::SliderClamping::Never)
+        .custom_formatter(|v, _| rs::format_float(v as f32))
+        .custom_parser(|text| rs::parse_float(text, min_v, max_v).map(f64::from));
+
+    if row_ui.add_enabled(!disabled, control).changed() {
+        rs::set_float(key, edited, default, min_v, max_v);
+    }
+    if show_reset {
+        let reset_btn = egui::Button::new(
+            egui::RichText::new("Reset").size(11.0).color(dim_color),
+        )
+        .frame(false);
+        if row_ui.add(reset_btn).clicked() {
+            rs::set_float(key, default, default, min_v, max_v);
+        }
+    }
+}
+
 /// Reads settings().<item>.<member> for a row in the store: None for
 /// members the dialog doesn't have (the generic path answers those).
 pub fn lua_get(lua: &mlua::Lua, class: &str, key: &str) -> mlua::Result<Option<mlua::Value>> {
@@ -2324,13 +2363,13 @@ pub fn lua_get(lua: &mlua::Lua, class: &str, key: &str) -> mlua::Result<Option<m
     Ok(Some(match (d.kind, v) {
         (Kind::ReadOnly, _) => match key {
             "RobloxVersion" => Value::String(lua.create_string(version())?),
-            k => Value::Integer(live(k).unwrap_or(0).clamp(mlua::Integer::MIN as i64, mlua::Integer::MAX as i64) as mlua::Integer),
+            k => Value::Integer(clamp_i64_to_lua_int(live(k).unwrap_or(0))),
         },
         // Qt types have no Luau form (Studio: "Unable to get property Font, type QFont").
         (Kind::Font, _) => return Err(rt_err(format!("Unable to get property {key}, type QFont"))),
         (Kind::Dir, _) => return Err(rt_err(format!("Unable to get property {key}, type QDir"))),
         (Kind::Bool, Val::Bool(b)) => Value::Boolean(b),
-        (Kind::Int, Val::Num(n)) => Value::Integer((n.round() as i64).clamp(mlua::Integer::MIN as i64, mlua::Integer::MAX as i64) as mlua::Integer),
+        (Kind::Int, Val::Num(n)) => Value::Integer(clamp_i64_to_lua_int(n.round() as i64)),
         (Kind::Float, Val::Num(n)) => Value::Number(n),
         // Theme is a StudioTheme object and DisplayLanguage a string in
         // Studio; rustudio has neither object, so they're left unanswered.

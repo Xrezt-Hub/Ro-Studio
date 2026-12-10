@@ -2006,6 +2006,34 @@ fn face_file(
 /// Studio's Noto UI script faces (Arabic, Bengali, Devanagari, Georgian,
 /// Khmer, Myanmar, Sinhala, Thai), Studio's PlatformContent NotoSansCJKjp
 /// (Chinese/Japanese/Korean), then system symbol fonts as a last resort.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const MOBILE_FALLBACK_FILE_LIMIT_BYTES: u64 = 6 * 1024 * 1024;
+#[cfg(any(target_os = "ios", target_os = "android"))]
+const MOBILE_FALLBACK_TOTAL_BYTES: u64 = 8 * 1024 * 1024;
+
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn reserve_mobile_fallback_font(path: &std::path::Path, remaining_bytes: &mut u64) -> bool {
+    let is_collection = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ttc") || ext.eq_ignore_ascii_case("otc"));
+    if is_collection {
+        return false;
+    }
+    let file_size = match std::fs::metadata(path) {
+        Ok(meta) => meta.len(),
+        Err(_) => return false,
+    };
+    if file_size == 0
+        || file_size > MOBILE_FALLBACK_FILE_LIMIT_BYTES
+        || file_size > *remaining_bytes
+    {
+        return false;
+    }
+    *remaining_bytes -= file_size;
+    true
+}
+
 pub(crate) fn fallback_fonts() -> &'static [&'static [u8]] {
     static FONTS: std::sync::OnceLock<Vec<&'static [u8]>> = std::sync::OnceLock::new();
     FONTS.get_or_init(|| {
@@ -2043,27 +2071,16 @@ pub(crate) fn fallback_fonts() -> &'static [&'static [u8]] {
             }
         }
         #[cfg(any(target_os = "ios", target_os = "android"))]
-        let mut sys_budget: u64 = 8 * 1024 * 1024;
-        for p in rustudio_core::platform::fallback_font_files().iter().map(std::path::PathBuf::from) {
+        let mut mobile_font_budget: u64 = MOBILE_FALLBACK_TOTAL_BYTES;
+        for candidate in rustudio_core::platform::fallback_font_files()
+            .iter()
+            .map(std::path::PathBuf::from)
+        {
             #[cfg(any(target_os = "ios", target_os = "android"))]
-            {
-                let is_ttc = p
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("ttc") || e.eq_ignore_ascii_case("otc"));
-                if is_ttc {
-                    continue;
-                }
-                let Ok(meta) = std::fs::metadata(&p) else {
-                    continue;
-                };
-                let len = meta.len();
-                if len == 0 || len > 6 * 1024 * 1024 || len > sys_budget {
-                    continue;
-                }
-                sys_budget -= len;
+            if !reserve_mobile_fallback_font(&candidate, &mut mobile_font_budget) {
+                continue;
             }
-            files.push(p);
+            files.push(candidate);
         }
         files
             .iter()

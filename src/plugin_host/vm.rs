@@ -164,15 +164,26 @@ impl PluginVm {
         self.plugins.iter().find(|p| p.root == r || p.owned.contains(&r) || p.mouse == Some(r))
     }
 
+    /// Resolves the owning plugin root for a script tracked in any loaded plugin's
+    /// code, active script, or deferred script sets.
     pub fn plugin_root_for_script(&self, script: Ref) -> Option<Ref> {
-        self.plugins
-            .iter()
-            .find(|plugin| {
-                plugin.code.contains(&script)
-                    || plugin.scripts.contains(&script)
-                    || plugin.later.contains(&script)
-            })
-            .map(|plugin| plugin.root)
+        for entry in &self.plugins {
+            if entry.code.contains(&script)
+                || entry.scripts.contains(&script)
+                || entry.later.contains(&script)
+            {
+                return Some(entry.root);
+            }
+        }
+        None
+    }
+}
+
+/// Stamps the current connection sequence onto the VM's pending `SelectionChanged` queue.
+pub fn enqueue_selection_fire(lua: &Lua) {
+    let seq = world(lua).map(|w| w.conn_seq()).unwrap_or(0);
+    if let Some(mut host_vm) = vm(lua) {
+        host_vm.selection_fires.push(seq);
     }
 }
 
@@ -187,26 +198,27 @@ pub fn install(lua: &Lua) {
     }
 }
 
-/// The top of `r`'s ancestor chain that is a loaded plugin's root.
+/// Resolves the loaded plugin root that owns instance `r`, checking tracked
+/// script tables first before walking the DOM ancestor chain.
 pub fn plugin_root_of(lua: &Lua, r: Ref) -> Option<Ref> {
-    let roots: Vec<Ref> = {
-        let app = lua.app_data_ref::<PluginVm>()?;
-        if let Some(root) = app.plugin_root_for_script(r) {
-            return Some(root);
+    let candidate_roots: Vec<Ref> = {
+        let state = lua.app_data_ref::<PluginVm>()?;
+        if let Some(direct_root) = state.plugin_root_for_script(r) {
+            return Some(direct_root);
         }
-        app.plugins.iter().map(|plugin| plugin.root).collect()
+        state.plugins.iter().map(|p| p.root).collect()
     };
-    if roots.is_empty() {
+    if candidate_roots.is_empty() {
         return None;
     }
     let w = world(lua).ok()?;
-    let d = w.d();
-    let mut cur = r;
-    while let Some(i) = d.dom.get_by_ref(cur) {
-        if roots.contains(&cur) {
-            return Some(cur);
+    let doc = w.d();
+    let mut cursor = r;
+    while let Some(inst) = doc.dom.get_by_ref(cursor) {
+        if candidate_roots.contains(&cursor) {
+            return Some(cursor);
         }
-        cur = i.parent();
+        cursor = inst.parent();
     }
     None
 }
@@ -273,13 +285,19 @@ pub fn make_owned(lua: &Lua, owner: Ref, class: &str, props: Vec<(&str, Variant)
     Ok(r)
 }
 
+/// Emits a diagnostic plugin trace line when `RUSTUDIO_PLUGIN_TRACE` is set.
+fn plugin_trace_ui(plugin: PluginId, target: Ref, kind: &UiKind) {
+    static TRACE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *TRACE_ENABLED.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_TRACE").is_some()) {
+        eprintln!("[plugin-trace] record_ui plugin={plugin:?} ref={target:?} kind={kind:?}");
+    }
+}
+
 /// Records a UI object for the UI.
 pub fn record_ui(lua: &Lua, owner: Ref, r: Ref, kind: UiKind) {
     if let Some(mut v) = vm(lua) {
         let Some(id) = v.by_root(owner).map(|p| p.id) else { return };
-        if std::env::var_os("RUSTUDIO_PLUGIN_TRACE").is_some() {
-            eprintln!("[plugin-trace] record_ui plugin={id:?} ref={r:?} kind={kind:?}");
-        }
+        plugin_trace_ui(id, r, &kind);
         v.ui.push(UiItem { plugin: id, r, kind });
         v.ui_rev = v.ui_rev.wrapping_add(1);
     }

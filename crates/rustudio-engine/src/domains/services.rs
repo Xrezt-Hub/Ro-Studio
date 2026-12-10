@@ -27,6 +27,13 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use crate::runtime::*;
 
+#[inline]
+fn clamp_lua_int<T: TryInto<mlua::Integer>>(value: T) -> Value {
+    Value::Integer(value.try_into().unwrap_or(mlua::Integer::MAX))
+}
+
+
+
 #[path = "services_core.rs"]
 mod core_members;
 #[path = "services_encoding.rs"]
@@ -1517,7 +1524,7 @@ fn http_poll(lua: &Lua, id: u64) -> mlua::Result<MultiValue> {
     match r {
         Ok(resp) => {
             out.push_back(Value::Boolean(true));
-            out.push_back(Value::Integer(resp.status as mlua::Integer));
+            out.push_back(clamp_lua_int(resp.status));
             out.push_back(s(lua, resp.status_message)?);
             let h = lua.create_table()?;
             for (k, v) in resp.headers {
@@ -1699,13 +1706,13 @@ fn pump_streams(lua: &Lua) -> mlua::Result<()> {
                 match ev {
                     stream::Event::Opened(code, headers) => {
                         o.state = 1;
-                        fires.push((*r, "Opened", vec![Value::Integer(code as mlua::Integer), s(lua, headers)?]));
+                        fires.push((*r, "Opened", vec![clamp_lua_int(code), s(lua, headers)?]));
                     }
                     stream::Event::Message(m) => fires.push((*r, "MessageReceived", vec![s(lua, m)?])),
                     stream::Event::Error(code, m) => {
                         o.state = 2;
                         ended = true;
-                        fires.push((*r, "Error", vec![Value::Integer(code as mlua::Integer), s(lua, m)?]));
+                        fires.push((*r, "Error", vec![clamp_lua_int(code), s(lua, m)?]));
                     }
                     stream::Event::Closed => {
                         o.state = 3;
@@ -1929,9 +1936,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
             enum_val(lua, "WebStreamClientState", v)?
         }
         "SchedulerDutyCycle" | "SchedulerRate" if class == "TaskScheduler" => Value::Number(0.0),
-        "ThreadPoolSize" if class == "TaskScheduler" => Value::Integer(
-            std::thread::available_parallelism().map(|n| n.get() as mlua::Integer).unwrap_or(1),
-        ),
+        "ThreadPoolSize" if class == "TaskScheduler" => clamp_lua_int(std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1)),
         _ if class == "Stats" => match stats_prop(lua, key)? {
             Some(v) => v,
             None => return Ok(None),
@@ -1969,7 +1974,7 @@ fn stats_prop(lua: &Lua, key: &str) -> mlua::Result<Option<Value>> {
         "InstanceCount" => {
             let w = world(lua)?;
             let d = w.d();
-            Value::Integer(d.dom.descendants_of(d.dom.root_ref()).count() as mlua::Integer)
+            clamp_lua_int(d.dom.descendants_of(d.dom.root_ref()).count())
         }
         "PrimitivesCount" | "MovingPrimitivesCount" => {
             let w = world(lua)?;
@@ -1983,9 +1988,9 @@ fn stats_prop(lua: &Lua, key: &str) -> mlua::Result<Option<Value>> {
                     .filter(|i| w.velocities.get(&i.referent()).is_some_and(|v| v.length_squared() > 1e-6))
                     .count()
             };
-            Value::Integer(n as mlua::Integer)
+            clamp_lua_int(n)
         }
-        "ContactsCount" => Value::Integer(perf::contacts(world(lua)?.d().id) as mlua::Integer),
+        "ContactsCount" => clamp_lua_int(perf::contacts(world(lua)?.d().id)),
         "MemoryTrackingEnabled" => Value::Boolean(true),
         "FrameTime" => Value::Number(st(|s| s.frame_time)?),
         "HeartbeatTime" => Value::Number(st(|s| s.heartbeat_time)?),
@@ -2010,14 +2015,14 @@ fn stats_prop(lua: &Lua, key: &str) -> mlua::Result<Option<Value>> {
             match key {
                 "RenderCPUFrameTime" => Value::Number(f.cpu_s),
                 "RenderGPUFrameTime" => Value::Number(f.gpu_s),
-                "SceneDrawcallCount" => Value::Integer(f.n[0] as mlua::Integer),
-                "SceneTriangleCount" => Value::Integer(f.n[1] as mlua::Integer),
-                "ShadowsDrawcallCount" => Value::Integer(f.n[2] as mlua::Integer),
-                "ShadowsTriangleCount" => Value::Integer(f.n[3] as mlua::Integer),
-                "UI2DDrawcallCount" => Value::Integer(f.n[4] as mlua::Integer),
-                "UI2DTriangleCount" => Value::Integer(f.n[5] as mlua::Integer),
-                "UI3DDrawcallCount" => Value::Integer(f.n[6] as mlua::Integer),
-                "UI3DTriangleCount" => Value::Integer(f.n[7] as mlua::Integer),
+                "SceneDrawcallCount" => clamp_lua_int(f.n[0]),
+                "SceneTriangleCount" => clamp_lua_int(f.n[1]),
+                "ShadowsDrawcallCount" => clamp_lua_int(f.n[2]),
+                "ShadowsTriangleCount" => clamp_lua_int(f.n[3]),
+                "UI2DDrawcallCount" => clamp_lua_int(f.n[4]),
+                "UI2DTriangleCount" => clamp_lua_int(f.n[5]),
+                "UI3DDrawcallCount" => clamp_lua_int(f.n[6]),
+                "UI3DTriangleCount" => clamp_lua_int(f.n[7]),
                 _ => return Ok(None),
             }
         }

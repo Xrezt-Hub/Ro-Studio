@@ -98,7 +98,12 @@ pub fn paint_part_icon(p: &Painter, r: Rect, class: &str, shape: Option<u32>) ->
     let id = egui::Id::new(("primitive-icon", name));
     let texture = p.ctx().data_mut(|data| data.get_temp::<egui::TextureHandle>(id))
         .unwrap_or_else(|| {
-            let rgba = image::load_from_memory(bytes).expect("embedded primitive icon").to_rgba8();
+            let cached = crate::part_icons_cdn::load_part_icon_bytes(name);
+            let img_bytes: &[u8] = cached.as_deref().unwrap_or(bytes);
+            let rgba = image::load_from_memory(img_bytes)
+                .or_else(|_| image::load_from_memory(bytes))
+                .expect("embedded primitive icon")
+                .to_rgba8();
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [rgba.width() as usize, rgba.height() as usize], rgba.as_raw());
             let texture = p.ctx().load_texture(name, image, egui::TextureOptions::LINEAR);

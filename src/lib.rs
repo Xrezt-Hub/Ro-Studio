@@ -65,6 +65,7 @@ pub mod studio_settings;
 pub mod fidelity;
 pub mod engine_tables;
 pub mod icons;
+pub mod part_icons_cdn;
 pub mod live_drafts;
 pub mod live_sync;
 pub mod mcp;

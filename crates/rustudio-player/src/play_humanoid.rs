@@ -562,23 +562,29 @@ impl Game {
         if let Some((_, v)) = reqs.last() {
             s.physics.set_humanoid_velocity(model, Some(*v), None);
         }
-        // … and AssemblyAngularVelocity (T16: a Ragdoll given a spin).
-        if let Some(cid) = s.other_doc.as_ref().map(|d| d.id) {
-            let spins = rustudio_physics::physics::live::take_spin_sets_of(cid, |r| {
-                s.map.c2s.get(&r).is_some_and(|sr| s.physics.hums.of_part.get(sr) == Some(&model))
+        // Forward client-authored AssemblyAngularVelocity writes targeting this character.
+        if let Some(client_doc_id) = s.other_doc.as_ref().map(|d| d.id) {
+            let spin_writes = rustudio_physics::physics::live::take_spin_sets_of(client_doc_id, |client_ref| {
+                s.map
+                    .c2s
+                    .get(&client_ref)
+                    .is_some_and(|server_ref| s.physics.hums.of_part.get(server_ref) == Some(&model))
             });
-            if let Some((_, w)) = spins.last() {
-                s.physics.set_humanoid_velocity(model, None, Some(*w));
+            if let Some((_, angvel)) = spin_writes.last() {
+                s.physics.set_humanoid_velocity(model, None, Some(*angvel));
             }
         }
-        // Movers on client-owned assemblies and on the player's character
-        // (both client-created and client-edited replicated movers like
-        // VectorForce on HumanoidRootPart).
-        if let (Some(cd), Some(mc)) = (s.other_doc.as_ref(), model_c) {
-            let mut owned = rustudio_engine::runtime::domains::world::part::player_owned_roots(self.doc.id);
-            owned.extend(s.character.as_ref().and_then(|c| c.seat));
-            s.physics.set_owned_movers(&self.doc, cd, &s.map.s2c, &s.map.c2s, &owned);
-            s.physics.set_client_movers(cd, &s.map.c2s, mc);
+        // Forward client-owned assembly movers/joints (including active VehicleSeat
+        // assemblies) and character-attached client movers to server physics.
+        if let (Some(client_doc), Some(client_model)) = (s.other_doc.as_ref(), model_c) {
+            let mut owned_roots =
+                rustudio_engine::runtime::domains::world::part::player_owned_roots(self.doc.id);
+            if let Some(seat_part) = s.character.as_ref().and_then(|c| c.seat) {
+                owned_roots.push(seat_part);
+            }
+            s.physics
+                .set_owned_movers(&self.doc, client_doc, &s.map.s2c, &s.map.c2s, &owned_roots);
+            s.physics.set_client_movers(client_doc, &s.map.c2s, client_model);
         }
     }
 
@@ -1525,41 +1531,51 @@ impl Game {
                     .count()
             })
             .unwrap_or(0);
-        let needs_acc_sync = self.play.as_ref().is_some_and(|s| {
-            let has_late = parts.iter().any(|(r, _)| !s.physics.skip.contains(r));
-            let acc_changed = s.character.as_ref().is_some_and(|ch| ch.accessories_seen != acc_count);
-            has_late || acc_changed
-        });
-        if needs_acc_sync {
-            let rig_type = self
-                .play
-                .as_ref()
-                .and_then(|s| s.character.as_ref())
-                .map(|ch| ch.rig_type)
-                .unwrap_or(RigType::R15);
+        let (has_late_parts, accessories_changed, rig_type) = self
+            .play
+            .as_ref()
+            .map(|session| {
+                let late = parts.iter().any(|(part_ref, _)| !session.physics.skip.contains(part_ref));
+                let acc_diff = session
+                    .character
+                    .as_ref()
+                    .is_some_and(|ch| ch.accessories_seen != acc_count);
+                let rt = session
+                    .character
+                    .as_ref()
+                    .map(|ch| ch.rig_type)
+                    .unwrap_or(RigType::R15);
+                (late, acc_diff, rt)
+            })
+            .unwrap_or((false, false, RigType::R15));
+
+        if has_late_parts || accessories_changed {
             sync_character_accessories(&mut self.doc, model, rig_type);
-            for (r, x) in parts.iter_mut() {
-                if let Some(updated) = rustudio_render::scene::xform_of(&self.doc, *r) {
-                    if !held.contains_key(r) {
-                        *x = updated;
+            for (part_ref, part_xf) in parts.iter_mut() {
+                if !held.contains_key(part_ref) {
+                    if let Some(synced_xf) = rustudio_render::scene::xform_of(&self.doc, *part_ref) {
+                        *part_xf = synced_xf;
                     }
                 }
             }
         }
+
         let Some(s) = self.play.as_mut() else { return };
-        // Claim late descendants before the physics sync. Otherwise the
-        // character body can collide with a duplicate in the loose world.
-        let late: Vec<Ref> = parts.iter().map(|(r, _)| *r).filter(|r| !s.physics.skip.contains(r)).collect();
-        if !late.is_empty() {
-            s.physics.skip.extend(late.iter().copied());
+        let late_parts: Vec<Ref> = parts
+            .iter()
+            .map(|(part_ref, _)| *part_ref)
+            .filter(|part_ref| !s.physics.skip.contains(part_ref))
+            .collect();
+        if !late_parts.is_empty() {
+            s.physics.skip.extend(late_parts.iter().copied());
             if let Some(ch) = s.character.as_mut() {
-                ch.carried.extend(late.iter().copied());
+                ch.carried.extend(late_parts.iter().copied());
                 ch.rig.refresh_attached(&self.doc, model);
                 ch.accessories_seen = acc_count;
             }
-            s.physics.refresh(late);
-        } else if let Some(ch) = s.character.as_mut() {
-            if ch.accessories_seen != acc_count {
+            s.physics.refresh(late_parts);
+        } else if accessories_changed {
+            if let Some(ch) = s.character.as_mut() {
                 ch.rig.refresh_attached(&self.doc, model);
                 ch.accessories_seen = acc_count;
             }

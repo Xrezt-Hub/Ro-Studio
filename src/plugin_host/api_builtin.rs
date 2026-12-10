@@ -937,6 +937,12 @@ fn load_heightmap_image(id: &str) -> Result<rustudio_core::texture::Rgba, String
 /// `IsValidHeightmap`, `IsValidColormap`, `GetHeightmapPreviewAsync`,
 /// `ImportHeightmap`, `ImportHeightmapWithMaterialSlotsAsync`,
 /// `CancelImportHeightmap`, `SetImportHeightmapPaused`.
+/// Safely clamps an unsigned 32-bit dimension into a signed 32-bit `mlua::Integer`.
+#[inline]
+fn clamp_u32_to_lua_int(dim: u32) -> mlua::Integer {
+    i32::try_from(dim).unwrap_or(i32::MAX) as mlua::Integer
+}
+
 pub(super) fn heightmap_call(
     lua: &Lua,
     this: Ref,
@@ -951,8 +957,8 @@ pub(super) fn heightmap_call(
                 Ok(img) => Ok(MultiValue::from_iter([
                     Value::Boolean(true),
                     lstr(lua, "")?,
-                    Value::Integer(img.width.min(mlua::Integer::MAX as u32) as mlua::Integer),
-                    Value::Integer(img.height.min(mlua::Integer::MAX as u32) as mlua::Integer),
+                    Value::Integer(clamp_u32_to_lua_int(img.width)),
+                    Value::Integer(clamp_u32_to_lua_int(img.height)),
                     Value::Integer(4),
                     Value::Integer(1),
                 ])),
@@ -972,8 +978,8 @@ pub(super) fn heightmap_call(
                 Ok(img) => Ok(MultiValue::from_iter([
                     Value::Boolean(true),
                     lstr(lua, "")?,
-                    Value::Integer(img.width.min(mlua::Integer::MAX as u32) as mlua::Integer),
-                    Value::Integer(img.height.min(mlua::Integer::MAX as u32) as mlua::Integer),
+                    Value::Integer(clamp_u32_to_lua_int(img.width)),
+                    Value::Integer(clamp_u32_to_lua_int(img.height)),
                     Value::Integer(4),
                 ])),
                 Err(e) => Ok(MultiValue::from_iter([

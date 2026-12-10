@@ -159,9 +159,12 @@ pub fn terrain(
         }
         let box_count = u8::try_from(chunk.boxes.len()).map_err(|_| "too many terrain boxes")?;
         raw.push(box_count);
-        for &(offset, extent) in &chunk.boxes {
+        for &(start, end) in &chunk.boxes {
             for a in 0..3 {
-                raw.push((offset[a] & 15) | ((extent[a].saturating_sub(1) & 15) << 4));
+                if start[a] >= end[a] || end[a] > 16 {
+                    return Err("invalid terrain box bounds".into());
+                }
+                raw.push((start[a] & 15) | (((end[a] - 1) & 15) << 4));
             }
         }
     }

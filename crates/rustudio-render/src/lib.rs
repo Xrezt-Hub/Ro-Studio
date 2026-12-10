@@ -38,41 +38,59 @@ pub mod scene;
 pub mod camera;
 pub mod snapshot;
 
-/// Stack size for compiling large WGSL shaders via `naga` on Android/iOS.
+/// Stack size (8 MiB) reserved for WGSL parsing and pipeline compilation on
+/// mobile platforms where default worker/UI thread stacks are small.
 pub const SHADER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
 std::thread_local! {
-    static IN_SHADER_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static ON_SHADER_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Runs `f` on an 8 MiB stack on iOS/Android (inline on other targets).
+/// Executes `work` on a dedicated 8 MiB stack thread on mobile targets so
+/// deep WGSL/naga recursion cannot overflow small platform stacks. If the
+/// caller is already running on a shader-stack thread, executes inline to
+/// prevent nested thread spawning.
 #[cfg(any(target_os = "ios", target_os = "android"))]
-pub(crate) fn with_shader_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    if IN_SHADER_STACK.with(|c| c.get()) {
-        return f();
+pub(crate) fn with_shader_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    if ON_SHADER_THREAD.with(|flag| flag.get()) {
+        return work();
     }
-    let cell = std::sync::Mutex::new(Some(f));
-    std::thread::scope(|s| {
-        match std::thread::Builder::new()
-            .name("android-shader".into())
+    let slot = std::sync::Mutex::new(Some(work));
+    std::thread::scope(|scope| {
+        let spawned = std::thread::Builder::new()
+            .name("wgsl-shader-compile".to_owned())
             .stack_size(SHADER_STACK_SIZE)
-            .spawn_scoped(s, || {
-                IN_SHADER_STACK.with(|c| c.set(true));
-                let f = cell.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
-                f()
-            }) {
-            Ok(h) => h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)),
+            .spawn_scoped(scope, || {
+                ON_SHADER_THREAD.with(|flag| flag.set(true));
+                let task = slot
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take()
+                    .expect("shader compile closure missing");
+                task()
+            });
+        match spawned {
+            Ok(handle) => match handle.join() {
+                Ok(result) => result,
+                Err(payload) => std::panic::resume_unwind(payload),
+            },
             Err(_) => {
-                let f = cell.lock().unwrap_or_else(|e| e.into_inner()).take().unwrap();
-                f()
+                // Fall back to inline execution if the OS refuses to spawn a thread.
+                let task = slot
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .take()
+                    .expect("shader compile closure missing");
+                task()
             }
         }
     })
 }
 
+/// On desktop targets the default thread stack is already large enough; run inline.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-#[inline(always)]
-pub(crate) fn with_shader_stack<R: Send>(f: impl FnOnce() -> R + Send) -> R {
-    f()
+#[inline]
+pub(crate) fn with_shader_stack<R: Send>(work: impl FnOnce() -> R + Send) -> R {
+    work()
 }

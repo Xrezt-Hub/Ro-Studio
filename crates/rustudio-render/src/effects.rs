@@ -1623,57 +1623,125 @@ struct ParticleCand {
 }
 
 struct PreparedEmitter {
-    start: usize,
-    end: usize,
-    lo: Vec3,
-    hi: Vec3,
-    area_sum: f32,
+    range: std::ops::Range<usize>,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
+    screen_area: f32,
 }
 
+/// Maps a particle's stable random seed onto `[0.0, 1.0)` so overdraw thinning
+/// drops the same subset of particles deterministically across frames.
 #[inline]
-fn particle_rank(seed: u32) -> f32 {
-    let mut x = seed.wrapping_add(0x9E37_79B9);
-    x ^= x >> 16;
-    x = x.wrapping_mul(0x7FEB_352D);
-    x ^= x >> 15;
-    x = x.wrapping_mul(0x846C_A68B);
-    x ^= x >> 16;
-    (x as f32) * (1.0 / 4_294_967_296.0)
+fn particle_priority(seed: u32) -> f32 {
+    let mut h = seed ^ 0xA5A5_5A5A;
+    h = h.wrapping_mul(0x85EB_CA6B);
+    h ^= h >> 13;
+    h = h.wrapping_mul(0xC2B2_AE35);
+    h ^= h >> 16;
+    (h as f32) * (1.0 / 4_294_967_296.0)
 }
 
+/// Smoothly fades particles whose deterministic priority falls near `keep_ratio`
+/// to prevent popping as screen-space overdraw changes.
 #[inline]
-fn overdraw_fade(rank: f32, keep: f32) -> f32 {
-    if keep >= 1.0 {
+fn overdraw_alpha_weight(priority: f32, keep_ratio: f32) -> f32 {
+    if keep_ratio >= 1.0 {
         return 1.0;
     }
-    if keep <= 0.0 || rank >= keep {
+    if keep_ratio <= 0.0 || priority >= keep_ratio {
         return 0.0;
     }
-    let band = (1.0 - keep).min(0.15 * keep);
-    let fade_start = keep - band;
-    if rank <= fade_start || band <= 1e-6 {
+    let ramp = (1.0 - keep_ratio).min(0.15 * keep_ratio);
+    let knee = keep_ratio - ramp;
+    if priority <= knee || ramp <= 1e-6 {
         1.0
     } else {
-        ((keep - rank) / band).clamp(0.0, 1.0)
+        ((keep_ratio - priority) / ramp).clamp(0.0, 1.0)
     }
 }
 
-fn solve_overdraw_lambda(cands: &[ParticleCand], budget: f32) -> f32 {
+/// Binary-searches the per-particle screen-area cap `cap` in `[0, 1]` such that
+/// `sum(min(cand.area, cap)) <= budget`.
+fn compute_overdraw_cap(cands: &[ParticleCand], budget: f32) -> f32 {
     if budget <= 0.0 {
         return 0.0;
     }
-    let mut lo = 0.0f32;
-    let mut hi = 1.0f32;
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
     for _ in 0..16 {
-        let mid = 0.5 * (lo + hi);
-        let sum: f32 = cands.iter().map(|c| c.area.min(mid)).sum();
-        if sum > budget {
-            hi = mid;
+        let mid = 0.5 * (low + high);
+        let capped_sum: f32 = cands.iter().map(|cand| cand.area.min(mid)).sum();
+        if capped_sum > budget {
+            high = mid;
         } else {
-            lo = mid;
+            low = mid;
         }
     }
-    lo
+    low
+}
+
+/// Projects a particle into NDC, culls it if its projected footprint misses
+/// `[-1, 1]^2`, and returns its clamped screen-coverage fraction in `[0, 1]`.
+#[inline]
+fn project_particle_coverage(
+    center: Vec3,
+    half_x: f32,
+    half_y: f32,
+    sin_rot: f32,
+    cos_rot: f32,
+    is_billboard: bool,
+    view: &View,
+) -> Option<f32> {
+    let clip = view.vp * center.extend(1.0);
+    if clip.w <= 1e-4 {
+        return None;
+    }
+    let inv_w = 1.0 / clip.w;
+    let ndc_x = clip.x * inv_w;
+    let ndc_y = clip.y * inv_w;
+
+    if is_billboard {
+        let half_ndc_x = (cos_rot.abs() * half_x + sin_rot.abs() * half_y) * view.ndc_x_per_stud * inv_w;
+        let half_ndc_y = (sin_rot.abs() * half_x + cos_rot.abs() * half_y) * view.ndc_y_per_stud * inv_w;
+        let min_x = (ndc_x - half_ndc_x).max(-1.0);
+        let max_x = (ndc_x + half_ndc_x).min(1.0);
+        let min_y = (ndc_y - half_ndc_y).max(-1.0);
+        let max_y = (ndc_y + half_ndc_y).min(1.0);
+        if max_x <= min_x || max_y <= min_y {
+            return None;
+        }
+        let clipped_box_area = (max_x - min_x) * (max_y - min_y) * 0.25;
+        let quad_x = (half_x * view.ndc_x_per_stud * inv_w).min(std::f32::consts::SQRT_2);
+        let quad_y = (half_y * view.ndc_y_per_stud * inv_w).min(std::f32::consts::SQRT_2);
+        return Some(clipped_box_area.min(quad_x * quad_y).clamp(0.0, 1.0));
+    }
+
+    let bound_radius = half_x.hypot(half_y);
+    let safe_inv_w = if view.ortho {
+        inv_w
+    } else {
+        1.0 / clip.w.max(mech::NEAR)
+    };
+    let quad_x = (half_x * view.ndc_x_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
+    let quad_y = (half_y * view.ndc_y_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
+    let quad_area = quad_x * quad_y;
+
+    if view.ortho || clip.w > bound_radius {
+        let rad_ndc_x = bound_radius * view.ndc_x_per_stud * inv_w;
+        let rad_ndc_y = bound_radius * view.ndc_y_per_stud * inv_w;
+        let min_x = (ndc_x - rad_ndc_x).max(-1.0);
+        let max_x = (ndc_x + rad_ndc_x).min(1.0);
+        let min_y = (ndc_y - rad_ndc_y).max(-1.0);
+        let max_y = (ndc_y + rad_ndc_y).min(1.0);
+        if max_x <= min_x || max_y <= min_y {
+            return None;
+        }
+        let clipped_box_area = (max_x - min_x) * (max_y - min_y) * 0.25;
+        Some(clipped_box_area.min(quad_area).clamp(0.0, 1.0))
+    } else {
+        // Particle straddles the near plane; keep conservatively.
+        Some(quad_area.clamp(0.0, 1.0))
+    }
 }
 
 fn particles_prepare(
@@ -1684,14 +1752,20 @@ fn particles_prepare(
     out_cands: &mut Vec<ParticleCand>,
 ) -> Option<PreparedEmitter> {
     let start = out_cands.len();
-    let mut lo = Vec3::splat(f32::MAX);
-    let mut hi = Vec3::splat(f32::MIN);
-    let mut area_sum = 0.0f32;
-    let clip_near_billboard = !view.ortho && c.orientation == 0 && c.zoffset == 0.0;
-    for (i, p) in st.particles.iter().enumerate() {
+    let mut bounds_min = Vec3::splat(f32::MAX);
+    let mut bounds_max = Vec3::splat(f32::MIN);
+    let mut screen_area = 0.0f32;
+    let is_billboard = c.orientation == 0;
+    let min_depth = if !view.ortho && is_billboard && c.zoffset == 0.0 {
+        mech::NEAR
+    } else {
+        0.001
+    };
+
+    for (idx, p) in st.particles.iter().enumerate() {
         let center = if c.locked { xf.pos + xf.rot * p.pos } else { p.pos };
         let depth = (center - view.pos).dot(view.forward);
-        if depth < 0.001 || (clip_near_billboard && depth < mech::NEAR) {
+        if depth < min_depth {
             continue;
         }
         let t = (p.age / p.life.max(1e-6)).clamp(0.0, 1.0);
@@ -1707,63 +1781,31 @@ fn particles_prepare(
         if alpha <= 0.0 {
             continue;
         }
-        let s = c.squash.at(t, p.env[2]);
-        let (sa, sb) = if s <= 0.0 { (1.0 - s, 1.0 / (1.0 - s)) } else { (1.0 / (1.0 + s), 1.0 + s) };
-        let (sin, cos) = p.rot.to_radians().sin_cos();
-
-        let clip = view.vp * center.extend(1.0);
-        if clip.w <= 1e-4 {
-            continue;
-        }
-        let inv_w = 1.0 / clip.w;
-        let nx = clip.x * inv_w;
-        let ny = clip.y * inv_w;
-        let r_x = (half * sa).abs();
-        let r_y = (half * sb).abs();
-        let area = if c.orientation == 0 {
-            let rx = (cos.abs() * r_x + sin.abs() * r_y) * view.ndc_x_per_stud * inv_w;
-            let ry = (sin.abs() * r_x + cos.abs() * r_y) * view.ndc_y_per_stud * inv_w;
-            let x0 = (nx - rx).max(-1.0);
-            let x1 = (nx + rx).min(1.0);
-            let y0 = (ny - ry).max(-1.0);
-            let y1 = (ny + ry).min(1.0);
-            if x1 <= x0 || y1 <= y0 {
-                continue;
-            }
-            let aabb_area = (x1 - x0) * (y1 - y0) * 0.25;
-            let ex = (r_x * view.ndc_x_per_stud * inv_w).min(std::f32::consts::SQRT_2);
-            let ey = (r_y * view.ndc_y_per_stud * inv_w).min(std::f32::consts::SQRT_2);
-            let quad_area = ex * ey;
-            aabb_area.min(quad_area).clamp(0.0, 1.0)
+        let squash = c.squash.at(t, p.env[2]);
+        let (sa, sb) = if squash <= 0.0 {
+            (1.0 - squash, 1.0 / (1.0 - squash))
         } else {
-            let r = r_x.hypot(r_y);
-            let safe_inv_w = if view.ortho { inv_w } else { 1.0 / clip.w.max(mech::NEAR) };
-            let ex = (r_x * view.ndc_x_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
-            let ey = (r_y * view.ndc_y_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
-            let quad_area = ex * ey;
-            if view.ortho || clip.w > r {
-                let rx = r * view.ndc_x_per_stud * inv_w;
-                let ry = r * view.ndc_y_per_stud * inv_w;
-                let x0 = (nx - rx).max(-1.0);
-                let x1 = (nx + rx).min(1.0);
-                let y0 = (ny - ry).max(-1.0);
-                let y1 = (ny + ry).min(1.0);
-                if x1 <= x0 || y1 <= y0 {
-                    continue;
-                }
-                let aabb_area = (x1 - x0) * (y1 - y0) * 0.25;
-                aabb_area.min(quad_area).clamp(0.0, 1.0)
-            } else {
-                quad_area.clamp(0.0, 1.0)
-            }
+            (1.0 / (1.0 + squash), 1.0 + squash)
+        };
+        let (sin, cos) = p.rot.to_radians().sin_cos();
+        let Some(area) = project_particle_coverage(
+            center,
+            (half * sa).abs(),
+            (half * sb).abs(),
+            sin,
+            cos,
+            is_billboard,
+            view,
+        ) else {
+            continue;
         };
 
-        lo = lo.min(center);
-        hi = hi.max(center);
-        area_sum += area;
+        bounds_min = bounds_min.min(center);
+        bounds_max = bounds_max.max(center);
+        screen_area += area;
         out_cands.push(ParticleCand {
             depth,
-            idx: i as u32,
+            idx: idx as u32,
             center,
             area,
             t,
@@ -1775,11 +1817,47 @@ fn particles_prepare(
             cos,
         });
     }
+
     let end = out_cands.len();
     if end == start {
         return None;
     }
-    Some(PreparedEmitter { start, end, lo, hi, area_sum })
+    Some(PreparedEmitter {
+        range: start..end,
+        bounds_min,
+        bounds_max,
+        screen_area,
+    })
+}
+
+fn thin_candidates_for_overdraw(
+    cands: &mut [ParticleCand],
+    st: &EmitterState,
+    area_cap: f32,
+) -> usize {
+    if !area_cap.is_finite() || cands.len() <= 4 {
+        return cands.len();
+    }
+    let mut write_idx = 0usize;
+    for read_idx in 0..cands.len() {
+        let mut cand = cands[read_idx];
+        if cand.area > area_cap {
+            let keep_ratio = (area_cap / cand.area).clamp(0.0, 1.0);
+            let priority = particle_priority(st.particles[cand.idx as usize].seed);
+            let weight = overdraw_alpha_weight(priority, keep_ratio);
+            if weight <= 0.0 {
+                continue;
+            }
+            let opacity_boost = (1.0 / keep_ratio).min(2.0);
+            cand.alpha = (1.0 - (1.0 - cand.alpha).powf(opacity_boost)) * weight;
+            if cand.alpha <= 0.0 {
+                continue;
+            }
+        }
+        cands[write_idx] = cand;
+        write_idx += 1;
+    }
+    write_idx
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1800,30 +1878,7 @@ fn particles_collect(
     if cands.is_empty() || *budget == 0 {
         return;
     }
-    let keep_len = if lambda.is_finite() && cands.len() > 4 {
-        let mut w = 0usize;
-        for i in 0..cands.len() {
-            let mut cand = cands[i];
-            if cand.area > lambda {
-                let keep = (lambda / cand.area).clamp(0.0, 1.0);
-                let rank = particle_rank(st.particles[cand.idx as usize].seed);
-                let fade = overdraw_fade(rank, keep);
-                if fade <= 0.0 {
-                    continue;
-                }
-                let boost = (1.0 / keep).min(2.0);
-                cand.alpha = (1.0 - (1.0 - cand.alpha).powf(boost)) * fade;
-                if cand.alpha <= 0.0 {
-                    continue;
-                }
-            }
-            cands[w] = cand;
-            w += 1;
-        }
-        w
-    } else {
-        cands.len()
-    };
+    let keep_len = thin_candidates_for_overdraw(cands, st, lambda);
     let slice = &cands[..keep_len];
     if slice.is_empty() {
         return;
@@ -2837,62 +2892,62 @@ impl Effects {
                 )
             })
         };
-        enum BatchKind {
-            Emitter(Ref),
-            Sparkles(Ref, usize),
+        enum EmitterSource {
+            Standard(Ref),
+            SparklesLayer(Ref, usize),
         }
-        struct PreparedBatch {
-            kind: BatchKind,
-            emitter_seq: u32,
+        struct EmitterBatch {
+            source: EmitterSource,
+            seq: u32,
             xf: Xform,
             tex: (TextureId, bool),
-            prep: PreparedEmitter,
+            prepared: PreparedEmitter,
         }
+
         self.cands.clear();
-        let mut batches: Vec<PreparedBatch> = Vec::with_capacity(emitters.len());
+        let mut prepared_batches: Vec<EmitterBatch> = Vec::with_capacity(emitters.len());
         let mut total_area = 0.0f32;
         for (_, emitter_idx, r, xf, _) in emitters {
             match self.cfg.get(&r) {
-                Some(Cfg::Emitter(c)) => {
-                    let Some(st) = self.emitters.get(&r) else { continue };
-                    n_particles += st.particles.len();
-                    if c.texture.is_none() {
+                Some(Cfg::Emitter(cfg)) => {
+                    let Some(state) = self.emitters.get(&r) else { continue };
+                    n_particles += state.particles.len();
+                    if cfg.texture.is_none() {
                         continue;
                     }
-                    let Some(tex) = particle_texture_id(&c.texture, c.sparkles, &mut texture) else { continue };
-                    if let Some(prep) = particles_prepare(c, st, &xf, &view, &mut self.cands) {
-                        total_area += prep.area_sum;
-                        batches.push(PreparedBatch {
-                            kind: BatchKind::Emitter(r),
-                            emitter_seq: emitter_idx * 2,
+                    let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
+                        continue;
+                    };
+                    if let Some(prepared) = particles_prepare(cfg, state, &xf, &view, &mut self.cands) {
+                        total_area += prepared.screen_area;
+                        prepared_batches.push(EmitterBatch {
+                            source: EmitterSource::Standard(r),
+                            seq: emitter_idx * 2,
                             xf,
                             tex,
-                            prep,
+                            prepared,
                         });
                     }
                 }
-                Some(Cfg::Sparkles(pair)) => {
-                    for (sub_idx, (c, st)) in [
-                        (&pair[0], self.emitters.get(&r)),
-                        (&pair[1], self.sparkles_extra.get(&r)),
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    {
-                        let Some(st) = st else { continue };
-                        if st.particles.is_empty() || c.texture.is_none() {
+                Some(Cfg::Sparkles(layers)) => {
+                    let layer_states = [self.emitters.get(&r), self.sparkles_extra.get(&r)];
+                    for (layer_idx, (cfg, state)) in layers.iter().zip(layer_states).enumerate() {
+                        let Some(state) = state else { continue };
+                        if state.particles.is_empty() || cfg.texture.is_none() {
                             continue;
                         }
-                        n_particles += st.particles.len();
-                        let Some(tex) = particle_texture_id(&c.texture, c.sparkles, &mut texture) else { continue };
-                        if let Some(prep) = particles_prepare(c, st, &xf, &view, &mut self.cands) {
-                            total_area += prep.area_sum;
-                            batches.push(PreparedBatch {
-                                kind: BatchKind::Sparkles(r, sub_idx),
-                                emitter_seq: emitter_idx * 2 + sub_idx as u32,
+                        n_particles += state.particles.len();
+                        let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
+                            continue;
+                        };
+                        if let Some(prepared) = particles_prepare(cfg, state, &xf, &view, &mut self.cands) {
+                            total_area += prepared.screen_area;
+                            prepared_batches.push(EmitterBatch {
+                                source: EmitterSource::SparklesLayer(r, layer_idx),
+                                seq: emitter_idx * 2 + layer_idx as u32,
                                 xf,
                                 tex,
-                                prep,
+                                prepared,
                             });
                         }
                     }
@@ -2900,39 +2955,44 @@ impl Effects {
                 _ => continue,
             }
         }
-        let lambda = if total_area > overdraw_budget {
-            solve_overdraw_lambda(&self.cands, overdraw_budget)
+
+        let area_cap = if total_area > overdraw_budget {
+            compute_overdraw_cap(&self.cands, overdraw_budget)
         } else {
             f32::INFINITY
         };
         let mut budget = particle_budget;
         let mut sorted_particles: Vec<SortedParticle> = Vec::new();
-        for batch in batches {
-            let (c, st) = match batch.kind {
-                BatchKind::Emitter(r) => {
-                    let Some(Cfg::Emitter(c)) = self.cfg.get(&r) else { continue };
-                    let Some(st) = self.emitters.get(&r) else { continue };
-                    (c.as_ref(), st)
+        for batch in prepared_batches {
+            let (cfg, state) = match batch.source {
+                EmitterSource::Standard(r) => {
+                    let Some(Cfg::Emitter(cfg)) = self.cfg.get(&r) else { continue };
+                    let Some(state) = self.emitters.get(&r) else { continue };
+                    (cfg.as_ref(), state)
                 }
-                BatchKind::Sparkles(r, sub_idx) => {
-                    let Some(Cfg::Sparkles(pair)) = self.cfg.get(&r) else { continue };
-                    let st = if sub_idx == 0 { self.emitters.get(&r) } else { self.sparkles_extra.get(&r) };
-                    let Some(st) = st else { continue };
-                    (&pair[sub_idx], st)
+                EmitterSource::SparklesLayer(r, layer_idx) => {
+                    let Some(Cfg::Sparkles(layers)) = self.cfg.get(&r) else { continue };
+                    let state = if layer_idx == 0 {
+                        self.emitters.get(&r)
+                    } else {
+                        self.sparkles_extra.get(&r)
+                    };
+                    let Some(state) = state else { continue };
+                    (&layers[layer_idx], state)
                 }
             };
-            let slice = &mut self.cands[batch.prep.start..batch.prep.end];
+            let slice = &mut self.cands[batch.prepared.range];
             particles_collect(
-                c,
-                st,
+                cfg,
+                state,
                 &batch.xf,
                 &view,
                 batch.tex,
-                batch.emitter_seq,
+                batch.seq,
                 slice,
-                batch.prep.lo,
-                batch.prep.hi,
-                lambda,
+                batch.prepared.bounds_min,
+                batch.prepared.bounds_max,
+                area_cap,
                 &mut budget,
                 &mut sorted_particles,
             );

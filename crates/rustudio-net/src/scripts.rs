@@ -1,9 +1,29 @@
-//! Native LiveScripting atomic source updates (Studio 0.746).
+//! Native LiveScripting atomic source updates and edit-session signaling
+//! (Studio 0.746+).
+
 use crate::replicator::PropValue;
 use md5::{Digest, Md5};
 
+/// Payload for `LiveScriptingService.LiveEditingClientConfiguration`.
 pub fn client_configuration() -> PropValue {
     PropValue::String("{\"version\":\"1\"}".into())
+}
+
+/// Event arguments for `LiveScriptingService.BeginEdit`: announces that
+/// `user_id` has started an interactive edit session on `script_guid`.
+pub fn begin_edit(user_id: i64, script_guid: &str) -> Vec<PropValue> {
+    vec![PropValue::Int(user_id), PropValue::String(script_guid.into())]
+}
+
+/// Event arguments for `LiveScriptingService.EndEdit`: announces that `user_id`
+/// has ended their active script edit session.
+pub fn end_edit(user_id: i64) -> Vec<PropValue> {
+    vec![PropValue::Int(user_id)]
+}
+
+/// Event arguments for requesting collaborator edit status on `script_guid`.
+pub fn collaborator_status_request(script_guid: &str) -> Vec<PropValue> {
+    vec![PropValue::String(script_guid.into())]
 }
 
 /// Atom positions are zero: replacing the whole draft avoids splitting Unicode.
@@ -29,6 +49,20 @@ pub fn replace(request: i64, guid: &str, base: &str, text: &str) -> Vec<PropValu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_session_signaling_helpers_encode_expected_arguments() {
+        assert_eq!(
+            begin_edit(42, "{script-guid}"),
+            vec![PropValue::Int(42), PropValue::String("{script-guid}".into())]
+        );
+        assert_eq!(end_edit(42), vec![PropValue::Int(42)]);
+        assert_eq!(
+            collaborator_status_request("{script-guid}"),
+            vec![PropValue::String("{script-guid}".into())]
+        );
+    }
+
     #[test]
     fn replacement_keeps_unicode_and_a_compare_and_set_precondition() {
         let args = replace(7, "guid", "return '🦊'\n", "return 'é'\n");

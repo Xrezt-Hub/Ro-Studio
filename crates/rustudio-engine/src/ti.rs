@@ -138,6 +138,26 @@ pub fn bundled_fonts() -> egui::FontDefinitions {
     defs
 }
 
+/// Registers the shared script fallback faces (including Thai, CJK, Arabic,
+/// and emoji) into both Proportional and Monospace font families so UI labels
+/// and the monospace Script Editor resolve non-Latin glyphs consistently.
+fn register_shared_script_fallbacks(defs: &mut egui::FontDefinitions) {
+    const TARGET_FAMILIES: [FontFamily; 2] = [FontFamily::Proportional, FontFamily::Monospace];
+    for (idx, font_bytes) in crate::gui::fallback_fonts().iter().enumerate() {
+        let face_key = format!("rbx:fallback{idx}");
+        defs.font_data.insert(
+            face_key.clone(),
+            std::sync::Arc::new(crate::gui::fallback_font_data(font_bytes)),
+        );
+        for family in TARGET_FAMILIES {
+            defs.families
+                .entry(family)
+                .or_default()
+                .push(face_key.clone());
+        }
+    }
+}
+
 /// Adds the icon fonts and Studio's Builder Sans to egui.
 pub fn install(ctx: &egui::Context) {
     let mut defs = bundled_fonts();
@@ -168,17 +188,7 @@ pub fn install(ctx: &egui::Context) {
             defs.families.entry(family).or_default().insert(0, key.into());
         }
     }
-    // Symbols and scripts the faces lack (emoji, Arabic, CJK, Thai, ...):
-    // the same shared fallback fonts as game fonts get. Monospace needs them
-    // too so the Script Editor renders Thai and other non-Latin scripts.
-    for (i, bytes) in crate::gui::fallback_fonts().iter().enumerate() {
-        let key = format!("rbx:fallback{i}");
-        defs.font_data
-            .insert(key.clone(), std::sync::Arc::new(crate::gui::fallback_font_data(bytes)));
-        for family in [FontFamily::Proportional, FontFamily::Monospace] {
-            defs.families.entry(family).or_default().push(key.clone());
-        }
-    }
+    register_shared_script_fallbacks(&mut defs);
     let mono = defs.families[&FontFamily::Monospace].clone();
     defs.families.entry(FontFamily::Name("mono-bold".into())).or_default().extend(mono);
     // Bold falls back to the regular face (and then egui's) when missing.

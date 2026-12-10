@@ -1840,308 +1840,141 @@ impl Physics {
         }
     }
 
-    /// The owning client's movers on its character (read each frame from
-    /// the client document): both client-only movers (`foreign` / `foreign_descs`)
-    /// and replicated movers whose properties a LocalScript mutates locally
-    /// (`owned_movers` / `owned_descs`, matching Studio where the owning client
-    /// simulates its character from its own DataModel).
-    ///
-    /// Called immediately after `set_owned_movers`, which clears the per-frame
-    /// `owned_*` and `foreign*` collections before populating vehicle/assembly movers.
-    pub fn set_client_movers(&mut self, cd: &Document, c2s: &rustudio_core::RefMap, client_model: Ref) {
-        let Some(cws) = cd.workspace() else { return };
-        let all_movers: Vec<Ref> = cd
-            .dom
-            .descendants_of(client_model)
-            .filter(|i| is_mover_class(&i.class))
-            .map(|i| i.referent())
-            .collect();
-        for r in all_movers {
-            // Replicated mover on the character (e.g. a server-spawned VectorForce
-            // whose Force/Enabled a LocalScript updates each frame).
-            if let Some(&sr) = c2s.get(&r) {
-                self.hums.owned_movers.insert(sr);
-                if self.studio.is_some() {
-                    self.hums.desc_remap.clear();
-                    let parts = ["Attachment0", "Attachment1"]
-                        .iter()
-                        .filter_map(|n| match cd.prop(r, n) {
-                            Some(rbx_dom_weak::types::Variant::Ref(a)) if !a.is_none() => cd.dom.get_by_ref(a).map(|i| i.parent()),
-                            _ => None,
-                        })
-                        .chain(cd.dom.get_by_ref(r).map(|i| i.parent()))
-                        .collect::<Vec<_>>();
-                    for cp in parts {
-                        if let Some(sp) = c2s.get(&cp) {
-                            self.hums.desc_remap.insert(cp, *sp);
+    /// Populates `self.hums.desc_remap` with client->server part mappings for the
+    /// parent and `Attachment0`/`Attachment1` owner parts of `client_inst`.
+    fn populate_desc_remap(
+        &mut self,
+        cd: &Document,
+        c2s: &rustudio_core::RefMap,
+        client_inst: Ref,
+        extra_pair: Option<(Ref, Ref)>,
+    ) {
+        self.hums.desc_remap.clear();
+        if let Some((cp, sp)) = extra_pair {
+            self.hums.desc_remap.insert(cp, sp);
+        }
+        if let Some(parent) = cd.dom.get_by_ref(client_inst).map(|inst| inst.parent()) {
+            if let Some(&server_parent) = c2s.get(&parent) {
+                self.hums.desc_remap.insert(parent, server_parent);
+            }
+        }
+        for key in ["Attachment0", "Attachment1"] {
+            if let Some(rbx_dom_weak::types::Variant::Ref(att)) = cd.prop(client_inst, key) {
+                if !att.is_none() {
+                    if let Some(owner) = cd.dom.get_by_ref(att).map(|inst| inst.parent()) {
+                        if let Some(&server_owner) = c2s.get(&owner) {
+                            self.hums.desc_remap.insert(owner, server_owner);
                         }
                     }
-                    if let Some(d) = self.studio_desc(cd, cws, r) {
-                        self.hums.owned_descs.insert(sr, d);
-                    } else {
-                        self.hums.owned_descs.remove(&sr);
-                    }
-                    self.hums.desc_remap.clear();
-                } else if let Some(mut m) = read_mover(cd, cws, r) {
-                    if let Some(sp) = c2s.get(&m.part).copied() {
-                        m.part = sp;
-                        let mut ok = true;
-                        for a in [&mut m.att0, &mut m.att1] {
-                            if let Some(ar) = *a {
-                                match c2s.get(&ar) {
-                                    Some(s) => *a = Some(*s),
-                                    None => ok = false,
-                                }
-                            }
-                        }
-                        if ok {
-                            self.movers.insert(sr, m);
-                        }
-                    }
-                } else {
-                    self.movers.remove(&sr);
-                }
-                continue;
-            }
-            let Some(mut m) = read_mover(cd, cws, r) else { continue };
-            let Some(sp) = c2s.get(&m.part).copied() else { continue };
-            // The fallback's velocity and orientation servos compute a wrench for
-            // one world tick. An adaptive body may integrate it over several
-            // ticks at once, so a rigid correction can overshoot and grow.
-            // Use the same solver rows as for server-created constraints.
-            // The legacy movers too (Roblox: LBG's Savage Fangs, a LocalScript's
-            // BodyPosition P 160 D 22 then a BodyVelocity of 44 studs/s on its
-            // own HumanoidRootPart): as rows they move the character the way
-            // Studio's do (the BodyPosition a spring on the assembly, the
-            // BodyVelocity reaching its speed within MaxForce), where the
-            // fallback's force fought the Humanoid's own floor control, which
-            // closes any velocity it did not ask for at up to its friction
-            // acceleration: the character slid at 33 of 44 studs/s.
-            if self.studio.is_some()
-                && matches!(
-                    m.law,
-                    Law::LinearVelocity { .. }
-                        | Law::AlignOrientation { .. }
-                        | Law::BodyVelocity { .. }
-                        | Law::BodyPosition { .. }
-                        | Law::BodyGyro { .. }
-                        | Law::BodyAngularVelocity { .. }
-                )
-            {
-                let parts = [m.att0, m.att1].into_iter().flatten()
-                    .filter_map(|a| rustudio_core::body::attachment_part(cd, a));
-                self.hums.desc_remap.extend(parts.filter_map(|p| c2s.get(&p).map(|s| (p, *s))));
-                // (a legacy mover's end is its parent part: `mover_end`)
-                self.hums.desc_remap.insert(m.part, sp);
-                let desc = self.studio_desc(cd, cws, r);
-                self.hums.desc_remap.clear();
-                if let Some(desc) = desc {
-                    self.hums.foreign_descs.push((r, desc));
-                    continue;
                 }
             }
-            m.part = sp;
-            for a in [&mut m.att0, &mut m.att1] {
-                let Some(ar) = *a else { continue };
-                if let Some(s) = c2s.get(&ar) {
-                    *a = Some(*s);
-                    continue;
-                }
-                let parent = cd.dom.get_by_ref(ar).map(|i| i.parent()).unwrap_or_else(Ref::none);
-                let Some(spart) = c2s.get(&parent).copied() else {
-                    *a = None;
-                    continue;
-                };
-                let local = match cd.prop(ar, "CFrame") {
-                    Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).orthonormalized(),
-                    _ => Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY },
-                };
-                self.hums.foreign_att.insert(ar, (spart, local));
-            }
-            self.hums.foreign.insert(r, m);
         }
     }
 
-    /// Assemblies the player's client simulates (SetNetworkOwner(player),
-    /// the vehicle it sits in): their movers act with the values the client
-    /// has, as in Studio, where the owner's own DataModel drives them (probe
-    /// T13: the LocalScript sets the vehicle's VectorForce.Force; the server
-    /// never sees it, and the vehicle accelerates at F / m all the same).
-    pub fn set_owned_movers(
+    /// Remaps a mover's `part`, `att0`, and `att1` from client refs to server refs.
+    /// Returns `None` if the target part or any present attachment is not replicated.
+    fn remap_replicated_mover(mut mover: Mover, c2s: &rustudio_core::RefMap) -> Option<Mover> {
+        mover.part = *c2s.get(&mover.part)?;
+        for att in [&mut mover.att0, &mut mover.att1] {
+            if let Some(client_att) = *att {
+                *att = Some(*c2s.get(&client_att)?);
+            }
+        }
+        Some(mover)
+    }
+
+    /// Registers a client-only mover (`client_ref`) targeting a replicated server part
+    /// (`server_part`), remapping any client-only attachments into `self.hums.foreign_att`.
+    fn register_client_local_mover(
+        &mut self,
+        cd: &Document,
+        c2s: &rustudio_core::RefMap,
+        client_ref: Ref,
+        mut mover: Mover,
+        server_part: Ref,
+    ) {
+        mover.part = server_part;
+        for att in [&mut mover.att0, &mut mover.att1] {
+            let Some(client_att) = *att else { continue };
+            if let Some(&server_att) = c2s.get(&client_att) {
+                *att = Some(server_att);
+                continue;
+            }
+            let parent = cd
+                .dom
+                .get_by_ref(client_att)
+                .map(|inst| inst.parent())
+                .unwrap_or_else(Ref::none);
+            let Some(&server_owner) = c2s.get(&parent) else {
+                *att = None;
+                continue;
+            };
+            let local = match cd.prop(client_att, "CFrame") {
+                Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).orthonormalized(),
+                _ => Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY },
+            };
+            self.hums.foreign_att.insert(client_att, (server_owner, local));
+        }
+        self.hums.foreign.insert(client_ref, mover);
+    }
+
+    /// Expands a seed set of client-owned assembly IDs across connected joint
+    /// constraints (wheels, steering knuckles, suspension links) up to 4 hops so
+    /// the complete vehicle mechanism receives client driving inputs.
+    fn expand_owned_assemblies(&self, server: &Document, seed_assemblies: &mut HashSet<u32>) {
+        if self.joint_cons.is_empty() {
+            return;
+        }
+        let mut links: Vec<(u32, u32)> = Vec::new();
+        for &joint_ref in &self.joint_cons {
+            let (Some(a0), Some(a1)) = (
+                ref_prop(server, joint_ref, "Attachment0"),
+                ref_prop(server, joint_ref, "Attachment1"),
+            ) else {
+                continue;
+            };
+            let (Some(p0), Some(p1)) = (
+                attachment_part(server, a0),
+                attachment_part(server, a1),
+            ) else {
+                continue;
+            };
+            if let (Some(asm0), Some(asm1)) = (
+                self.parts.get(&p0).and_then(|p| p.asm),
+                self.parts.get(&p1).and_then(|p| p.asm),
+            ) {
+                if asm0 != asm1 {
+                    links.push((asm0, asm1));
+                }
+            }
+        }
+        for _ in 0..4 {
+            let mut changed = false;
+            for &(a, b) in &links {
+                if seed_assemblies.contains(&a) && seed_assemblies.insert(b) {
+                    changed = true;
+                } else if seed_assemblies.contains(&b) && seed_assemblies.insert(a) {
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    /// Detects and forwards client-edited motor, servo, and spring joint constraints
+    /// on owned assemblies (such as vehicle wheels/steering) to the server solver.
+    fn sync_client_driven_joints(
         &mut self,
         server: &Document,
         cd: &Document,
+        cws: Ref,
         s2c: &rustudio_core::RefMap,
         c2s: &rustudio_core::RefMap,
-        owned: &[Ref],
+        owned_asms: &HashSet<u32>,
     ) {
-        self.hums.owned_movers.clear();
-        self.hums.owned_descs.clear();
-        self.hums.owned_rapier_joints.clear();
-        self.hums.foreign.clear();
-        self.hums.foreign_descs.clear();
-        self.hums.foreign_att.clear();
-        if owned.is_empty() {
-            self.hums.client_driven_joints.clear();
-            self.hums.last_client_joint_props.clear();
-            return;
-        }
-        let Some(cws) = cd.workspace() else { return };
-        let mut asms: HashSet<_> = owned.iter().filter_map(|r| self.parts.get(r).and_then(|p| p.asm)).collect();
-        if asms.is_empty() {
-            self.hums.client_driven_joints.clear();
-            self.hums.last_client_joint_props.clear();
-            return;
-        }
-        // Expand ownership across connected joint constraints (wheels, steering
-        // knuckles, suspension arms) so the whole vehicle mechanism is included.
-        if !self.joint_cons.is_empty() {
-            let mut edges: Vec<(u32, u32)> = Vec::new();
-            for &r in &self.joint_cons {
-                let (Some(a0), Some(a1)) = (ref_prop(server, r, "Attachment0"), ref_prop(server, r, "Attachment1")) else {
-                    continue;
-                };
-                let (Some(p0), Some(p1)) = (attachment_part(server, a0), attachment_part(server, a1)) else {
-                    continue;
-                };
-                if let (Some(m0), Some(m1)) = (
-                    self.parts.get(&p0).and_then(|p| p.asm),
-                    self.parts.get(&p1).and_then(|p| p.asm),
-                ) {
-                    if m0 != m1 {
-                        edges.push((m0, m1));
-                    }
-                }
-            }
-            for _ in 0..4 {
-                let mut grew = false;
-                for &(m0, m1) in &edges {
-                    if asms.contains(&m0) && asms.insert(m1) {
-                        grew = true;
-                    } else if asms.contains(&m1) && asms.insert(m0) {
-                        grew = true;
-                    }
-                }
-                if !grew {
-                    break;
-                }
-            }
-        }
-        let list: Vec<Ref> = self
-            .movers
-            .iter()
-            .filter(|(_, m)| self.parts.get(&m.part).and_then(|p| p.asm).is_some_and(|a| asms.contains(&a)))
-            .map(|(r, _)| *r)
-            .collect();
-        for r in list {
-            let Some(cr) = s2c.get(&r) else { continue };
-            let Some(mut m) = read_mover(cd, cws, *cr) else { continue };
-            let Some(sp) = c2s.get(&m.part).copied() else { continue };
-            m.part = sp;
-            let mut ok = true;
-            for a in [&mut m.att0, &mut m.att1] {
-                if let Some(ar) = *a {
-                    match c2s.get(&ar) {
-                        Some(s) => *a = Some(*s),
-                        None => ok = false,
-                    }
-                }
-            }
-            if ok {
-                self.movers.insert(r, m);
-                self.hums.owned_movers.insert(r);
-            }
-        }
-        // The solver's connector for each, from the client's values (studio_constraints).
-        if self.studio.is_some() {
-            let owned: Vec<Ref> = self.hums.owned_movers.iter().copied().collect();
-            for r in owned {
-                let Some(cr) = s2c.get(&r).copied() else { continue };
-                self.hums.desc_remap.clear();
-                let parts = ["Attachment0", "Attachment1"]
-                    .iter()
-                    .filter_map(|n| match cd.prop(cr, n) {
-                        Some(rbx_dom_weak::types::Variant::Ref(a)) if !a.is_none() => cd.dom.get_by_ref(a).map(|i| i.parent()),
-                        _ => None,
-                    })
-                    .chain(cd.dom.get_by_ref(cr).map(|i| i.parent()))
-                    .collect::<Vec<_>>();
-                for cp in parts {
-                    if let Some(sp) = c2s.get(&cp) {
-                        self.hums.desc_remap.insert(cp, *sp);
-                    }
-                }
-                if let Some(d) = self.studio_desc(cd, cws, cr) {
-                    self.hums.owned_descs.insert(r, d);
-                }
-            }
-            self.hums.desc_remap.clear();
-        }
-        // Movers created on the client (only in `cd`, not replicated from the
-        // server) on any part of an assembly this player owns (e.g. a LocalScript
-        // putting BodyThrust / BodyVelocity / BodyAngularVelocity on a car).
-        let asm_parts: Vec<Ref> = asms
-            .iter()
-            .filter_map(|id| self.asms.get(id))
-            .flat_map(|a| a.parts.iter().copied())
-            .collect();
-        for sp in asm_parts {
-            let Some(&cp) = s2c.get(&sp) else { continue };
-            let local_movers: Vec<Ref> = cd
-                .dom
-                .descendants_of(cp)
-                .filter(|i| is_mover_class(&i.class))
-                .map(|i| i.referent())
-                .filter(|cr| !c2s.contains_key(cr))
-                .collect();
-            for cr in local_movers {
-                if self.studio.is_some() {
-                    self.hums.desc_remap.clear();
-                    self.hums.desc_remap.insert(cp, sp);
-                    for n in ["Attachment0", "Attachment1"] {
-                        if let Some(rbx_dom_weak::types::Variant::Ref(a)) = cd.prop(cr, n) {
-                            if !a.is_none() {
-                                if let Some(ap) = cd.dom.get_by_ref(a).map(|i| i.parent()) {
-                                    if let Some(&sap) = c2s.get(&ap) {
-                                        self.hums.desc_remap.insert(ap, sap);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if let Some(desc) = self.studio_desc(cd, cws, cr) {
-                        self.hums.foreign_descs.push((cr, desc));
-                    }
-                    self.hums.desc_remap.clear();
-                } else {
-                    let Some(mut m) = read_mover(cd, cws, cr) else { continue };
-                    let Some(msp) = c2s.get(&m.part).copied() else { continue };
-                    m.part = msp;
-                    for a in [&mut m.att0, &mut m.att1] {
-                        let Some(ar) = *a else { continue };
-                        if let Some(s) = c2s.get(&ar) {
-                            *a = Some(*s);
-                            continue;
-                        }
-                        let parent = cd.dom.get_by_ref(ar).map(|i| i.parent()).unwrap_or_else(Ref::none);
-                        let Some(spart) = c2s.get(&parent).copied() else {
-                            *a = None;
-                            continue;
-                        };
-                        let local = match cd.prop(ar, "CFrame") {
-                            Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).orthonormalized(),
-                            _ => Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY },
-                        };
-                        self.hums.foreign_att.insert(ar, (spart, local));
-                    }
-                    self.hums.foreign.insert(cr, m);
-                }
-            }
-        }
-        // Joint constraints (HingeConstraint, CylindricalConstraint, etc.) on
-        // client-owned mechanisms whose motor/servo/spring properties a LocalScript
-        // (e.g. A-Chassis or mobile car scripts) edited on the client document.
-        const JOINT_CLIENT_PROPS: [&str; 18] = [
+        const TRACKED_JOINT_PROPS: [&str; 18] = [
             "Enabled",
             "ActuatorType",
             "AngularActuatorType",
@@ -2161,63 +1994,229 @@ impl Physics {
             "Damping",
             "FreeLength",
         ];
-        let mut owned_joint_refs: HashSet<Ref> = HashSet::default();
-        let joint_list: Vec<Ref> = self.joint_cons.iter().copied().collect();
-        for r in joint_list {
-            let (Some(a0), Some(a1)) = (ref_prop(server, r, "Attachment0"), ref_prop(server, r, "Attachment1")) else {
+
+        let mut active_owned_joints: HashSet<Ref> = HashSet::default();
+        let joint_refs: Vec<Ref> = self.joint_cons.iter().copied().collect();
+        for joint_ref in joint_refs {
+            let (Some(a0), Some(a1)) = (
+                ref_prop(server, joint_ref, "Attachment0"),
+                ref_prop(server, joint_ref, "Attachment1"),
+            ) else {
                 continue;
             };
-            let (Some(p0), Some(p1)) = (attachment_part(server, a0), attachment_part(server, a1)) else {
+            let (Some(p0), Some(p1)) = (
+                attachment_part(server, a0),
+                attachment_part(server, a1),
+            ) else {
                 continue;
             };
-            let in_owned = self.parts.get(&p0).and_then(|p| p.asm).is_some_and(|a| asms.contains(&a))
-                || self.parts.get(&p1).and_then(|p| p.asm).is_some_and(|a| asms.contains(&a));
-            if !in_owned {
+            let touches_owned = self.parts.get(&p0).and_then(|p| p.asm).is_some_and(|a| owned_asms.contains(&a))
+                || self.parts.get(&p1).and_then(|p| p.asm).is_some_and(|a| owned_asms.contains(&a));
+            if !touches_owned {
                 continue;
             }
-            owned_joint_refs.insert(r);
-            let Some(&cr) = s2c.get(&r) else { continue };
-            let cur_client: Vec<Option<rbx_dom_weak::types::Variant>> =
-                JOINT_CLIENT_PROPS.iter().map(|&k| cd.prop(cr, k)).collect();
-            let client_edited = match self.hums.last_client_joint_props.get(&r) {
-                Some(prev) => *prev != cur_client,
-                None => false,
-            };
-            self.hums.last_client_joint_props.insert(r, cur_client);
-            if client_edited {
-                self.hums.client_driven_joints.insert(r);
+
+            active_owned_joints.insert(joint_ref);
+            let Some(&client_joint) = s2c.get(&joint_ref) else { continue };
+
+            let snapshot: Vec<Option<rbx_dom_weak::types::Variant>> =
+                TRACKED_JOINT_PROPS.iter().map(|&prop| cd.prop(client_joint, prop)).collect();
+            let modified = self
+                .hums
+                .last_client_joint_props
+                .get(&joint_ref)
+                .is_some_and(|prev| *prev != snapshot);
+            self.hums.last_client_joint_props.insert(joint_ref, snapshot);
+            if modified {
+                self.hums.client_driven_joints.insert(joint_ref);
             }
-            if !self.hums.client_driven_joints.contains(&r) {
+            if !self.hums.client_driven_joints.contains(&joint_ref) {
                 continue;
             }
-            self.hums.owned_movers.insert(r);
-            self.hums.desc_remap.clear();
-            for n in ["Attachment0", "Attachment1"] {
-                if let Some(rbx_dom_weak::types::Variant::Ref(a)) = cd.prop(cr, n) {
-                    if !a.is_none() {
-                        if let Some(ap) = cd.dom.get_by_ref(a).map(|i| i.parent()) {
-                            if let Some(&sap) = c2s.get(&ap) {
-                                self.hums.desc_remap.insert(ap, sap);
-                            }
-                        }
-                    }
-                }
-            }
+
+            self.hums.owned_movers.insert(joint_ref);
+            self.populate_desc_remap(cd, c2s, client_joint, None);
             if self.studio.is_some() {
-                if let Some(d) = self.studio_desc(cd, cws, cr) {
-                    self.hums.owned_descs.insert(r, d);
+                if let Some(desc) = self.studio_desc(cd, cws, client_joint) {
+                    self.hums.owned_descs.insert(joint_ref, desc);
                 }
-            } else if bool_prop(cd, cr, "Enabled", true) {
-                if let Some(class) = cd.class_of(cr) {
-                    if let Some(jd) = self.joint_data(cd, cr, &class) {
-                        self.hums.owned_rapier_joints.insert(r, jd);
+            } else if bool_prop(cd, client_joint, "Enabled", true) {
+                if let Some(class_name) = cd.class_of(client_joint) {
+                    if let Some(joint_data) = self.joint_data(cd, client_joint, &class_name) {
+                        self.hums.owned_rapier_joints.insert(joint_ref, joint_data);
                     }
                 }
             }
             self.hums.desc_remap.clear();
         }
-        self.hums.client_driven_joints.retain(|r| owned_joint_refs.contains(r));
-        self.hums.last_client_joint_props.retain(|r, _| owned_joint_refs.contains(r));
+        self.hums.client_driven_joints.retain(|r| active_owned_joints.contains(r));
+        self.hums.last_client_joint_props.retain(|r, _| active_owned_joints.contains(r));
+    }
+
+    /// Reads client-side movers attached to the local player's character model
+    /// (both replicated movers mutated by LocalScripts and client-only movers)
+    /// and remaps their descendant/attachment refs into server simulation state.
+    pub fn set_client_movers(&mut self, cd: &Document, c2s: &rustudio_core::RefMap, client_model: Ref) {
+        let Some(cws) = cd.workspace() else { return };
+        let mover_refs: Vec<Ref> = cd
+            .dom
+            .descendants_of(client_model)
+            .filter(|inst| is_mover_class(&inst.class))
+            .map(|inst| inst.referent())
+            .collect();
+
+        for client_ref in mover_refs {
+            if let Some(&server_ref) = c2s.get(&client_ref) {
+                self.hums.owned_movers.insert(server_ref);
+                if self.studio.is_some() {
+                    self.populate_desc_remap(cd, c2s, client_ref, None);
+                    if let Some(desc) = self.studio_desc(cd, cws, client_ref) {
+                        self.hums.owned_descs.insert(server_ref, desc);
+                    } else {
+                        self.hums.owned_descs.remove(&server_ref);
+                    }
+                    self.hums.desc_remap.clear();
+                } else if let Some(mover) = read_mover(cd, cws, client_ref) {
+                    if let Some(remapped) = Self::remap_replicated_mover(mover, c2s) {
+                        self.movers.insert(server_ref, remapped);
+                    }
+                } else {
+                    self.movers.remove(&server_ref);
+                }
+                continue;
+            }
+
+            let Some(mover) = read_mover(cd, cws, client_ref) else { continue };
+            let Some(&server_part) = c2s.get(&mover.part) else { continue };
+
+            let use_studio_row = self.studio.is_some()
+                && matches!(
+                    mover.law,
+                    Law::LinearVelocity { .. }
+                        | Law::AlignOrientation { .. }
+                        | Law::BodyVelocity { .. }
+                        | Law::BodyPosition { .. }
+                        | Law::BodyGyro { .. }
+                        | Law::BodyAngularVelocity { .. }
+                );
+            if use_studio_row {
+                self.hums.desc_remap.clear();
+                for att in [mover.att0, mover.att1].into_iter().flatten() {
+                    if let Some(part) = rustudio_core::body::attachment_part(cd, att) {
+                        if let Some(&sp) = c2s.get(&part) {
+                            self.hums.desc_remap.insert(part, sp);
+                        }
+                    }
+                }
+                self.hums.desc_remap.insert(mover.part, server_part);
+                let desc = self.studio_desc(cd, cws, client_ref);
+                self.hums.desc_remap.clear();
+                if let Some(desc) = desc {
+                    self.hums.foreign_descs.push((client_ref, desc));
+                    continue;
+                }
+            }
+
+            self.register_client_local_mover(cd, c2s, client_ref, mover, server_part);
+        }
+    }
+
+    /// Synchronizes client-owned assemblies (e.g. a `VehicleSeat` assembly and its
+    /// connected wheel/steering mechanisms) so client-driven movers and joint
+    /// actuators reach the server physics simulation cleanly.
+    pub fn set_owned_movers(
+        &mut self,
+        server: &Document,
+        cd: &Document,
+        s2c: &rustudio_core::RefMap,
+        c2s: &rustudio_core::RefMap,
+        owned: &[Ref],
+    ) {
+        self.hums.owned_movers.clear();
+        self.hums.owned_descs.clear();
+        self.hums.owned_rapier_joints.clear();
+        self.hums.foreign.clear();
+        self.hums.foreign_descs.clear();
+        self.hums.foreign_att.clear();
+
+        if owned.is_empty() {
+            self.hums.client_driven_joints.clear();
+            self.hums.last_client_joint_props.clear();
+            return;
+        }
+        let Some(cws) = cd.workspace() else { return };
+
+        let mut owned_asms: HashSet<u32> = owned
+            .iter()
+            .filter_map(|r| self.parts.get(r).and_then(|p| p.asm))
+            .collect();
+        if owned_asms.is_empty() {
+            self.hums.client_driven_joints.clear();
+            self.hums.last_client_joint_props.clear();
+            return;
+        }
+        self.expand_owned_assemblies(server, &mut owned_asms);
+
+        // 1. Replicated movers belonging to any owned assembly.
+        let replicated_movers: Vec<Ref> = self
+            .movers
+            .iter()
+            .filter(|(_, m)| self.parts.get(&m.part).and_then(|p| p.asm).is_some_and(|a| owned_asms.contains(&a)))
+            .map(|(&r, _)| r)
+            .collect();
+        for server_ref in replicated_movers {
+            let Some(&client_ref) = s2c.get(&server_ref) else { continue };
+            let Some(mover) = read_mover(cd, cws, client_ref) else { continue };
+            if let Some(remapped) = Self::remap_replicated_mover(mover, c2s) {
+                self.movers.insert(server_ref, remapped);
+                self.hums.owned_movers.insert(server_ref);
+            }
+        }
+
+        if self.studio.is_some() {
+            let owned_refs: Vec<Ref> = self.hums.owned_movers.iter().copied().collect();
+            for server_ref in owned_refs {
+                let Some(&client_ref) = s2c.get(&server_ref) else { continue };
+                self.populate_desc_remap(cd, c2s, client_ref, None);
+                if let Some(desc) = self.studio_desc(cd, cws, client_ref) {
+                    self.hums.owned_descs.insert(server_ref, desc);
+                }
+            }
+            self.hums.desc_remap.clear();
+        }
+
+        // 2. Client-only movers created locally under owned assembly parts.
+        let assembly_parts: Vec<Ref> = owned_asms
+            .iter()
+            .filter_map(|id| self.asms.get(id))
+            .flat_map(|asm| asm.parts.iter().copied())
+            .collect();
+        for server_part in assembly_parts {
+            let Some(&client_part) = s2c.get(&server_part) else { continue };
+            let local_movers: Vec<Ref> = cd
+                .dom
+                .descendants_of(client_part)
+                .filter(|inst| is_mover_class(&inst.class))
+                .map(|inst| inst.referent())
+                .filter(|cr| !c2s.contains_key(cr))
+                .collect();
+            for client_ref in local_movers {
+                if self.studio.is_some() {
+                    self.populate_desc_remap(cd, c2s, client_ref, Some((client_part, server_part)));
+                    if let Some(desc) = self.studio_desc(cd, cws, client_ref) {
+                        self.hums.foreign_descs.push((client_ref, desc));
+                    }
+                    self.hums.desc_remap.clear();
+                } else if let Some(mover) = read_mover(cd, cws, client_ref) {
+                    if let Some(&msp) = c2s.get(&mover.part) {
+                        self.register_client_local_mover(cd, c2s, client_ref, mover, msp);
+                    }
+                }
+            }
+        }
+
+        // 3. Client-edited joint actuators on owned assemblies.
+        self.sync_client_driven_joints(server, cd, cws, s2c, c2s, &owned_asms);
     }
 
     /// An Anchored HumanoidRootPart holds the character where its root is

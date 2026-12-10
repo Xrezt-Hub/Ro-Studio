@@ -1111,6 +1111,32 @@ fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen()
 }
 
 #[test]
+fn builtin_ui_editor_choice_routes_between_native_and_roblox() {
+    use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices, ToolImpl};
+
+    let mut host = PluginHost::default();
+    super::native::register_default_suite(host.native_mut());
+
+    // Default: native UI Editor is active when built-in plugins are off.
+    let default_choices = BuiltinToolChoices::default();
+    host.sync_native_builtins(default_choices, None);
+    assert!(host.native().is_loaded("rustudio_native_ui_editor"));
+    assert!(default_choices.use_native(BuiltinTool::UiEditor));
+    assert!(!default_choices.use_roblox(BuiltinTool::UiEditor));
+
+    // Enabling Roblox's UIEditor unloads the native UI Editor plugin adapter.
+    let roblox_ui = BuiltinToolChoices {
+        plugins_enabled: true,
+        ui_editor: ToolImpl::Roblox,
+        ..Default::default()
+    };
+    host.sync_native_builtins(roblox_ui, None);
+    assert!(!host.native().is_loaded("rustudio_native_ui_editor"));
+    assert!(roblox_ui.use_roblox(BuiltinTool::UiEditor));
+    assert_eq!(BuiltinTool::for_plugin_stem("UIEditor"), Some(BuiltinTool::UiEditor));
+}
+
+#[test]
 fn builtin_plugins_stay_off_plugins_tab_and_have_studio_icons() {
     use super::builtin_lazy::{all_manifests, builtin_default_icon, DeferredStub};
 

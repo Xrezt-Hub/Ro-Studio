@@ -143,6 +143,35 @@ fn anchored(d: &Document, p: Ref) -> bool {
     matches!(d.prop_key(p, ukey!("Anchored")), Some(Variant::Bool(true)))
 }
 
+/// Resolves a `RigidConstraint` attachment endpoint (`Attachment0` or `Attachment1`)
+/// into its owning BasePart's local frame (including any ancestor `Bone` transforms).
+fn resolve_rigid_attachment_frame(doc: &Document, joint_ref: Ref, key: Ustr, fallback: Xform) -> Xform {
+    part_ref(doc, joint_ref, key)
+        .and_then(|att| rustudio_core::attachment::in_part(doc, att, true).map(|(_, local_xf)| local_xf))
+        .unwrap_or(fallback)
+}
+
+/// Records every instance ref a rig joint depends on (`Part0`, `Part1`, `Attachment0`,
+/// `Attachment1`, plus any ancestor `Bone` chain for attachment endpoints) so journal
+/// invalidation re-poses the rig whenever a joint endpoint or animated bone moves.
+fn record_joint_dependency_refs(doc: &Document, joint: &Instance, deps: &mut Vec<Ref>) {
+    for key in [ukey!("Part0"), ukey!("Part1")] {
+        if let Some(Variant::Ref(target)) = joint.properties.get(&key) {
+            if target.is_some() {
+                deps.push(*target);
+            }
+        }
+    }
+    for key in [ukey!("Attachment0"), ukey!("Attachment1")] {
+        if let Some(Variant::Ref(att_ref)) = joint.properties.get(&key) {
+            if att_ref.is_some() {
+                deps.push(*att_ref);
+                rustudio_core::attachment::bone_ancestors(doc, *att_ref, deps);
+            }
+        }
+    }
+}
+
 impl ClientJoints {
     /// Places the client-only parts of `cd` (the client's DataModel) from
     /// their joints. `c2s` maps client instances the server also has.
@@ -360,12 +389,9 @@ impl ClientJoints {
         let (p0, p1) = rustudio_core::body::joint_parts(cd, j)?;
         let ident = Xform::from_cframe(&rbx_dom_weak::types::CFrame::identity());
         if class == "RigidConstraint" {
-            let a = |k: Ustr| {
-                part_ref(cd, j, k)
-                    .and_then(|a| rustudio_core::attachment::in_part(cd, a, true).map(|(_, xf)| xf))
-                    .unwrap_or(ident)
-            };
-            return Some((p0, p1, a(ukey!("Attachment0")), a(ukey!("Attachment1"))));
+            let frame0 = resolve_rigid_attachment_frame(cd, j, ukey!("Attachment0"), ident);
+            let frame1 = resolve_rigid_attachment_frame(cd, j, ukey!("Attachment1"), ident);
+            return Some((p0, p1, frame0, frame1));
         }
         match self.welds.get(&j) {
             Some(&(a, b, rel)) if a == p0 && b == p1 => Some((p0, p1, rel, ident)),
@@ -540,16 +566,7 @@ impl ClientJoints {
                 }
                 let Some(joint) = cd.dom.get_by_ref(j) else { continue };
                 if track {
-                    for k in [ukey!("Part0"), ukey!("Part1"), ukey!("Attachment0"), ukey!("Attachment1")] {
-                        if let Some(Variant::Ref(r)) = joint.properties.get(&k) {
-                            if r.is_some() {
-                                reads.push(*r);
-                                if k == ukey!("Attachment0") || k == ukey!("Attachment1") {
-                                    rustudio_core::attachment::bone_ancestors(cd, *r, &mut reads);
-                                }
-                            }
-                        }
-                    }
+                    record_joint_dependency_refs(cd, joint, &mut reads);
                 }
                 let Some((p0, p1, c0, c1)) = self.frames(cd, joint) else {
                     continue;
@@ -848,63 +865,79 @@ mod tests {
     }
 
     #[test]
-    fn rigid_constraint_accessory_moves_with_bone_transform() {
-        let mut d = Document::new_place();
-        let ws = d.workspace().unwrap();
-        let m = d.dom.insert(ws, InstanceBuilder::new("Model").with_name("Char"));
-        d.dom.insert(m, InstanceBuilder::new("Humanoid"));
-        let hrp = d.dom.insert(
-            m,
+    fn rigid_constraint_accessory_tracks_bone_and_attachment_updates() {
+        let mut doc = Document::new_place();
+        let workspace = doc.workspace().unwrap();
+        let rig_model = doc.dom.insert(workspace, InstanceBuilder::new("Model").with_name("AvatarRig"));
+        doc.dom.insert(rig_model, InstanceBuilder::new("Humanoid"));
+
+        let root_part = doc.dom.insert(
+            rig_model,
             InstanceBuilder::new("Part")
                 .with_name("HumanoidRootPart")
                 .with_property("Anchored", true)
                 .with_property("CFrame", at(0.0, 3.0, 0.0)),
         );
-        let bone = d.dom.insert(
-            hrp,
+        let head_bone = doc.dom.insert(
+            root_part,
             InstanceBuilder::new("Bone")
                 .with_name("HeadBone")
                 .with_property("CFrame", at(0.0, 1.0, 0.0))
                 .with_property("Transform", at(0.0, 0.0, 0.0)),
         );
-        let a0 = d.dom.insert(
-            bone,
+        let rig_att = doc.dom.insert(
+            head_bone,
             InstanceBuilder::new("Attachment")
                 .with_name("HatAttachment")
                 .with_property("CFrame", at(0.0, 0.5, 0.0)),
         );
-        let acc = d.dom.insert(m, InstanceBuilder::new("Accessory").with_name("Hat"));
-        let handle = d.dom.insert(
-            acc,
+
+        let accessory = doc.dom.insert(rig_model, InstanceBuilder::new("Accessory").with_name("Crown"));
+        let handle = doc.dom.insert(
+            accessory,
             InstanceBuilder::new("Part")
                 .with_name("Handle")
                 .with_property("CFrame", at(0.0, 0.0, 0.0)),
         );
-        let a1 = d.dom.insert(
+        let handle_att = doc.dom.insert(
             handle,
             InstanceBuilder::new("Attachment")
                 .with_name("HatAttachment")
                 .with_property("CFrame", at(0.0, 0.0, 0.0)),
         );
-        d.dom.insert(
+        doc.dom.insert(
             handle,
             InstanceBuilder::new("RigidConstraint")
-                .with_property("Attachment0", a0)
-                .with_property("Attachment1", a1),
+                .with_property("Attachment0", rig_att)
+                .with_property("Attachment1", handle_att),
         );
-        d.mark_all();
-        let mut cj = ClientJoints::default();
-        cj.solve(&mut d, &Default::default());
-        let p_before = cframe(&d, handle, ukey!("CFrame")).unwrap().pos;
-        assert!((p_before - Vec3::new(0.0, 4.5, 0.0)).length() < 1e-4, "got {p_before:?}");
 
-        d.dom.get_by_ref_mut(bone).unwrap().properties.insert(
-            ukey!("Transform"),
-            Variant::CFrame(at(1.5, 0.25, 0.0)),
-        );
-        d.mark_prop(bone, ukey!("Transform"));
-        cj.solve(&mut d, &Default::default());
-        let p_after = cframe(&d, handle, ukey!("CFrame")).unwrap().pos;
-        assert!((p_after - Vec3::new(1.5, 4.75, 0.0)).length() < 1e-4, "got {p_after:?}");
+        doc.mark_all();
+        let mut solver = ClientJoints::default();
+        solver.solve(&mut doc, &Default::default());
+        let initial_pos = cframe(&doc, handle, ukey!("CFrame")).unwrap().pos;
+        assert!((initial_pos - Vec3::new(0.0, 4.5, 0.0)).length() < 1e-4, "unexpected initial pos {initial_pos:?}");
+
+        // Updating the ancestor Bone.Transform invalidates the tracked rig pose.
+        doc.dom
+            .get_by_ref_mut(head_bone)
+            .unwrap()
+            .properties
+            .insert(ukey!("Transform"), Variant::CFrame(at(1.5, 0.25, 0.0)));
+        doc.mark_prop(head_bone, ukey!("Transform"));
+        solver.solve(&mut doc, &Default::default());
+        let after_bone_pos = cframe(&doc, handle, ukey!("CFrame")).unwrap().pos;
+        assert!((after_bone_pos - Vec3::new(1.5, 4.75, 0.0)).length() < 1e-4, "unexpected bone pos {after_bone_pos:?}");
+
+        // Updating Attachment1.CFrame also invalidates and repositions the handle.
+        doc.dom
+            .get_by_ref_mut(handle_att)
+            .unwrap()
+            .properties
+            .insert(ukey!("CFrame"), Variant::CFrame(at(0.0, -0.5, 0.0)));
+        doc.mark_prop(handle_att, ukey!("CFrame"));
+        solver.solve(&mut doc, &Default::default());
+        let after_att_pos = cframe(&doc, handle, ukey!("CFrame")).unwrap().pos;
+        assert!((after_att_pos - Vec3::new(1.5, 5.25, 0.0)).length() < 1e-4, "unexpected att pos {after_att_pos:?}");
     }
 }

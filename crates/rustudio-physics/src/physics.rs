@@ -3593,18 +3593,23 @@ impl Physics {
         !bodies.is_empty() && self.parts.contains_key(&r) && self.body_of(r).is_some_and(|b| bodies.contains(&b))
     }
 
-    /// AssemblyAngularVelocity written (`add` = false) or changed by `w` (an angular
-    /// impulse's share, `add` = true) on a loose part's assembly.
-    pub fn set_spin(&mut self, r: Ref, w: Vec3, add: bool) {
-        if !w.is_finite() {
+    /// Sets (`add = false`) or increments (`add = true`) the angular velocity of
+    /// the dynamic rigid body owning `part`.
+    pub fn set_spin(&mut self, part: Ref, angular_vel: Vec3, add: bool) {
+        if !angular_vel.is_finite() {
             return;
         }
-        if let Some(b) = self.body_of(r).and_then(|body| self.world.bodies.get_mut(body)) {
-            if b.is_dynamic() {
-                let w = if add { gv(b.angvel()) + w } else { w };
-                b.set_angvel(rv(w), true);
-            }
+        let Some(body_handle) = self.body_of(part) else { return };
+        let Some(body) = self.world.bodies.get_mut(body_handle) else { return };
+        if !body.is_dynamic() {
+            return;
         }
+        let next_vel = if add {
+            gv(body.angvel()) + angular_vel
+        } else {
+            angular_vel
+        };
+        body.set_angvel(rv(next_vel), true);
     }
 
     /// RUSTUDIO_TICK_DUMP=FILE (checks/humanoid-physics/ticks/solver, character
@@ -4865,44 +4870,43 @@ impl Physics {
 /// it and the floor rays lift the character over it), and how
 /// far the root sits above `CharBody::pos`.
 impl Physics {
-    /// Angular impulses scripts asked for (BasePart:ApplyAngularImpulse,
-    /// ApplyImpulseAtPosition's turning part): added to the bodies' spin.
+    /// Applies queued script angular impulses and `AssemblyAngularVelocity` writes,
+    /// deferring requests for newly instantiated parts until their physics body exists.
     fn take_script_impulses(&mut self, doc_id: u64) {
-        let mut items: Vec<(Ref, Vec3, u8)> = live::take_spins(doc_id).into_iter().map(|(r, dw)| (r, dw, 0)).collect();
-        items.extend(std::mem::take(&mut self.pending_spin).into_iter().map(|(r, (dw, n))| (r, dw, n)));
-        for (r, dw, n) in items {
-            // A part made this frame has no body yet: keep it a while.
-            if !self.parts.contains_key(&r) && !self.hums.of_part.contains_key(&r) {
-                if n < 30 {
-                    let e = self.pending_spin.entry(r).or_insert((Vec3::ZERO, n + 1));
-                    e.0 += dw;
+        const MAX_PENDING_SPIN_FRAMES: u8 = 30;
+
+        let mut queued_deltas: Vec<(Ref, Vec3, u8)> = live::take_spins(doc_id)
+            .into_iter()
+            .map(|(part, delta)| (part, delta, 0))
+            .collect();
+        queued_deltas.extend(
+            std::mem::take(&mut self.pending_spin)
+                .into_iter()
+                .map(|(part, (delta, age))| (part, delta, age)),
+        );
+
+        for (part, delta, age) in queued_deltas {
+            let has_body = self.parts.contains_key(&part) || self.hums.of_part.contains_key(&part);
+            if !has_body {
+                if age < MAX_PENDING_SPIN_FRAMES {
+                    let entry = self.pending_spin.entry(part).or_insert((Vec3::ZERO, age + 1));
+                    entry.0 += delta;
                 }
                 continue;
             }
-            if let Some(body) = self.body_of(r) {
-                if let Some(b) = self.world.bodies.get_mut(body) {
-                    if b.is_dynamic() && dw.is_finite() {
-                        let w = gv(b.angvel()) + dw;
-                        b.set_angvel(rv(w), true);
-                    }
-                }
-            }
+            self.set_spin(part, delta, true);
         }
-        // AssemblyAngularVelocity writes replace the spin (a part made
-        // this frame starts still, so the whole value waits as a delta).
-        for (r, w) in live::take_spin_sets(doc_id) {
-            if !w.is_finite() {
+
+        for (part, target_angvel) in live::take_spin_sets(doc_id) {
+            if !target_angvel.is_finite() {
                 continue;
             }
-            if !self.parts.contains_key(&r) && !self.hums.of_part.contains_key(&r) {
-                self.pending_spin.insert(r, (w, 1));
+            let has_body = self.parts.contains_key(&part) || self.hums.of_part.contains_key(&part);
+            if !has_body {
+                self.pending_spin.insert(part, (target_angvel, 1));
                 continue;
             }
-            if let Some(b) = self.body_of(r).and_then(|body| self.world.bodies.get_mut(body)) {
-                if b.is_dynamic() {
-                    b.set_angvel(rv(w), true);
-                }
-            }
+            self.set_spin(part, target_angvel, false);
         }
     }
 
@@ -4985,57 +4989,60 @@ impl Physics {
         }
     }
 
-    /// What scripts read off the simulation (live::Stats) for this document.
+    /// Publishes per-part angular velocity and center-of-mass spin tracking entries,
+    /// awake counts, and throttling telemetry into the live simulation bridge.
     fn publish_live(&self, doc_id: u64) {
-        live::publish_in_place(doc_id, |st| {
-            st.awake_assemblies = 0;
-            st.awake_parts = 0;
-            st.throttle_pct = Some(self.throttle.percent());
-            st.spin.clear();
-            for a in self.asms.values() {
-                let Some(b) = self.world.bodies.get(a.body) else { continue };
-                if !b.is_dynamic() || b.is_sleeping() {
+        const SPIN_EPS_SQ: f32 = 1e-10;
+
+        live::publish_in_place(doc_id, |stats| {
+            stats.awake_assemblies = 0;
+            stats.awake_parts = 0;
+            stats.throttle_pct = Some(self.throttle.percent());
+            stats.spin.clear();
+
+            for asm in self.asms.values() {
+                let Some(body) = self.world.bodies.get(asm.body) else { continue };
+                if !body.is_dynamic() || body.is_sleeping() {
                     continue;
                 }
-                st.awake_assemblies += 1;
-                st.awake_parts += a.parts.len();
-                let w = gv(b.angvel());
-                if w.length_squared() < 1e-10 {
+                stats.awake_assemblies += 1;
+                stats.awake_parts += asm.parts.len();
+                let angvel = gv(body.angvel());
+                if angvel.length_squared() < SPIN_EPS_SQ {
                     continue;
                 }
-                let com = gv(b.center_of_mass());
-                for r in &a.parts {
-                    st.spin.insert(*r, (w, com));
+                let com = gv(body.center_of_mass());
+                for &part in &asm.parts {
+                    stats.spin.insert(part, (angvel, com));
                 }
             }
-            // A character's assembly (physics_humanoid.rs): every part reads
-            // its angular velocity (AssemblyAngularVelocity was 0 while turning).
-            for h in self.hums.by_model.values() {
-                let Some(b) = self.world.bodies.get(h.body) else { continue };
-                if !b.is_dynamic() {
+
+            for hum in self.hums.by_model.values() {
+                let Some(body) = self.world.bodies.get(hum.body) else { continue };
+                if !body.is_dynamic() {
                     continue;
                 }
-                st.awake_assemblies += 1;
-                st.awake_parts += h.parts.len();
-                if b.is_sleeping() {
+                stats.awake_assemblies += 1;
+                stats.awake_parts += hum.parts.len();
+                if body.is_sleeping() {
                     continue;
                 }
-                let w = gv(b.angvel());
-                if w.length_squared() < 1e-10 {
+                let angvel = gv(body.angvel());
+                if angvel.length_squared() < SPIN_EPS_SQ {
                     continue;
                 }
-                let com = gv(b.center_of_mass());
-                for p in &h.parts {
-                    st.spin.insert(p.part, (w, com));
+                let com = gv(body.center_of_mass());
+                for hp in &hum.parts {
+                    stats.spin.insert(hp.part, (angvel, com));
                 }
             }
         });
     }
 }
 
-/// Simulation facts shared with the runtimes (crates/rustudio-engine/src/domains/world.rs) and
-/// script requests going the other way, keyed by the simulated document's
-/// id (the server's DataModel in Play).
+/// Shared runtime-to-physics bridge keyed by simulated document ID:
+/// exposes per-part `(angular_velocity, center_of_mass)` spin entries, awake counters,
+/// mover/drag hooks, and script-queued angular impulse/velocity requests.
 pub mod live {
     use super::*;
 
@@ -5043,20 +5050,17 @@ pub mod live {
     pub struct Stats {
         pub awake_assemblies: usize,
         pub awake_parts: usize,
-        /// workspace:GetPhysicsThrottling() (throttle.rs), 100 when unthrottled.
+        /// Throttling percentage reported to `Workspace:GetPhysicsThrottling()`.
         pub throttle_pct: Option<f64>,
-        /// Part → (assembly angular velocity, assembly centre of mass).
+        /// Per-part `(assembly_angular_velocity, assembly_center_of_mass)` spin entry.
         pub spin: HashMap<Ref, (Vec3, Vec3)>,
     }
 
-    /// A DragDetector Physical drag's goal for one part.
+    /// Physical drag target submitted by a `DragDetector` for a single part.
     #[derive(Clone, Copy, Debug)]
     pub struct DragGoal {
-        /// The grab point in the part's frame.
         pub grab_local: Vec3,
-        /// Where the grab point should be (world).
         pub goal: Vec3,
-        /// The part's goal orientation (rotation styles).
         pub goal_rot: Option<Quat>,
         pub max_force: f32,
         pub max_torque: f32,
@@ -5068,79 +5072,80 @@ pub mod live {
     struct Shared {
         stats: HashMap<u64, Stats>,
         spins: HashMap<u64, Vec<(Ref, Vec3)>>,
-        /// AssemblyAngularVelocity writes: the assembly's spin becomes this.
         spin_sets: HashMap<u64, Vec<(Ref, Vec3)>>,
         reached: HashMap<u64, Vec<Ref>>,
-        /// RocketPropulsion fired: None flying, Some(point) hovering.
         rockets: HashMap<Ref, Option<Vec3>>,
-        /// BodyPosition: the goal it last reached (no repeat until it changes).
         bp_done: HashMap<Ref, Vec3>,
-        /// DragDetector Physical drags per document.
         drags: HashMap<u64, HashMap<Ref, DragGoal>>,
     }
 
+    fn shared() -> std::sync::MutexGuard<'static, Shared> {
+        static STATE: std::sync::OnceLock<Mutex<Shared>> = std::sync::OnceLock::new();
+        STATE
+            .get_or_init(Default::default)
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     pub fn set_drag(doc: u64, part: Ref, goal: Option<DragGoal>) {
-        let mut s = shared();
+        let mut state = shared();
         match goal {
             Some(g) => {
-                s.drags.entry(doc).or_default().insert(part, g);
+                state.drags.entry(doc).or_default().insert(part, g);
             }
             None => {
-                if let Some(m) = s.drags.get_mut(&doc) {
-                    m.remove(&part);
+                if let Some(map) = state.drags.get_mut(&doc) {
+                    map.remove(&part);
                 }
             }
         }
     }
 
     pub(super) fn drags(doc: u64) -> Vec<(Ref, DragGoal)> {
-        shared().drags.get(&doc).map(|m| m.iter().map(|(k, v)| (*k, *v)).collect()).unwrap_or_default()
-    }
-
-    fn shared() -> std::sync::MutexGuard<'static, Shared> {
-        static S: std::sync::OnceLock<Mutex<Shared>> = std::sync::OnceLock::new();
-        S.get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        shared()
+            .drags
+            .get(&doc)
+            .map(|map| map.iter().map(|(&part, &goal)| (part, goal)).collect())
+            .unwrap_or_default()
     }
 
     pub fn publish(doc: u64, st: Stats) {
         shared().stats.insert(doc, st);
     }
 
-    /// Updates `doc`'s live stats in place, reusing its `spin` map allocation.
-    pub(super) fn publish_in_place(doc: u64, f: impl FnOnce(&mut Stats)) {
-        let mut sh = shared();
-        f(sh.stats.entry(doc).or_default());
+    pub(super) fn publish_in_place(doc: u64, update: impl FnOnce(&mut Stats)) {
+        let mut state = shared();
+        update(state.stats.entry(doc).or_default());
     }
 
-    /// The client's copy of the server's stats (Play): parts mapped to the
-    /// client's refs, so its scripts read angular velocities and awake counts.
+    /// Mirrors server live stats into a client document, remapping part refs via `s2c`.
     pub fn mirror(from: u64, to: u64, s2c: &rustudio_core::RefMap) {
         if from == to {
             return;
         }
-        let mut sh = shared();
-        if !sh.stats.contains_key(&from) {
+        let mut state = shared();
+        if !state.stats.contains_key(&from) {
             return;
         }
-        let mut copy = sh.stats.remove(&to).unwrap_or_default();
-        copy.spin.clear();
-        if let Some(st) = sh.stats.get(&from) {
-            copy.awake_assemblies = st.awake_assemblies;
-            copy.awake_parts = st.awake_parts;
-            copy.throttle_pct = st.throttle_pct;
-            copy.spin.extend(st.spin.iter().filter_map(|(k, v)| s2c.get(k).map(|c| (*c, *v))));
+        let mut dest = state.stats.remove(&to).unwrap_or_default();
+        dest.spin.clear();
+        if let Some(src) = state.stats.get(&from) {
+            dest.awake_assemblies = src.awake_assemblies;
+            dest.awake_parts = src.awake_parts;
+            dest.throttle_pct = src.throttle_pct;
+            dest.spin.extend(
+                src.spin
+                    .iter()
+                    .filter_map(|(server_ref, &entry)| s2c.get(server_ref).map(|&client_ref| (client_ref, entry))),
+            );
         }
-        sh.stats.insert(to, copy);
+        state.stats.insert(to, dest);
     }
 
-    /// The client's own simulation on top of the mirror (Play): its
-    /// parts' angular velocities and centres of mass (physics_client.rs).
+    /// Overlays client-simulated `(angular_velocity, center_of_mass)` spin entries onto `doc`.
     pub fn overlay_spins(doc: u64, spins: impl IntoIterator<Item = (Ref, (Vec3, Vec3))>) {
-        let mut sh = shared();
-        let st = sh.stats.entry(doc).or_default();
-        st.spin.extend(spins);
+        let mut state = shared();
+        state.stats.entry(doc).or_default().spin.extend(spins);
     }
 
     pub fn with_stats<R>(doc: u64, f: impl FnOnce(&Stats) -> R) -> Option<R> {
@@ -5155,17 +5160,17 @@ pub mod live {
         shared().spins.remove(&doc).unwrap_or_default()
     }
 
-    /// The queued angular impulses (`queue_spin`) of `doc` on the parts `mine` picks.
     pub fn take_spins_of(doc: u64, mine: impl Fn(Ref) -> bool) -> Vec<(Ref, Vec3)> {
-        let mut sh = shared();
-        let Some(list) = sh.spins.get_mut(&doc) else { return Vec::new() };
-        let (out, rest): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|(r, _)| mine(*r));
-        *list = rest;
-        out
+        let mut state = shared();
+        let Some(entries) = state.spins.get_mut(&doc) else {
+            return Vec::new();
+        };
+        let (matched, remaining): (Vec<_>, Vec<_>) =
+            std::mem::take(entries).into_iter().partition(|(part, _)| mine(*part));
+        *entries = remaining;
+        matched
     }
 
-    /// A script set a part's AssemblyAngularVelocity (its assembly spins at
-    /// `w` from the next step; an anchored part keeps the property instead).
     pub fn queue_spin_set(doc: u64, r: Ref, w: Vec3) {
         shared().spin_sets.entry(doc).or_default().push((r, w));
     }
@@ -5174,14 +5179,15 @@ pub mod live {
         shared().spin_sets.remove(&doc).unwrap_or_default()
     }
 
-    /// The queued AssemblyAngularVelocity writes of `doc` on the parts `mine`
-    /// picks (the owning client's writes on its own character).
     pub fn take_spin_sets_of(doc: u64, mine: impl Fn(Ref) -> bool) -> Vec<(Ref, Vec3)> {
-        let mut sh = shared();
-        let Some(list) = sh.spin_sets.get_mut(&doc) else { return Vec::new() };
-        let (out, rest): (Vec<_>, Vec<_>) = std::mem::take(list).into_iter().partition(|(r, _)| mine(*r));
-        *list = rest;
-        out
+        let mut state = shared();
+        let Some(entries) = state.spin_sets.get_mut(&doc) else {
+            return Vec::new();
+        };
+        let (matched, remaining): (Vec<_>, Vec<_>) =
+            std::mem::take(entries).into_iter().partition(|(part, _)| mine(*part));
+        *entries = remaining;
+        matched
     }
 
     pub(super) fn push_reached(doc: u64, v: Vec<Ref>) {
@@ -5190,7 +5196,6 @@ pub mod live {
         }
     }
 
-    /// Movers that reached their target since the last call.
     pub fn take_reached(doc: u64) -> Vec<Ref> {
         shared().reached.remove(&doc).unwrap_or_default()
     }
@@ -5203,7 +5208,6 @@ pub mod live {
         shared().rockets.remove(&r);
     }
 
-    /// None = not fired; Some(None) flying; Some(Some(p)) hovering at p.
     pub fn rocket(r: Ref) -> Option<Option<Vec3>> {
         shared().rockets.get(&r).copied()
     }
@@ -5212,37 +5216,32 @@ pub mod live {
         shared().rockets.insert(r, Some(at));
     }
 
-    /// True once per goal when `near`.
     pub(super) fn bp_check(r: Ref, goal: Vec3, near: bool) -> bool {
-        let mut s = shared();
-        if s.bp_done.get(&r).is_some_and(|g| *g != goal) {
-            s.bp_done.remove(&r);
+        let mut state = shared();
+        if state.bp_done.get(&r).is_some_and(|prev| *prev != goal) {
+            state.bp_done.remove(&r);
         }
-        if near && !s.bp_done.contains_key(&r) {
-            s.bp_done.insert(r, goal);
+        if near && !state.bp_done.contains_key(&r) {
+            state.bp_done.insert(r, goal);
             return true;
         }
         false
     }
 
-    /// A BodyPosition's Position was set: it may fire again (Studio fires
-    /// even for a goal it already sits at).
     pub fn bp_rearm(r: Ref) {
         shared().bp_done.remove(&r);
     }
 
-    /// Removes all shared simulation state associated with `doc_id` so
-    /// repeated Play/Stop cycles do not leak memory.
     pub fn clear_shared(doc_id: u64) {
-        let mut s = shared();
-        s.stats.remove(&doc_id);
-        s.spins.remove(&doc_id);
-        s.spin_sets.remove(&doc_id);
-        s.reached.remove(&doc_id);
-        s.drags.remove(&doc_id);
-        if s.stats.is_empty() {
-            s.rockets.clear();
-            s.bp_done.clear();
+        let mut state = shared();
+        state.stats.remove(&doc_id);
+        state.spins.remove(&doc_id);
+        state.spin_sets.remove(&doc_id);
+        state.reached.remove(&doc_id);
+        state.drags.remove(&doc_id);
+        if state.stats.is_empty() {
+            state.rockets.clear();
+            state.bp_done.clear();
         }
     }
 }

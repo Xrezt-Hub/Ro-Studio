@@ -711,11 +711,15 @@ fn str_prop(d: &Document, r: Ref, name: &str) -> String {
     }
 }
 
-/// Whether widget `r` still has a panel: a widget the plugin destroyed
-/// stays in the DataModel (Lua may still hold it) with no parent, and its
-/// panel goes, as in Studio.
-fn widget_alive(d: &Document, r: Ref) -> bool {
-    r.is_some() && d.dom.get_by_ref(r).is_some_and(|i| i.parent().is_some())
+/// Returns true while plugin widget instance `r` is still parented in `doc`.
+/// Destroyed/unparented widgets lose their parent and their dock panel closes.
+fn widget_alive(doc: &Document, r: Ref) -> bool {
+    if r.is_none() {
+        return false;
+    }
+    doc.dom
+        .get_by_ref(r)
+        .is_some_and(|inst| inst.parent().is_some())
 }
 
 fn key_name(k: egui::Key) -> Option<&'static str> {
@@ -1069,11 +1073,16 @@ impl Editor {
                     s.r = Ref::none();
                     s.plugin = None;
                 }
-                let alive = widget_alive(doc, s.r);
-                let enabled = alive && matches!(doc.prop(s.r, "Enabled"), Some(Variant::Bool(true)));
+                let is_alive = widget_alive(doc, s.r);
+                if !is_alive {
+                    s.enabled = false;
+                    s.want = false;
+                    s.focused = false;
+                }
+                let enabled = is_alive && matches!(doc.prop(s.r, "Enabled"), Some(Variant::Bool(true)));
                 s.enabled = enabled;
                 s.want = enabled && at == front;
-                let title = if alive { str_prop(doc, s.r, "Title") } else { String::new() };
+                let title = if is_alive { str_prop(doc, s.r, "Title") } else { String::new() };
                 titles.push((i, title, enabled));
                 if enabled && (s.open || s.want) {
                     if s.synced_visible {
@@ -1382,8 +1391,8 @@ impl Editor {
         // On Android/touchscreens, a tap or drag often arrives without hover
         // and before `view_buttons[0]` flips true, so also read `interact_pos()`
         // and raw PointerButton/Touch positions inside `rect`.
-        let primary_press_pos = ctx.input(|i| {
-            i.events.iter().find_map(|e| match e {
+        let (primary_press_pos, latest_touch_or_btn_pos, any_pointer_active) = ctx.input(|input| {
+            let primary = input.events.iter().find_map(|ev| match ev {
                 egui::Event::PointerButton {
                     pos,
                     button: egui::PointerButton::Primary,
@@ -1391,35 +1400,32 @@ impl Editor {
                     ..
                 } if rect.contains(*pos) => Some(*pos),
                 _ => None,
-            })
-        });
-        let event_pos = ctx.input(|i| {
-            i.events.iter().rev().find_map(|e| match e {
-                egui::Event::PointerButton { pos, .. } => Some(*pos),
-                egui::Event::Touch { pos, .. } => Some(*pos),
+            });
+            let latest = input.events.iter().rev().find_map(|ev| match ev {
+                egui::Event::PointerButton { pos, .. } | egui::Event::Touch { pos, .. } => Some(*pos),
                 _ => None,
-            })
+            });
+            let active = input.pointer.any_down()
+                || input.pointer.any_pressed()
+                || input.pointer.any_released();
+            (primary, latest, active)
         });
-        let vp_layer = resp.layer_id;
-        let on_vp_layer = |p: Pos2| {
-            ctx.layer_id_at(p).is_none_or(|l| {
-                l == vp_layer || l.order == egui::Order::Background
-            })
+        let viewport_layer = resp.layer_id;
+        let belongs_to_viewport = |pt: Pos2| {
+            ctx.layer_id_at(pt)
+                .is_none_or(|layer| layer == viewport_layer || layer.order == egui::Order::Background)
         };
         let pointer = primary_press_pos
-            .filter(|p| on_vp_layer(*p))
+            .filter(|p| belongs_to_viewport(*p))
             .or_else(|| resp.hover_pos())
-            .or_else(|| if self.toolbox_drag_in_live() { ctx.pointer_hover_pos() } else { None })
+            .or_else(|| self.toolbox_drag_in_live().then(|| ctx.pointer_hover_pos()).flatten())
             .or_else(|| {
-                if self.plugin_ui.view_buttons[0]
-                    || ctx.input(|i| i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released())
-                {
-                    ctx.input(|i| i.pointer.interact_pos()).filter(|p| on_vp_layer(*p))
-                } else {
-                    None
-                }
+                (self.plugin_ui.view_buttons[0] || any_pointer_active)
+                    .then(|| ctx.input(|i| i.pointer.interact_pos()))
+                    .flatten()
+                    .filter(|p| belongs_to_viewport(*p))
             })
-            .or_else(|| event_pos.filter(|p| on_vp_layer(*p)))
+            .or_else(|| latest_touch_or_btn_pos.filter(|p| belongs_to_viewport(*p)))
             .filter(|p| rect.contains(*p));
         let prev_xy = self.plugin_ui.view.xy;
         let was_over = prev_xy.is_some();
@@ -1546,38 +1552,43 @@ impl Editor {
         let wheel_over_gui = show_gui && pointer.is_some_and(|p| plugin_ui.core.sinks_wheel_at(p));
         let pos_changed = prev_xy != plugin_ui.view.xy && plugin_ui.view.xy.is_some();
         let xy = plugin_ui.view.xy.unwrap_or([0.0, 0.0]);
-        // The active plugin's PluginMouse (F57: not over interactive CoreGui GUI).
         let active = self.plugins.active_plugin().is_some();
         let exclusive = self.plugins.active_plugin_exclusive_mouse();
-        let camera_orbiting = !allow_input
+        let viewport_camera_busy = !allow_input
             || self.game.look_grab.is_some()
             || self.game.touch.mode() == Some(rustudio_engine::touch_input::Mode::Look);
-        let (sync_adorn_hit, sync_handles_hit) = if self.plugins.is_idle() || camera_orbiting {
+        let (sync_adorn_hit, sync_handles_hit) = if self.plugins.is_idle() || viewport_camera_busy || over_gui {
             (false, false)
-        } else if let Some(p) = pointer {
-            let xy_key = [p.x, p.y];
+        } else if let Some(pt) = pointer {
+            let pos_key = [pt.x, pt.y];
             match self.plugin_ui.cached_adorn_hit {
-                Some((f, k, a, h)) if f == self.game.frame_no && k == xy_key => (a, h),
+                Some((frame, key, hit_adorn, hit_handles))
+                    if frame == self.game.frame_no && key == pos_key =>
+                {
+                    (hit_adorn, hit_handles)
+                }
                 _ => {
-                    let (a, h) = self.plugin_touch_hits_adornment_detail(rect, p);
-                    self.plugin_ui.cached_adorn_hit = Some((self.game.frame_no, xy_key, a, h));
-                    (a, h)
+                    let (hit_adorn, hit_handles) = self.plugin_touch_hits_adornment_detail(rect, pt);
+                    self.plugin_ui.cached_adorn_hit =
+                        Some((self.game.frame_no, pos_key, hit_adorn, hit_handles));
+                    (hit_adorn, hit_handles)
                 }
             }
         } else {
             (false, false)
         };
         let (adorn_hot, adorn_handles) = {
-            let s = rustudio_engine::gui::share();
-            (s.adorn_hot || sync_adorn_hit, s.adorn_handles || sync_handles_hit)
+            let shared = rustudio_engine::gui::share();
+            (shared.adorn_hot || sync_adorn_hit, shared.adorn_handles || sync_handles_hit)
         };
+        let pointer_pressing = ctx.input(|i| {
+            i.pointer.primary_down()
+                || i.pointer.primary_pressed()
+                || i.pointer.secondary_down()
+                || i.pointer.secondary_pressed()
+        });
         let mut took = gui_took
-            || (over_gui && ctx.input(|i| {
-                i.pointer.primary_down()
-                    || i.pointer.primary_pressed()
-                    || i.pointer.secondary_down()
-                    || i.pointer.secondary_pressed()
-            }))
+            || (over_gui && pointer_pressing)
             || (adorn_hot && pointer.is_some())
             || (exclusive && pointer.is_some());
         let mut defer_b1_up = false;
@@ -1727,6 +1738,7 @@ impl Editor {
             let any_btn_active = ctx.input(|i| {
                 i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released()
             });
+            let camera_orbiting = ctx.input(|i| i.pointer.secondary_down() || i.pointer.middle_down());
             let want_uis_move = !camera_orbiting && (active || any_btn_active || over_gui);
             if want_uis_move && (delta != egui::Vec2::ZERO || !was_over || pos_changed) {
                 let d = if delta != egui::Vec2::ZERO {

@@ -220,19 +220,21 @@ impl Editor {
         self.with_game_host(|game, host| game.show_play_side(side, host));
     }
 
+    /// Switches the active playtest viewport and Explorer binding to the chosen target.
     pub fn show_play_target(&mut self, target: rustudio_player::PlayViewTarget) {
         self.with_game_host(|game, host| game.show_play_target(target, host));
     }
 
+    /// Spawns another simulated local client in the running playtest session and enables split-view chrome.
     pub fn add_play_client(&mut self) -> bool {
-        let mut added = false;
+        let mut spawned = false;
         self.with_game_host(|game, host| {
-            added = game.add_play_client(host);
+            spawned = game.add_play_client(host);
         });
-        if added {
+        if spawned {
             self.ui.multi_client_split_view = true;
         }
-        added
+        spawned
     }
 
     pub fn poll_pending_play_start(&mut self, ctx: &egui::Context) {

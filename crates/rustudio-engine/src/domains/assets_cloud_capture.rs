@@ -7,6 +7,13 @@ static FRAMES:LazyLock<Mutex<FrameQueue>>=LazyLock::new(||Mutex::new(FrameQueue:
 static NEXT:AtomicU64=AtomicU64::new(1);
 #[derive(Default)]
 struct Captures { pending:HashMap<u64,(Ref,Receiver<Result<Vec<u8>,String>>)>, objects:HashMap<Ref,Info>, prompts:Vec<mlua::Function> }
+#[inline]
+fn i64_as_lua_num(val: i64) -> Value {
+    mlua::Integer::try_from(val)
+        .map(Value::Integer)
+        .unwrap_or(Value::Number(val as f64))
+}
+
 struct Info {time:i64,id:String,place:i64,universe:i64}
 pub const LUA_METHODS:&[(&str,&str)]=&[("CaptureScreenshot","CaptureService"),("TakeScreenshotCaptureAsync","CaptureService"),("StartVideoCaptureAsync","CaptureService"),("StopVideoCapture","CaptureService"),("ReadCapturesFromGalleryAsync","CaptureService"),("PromptSaveCapturesToGallery","CaptureService"),("PromptShareCapture","CaptureService")];
 pub const EVENTS:&[(&str,&str)]=&[];
@@ -169,8 +176,8 @@ pub fn prop_get(lua:&Lua,r:Ref,class:&str,key:&str)->mlua::Result<Option<Value>>
         "CaptureTime"=>Some(Value::UserData(lua.create_userdata(LDateTime{millis:info.time})?)),
         "CaptureType"=>Some(capture_type(lua)?),
         "LocalId"=>Some(Value::String(lua.create_string("")?)),
-        "SourcePlaceId"=>Some(Value::Number(info.place as f64)),
-        "SourceUniverseId"=>Some(Value::Number(info.universe as f64)),
+        "SourcePlaceId" => Some(i64_as_lua_num(info.place)),
+        "SourceUniverseId" => Some(i64_as_lua_num(info.universe)),
         _=>None,
     })
 }

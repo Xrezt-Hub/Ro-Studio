@@ -14,7 +14,9 @@
 //!   a caller asks for it explicitly.
 //! - [`transport`] — authenticated RbxTransport over QUIC and RUPP relay framing.
 //! - [`live`] — the background live session and outgoing edit queue.
-//! - [`scripts`] — native atomic script replacements with stale-base protection.
+//! - [`jupiter`] — Jupiter Operational Transformation (OT) client state machine
+//!   for collaborative script editing.
+//! - [`scripts`] — native atomic script replacements and edit-session signaling.
 //! - [`replicator`] — the CloudEdit replicator item vocabulary and the live
 //!   [`model::LiveModel`] a client builds from the stream.
 //!

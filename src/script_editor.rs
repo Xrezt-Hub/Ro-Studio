@@ -3055,52 +3055,46 @@ impl Editor {
                         d.insert_temp(id, (gen, atlas_size, atlas_fill, font_count));
                         gen
                     });
-                    let atlas_sig = (atlas_gen, atlas_size, ui.ctx().pixels_per_point().to_bits());
-                    let gutter_key = (
+                    let atlas_sig = AtlasStamp {
+                        generation: atlas_gen,
+                        size: atlas_size,
+                        ppp_bits: ui.ctx().pixels_per_point().to_bits(),
+                    };
+                    let gutter_key = GutterCacheKey {
                         lines,
                         error_line,
-                        active_line_1based,
-                        font.size.to_bits(),
-                        pal.danger.to_array(),
-                        pal.text.to_array(),
-                        pal.text_dim.to_array(),
-                        atlas_sig,
-                    );
+                        active_line: active_line_1based,
+                        font_size_bits: font.size.to_bits(),
+                        danger_rgba: pal.danger.to_array(),
+                        text_rgba: pal.text.to_array(),
+                        dim_rgba: pal.text_dim.to_array(),
+                        atlas: atlas_sig,
+                    };
                     let gutter_cache_id = egui::Id::new(("script_gutter_galley", r));
-                    let cached_gutter: Option<Arc<egui::Galley>> = ui.ctx().data(|d| {
-                        d.get_temp::<((usize, Option<usize>, Option<usize>, u32, [u8; 4], [u8; 4], [u8; 4], (u64, [usize; 2], u32)), Arc<egui::Galley>)>(gutter_cache_id)
-                            .and_then(|(k, g)| (k == gutter_key).then_some(g))
-                    });
-                    let galley = if let Some(g) = cached_gutter {
-                        g
-                    } else {
-                        let digits = lines.to_string().len().max(2);
-                        let mut gutter = LayoutJob::default();
-                        for n in 1..=lines {
-                            let c = if Some(n) == error_line {
+                    let galley = fetch_or_build_galley(ui.ctx(), gutter_cache_id, gutter_key, || {
+                        let width = lines.to_string().len().max(2);
+                        let mut job = LayoutJob::default();
+                        for line_no in 1..=lines {
+                            let color = if Some(line_no) == error_line {
                                 pal.danger
-                            } else if Some(n) == active_line_1based {
+                            } else if Some(line_no) == active_line_1based {
                                 pal.text
                             } else {
                                 pal.text_dim
                             };
-                            let nl = if n == lines { "" } else { "\n" };
-                            gutter.append(
-                                &format!("{n:>digits$}{nl}"),
+                            let suffix = if line_no == lines { "" } else { "\n" };
+                            job.append(
+                                &format!("{line_no:>width$}{suffix}"),
                                 0.0,
                                 TextFormat {
                                     font_id: font.clone(),
-                                    color: c,
+                                    color,
                                     ..Default::default()
                                 },
                             );
                         }
-                        let g = ui.fonts_mut(|f| f.layout_job(gutter));
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(gutter_cache_id, (gutter_key, Arc::clone(&g)));
-                        });
-                        g
-                    };
+                        ui.fonts_mut(|fonts| fonts.layout_job(job))
+                    });
                     let bp_pad = 14.0;
                     let (rect, gutter_resp) = ui.allocate_exact_size(
                         egui::vec2(galley.size().x + 10.0 + bp_pad, galley.size().y.max(row_h)),
@@ -3173,27 +3167,11 @@ impl Editor {
                         }
                     }
                     if let Some(hover_pos) = gutter_resp.hover_pos() {
-                        let hovered_line = (((hover_pos.y - rect.min.y - 2.0) / line_h).floor() as isize + 1)
-                            .clamp(1, lines as isize) as usize;
-                        let line_diags: Vec<&crate::luau_intellisense::ScriptDiagnostic> = buf
-                            .diagnostics
-                            .iter()
-                            .filter(|d| d.line == hovered_line)
-                            .collect();
+                        let hovered_line = hovered_line_index(hover_pos.y, rect.min.y + 2.0, line_h, lines);
+                        let line_diags = filter_line_diagnostics(&buf.diagnostics, hovered_line);
                         if !line_diags.is_empty() {
                             gutter_resp.on_hover_ui(|ui| {
-                                for d in line_diags {
-                                    let col = if d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
-                                        pal.danger
-                                    } else {
-                                        pal.warning
-                                    };
-                                    ui.label(
-                                        RichText::new(format!("[{}] {}", d.code, d.message))
-                                            .small()
-                                            .color(col),
-                                    );
-                                }
+                                render_diagnostic_tooltip_rows(ui, &line_diags, &pal);
                             });
                         }
                     }
@@ -3201,57 +3179,41 @@ impl Editor {
                         .galley(rect.min + egui::vec2(4.0 + bp_pad, 2.0), galley, pal.text_dim);
 
                     let hl_cache_id = egui::Id::new(("script_hl_galley", r));
-                    let matches_hash = {
-                        use std::hash::{Hash, Hasher};
-                        let mut h = std::collections::hash_map::DefaultHasher::new();
-                        highlight_matches.hash(&mut h);
-                        highlight_active_match.hash(&mut h);
-                        h.finish()
-                    };
-                    let theme_sig = (pal.script_bg.to_array(), pal.text.to_array(), pal.accent.to_array());
+                    let matches_hash = hash_pair(&highlight_matches, &highlight_active_match);
+                    let theme_sig = [
+                        pal.script_bg.to_array(),
+                        pal.text.to_array(),
+                        pal.accent.to_array(),
+                    ];
                     let mut layouter = |ui: &egui::Ui,
                                         text: &dyn egui::TextBuffer,
                                         wrap_w: f32|
                      -> Arc<egui::Galley> {
-                        let s = text.as_str();
-                        let text_hash = {
-                            use std::hash::{Hash, Hasher};
-                            let mut h = std::collections::hash_map::DefaultHasher::new();
-                            s.hash(&mut h);
-                            h.finish()
-                        };
-                        let key = (
-                            text_hash,
-                            s.len(),
+                        let source = text.as_str();
+                        let key = HighlightCacheKey {
+                            text_hash: hash_str(source),
+                            text_len: source.len(),
                             error_line,
                             wrap,
-                            if wrap { wrap_w.to_bits() } else { 0 },
-                            font.size.to_bits(),
+                            wrap_width_bits: if wrap { wrap_w.to_bits() } else { 0 },
+                            font_size_bits: font.size.to_bits(),
                             matches_hash,
-                            theme_sig,
-                            atlas_sig,
-                        );
-                        if let Some(g) = ui.ctx().data(|d| {
-                            d.get_temp::<((u64, usize, Option<usize>, bool, u32, u32, u64, ([u8; 4], [u8; 4], [u8; 4]), (u64, [usize; 2], u32)), Arc<egui::Galley>)>(hl_cache_id)
-                                .and_then(|(k, g)| (k == key).then_some(g))
-                        }) {
-                            return g;
-                        }
-                        let mut job = highlight_with_matches(
-                            s,
-                            error_line,
-                            font.clone(),
-                            &highlight_matches,
-                            highlight_active_match,
-                        );
-                        if wrap {
-                            job.wrap.max_width = wrap_w;
-                        }
-                        let g = ui.fonts_mut(|f| f.layout_job(job));
-                        ui.ctx().data_mut(|d| {
-                            d.insert_temp(hl_cache_id, (key, Arc::clone(&g)));
-                        });
-                        g
+                            theme_rgba: theme_sig,
+                            atlas: atlas_sig,
+                        };
+                        fetch_or_build_galley(ui.ctx(), hl_cache_id, key, || {
+                            let mut job = highlight_with_matches(
+                                source,
+                                error_line,
+                                font.clone(),
+                                &highlight_matches,
+                                highlight_active_match,
+                            );
+                            if wrap {
+                                job.wrap.max_width = wrap_w;
+                            }
+                            ui.fonts_mut(|fonts| fonts.layout_job(job))
+                        })
                     };
                     let prev_surrender = if bar_keep_kb && focused {
                         Some(ui.ctx().options_mut(|o| {
@@ -3279,7 +3241,7 @@ impl Editor {
                         let te_rect = out.response.rect;
                         let painter = ui.painter_at(te_rect);
                         let src_lines: Vec<&str> = buf.text.split('\n').collect();
-                        let char_w = ui.fonts_mut(|f| f.glyph_width(&font, ' ')).max(6.0);
+                        let char_w = monospace_glyph_advance(ui, &font);
                         let mut drawn_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
                         for d in &buf.diagnostics {
                             if d.line < 1 || d.line > src_lines.len() || !drawn_lines.insert(d.line) {
@@ -3310,13 +3272,8 @@ impl Editor {
                             }
                         }
                         if let Some(hover_pos) = out.response.hover_pos() {
-                            let hovered_line = (((hover_pos.y - te_rect.min.y - 2.0) / line_h).floor() as isize + 1)
-                                .clamp(1, lines as isize) as usize;
-                            let line_diags: Vec<&crate::luau_intellisense::ScriptDiagnostic> = buf
-                                .diagnostics
-                                .iter()
-                                .filter(|d| d.line == hovered_line)
-                                .collect();
+                            let hovered_line = hovered_line_index(hover_pos.y, te_rect.min.y + 2.0, line_h, lines);
+                            let line_diags = filter_line_diagnostics(&buf.diagnostics, hovered_line);
                             if !line_diags.is_empty() {
                                 egui::Tooltip::always_open(
                                     ui.ctx().clone(),
@@ -3325,18 +3282,7 @@ impl Editor {
                                     egui::PopupAnchor::Pointer,
                                 )
                                 .show(|ui| {
-                                    for d in line_diags {
-                                        let col = if d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
-                                            pal.danger
-                                        } else {
-                                            pal.warning
-                                        };
-                                        ui.label(
-                                            RichText::new(format!("[{}] {}", d.code, d.message))
-                                                .small()
-                                                .color(col),
-                                        );
-                                    }
+                                    render_diagnostic_tooltip_rows(ui, &line_diags, &pal);
                                 });
                             }
                         }
@@ -4013,6 +3959,110 @@ pub(crate) fn save_script_source_to_edit_doc(
 
 fn buf_needs_repaint(b: Option<&ScriptBuf>) -> bool {
     b.is_some_and(|b| b.checked.as_deref() != Some(b.text.as_str()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AtlasStamp {
+    generation: u64,
+    size: [usize; 2],
+    ppp_bits: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct GutterCacheKey {
+    lines: usize,
+    error_line: Option<usize>,
+    active_line: Option<usize>,
+    font_size_bits: u32,
+    danger_rgba: [u8; 4],
+    text_rgba: [u8; 4],
+    dim_rgba: [u8; 4],
+    atlas: AtlasStamp,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HighlightCacheKey {
+    text_hash: u64,
+    text_len: usize,
+    error_line: Option<usize>,
+    wrap: bool,
+    wrap_width_bits: u32,
+    font_size_bits: u32,
+    matches_hash: u64,
+    theme_rgba: [[u8; 4]; 3],
+    atlas: AtlasStamp,
+}
+
+fn fetch_or_build_galley<K>(
+    ctx: &egui::Context,
+    cache_id: egui::Id,
+    key: K,
+    build: impl FnOnce() -> Arc<egui::Galley>,
+) -> Arc<egui::Galley>
+where
+    K: Clone + PartialEq + Send + Sync + 'static,
+{
+    if let Some(hit) = ctx.data(|data| {
+        data.get_temp::<(K, Arc<egui::Galley>)>(cache_id)
+            .and_then(|(stored_key, galley)| (stored_key == key).then_some(galley))
+    }) {
+        return hit;
+    }
+    let fresh = build();
+    ctx.data_mut(|data| {
+        data.insert_temp(cache_id, (key, Arc::clone(&fresh)));
+    });
+    fresh
+}
+
+fn hash_str(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hash_pair<A: std::hash::Hash, B: std::hash::Hash>(a: &A, b: &B) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    a.hash(&mut hasher);
+    b.hash(&mut hasher);
+    hasher.finish()
+}
+
+fn hovered_line_index(pointer_y: f32, top_y: f32, line_h: f32, total_lines: usize) -> usize {
+    let raw = ((pointer_y - top_y) / line_h.max(1.0)).floor() as isize + 1;
+    raw.clamp(1, total_lines.max(1) as isize) as usize
+}
+
+fn filter_line_diagnostics<'a>(
+    diagnostics: &'a [crate::luau_intellisense::ScriptDiagnostic],
+    line: usize,
+) -> Vec<&'a crate::luau_intellisense::ScriptDiagnostic> {
+    diagnostics.iter().filter(|diag| diag.line == line).collect()
+}
+
+fn render_diagnostic_tooltip_rows(
+    ui: &mut egui::Ui,
+    diagnostics: &[&crate::luau_intellisense::ScriptDiagnostic],
+    pal: &crate::studio_ui::theme::ThemePalette,
+) {
+    for diag in diagnostics {
+        let color = if diag.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
+            pal.danger
+        } else {
+            pal.warning
+        };
+        ui.label(
+            RichText::new(format!("[{}] {}", diag.code, diag.message))
+                .small()
+                .color(color),
+        );
+    }
+}
+
+fn monospace_glyph_advance(ui: &egui::Ui, font: &FontId) -> f32 {
+    ui.fonts_mut(|fonts| fonts.glyph_width(font, ' ')).max(6.0)
 }
 
 #[cfg(test)]

@@ -420,7 +420,7 @@ pub fn call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Result
         Ok(k as usize - 1)
     };
     match name {
-        "GetMaxControlPoints" => one(Value::Integer(MAX_POINTS as mlua::Integer)),
+        "GetMaxControlPoints" => one(Value::Integer(mlua::Integer::try_from(MAX_POINTS).unwrap_or(mlua::Integer::MAX))),
         "GetControlPoints" => {
             let t = lua.create_table()?;
             for p in &pts {

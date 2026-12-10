@@ -23,13 +23,14 @@ name), `lua_getinfoscript` (lua_getinfo as scripts see it: engine
 `=rustudio.*` closures read as C functions), and `getfenv` never handing a
 script the host's own globals table (`lbaselib.cpp`).
 
-## Code generator stub on 32-bit targets
+## Unsupported-arch CodeGen stub
 
-`src/lib.rs`, `luau/CodeGen/stub/lcodegen_unsupported.cpp`: Luau's code
-generator targets x86_64 and AArch64 only. For any other target
-architecture (armv7 and i686 Android) the `luaucodegen` library is built
-from the stub, whose `luau_codegen_supported()` returns 0 and whose
-`luau_codegen_create` / `compile` / `compile_native` do nothing, instead
-of from `luau/CodeGen/src`. mlua only calls the generator after
-`luau_codegen_supported()` answers non-zero, so `--!native` code runs
-interpreted.
+`src/lib.rs`, `luau/CodeGen/stub/lcodegen_unsupported.cpp`: Luau's native
+code generator only supports `x86_64` and `aarch64`. Whenever
+`CARGO_CFG_TARGET_ARCH` is neither `x86_64` nor `aarch64` (such as 32-bit
+Android `arm`/`armv7` and `x86`/`i686`), `luaucodegen` compiles
+`lcodegen_unsupported.cpp` instead of `luau/CodeGen/src`. The stub
+exports `luau_codegen_supported() -> 0` and no-op `luau_codegen_create`,
+`luau_codegen_compile`, and `luau_codegen_compile_native` functions matching
+`luacodegen.h`, allowing scripts to fall back cleanly to the bytecode
+interpreter.

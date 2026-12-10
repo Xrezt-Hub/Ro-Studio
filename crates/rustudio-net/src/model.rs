@@ -383,15 +383,20 @@ impl LiveModel {
                     }
                 }
             }
-            let name = match wire_name.as_str() {
-                "size" => "Size",
-                "shape" => "Shape",
-                "formFactorRaw" => "FormFactor",
-                "Color3uint8" => "Color",
-                "MaterialVariantSerialized" => "MaterialVariant",
-                "CollisionGroupReplicate" => "CollisionGroup",
-                "AttributesReplicate" => "Attributes",
-                "RenderFidelityReplicate" => "RenderFidelity",
+            let is_model = self
+                .dom
+                .get_by_ref(r)
+                .is_some_and(|i| i.class.as_str() == "Model");
+            let name = match (is_model, wire_name.as_str()) {
+                (true, "ScaleFactor") => "Scale",
+                (_, "size") => "Size",
+                (_, "shape") => "Shape",
+                (_, "formFactorRaw") => "FormFactor",
+                (_, "Color3uint8") => "Color",
+                (_, "MaterialVariantSerialized") => "MaterialVariant",
+                (_, "CollisionGroupReplicate") => "CollisionGroup",
+                (_, "AttributesReplicate") => "Attributes",
+                (_, "RenderFidelityReplicate") => "RenderFidelity",
                 _ => wire_name.as_str(),
             };
             let name = &name.to_owned();
@@ -1558,5 +1563,54 @@ mod tests {
         let r = m.reference(2).unwrap();
         let src = m.dom().get_by_ref(r).unwrap().properties.get(&rbx_dom_weak::ustr("Source"));
         assert!(matches!(src, Some(Variant::String(s)) if s.starts_with("ok") && s.ends_with('!')));
+    }
+
+    #[test]
+    fn model_scale_factor_maps_to_scale_property() {
+        let mut m = LiveModel::new();
+        m.apply(RepOp::NewInstance {
+            id: 1,
+            class: "DataModel".into(),
+            parent: None,
+            props: vec![],
+        });
+        m.apply(RepOp::NewInstance {
+            id: 2,
+            class: "Model".into(),
+            parent: Some(1),
+            props: vec![("ScaleFactor".into(), PropValue::Float32(2.5))],
+        });
+        let model_ref = m.reference(2).unwrap();
+        let inst = m.dom().get_by_ref(model_ref).unwrap();
+        assert_eq!(
+            inst.properties.get(&rbx_dom_weak::ustr("Scale")),
+            Some(&Variant::Float32(2.5))
+        );
+        assert!(inst.properties.get(&rbx_dom_weak::ustr("ScaleFactor")).is_none());
+
+        m.apply(RepOp::ChangeProperty {
+            id: 2,
+            name: "ScaleFactor".into(),
+            value: PropValue::Float32(0.75),
+        });
+        let inst = m.dom().get_by_ref(model_ref).unwrap();
+        assert_eq!(
+            inst.properties.get(&rbx_dom_weak::ustr("Scale")),
+            Some(&Variant::Float32(0.75))
+        );
+
+        // Non-Model classes keep ScaleFactor unchanged.
+        m.apply(RepOp::NewInstance {
+            id: 3,
+            class: "RootImportData".into(),
+            parent: Some(1),
+            props: vec![("ScaleFactor".into(), PropValue::Float32(1.0))],
+        });
+        let import_ref = m.reference(3).unwrap();
+        let import_inst = m.dom().get_by_ref(import_ref).unwrap();
+        assert_eq!(
+            import_inst.properties.get(&rbx_dom_weak::ustr("ScaleFactor")),
+            Some(&Variant::Float32(1.0))
+        );
     }
 }

@@ -498,7 +498,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
                     seen.len()
                 })
             };
-            Value::Integer(n as mlua::Integer)
+            Value::Integer(mlua::Integer::try_from(n).unwrap_or(mlua::Integer::MAX))
         }
         ("StarterGear", "Loaded") => Value::Boolean(false),
         ("ProceduralModel", "GenerationError") => Value::String(lua.create_string("")?),

@@ -241,50 +241,52 @@ impl Editor {
                     self.ui.run_type = t;
                 }
                 if mode.is_none() && self.ui.run_type == RunType::ServerClients {
-                    let cur_n = self.ui.server_client_count.clamp(1, 4);
-                    let count_label = |n: u8| {
+                    let current_players = self.ui.server_client_count.clamp(1, 4);
+                    let player_label = |n: u8| {
                         if n == 1 {
                             "1 Player".to_string()
                         } else {
                             format!("{n} Players")
                         }
                     };
-                    let selected_label = if compact_right {
-                        format!("{cur_n}P")
+                    let combo_text = if compact_right {
+                        format!("{current_players}P")
                     } else {
-                        count_label(cur_n)
+                        player_label(current_players)
                     };
-                    let mut picked_count = None;
-                    let count_w = if compact_right { 38.0 } else { 78.0 };
+                    let mut chosen_players = None;
                     ui.scope(|ui| {
                         ui.spacing_mut().interact_size.y = 26.0;
                         ui.spacing_mut().button_padding = egui::vec2(6.0, 5.0);
                         egui::ComboBox::from_id_salt("server_client_count")
-                            .width(count_w)
-                            .selected_text(selected_label)
+                            .width(if compact_right { 38.0 } else { 78.0 })
+                            .selected_text(combo_text)
                             .show_ui(ui, |ui| {
-                                for n in 1u8..=4 {
-                                    if ui.selectable_label(cur_n == n, count_label(n)).clicked() {
-                                        picked_count = Some(n);
+                                for count in 1u8..=4 {
+                                    if ui
+                                        .selectable_label(current_players == count, player_label(count))
+                                        .clicked()
+                                    {
+                                        chosen_players = Some(count);
                                     }
                                 }
                             })
                             .response
                     })
                     .inner
-                    .on_hover_text("Number of simulated clients for Server & Clients");
-                    if let Some(n) = picked_count {
-                        self.ui.server_client_count = n;
+                    .on_hover_text("Simulated client count for Server & Clients (F7)");
+                    if let Some(count) = chosen_players {
+                        self.ui.server_client_count = count;
                     }
                 }
-                let key = match self.ui.run_type {
+                let shortcut_hint = match self.ui.run_type {
                     RunType::Test => " (F5)",
                     RunType::Run => " (F8)",
                     RunType::ServerClients => " (F7)",
                     _ => "",
                 };
-                let tip = format!("{}{key}", self.ui.run_type.label());
-                let resp = top_icon(ui, "player-play-filled", pal.accent, mode.is_none()).on_hover_text(tip);
+                let play_tip = format!("{}{shortcut_hint}", self.ui.run_type.label());
+                let resp = top_icon(ui, "player-play-filled", pal.accent, mode.is_none()).on_hover_text(play_tip);
                 self.ui_rects.insert("test.play", resp.rect);
                 if mode.is_none() && resp.clicked() {
                     self.start_run(self.ui.run_type);
@@ -299,89 +301,89 @@ impl Editor {
                 }
                 if mode == Some(rustudio_engine::runtime::RunMode::Play) {
                     use rustudio_player::PlayViewTarget;
-                    let active_target = self.game.pending_play_view_target().or_else(|| self.game.play_view_target()).unwrap_or(PlayViewTarget::Client(0));
-                    let client_count = self.game.play_client_count().max(1);
-                    let server_auth = self.game.play_server_authority();
-                    let compact_sw = compact_right || cfg!(target_os = "android");
-                    let mut picked_target: Option<PlayViewTarget> = None;
+                    let current_target = self
+                        .game
+                        .pending_play_view_target()
+                        .or_else(|| self.game.play_view_target())
+                        .unwrap_or(PlayViewTarget::Client(0));
+                    let total_clients = self.game.play_client_count().max(1);
+                    let compact_pills = compact_right || cfg!(target_os = "android");
+                    let mut next_target: Option<PlayViewTarget> = None;
 
                     ui.add_space(2.0);
-                    let (dr, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
-                    ui.painter().rect_filled(dr, 0.0, pal.divider);
+                    let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+                    ui.painter().rect_filled(sep_rect, 0.0, pal.divider);
                     ui.add_space(2.0);
 
-                    let draw_target_pill = |ui: &mut egui::Ui, label: &str, tip: &str, selected: bool| -> egui::Response {
-                        let font = egui::FontId::proportional(if compact_sw { 11.0 } else { 11.5 });
-                        let fg = if selected { pal.text_on_accent } else { pal.text };
-                        let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
-                        let pad_x = if compact_sw { 5.0 } else { 7.0 };
+                    let paint_pill = |ui: &mut egui::Ui, caption: &str, tooltip: &str, active: bool| -> egui::Response {
+                        let font = egui::FontId::proportional(if compact_pills { 11.0 } else { 11.5 });
+                        let fg = if active { pal.text_on_accent } else { pal.text };
+                        let text_galley = ui.painter().layout_no_wrap(caption.to_owned(), font, fg);
+                        let h_pad = if compact_pills { 5.0 } else { 7.0 };
                         let min_w = if cfg!(target_os = "android") { 34.0_f32 } else { 0.0 };
-                        let pill_h = if cfg!(target_os = "android") { 28.0_f32 } else { 22.0 };
-                        let size = Vec2::new((galley.size().x + pad_x * 2.0).max(min_w), pill_h);
-                        let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-                        let bg = if selected {
+                        let height = if cfg!(target_os = "android") { 28.0_f32 } else { 22.0 };
+                        let (rect, resp) = ui.allocate_exact_size(
+                            Vec2::new((text_galley.size().x + h_pad * 2.0).max(min_w), height),
+                            Sense::click(),
+                        );
+                        let fill = if active {
                             pal.accent
                         } else if resp.hovered() {
                             pal.pill_hover
                         } else {
                             pal.pill_bg
                         };
-                        let stroke_col = if selected { pal.accent } else { pal.border };
-                        ui.painter().rect_filled(rect, 4.0, bg);
+                        let border = if active { pal.accent } else { pal.border };
+                        ui.painter().rect_filled(rect, 4.0, fill);
                         ui.painter().rect_stroke(
                             rect,
                             4.0,
-                            egui::Stroke::new(1.0, stroke_col),
+                            egui::Stroke::new(1.0, border),
                             egui::StrokeKind::Inside,
                         );
-                        ui.painter().galley(
-                            egui::pos2(
-                                rect.center().x - galley.size().x * 0.5,
-                                rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            fg,
-                        );
-                        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip)
+                        let text_origin = rect.center() - text_galley.size() * 0.5;
+                        ui.painter().galley(text_origin, text_galley, fg);
+                        resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tooltip)
                     };
 
-                    let srv_label = if client_count > 1 && compact_sw { "Srv" } else { "Server" };
-                    let srv_resp = draw_target_pill(
-                        ui,
-                        srv_label,
-                        "Switch viewport and Explorer to Server",
-                        active_target == PlayViewTarget::Server,
-                    );
-                    if srv_resp.clicked() && active_target != PlayViewTarget::Server {
-                        picked_target = Some(PlayViewTarget::Server);
-                    }
-
-                    for idx in 0..client_count {
-                        let target = PlayViewTarget::Client(idx);
-                        let label = if client_count <= 1 {
-                            if compact_sw { "C1".to_string() } else { "Client".to_string() }
-                        } else if compact_sw {
-                            format!("C{}", idx + 1)
-                        } else {
-                            format!("Client {}", idx + 1)
+                    // Build the ordered list of selectable playtest targets: Server followed by Client 1..N.
+                    let mut targets: Vec<(PlayViewTarget, String, String)> = Vec::with_capacity(total_clients + 1);
+                    targets.push((
+                        PlayViewTarget::Server,
+                        if total_clients > 1 && compact_pills { "Srv".into() } else { "Server".into() },
+                        "Switch viewport and Explorer to Server".into(),
+                    ));
+                    for idx in 0..total_clients {
+                        let ordinal = idx + 1;
+                        let caption = match (total_clients <= 1, compact_pills) {
+                            (true, true) => "C1".to_string(),
+                            (true, false) => "Client".to_string(),
+                            (false, true) => format!("C{ordinal}"),
+                            (false, false) => format!("Client {ordinal}"),
                         };
-                        let tip = if client_count <= 1 {
+                        let tooltip = if total_clients <= 1 {
                             "Switch viewport and Explorer to Client".to_string()
                         } else {
-                            format!("Switch viewport and Explorer to Client {}", idx + 1)
+                            format!("Switch viewport and Explorer to Client {ordinal}")
                         };
-                        let resp = draw_target_pill(ui, &label, &tip, active_target == target);
-                        if resp.clicked() && active_target != target {
-                            picked_target = Some(target);
+                        targets.push((PlayViewTarget::Client(idx), caption, tooltip));
+                    }
+
+                    for (target, caption, tooltip) in &targets {
+                        let resp = paint_pill(ui, caption, tooltip, current_target == *target);
+                        if resp.clicked() && current_target != *target {
+                            next_target = Some(*target);
                         }
                     }
 
-                    if server_auth {
-                        let badge_text = if compact_sw { "Auth" } else { "Server Auth" };
-                        let font = egui::FontId::proportional(10.5);
-                        let galley = ui.painter().layout_no_wrap(badge_text.to_owned(), font, pal.success);
-                        let size = Vec2::new(galley.size().x + 10.0, 20.0);
-                        let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+                    if self.game.play_server_authority() {
+                        let caption = if compact_pills { "Auth" } else { "Server Auth" };
+                        let galley = ui.painter().layout_no_wrap(
+                            caption.to_owned(),
+                            egui::FontId::proportional(10.5),
+                            pal.success,
+                        );
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(galley.size().x + 10.0, 20.0), Sense::hover());
                         ui.painter().rect_filled(rect, 4.0, pal.success.gamma_multiply(0.14));
                         ui.painter().rect_stroke(
                             rect,
@@ -389,43 +391,35 @@ impl Editor {
                             egui::Stroke::new(1.0, pal.success.gamma_multiply(0.45)),
                             egui::StrokeKind::Inside,
                         );
-                        ui.painter().galley(
-                            egui::pos2(
-                                rect.center().x - galley.size().x * 0.5,
-                                rect.center().y - galley.size().y * 0.5,
-                            ),
-                            galley,
-                            pal.success,
-                        );
+                        ui.painter().galley(rect.center() - galley.size() * 0.5, galley, pal.success);
                         resp.on_hover_text("Server Authority is active for this playtest");
                     }
 
-                    let can_add = self.game.can_add_play_client();
-                    let add_label = if compact_sw { "+" } else { "+ Client" };
-                    let add_tip = if can_add {
+                    let can_spawn = self.game.can_add_play_client();
+                    let add_caption = if compact_pills { "+" } else { "+ Client" };
+                    let add_tooltip = if can_spawn {
                         "Spawn an additional simulated local client (up to 4)"
                     } else {
                         "Maximum of 4 simulated local clients reached"
                     };
-                    let add_resp = ui.add_enabled_ui(can_add, |ui| {
-                        draw_target_pill(ui, add_label, add_tip, false)
-                    }).inner;
-                    if can_add && add_resp.clicked() {
+                    let add_btn = ui
+                        .add_enabled_ui(can_spawn, |ui| paint_pill(ui, add_caption, add_tooltip, false))
+                        .inner;
+                    if can_spawn && add_btn.clicked() {
                         let _ = self.add_play_client();
                     }
 
-                    let split_label = if compact_sw { "Split" } else { "Split View" };
-                    let split_resp = draw_target_pill(
+                    let split_btn = paint_pill(
                         ui,
-                        split_label,
-                        "Toggle Multi-Client Split View selector bar over the viewport",
+                        if compact_pills { "Split" } else { "Split View" },
+                        "Toggle Multi-Client Split View bar over the viewport",
                         self.ui.multi_client_split_view,
                     );
-                    if split_resp.clicked() {
+                    if split_btn.clicked() {
                         self.ui.multi_client_split_view = !self.ui.multi_client_split_view;
                     }
 
-                    if let Some(target) = picked_target {
+                    if let Some(target) = next_target {
                         self.show_play_target(target);
                     }
                 }

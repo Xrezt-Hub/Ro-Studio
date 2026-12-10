@@ -235,12 +235,16 @@ pub fn token_ok(header: Option<&str>, token: &str) -> bool {
     given.len() == token.len() && given.bytes().zip(token.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
-/// The MCP endpoint's paths: `/`, `/mcp` and `/mcp/<token>`. None for any
-/// other path, else the token the path carries, if it does.
+/// Matches supported MCP routes: `/` and `/mcp` (header auth) or `/mcp/<token>`
+/// (URL-path token fallback for clients that cannot send custom headers).
+/// Returns `None` for any unknown path.
 fn endpoint(path: &str) -> Option<Option<&str>> {
     match path {
         "/" | "/mcp" => Some(None),
-        _ => path.strip_prefix("/mcp/").filter(|t| !t.is_empty() && !t.contains('/')).map(Some),
+        _ => path
+            .strip_prefix("/mcp/")
+            .filter(|seg| !seg.is_empty() && !seg.contains('/'))
+            .map(Some),
     }
 }
 
@@ -270,16 +274,40 @@ fn connection(stream: TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, 
 fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>) -> std::io::Result<()> {
     let path = req.path.split('?').next().unwrap_or("");
     let origin = req.header("origin").map(String::from);
-    let (token, require) = {
+
+    // 1. Validate route path before checking authentication.
+    if matches!(
+        path,
+        "/.well-known/oauth-protected-resource" | "/.well-known/oauth-authorization-server"
+    ) {
+        let mut headers = vec![("Content-Type", "application/json".to_string())];
+        if let Some(o) = origin.filter(|o| origin_allowed(Some(o))) {
+            headers.push(("Access-Control-Allow-Origin", o));
+        }
+        return respond(
+            out,
+            "404 Not Found",
+            &headers,
+            br#"{"error":"not_found","message":"OAuth is not configured on this MCP server"}"#,
+        );
+    }
+    let Some(path_token) = endpoint(path) else {
+        return respond(out, "404 Not Found", &[], b"not found");
+    };
+
+    // 2. Evaluate credentials (Bearer header or /mcp/<token> path fallback) and Origin.
+    let (expected_token, require_token) = {
         let s = shared.lock().unwrap();
         (s.token.clone(), s.require_token)
     };
-    let parsed_endpoint = endpoint(path);
-    let has_valid_token = token_ok(req.header("authorization"), &token)
-        || parsed_endpoint.flatten().is_some_and(|ut| token_ok(Some(ut), &token));
-    if !origin_allowed(origin.as_deref()) && !has_valid_token {
+    let header_authed = token_ok(req.header("authorization"), &expected_token);
+    let path_authed = path_token.is_some_and(|tok| token_ok(Some(tok), &expected_token));
+    let authenticated = header_authed || path_authed;
+
+    if !origin_allowed(origin.as_deref()) && !authenticated {
         return respond(out, "403 Forbidden", &[], b"Origin not allowed");
     }
+
     if req.method == "OPTIONS" {
         let mut cors = vec![
             ("Access-Control-Allow-Methods", "POST, DELETE, OPTIONS".to_string()),
@@ -294,25 +322,8 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
         }
         return respond(out, "204 No Content", &cors, b"");
     }
-    if matches!(
-        path,
-        "/.well-known/oauth-protected-resource" | "/.well-known/oauth-authorization-server"
-    ) {
-        let mut headers = vec![("Content-Type", "application/json".to_string())];
-        if let Some(o) = origin {
-            headers.push(("Access-Control-Allow-Origin", o));
-        }
-        return respond(
-            out,
-            "404 Not Found",
-            &headers,
-            br#"{"error":"not_found","message":"OAuth is not configured on this MCP server"}"#,
-        );
-    }
-    let Some(url_token) = parsed_endpoint else {
-        return respond(out, "404 Not Found", &[], b"not found");
-    };
-    if require && !token_ok(req.header("authorization"), &token) && !token_ok(url_token, &token) {
+
+    if require_token && !authenticated {
         let mut h = vec![
             ("Content-Type", "application/json".to_string()),
             ("WWW-Authenticate", "Bearer".to_string()),

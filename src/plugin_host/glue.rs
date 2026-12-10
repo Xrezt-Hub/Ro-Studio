@@ -4,31 +4,31 @@
 use crate::app::{Editor, Level};
 
 impl Editor {
-    /// Registers Rustudio's default suite of modular native Rust plugins into
-    /// `self.plugins` and synchronizes which built-in native plugins are loaded
-    /// against `self.builtin_tools`.
+    /// Initializes Rustudio's built-in native plugin suite, attaching user
+    /// suite preferences on normal interactive runs and reconciling loaded tools.
     pub fn init_native_plugin_suite(&mut self) {
-        if self.harness.plain() && std::env::var_os("RUSTUDIO_DETERMINISTIC").is_none() {
-            self.plugins
-                .native_mut()
-                .attach_prefs_file(super::native::SuitePrefs::default_path());
+        let persist_prefs =
+            self.harness.plain() && std::env::var_os("RUSTUDIO_DETERMINISTIC").is_none();
+        if persist_prefs {
+            let prefs_path = super::native::SuitePrefs::default_path();
+            self.plugins.native_mut().attach_prefs_file(prefs_path);
         }
         super::native::register_default_suite(self.plugins.native_mut());
         self.sync_native_builtins();
     }
 
-    /// Snapshot of all Built-in Suite plugins (17 bundled Luau/Vide + modular Rust)
-    /// for Manage Plugins.
+    /// Builds a snapshot of all Built-in Suite entries (bundled Luau tools and
+    /// modular native Rust tools) for the Manage Plugins UI.
     pub fn suite_items(&self) -> Vec<crate::plugin_store::ui::SuiteItem> {
+        use super::builtin_suite::BuiltinSuiteRegistry;
         use crate::plugin_store::ui::{SuiteItem, SuiteItemKind};
-        let mut out = Vec::new();
-        for (id, name, path, enabled, errors) in self.plugins.bundled_suite_entries() {
-            let pretty = pretty_bundled_name(&name);
-            let desc = bundled_suite_description(&id, &path);
-            out.push(SuiteItem {
+
+        let mut items = Vec::new();
+        for (id, stem, path, enabled, errors) in self.plugins.bundled_suite_entries() {
+            items.push(SuiteItem {
+                name: BuiltinSuiteRegistry::pretty_bundled_name(&stem),
+                description: BuiltinSuiteRegistry::bundled_description(&id, &path),
                 id,
-                name: pretty,
-                description: desc,
                 kind: SuiteItemKind::BundledLuau,
                 enabled,
                 overridden_by_roblox: false,
@@ -37,49 +37,47 @@ impl Editor {
             });
         }
         for meta in self.plugins.native().registered() {
-            let overridden_by_roblox = meta
+            let overridden = meta
                 .builtin_tool
-                .is_some_and(|t| self.builtin_tools.use_roblox(t));
-            let enabled = self.plugins.native().is_loaded(meta.id);
-            out.push(SuiteItem {
+                .is_some_and(|tool| self.builtin_tools.use_roblox(tool));
+            items.push(SuiteItem {
                 id: meta.id.to_string(),
                 name: meta.display_name.to_string(),
                 description: meta.description.to_string(),
                 kind: SuiteItemKind::NativeRust,
-                enabled,
-                overridden_by_roblox,
+                enabled: self.plugins.native().is_loaded(meta.id),
+                overridden_by_roblox: overridden,
                 path: None,
                 errors: Vec::new(),
             });
         }
-        out
+        items
     }
 
-    /// Applies user toggle / reload actions from Manage Plugins -> Built-in Suite.
+    /// Applies toggle, reload, and folder-open actions emitted by the Built-in Suite UI.
     pub fn apply_suite_actions(&mut self, actions: Vec<crate::plugin_store::ui::SuiteAction>) {
         use crate::plugin_store::ui::SuiteAction;
-        for act in actions {
-            match act {
-                SuiteAction::ToggleNative(id, on) => {
-                    self.plugins.native_mut().set_suite_enabled_pref(&id, on);
+
+        for action in actions {
+            match action {
+                SuiteAction::ToggleNative(native_id, enabled) => {
+                    self.plugins.native_mut().set_suite_enabled_pref(&native_id, enabled);
                     self.sync_native_builtins();
                 }
-                SuiteAction::ToggleBundled(path, on) => {
-                    self.plugins.set_bundled_enabled(&path, on);
+                SuiteAction::ToggleBundled(path, enabled) => {
+                    self.plugins.set_bundled_enabled(&path, enabled);
                 }
                 SuiteAction::ReloadBundled(path) => {
                     self.plugins.reload_bundled(&path);
                 }
                 SuiteAction::OpenSuiteFolder(dir) => {
                     let _ = std::fs::create_dir_all(&dir);
-                    let _ = &dir;
                 }
             }
         }
     }
 
-    /// Loads/unloads modular native Rust built-in plugins to match
-    /// `self.builtin_tools` and the user's Built-in Suite toggles.
+    /// Synchronizes loaded native Rust built-in tools with `self.builtin_tools`.
     pub fn sync_native_builtins(&mut self) {
         self.plugins.sync_native_builtins(self.builtin_tools, None);
     }
@@ -409,40 +407,4 @@ mod profiler_open_tests {
     }
 }
 
-fn pretty_bundled_name(stem: &str) -> String {
-    match stem {
-        "9SliceEditor" => return "9-Slice Editor".to_string(),
-        _ => {}
-    }
-    let mut out = String::with_capacity(stem.len() + 4);
-    for (i, ch) in stem.chars().enumerate() {
-        if i > 0 && ch.is_uppercase() {
-            out.push(' ');
-        }
-        out.push(ch);
-    }
-    out
-}
 
-fn bundled_suite_description(id: &str, path: &std::path::Path) -> String {
-    match id {
-        "rustudio_9SliceEditor" => "Visual SliceCenter inset editor for ImageLabel and ImageButton (Luau / Vide)".to_string(),
-        "rustudio_AlignmentTool" => "Align and distribute selected parts along X, Y, or Z axes (Luau / Vide)".to_string(),
-        "rustudio_AudioDiscovery" => "Browse, preview, and insert audio assets in the place (Luau / Vide)".to_string(),
-        "rustudio_CollisionGroups" => "Create, rename, and configure PhysicsService collision group matrices (Luau / Vide)".to_string(),
-        "rustudio_EventEmulator" => "Emulate Lifecycle, Memory, and Input events during testing (Luau / Vide)".to_string(),
-        "rustudio_FindInPlace" => "Search scripts and instance properties across the DataModel (Luau / Vide)".to_string(),
-        "rustudio_ForceVisualizationControl" => "Toggle constraint, weld, and force visualization overlays (Luau / Vide)".to_string(),
-        "rustudio_LocalizationTools" => "Inspect and edit LocalizationTable entries (Luau / Vide)".to_string(),
-        "rustudio_MaterialManager" => "Create and assign custom MaterialVariants (Luau / Vide)".to_string(),
-        "rustudio_ObjectBrowser" => "Browse Roblox class hierarchy, properties, methods, and events (Luau / Vide)".to_string(),
-        "rustudio_PathEditor" => "Edit Path2D control points visually in the viewport (Luau / Vide)".to_string(),
-        "rustudio_PivotEditor" => "Edit Model and BasePart PivotOffset transforms (Luau / Vide)".to_string(),
-        "rustudio_PlayerEmulator" => "Test localization, policies, and player settings (Luau / Vide)".to_string(),
-        "rustudio_StyleEditor" => "Inspect and author StyleSheet rules and tokens (Luau / Vide)".to_string(),
-        "rustudio_TagEditor" => "Manage CollectionService tags on selected instances (Luau / Vide)".to_string(),
-        "rustudio_TextureViewer" => "Inspect surface textures, decals, and MeshPart TextureIDs (Luau / Vide)".to_string(),
-        "rustudio_WindControl" => "Adjust Workspace.GlobalWind direction and speed visually (Luau / Vide)".to_string(),
-        _ => format!("Bundled Luau / Vide plugin ({})", path.file_name().map(|f| f.to_string_lossy()).unwrap_or_default()),
-    }
-}

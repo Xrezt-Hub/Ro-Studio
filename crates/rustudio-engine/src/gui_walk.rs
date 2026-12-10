@@ -430,16 +430,32 @@ pub(super) fn text_rows_height(rows: usize, size: f32, line_height: f32) -> f32 
 
 /// Applies `UISizeConstraint` and `UIAspectRatioConstraint` children of a
 /// `UIGridLayout` to its computed cell size `(cw, ch)`.
+/// Scales a `UISizeConstraint` bound while preserving infinities so `inf * 0.0`
+/// never produces `NaN`.
+#[inline]
+fn scale_constraint_limit(limit: f32, scale: f32) -> f32 {
+    if limit.is_finite() { limit * scale } else { limit }
+}
+
+/// Clamps one axis against a `UISizeConstraint` `[min_bound, max_bound]` pair
+/// under `scale`, guarding against `scale <= 0.0` (e.g. `UIScale == 0.0`) and
+/// inverted or non-numeric bounds.
+#[inline]
+fn clamp_size_constraint_axis(value: f32, min_bound: f32, max_bound: f32, scale: f32) -> f32 {
+    if !(scale > 0.0) || !value.is_finite() || min_bound.is_nan() || max_bound.is_nan() || min_bound > max_bound {
+        return value;
+    }
+    let lo = scale_constraint_limit(min_bound, scale);
+    let hi = scale_constraint_limit(max_bound, scale);
+    if lo <= hi { value.clamp(lo, hi) } else { value }
+}
+
 fn apply_cell_constraints(d: &Document, lay: Ref, mut cw: f32, mut ch: f32, scale: f32) -> (f32, f32) {
     if let Some(c) = child_of_class(d, lay, "UISizeConstraint") {
         let min = vec2(d, c, "MinSize", [0.0, 0.0]);
         let max = vec2(d, c, "MaxSize", [f32::INFINITY, f32::INFINITY]);
-        if min[0] <= max[0] {
-            cw = cw.clamp(min[0] * scale, max[0] * scale);
-        }
-        if min[1] <= max[1] {
-            ch = ch.clamp(min[1] * scale, max[1] * scale);
-        }
+        cw = clamp_size_constraint_axis(cw, min[0], max[0], scale);
+        ch = clamp_size_constraint_axis(ch, min[1], max[1], scale);
     }
     if let Some(c) = child_of_class(d, lay, "UIAspectRatioConstraint") {
         (cw, ch) = apply_aspect_ratio(d, c, cw, ch);
@@ -1176,8 +1192,11 @@ impl Walk<'_, '_> {
                             let min_v = vec2(d, sc, "MinSize", [0.0, 0.0]);
                             let max_v = vec2(d, sc, "MaxSize", [f32::INFINITY, f32::INFINITY]);
                             let axis = usize::from(vertical);
-                            if min_v[axis] <= max_v[axis] {
-                                ((min_v[axis] * sc_factor).max(0.0), max_v[axis] * sc_factor)
+                            if sc_factor > 0.0 && min_v[axis] <= max_v[axis] {
+                                (
+                                    scale_constraint_limit(min_v[axis], sc_factor).max(0.0),
+                                    scale_constraint_limit(max_v[axis], sc_factor).max(0.0),
+                                )
                             } else {
                                 (0.0, f32::INFINITY)
                             }
@@ -1881,15 +1900,10 @@ impl<M: AutoText> Sizer<'_, M> {
         // Base Size (with SizeConstraint) -> UISizeConstraint -> UIAspectRatioConstraint
         // -> AutomaticSize -> own UIScale.
         if let Some(c) = child_of_class(d, r, "UISizeConstraint") {
-            let bound = |v: f32, sc: f32| if v.is_infinite() { v } else { v * sc };
             let min = vec2(d, c, "MinSize", [0.0, 0.0]);
             let max = vec2(d, c, "MaxSize", [f32::INFINITY, f32::INFINITY]);
-            if min[0] <= max[0] {
-                size.x = size.x.clamp(bound(min[0], scale), bound(max[0], scale));
-            }
-            if min[1] <= max[1] {
-                size.y = size.y.clamp(bound(min[1], scale), bound(max[1], scale));
-            }
+            size.x = clamp_size_constraint_axis(size.x, min[0], max[0], scale);
+            size.y = clamp_size_constraint_axis(size.y, min[1], max[1], scale);
         }
         if let Some(c) = child_of_class(d, r, "UIAspectRatioConstraint") {
             let ratio = num(d, c, "AspectRatio", 1.0).max(1e-3);
@@ -5046,6 +5060,58 @@ mod layout_tests {
             assert_eq!(b(auto_sc).size, [150.0, 80.0]);
             assert_eq!(b(inside).pos, [30.0, 20.0]);
             assert_eq!(b(inside).size, [40.0, 20.0]);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn size_constraint_zero_scale_guard() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let scaled_root = doc.dom.insert(root, InstanceBuilder::new("Frame"));
+        doc.dom.insert(scaled_root, InstanceBuilder::new("UIScale").with_property("Scale", 0.0f32));
+
+        // Direct child with UISizeConstraint (default infinite MaxSize) under zero ancestor scale.
+        let direct = doc.dom.insert(scaled_root, InstanceBuilder::new("Frame")
+            .with_property("Size", UDim2::new(UDim::new(0.0, 80), UDim::new(0.0, 40))));
+        doc.dom.insert(direct, InstanceBuilder::new("UISizeConstraint")
+            .with_property("MinSize", Vector2::new(20.0, 10.0)));
+
+        // UIGridLayout cell with UISizeConstraint under zero scale.
+        let grid_host = doc.dom.insert(scaled_root, InstanceBuilder::new("Frame")
+            .with_property("Size", UDim2::new(UDim::new(1.0, 0), UDim::new(1.0, 0))));
+        let grid = doc.dom.insert(grid_host, InstanceBuilder::new("UIGridLayout"));
+        doc.dom.insert(grid, InstanceBuilder::new("UISizeConstraint")
+            .with_property("MinSize", Vector2::new(16.0, 16.0)));
+        let grid_cell = doc.dom.insert(grid_host, InstanceBuilder::new("Frame"));
+
+        // UIListLayout flex item with its own UIScale == 0.0 and UISizeConstraint.
+        let list_host = doc.dom.insert(root, InstanceBuilder::new("Frame")
+            .with_property("Size", UDim2::new(UDim::new(0.0, 200), UDim::new(0.0, 60))));
+        doc.dom.insert(list_host, InstanceBuilder::new("UIListLayout"));
+        let flex_item = doc.dom.insert(list_host, InstanceBuilder::new("Frame")
+            .with_property("Size", UDim2::new(UDim::new(0.0, 100), UDim::new(0.0, 30))));
+        doc.dom.insert(flex_item, InstanceBuilder::new("UIScale").with_property("Scale", 0.0f32));
+        doc.dom.insert(flex_item, InstanceBuilder::new("UIFlexItem").with_property("FlexMode", Enum::from_u32(2)));
+        doc.dom.insert(flex_item, InstanceBuilder::new("UISizeConstraint")
+            .with_property("MinSize", Vector2::new(30.0, 10.0)));
+
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 120.0));
+        let mut input = DrawIn { render_state: None, doc: &doc, cam: &cam, rect, store: &mut store, doc_dir: None, playing: false, fixed_step: true, roots: Default::default() };
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let mut walk = Walk { gui: &mut gui, ctx, input: &mut input, items: Vec::new(), hits: Vec::new(), seq: 0, boxes: Vec::new(), global_z: false, abs_offset: [0.0; 2], screen: None, cur: Ref::none(), rec: Vec::new(), replaying: 0, table_cells: HashMap::new() };
+            walk.children(root, rect, Down { aff: Aff::ID, clip: rect, alpha: 1.0, tint: [1.0; 3], scale: 1.0, z: 0, turn: 0.0, interactable: true, scroll_ancestor: None });
+            for r in [direct, grid_cell, flex_item] {
+                if let Some((_, bx)) = walk.boxes.iter().find(|(k, _)| *k == r) {
+                    assert!(bx.size[0].is_finite() && bx.size[1].is_finite());
+                    assert_eq!(bx.size, [0.0, 0.0]);
+                }
+            }
         });
         out.textures_delta.clear();
     }

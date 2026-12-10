@@ -1126,17 +1126,25 @@ fn face_studs(objn: vec3<f32>, local: vec3<f32>, half: vec3<f32>, oblique: u32) 
 // DefaultSurfaceAppearanceDitheredDepthFS: writes depth for covered texels
 // so coplanar cutout layers and overlapping foliage depth-sort properly while
 // fractional edges blend in Studio's encoded see-through pass).
+/// Insets untiled Decal UVs by half a texel so linear filtering never wraps
+/// across opposite edges, while leaving tiled Textures untouched.
+fn face_sample_uv(uv: vec2<f32>, mode: u32, mscale: vec4<f32>) -> vec2<f32> {
+    let unit_tile = all(abs(mscale - vec4<f32>(1.0, 1.0, 0.0, 0.0)) < vec4<f32>(1e-4));
+    let dims = max(vec2<f32>(textureDimensions(tex)), vec2<f32>(1.0));
+    let half_texel = vec2<f32>(0.5) / dims;
+    let clamped = clamp(uv, half_texel, vec2<f32>(1.0) - half_texel);
+    return select(uv, clamped, mode == 2u && unit_tile);
+}
+
 @fragment
 fn fs_decal_depth(in: PartOut) -> @location(0) vec4<f32> {
     let mode = u32(in.extra.w + 0.5);
-    let decal_clamp = mode == 2u && all(abs(in.mscale - vec4<f32>(1.0, 1.0, 0.0, 0.0)) < vec4<f32>(1e-4));
-    let edge_px = 0.5 / vec2<f32>(textureDimensions(tex));
-    let suv = select(in.uv, clamp(in.uv, edge_px, vec2<f32>(1.0) - edge_px), decal_clamp);
-    let ta = textureSample(tex, tex_sampler, suv).a;
+    let sample_uv = face_sample_uv(in.uv, mode, in.mscale);
+    let tex_alpha = textureSample(tex, tex_sampler, sample_uv).a;
     if (mode == 2u) {
-        if (ta * in.color.a < 1.0) { discard; }
+        if (tex_alpha * in.color.a < 1.0) { discard; }
     } else if (mode == 4u && in.color.a >= 0.999) {
-        if (ta * in.vtint.a < 0.5) { discard; }
+        if (tex_alpha * in.vtint.a < 0.5) { discard; }
     } else {
         discard;
     }
@@ -1407,9 +1415,7 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     if (translucent) {
         alpha = alpha * in.vtint.a;
     }
-    let decal_clamp = mode == 2u && all(abs(in.mscale - vec4<f32>(1.0, 1.0, 0.0, 0.0)) < vec4<f32>(1e-4));
-    let edge_px = 0.5 / vec2<f32>(textureDimensions(tex));
-    let suv = select(in.uv, clamp(in.uv, edge_px, vec2<f32>(1.0) - edge_px), decal_clamp);
+    let sample_uv = face_sample_uv(in.uv, mode, in.mscale);
     if (kind == 6.0) {
         var n_ff = normalize(in.normal);
         if (dot(n_ff, g.cam_pos.xyz - in.world) < 0.0) { n_ff = -n_ff; }
@@ -1418,9 +1424,8 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
         let phase = abs(cos(0.3 * g.cam_pos.w) * cos(g.cam_pos.w));
         var pulse = 0.0;
         if (mode != 0u) {
-            let sample = textureSampleGrad(tex, tex_sampler, suv, uv_dx, uv_dy);
-            let red = sample.r;
-            pulse = select(0.0, (1.0 - clamp(13.0 * abs(red - phase), 0.0, 1.0)) * sample.a, red > 0.0);
+            let texel = textureSampleGrad(tex, tex_sampler, sample_uv, uv_dx, uv_dy);
+            pulse = select(0.0, (1.0 - clamp(13.0 * abs(texel.r - phase), 0.0, 1.0)) * texel.a, texel.r > 0.0);
         }
         let edge = max(rim, pulse);
         let cover = alpha * max(mix(pulse, 1.0, edge) * edge, 0.05);
@@ -1429,35 +1434,34 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
         return vec4<f32>(fc * cover, cover * (1.0 - fog));
     }
     if (mode != 0u) {
-        let sample = textureSampleGrad(tex, tex_sampler, suv, uv_dx, uv_dy);
-        let raw = sample.rgb;
-        let squared = raw * raw;
-        let surface = in.tint.w > 0.5;
-        let sa_raw = raw * in.tint.rgb * sqrt(max(in.emissive_albedo, 0.0));
-        if (mode == 1u && surface) {
-            let under = sqrt(max(in.color.rgb, vec3<f32>(0.0))) * in.vtint.rgb;
-            let mixed = mix(under, sa_raw, sample.a);
-            base = mixed * mixed;
+        let texel = textureSampleGrad(tex, tex_sampler, sample_uv, uv_dx, uv_dy);
+        let srgb_rgb = texel.rgb;
+        let linear_rgb = sq(srgb_rgb);
+        let has_surface_app = in.tint.w > 0.5;
+        let albedo_scale = sqrt(max(in.emissive_albedo, 0.0));
+        let tinted_srgb = srgb_rgb * in.tint.rgb * albedo_scale;
+        if (mode == 1u && has_surface_app) {
+            let host_srgb = sqrt(max(in.color.rgb, vec3<f32>(0.0))) * in.vtint.rgb;
+            base = sq(mix(host_srgb, tinted_srgb, texel.a));
         } else if (mode == 1u) {
-            base = mix(base, squared * in.emissive_albedo * vertex_tint, sample.a);
+            base = mix(base, linear_rgb * in.emissive_albedo * vertex_tint, texel.a);
         } else if (mode == 2u) {
-            alpha *= sample.a;
-            base = squared * base;
+            alpha *= texel.a;
+            base *= linear_rgb;
         } else if (mode == 3u) {
-            if (translucent) { alpha *= sample.a; }
-            base = squared * in.emissive_albedo * vertex_tint;
+            if (translucent) { alpha *= texel.a; }
+            base = linear_rgb * in.emissive_albedo * vertex_tint;
         } else if (mode == 4u) {
-            base = select(squared * in.emissive_albedo * vertex_tint, sa_raw * sa_raw, surface);
-            alpha = in.color.a * in.vtint.a * sample.a;
+            base = select(linear_rgb * in.emissive_albedo * vertex_tint, sq(tinted_srgb), has_surface_app);
+            alpha = in.color.a * in.vtint.a * texel.a;
         } else if (mode == 5u) {
-            if (translucent) { alpha *= sample.a; }
-            base *= squared;
+            if (translucent) { alpha *= texel.a; }
+            base *= linear_rgb;
         } else if (mode == 6u) {
-            let mixed = raw * mix(vec3<f32>(1.0), in.tint.rgb, sample.a) * sqrt(max(in.emissive_albedo, 0.0));
-            base = mixed * mixed;
+            base = sq(srgb_rgb * mix(vec3<f32>(1.0), in.tint.rgb, texel.a) * albedo_scale);
         } else {
-            alpha *= sample.a;
-            base = squared * in.emissive_albedo * vertex_tint;
+            alpha *= texel.a;
+            base = linear_rgb * in.emissive_albedo * vertex_tint;
         }
     } else if (layer >= 0 && u32(layer) < MAT_PARAM_LAYERS) {
         let kind_params = mat_params[5u * u32(layer) + 1u];
@@ -1569,12 +1573,10 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     var t = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     var emask = 0.0;
     if (SPEC_TEXTURED) {
-        let decal_clamp = mode == 2u && all(abs(in.mscale - vec4<f32>(1.0, 1.0, 0.0, 0.0)) < vec4<f32>(1e-4));
-        let edge_px = 0.5 / vec2<f32>(textureDimensions(tex));
-        let suv = select(in.uv, clamp(in.uv, edge_px, vec2<f32>(1.0) - edge_px), decal_clamp);
-        let t_s = textureSample(tex, tex_sampler, suv);
-        t_raw = t_s.rgb;
-        t = vec4<f32>(t_raw * t_raw, t_s.a);
+        let sample_uv = face_sample_uv(in.uv, mode, in.mscale);
+        let texel = textureSample(tex, tex_sampler, sample_uv);
+        t_raw = texel.rgb;
+        t = vec4<f32>(sq(t_raw), texel.a);
         emask = textureSample(emissive_tex, tex_sampler, in.uv).r;
     }
     if (SPEC_SPECIAL_KINDS && kind == 6.0) {

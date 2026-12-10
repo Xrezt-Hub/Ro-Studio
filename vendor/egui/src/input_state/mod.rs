@@ -1214,10 +1214,7 @@ impl PointerState {
                     clear_history_after_velocity_calculation = true;
                 }
                 Event::WindowFocused(false) => {
-                    self.down = Default::default();
-                    self.press_origin = None;
-                    self.press_start_time = None;
-                    self.latest_pos = None;
+                    self.reset_on_focus_loss();
                     clear_history_after_velocity_calculation = true;
                 }
                 Event::MouseMoved(delta) => *self.motion.get_or_insert(Vec2::ZERO) += *delta,
@@ -1298,6 +1295,14 @@ impl PointerState {
     /// Where did the current click/drag originate?
     /// `None` if no mouse button is down.
     #[inline(always)]
+    /// Clears held pointer buttons and active press tracking when the window loses focus.
+    fn reset_on_focus_loss(&mut self) {
+        self.down.fill(false);
+        self.press_origin = None;
+        self.press_start_time = None;
+        self.latest_pos = None;
+    }
+
     pub fn press_origin(&self) -> Option<Pos2> {
         self.press_origin
     }

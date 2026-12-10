@@ -119,6 +119,50 @@ impl Npcs {
     }
 }
 
+/// Refreshes attached parts on a player character's rig and synchronizes the
+/// physics skip-set so newly welded/equipped parts move with the rig and detached
+/// parts return to general physics.
+fn refresh_player_character_attachments(
+    doc: &Document,
+    character: &mut Character,
+    physics: &mut PlayPhysics,
+) {
+    if !doc.exists(character.model) {
+        return;
+    }
+    character.rig.refresh_attached(doc, character.model);
+    if character.dead {
+        return;
+    }
+    let current_attached: HashSet<Ref> = character.rig.attached.iter().map(|a| a.handle).collect();
+    let mut dirty_parts: Vec<Ref> = Vec::new();
+
+    for &part in &current_attached {
+        if physics.skip.insert(part) {
+            character.carried.insert(part);
+            dirty_parts.push(part);
+        }
+    }
+
+    let detached: Vec<Ref> = character
+        .carried
+        .iter()
+        .copied()
+        .filter(|part| !current_attached.contains(part) && !doc.is_ancestor(character.model, *part))
+        .collect();
+    for part in detached {
+        character.carried.remove(&part);
+        physics.skip.remove(&part);
+        if doc.exists(part) {
+            dirty_parts.push(part);
+        }
+    }
+
+    if !dirty_parts.is_empty() {
+        physics.refresh(dirty_parts);
+    }
+}
+
 fn senses_floor(s: State) -> bool {
     matches!(s, State::Jumping | State::Freefall | State::Landed | State::Running | State::Climbing)
 }
@@ -128,11 +172,17 @@ impl Game {
     /// and an unanchored HumanoidRootPart, alive, not the player's character.
     fn npc_scan(&mut self) {
         let Some(ws) = self.doc.workspace() else { return };
-        let mine = self.play.as_ref().map(|s| s.all_character_models()).unwrap_or_default();
+        let excluded_player_models = self
+            .play
+            .as_ref()
+            .map(|session| session.all_character_models())
+            .unwrap_or_default();
         let doc = &self.doc;
         let drivable = |h: Ref| -> Option<(Ref, Ref, Ref)> {
             let model = doc.dom.get_by_ref(h)?.parent();
-            if mine.contains(&model) || !doc.class_of(model).is_some_and(|c| c == "Model") {
+            if excluded_player_models.contains(&model)
+                || !doc.class_of(model).is_some_and(|c| c == "Model")
+            {
                 return None;
             }
             let root = doc.find_named(model, "HumanoidRootPart")?;
@@ -252,7 +302,7 @@ impl Game {
             };
             if rustudio_physics::physics::hum_debug() {
                 let name = |r: Ref| self.doc.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
-                eprintln!("HUMDBG npc added: {} {:?} at {:?} (player characters: {:?})", name(model), model, rustudio_render::scene::xform_of(&self.doc, root).map(|x| x.pos), mine.iter().copied().map(name).collect::<Vec<_>>());
+                eprintln!("HUMDBG npc added: {} {:?} at {:?} (player characters: {:?})", name(model), model, rustudio_render::scene::xform_of(&self.doc, root).map(|x| x.pos), excluded_player_models.iter().copied().map(name).collect::<Vec<_>>());
             }
             if let Some(s) = self.play.as_mut() {
                 // Out of the general assemblies: the character is one body
@@ -311,8 +361,8 @@ impl Game {
                 server.extend(s.live_character_models());
                 s.physics.set_ownership_split(None, &server);
             } else {
-                let client = s.character.as_ref().filter(|c| !c.dead).map(|c| c.model);
-                s.physics.set_ownership_split(client, &server);
+                let local_client_model = s.character.as_ref().filter(|c| !c.dead).map(|c| c.model);
+                s.physics.set_ownership_split(local_client_model, &server);
             }
         }
         let workspace = self.doc.workspace();
@@ -640,40 +690,12 @@ impl Game {
             }
         }
         if mine_dirty {
-            let mut refresh_char = |ch: &mut Character, physics: &mut PlayPhysics| {
-                if !self.doc.exists(ch.model) {
-                    return;
-                }
-                ch.rig.refresh_attached(&self.doc, ch.model);
-                if !ch.dead {
-                    let now: HashSet<Ref> = ch.rig.attached.iter().map(|a| a.handle).collect();
-                    let mut changed: Vec<Ref> = Vec::new();
-                    for r in &now {
-                        if !physics.skip.contains(r) {
-                            physics.skip.insert(*r);
-                            ch.carried.insert(*r);
-                            changed.push(*r);
-                        }
-                    }
-                    let gone: Vec<Ref> = ch.carried.iter().copied().filter(|r| !now.contains(r) && !self.doc.is_ancestor(ch.model, *r)).collect();
-                    for r in gone {
-                        ch.carried.remove(&r);
-                        physics.skip.remove(&r);
-                        if self.doc.exists(r) {
-                            changed.push(r);
-                        }
-                    }
-                    if !changed.is_empty() {
-                        physics.refresh(changed);
-                    }
-                }
-            };
             if let Some(ch) = s.character.as_mut() {
-                refresh_char(ch, &mut s.physics);
+                refresh_player_character_attachments(&self.doc, ch, &mut s.physics);
             }
             for client in s.clients.iter_mut().flatten() {
                 if let Some(ch) = client.character.as_mut() {
-                    refresh_char(ch, &mut s.physics);
+                    refresh_player_character_attachments(&self.doc, ch, &mut s.physics);
                 }
             }
         }
@@ -689,10 +711,10 @@ impl Game {
     /// anchored Humanoid rigs (everything not driven by dynamic NPC / player
     /// Humanoid physics) so server scripts read animated Part.CFrames as in Studio.
     pub(super) fn server_pose_rigs(&mut self) {
-        let Some(s) = self.play.as_mut() else { return };
-        let mut skip: rustc_hash::FxHashSet<Ref> = s.npcs.by_model.keys().copied().collect();
-        skip.extend(s.all_character_models());
-        s.server_joints.solve_server_rigs(&mut self.doc, &skip);
+        let Some(session) = self.play.as_mut() else { return };
+        let mut excluded: rustc_hash::FxHashSet<Ref> = session.npcs.by_model.keys().copied().collect();
+        excluded.extend(session.all_character_models());
+        session.server_joints.solve_server_rigs(&mut self.doc, &excluded);
     }
 
     /// After the Animator: the colliders follow each character's animated

@@ -121,6 +121,7 @@ pub struct InstalledMeta {
 }
 
 impl InstalledMeta {
+    /// Projects this local plugin metadata record into the Roblox cloud row payload.
     pub fn to_cloud(&self) -> rustudio_account::plugins::CloudPlugin {
         rustudio_account::plugins::CloudPlugin {
             plugin_asset_id: self.plugin_asset_id,
@@ -535,23 +536,33 @@ impl Store {
             .cloned()
     }
 
-    /// Enables / disables a plugin and saves. Err when there is no such plugin.
+    /// Returns the cloud-sync representation for an installed plugin asset id.
     pub fn cloud_row(&self, asset_id: u64) -> Option<rustudio_account::plugins::CloudPlugin> {
         self.meta
             .plugin_metadata
             .iter()
-            .find(|m| m.plugin_asset_id == asset_id)
+            .find(|entry| entry.plugin_asset_id == asset_id)
             .map(InstalledMeta::to_cloud)
     }
 
+    /// Clears `local_only` after a plugin metadata row has been acknowledged by
+    /// the Roblox cloud endpoint and persists the updated metadata file.
     pub fn mark_cloud_synced(&mut self, asset_id: u64) {
-        if let Some(m) = self.meta.plugin_metadata.iter_mut().find(|m| m.plugin_asset_id == asset_id) {
-            if m.local_only {
-                m.local_only = false;
-                let _ = self.save();
-            }
+        let Some(entry) = self
+            .meta
+            .plugin_metadata
+            .iter_mut()
+            .find(|entry| entry.plugin_asset_id == asset_id)
+        else {
+            return;
+        };
+        if entry.local_only {
+            entry.local_only = false;
+            let _ = self.save();
         }
     }
+
+    /// Enables / disables a plugin and saves. Err when there is no such plugin.
 
     pub fn set_enabled(&mut self, id: &str, on: bool) -> Result<PluginSource, String> {
         let p = self.resolve(id).ok_or_else(|| format!("no plugin {id:?}"))?;

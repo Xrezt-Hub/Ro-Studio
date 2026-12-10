@@ -1536,58 +1536,62 @@ function ADORN_H.is_always_on_top(a)
     return ok and on_top
 end
 function ADORN_H.ray_cylinder(o, d, cf, outer_r, inner_r, height, angle_deg)
-    if outer_r <= 1e-5 or inner_r >= outer_r - 1e-5 or angle_deg <= 1e-4 then return nil end
-    local lo = cf:PointToObjectSpace(o)
-    local ld = cf:VectorToObjectSpace(d)
-    local hz = math.max(0, height) * 0.5
-    local ir = math.clamp(inner_r, 0, outer_r)
-    local ir2, or2 = ir * ir, outer_r * outer_r
-    local full = angle_deg >= 359.9
-    local max_ang = math.rad(angle_deg)
-    local best = nil
-    local function ang_ok(x, y)
-        if full then return true end
-        local a = math.atan2(y, x)
-        if a < 0 then a = a + math.pi * 2 end
-        return a <= max_ang + 1e-4
+    if outer_r <= 1e-5 or inner_r >= outer_r - 1e-5 or angle_deg <= 1e-4 then
+        return nil
     end
-    local function accept(t)
-        if t >= 0 and (not best or t < best) then best = t end
+    local local_o = cf:PointToObjectSpace(o)
+    local local_d = cf:VectorToObjectSpace(d)
+    local half_h = math.max(0, height) * 0.5
+    local inner = math.clamp(inner_r, 0, outer_r)
+    local inner_sq, outer_sq = inner * inner, outer_r * outer_r
+    local is_full = angle_deg >= 359.9
+    local sweep_rad = math.rad(angle_deg)
+    local nearest = nil
+    local function in_sector(px, py)
+        if is_full then return true end
+        local theta = math.atan2(py, px)
+        if theta < 0 then theta += math.pi * 2 end
+        return theta <= sweep_rad + 1e-4
     end
-    if math.abs(ld.Z) > 1e-8 then
-        for _, zc in { -hz, hz } do
-            local t = (zc - lo.Z) / ld.Z
+    local function record(t)
+        if t >= 0 and (nearest == nil or t < nearest) then
+            nearest = t
+        end
+    end
+    if math.abs(local_d.Z) > 1e-8 then
+        for _, z_plane in { -half_h, half_h } do
+            local t = (z_plane - local_o.Z) / local_d.Z
             if t >= 0 then
-                local x, y = lo.X + ld.X * t, lo.Y + ld.Y * t
-                local r2 = x * x + y * y
-                if r2 >= ir2 - 1e-5 and r2 <= or2 + 1e-5 and ang_ok(x, y) then
-                    accept(t)
+                local hx, hy = local_o.X + local_d.X * t, local_o.Y + local_d.Y * t
+                local rad_sq = hx * hx + hy * hy
+                if rad_sq >= inner_sq - 1e-5 and rad_sq <= outer_sq + 1e-5 and in_sector(hx, hy) then
+                    record(t)
                 end
             end
         end
     end
-    local qa = ld.X * ld.X + ld.Y * ld.Y
-    if qa > 1e-10 then
-        local qb = lo.X * ld.X + lo.Y * ld.Y
-        local oc2 = lo.X * lo.X + lo.Y * lo.Y
-        local function test_wall(rad2)
-            local disc = qb * qb - qa * (oc2 - rad2)
+    local a_coeff = local_d.X * local_d.X + local_d.Y * local_d.Y
+    if a_coeff > 1e-10 then
+        local b_half = local_o.X * local_d.X + local_o.Y * local_d.Y
+        local o_rad_sq = local_o.X * local_o.X + local_o.Y * local_o.Y
+        local function intersect_shell(r_sq)
+            local disc = b_half * b_half - a_coeff * (o_rad_sq - r_sq)
             if disc < 0 then return end
-            local sd = math.sqrt(disc)
-            for _, t in { (-qb - sd) / qa, (-qb + sd) / qa } do
+            local root = math.sqrt(disc)
+            for _, t in { (-b_half - root) / a_coeff, (-b_half + root) / a_coeff } do
                 if t >= 0 then
-                    local z = lo.Z + ld.Z * t
-                    if math.abs(z) <= hz + 1e-5 then
-                        local x, y = lo.X + ld.X * t, lo.Y + ld.Y * t
-                        if ang_ok(x, y) then accept(t) end
+                    local hz = local_o.Z + local_d.Z * t
+                    if math.abs(hz) <= half_h + 1e-5 then
+                        local hx, hy = local_o.X + local_d.X * t, local_o.Y + local_d.Y * t
+                        if in_sector(hx, hy) then record(t) end
                     end
                 end
             end
         end
-        test_wall(or2)
-        if ir > 1e-5 then test_wall(ir2) end
+        intersect_shell(outer_sq)
+        if inner > 1e-5 then intersect_shell(inner_sq) end
     end
-    return best
+    return nearest
 end
 -- Distance along the ray to `a`, which part of it (face / axis name), and
 -- perpendicular ray error (0 for exact hit, >0 for touch-padded hit so overlapping
@@ -1860,12 +1864,12 @@ local function step_adorns()
     elseif press and not G.buttons() then
         finish()
     end
-    local function is_interactive_adorn(a)
-        return a ~= nil and (a:IsA("HandlesBase") or adorn_listened[a] == true)
+    local function adorn_captures_pointer(target)
+        return target ~= nil and (target:IsA("HandlesBase") or adorn_listened[target] == true)
     end
-    local held = (press and press.a) or hover_a
-    local hot = is_interactive_adorn(hover_a) or is_interactive_adorn(press and press.a)
-    G.set_adorn_hot(hot, held ~= nil and held:IsA("HandlesBase"))
+    local active_adorn = if press then press.a else hover_a
+    local is_hot = adorn_captures_pointer(hover_a) or adorn_captures_pointer(press and press.a)
+    G.set_adorn_hot(is_hot, active_adorn ~= nil and active_adorn:IsA("HandlesBase"))
 end
 
 -------------------------------------------------------------------- Styles

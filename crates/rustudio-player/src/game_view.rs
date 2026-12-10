@@ -431,58 +431,53 @@ impl Game {
                 "game-grab:confined-fallback",
             );
         }
-        // While LockCenter holds the mouse the system cursor hides: Roblox
-        // draws the game's icon in the middle of the view instead (viewport
-        // draw, mouse_lock::locked_icon).
-        let hidden = !icon || (grabbed && behavior == 1);
-        if hidden != self.game_cursor_hidden {
-            self.game_cursor_hidden = hidden;
-            self.cursor_cmd(
-                ctx,
-                V::CursorVisible(!hidden),
-                if hidden {
-                    "game-cursor:hide"
-                } else {
-                    "game-cursor:show"
-                },
-            );
+        // Hide the OS cursor whenever MouseIconEnabled is false or LockCenter holds the pointer.
+        let hide_os_cursor = !icon || (grabbed && behavior == 1);
+        if hide_os_cursor != self.game_cursor_hidden {
+            self.game_cursor_hidden = hide_os_cursor;
+            let cmd_label = if hide_os_cursor {
+                "game-cursor:hide"
+            } else {
+                "game-cursor:show"
+            };
+            self.cursor_cmd(ctx, V::CursorVisible(!hide_os_cursor), cmd_label);
         }
-        // Roblox reports mouse motion deltas only while the cursor is locked;
-        // otherwise InputChanged carries the new position with a zero Delta.
-        // (Without raw motion, egui's pointer delta stands in, but only for
-        // frames where the pointer really moved: a button press alone can
-        // carry the first known position, which would read as one huge
-        // flick and throw a first-person camera at the floor.)
-        let pointer_moved = ctx.input(|i| {
-            i.raw.events.iter().any(|e| matches!(e, egui::Event::PointerMoved(_)))
+
+        // Report pointer deltas only while grabbed, skipping the initial acquisition frame.
+        let has_pointer_motion = ctx.input(|input| {
+            input
+                .raw
+                .events
+                .iter()
+                .any(|ev| matches!(ev, egui::Event::PointerMoved(_)))
         });
-        // The frame the grab begins carries the pointer's travel into the
-        // view (or, with no position known before, its whole position): no
-        // look motion from that either.
-        let first = self.game_grab.as_ref().is_some_and(|g| g.frames <= 1);
-        let d = if grabbed && first {
+        let grab_just_started = self.game_grab.as_ref().is_some_and(|g| g.frames <= 1);
+        let raw_delta = if !grabbed || grab_just_started {
             Vec2::ZERO
-        } else if grabbed {
-            raw_mouse_delta(ctx).unwrap_or(if pointer_moved { pointer_delta } else { Vec2::ZERO })
         } else {
-            Vec2::ZERO
+            raw_mouse_delta(ctx).unwrap_or(if has_pointer_motion {
+                pointer_delta
+            } else {
+                Vec2::ZERO
+            })
         };
-        let moved = resp.hovered() && pointer_delta != Vec2::ZERO;
-        let hover_pos = resp.hover_pos();
-        let wheel_sunk = menu || hover_pos.is_some_and(|p| self.gui.sinks_wheel_at(p));
+
+        let hovered_move = resp.hovered() && pointer_delta != Vec2::ZERO;
+        let wheel_sunk = menu || resp.hover_pos().is_some_and(|pt| self.gui.sinks_wheel_at(pt));
         let move_sunk = menu || self.gui.pointer_over_sink();
-        if let Some(s) = self.play.as_mut() {
+
+        if let Some(session) = self.play.as_mut() {
             if !menu {
-                let scale = rustudio_core::rustudio_settings::play_mouse_sensitivity();
-                s.mouse_delta += glam::Vec2::new(d.x * scale, d.y * scale);
+                let sensitivity = rustudio_core::rustudio_settings::play_mouse_sensitivity();
+                session.mouse_delta += glam::Vec2::new(raw_delta.x * sensitivity, raw_delta.y * sensitivity);
             }
-            if moved || (!menu && d != Vec2::ZERO) {
-                s.mouse_moved = true;
-                s.mouse_move_processed |= move_sunk;
+            if hovered_move || (!menu && raw_delta != Vec2::ZERO) {
+                session.mouse_moved = true;
+                session.mouse_move_processed |= move_sunk;
             }
             if (resp.hovered() || grabbed) && notches != 0.0 {
-                s.wheel += notches * mech::WHEEL_INPUT_PER_NOTCH;
-                s.wheel_processed |= wheel_sunk;
+                session.wheel += notches * mech::WHEEL_INPUT_PER_NOTCH;
+                session.wheel_processed |= wheel_sunk;
             }
         }
     }
@@ -2476,18 +2471,20 @@ impl Game {
 
     pub fn sync_view_draws(&mut self, ctx: &egui::Context) {
         {
-            let _s = rustudio_core::bench::scope("vp_sync_draws");
+            let _scope = rustudio_core::bench::scope("vp_sync_draws");
             self.sync_draws();
         }
-        if self.scene.terrain_dirty && self.renderer.is_some() && self.render_state.is_some() {
+        let renderer_ready = self.renderer.is_some() && self.render_state.is_some();
+        if self.scene.terrain_dirty && renderer_ready {
             self.scene.terrain_dirty = false;
             self.sync_terrain();
         }
         self.pump_pending_terrain_chunks(ctx);
         self.sync_terrain_params();
         self.sync_terrain_grass();
-        // Decoration sways in Edit mode too, even when input is idle (capped to 60 Hz in Edit).
-        if !self.terrain_grass_built.is_empty() && (rustudio_core::rustudio_settings::performance_choice("idle") == 0 || self.is_playing()) {
+
+        let idle_animated = rustudio_core::rustudio_settings::performance_choice("idle") == 0;
+        if !self.terrain_grass_built.is_empty() && (idle_animated || self.is_playing()) {
             if self.is_playing() {
                 ctx.request_repaint();
             } else {
@@ -2678,24 +2675,24 @@ impl Game {
             } else {
                 None
             };
-            let has_extra_world_batches = ctx.data(|d| {
-                d.get_temp::<bool>(egui::Id::new("rustudio_has_extra_world_batches")).unwrap_or(false)
+            let has_extra_world_gui = ctx.data(|data| {
+                data.get_temp::<bool>(egui::Id::new("rustudio_has_extra_world_batches"))
+                    .unwrap_or(false)
             });
-            let no_world_gui_or_fx = !has_extra_world_batches
-                && self.gui.world_batches.is_empty()
-                && self.effects.drawn().is_none_or(|f| f.draws.is_empty());
-            let has_highlights = !self.extra_highlights.is_empty()
-                || {
-                    let index = self
-                        .highlight_index
-                        .get_or_insert_with(|| rustudio_core::doc::ClassIndex::new(rustudio_core::doc::Reader::Highlights));
-                    index.update(&mut self.doc, |c| c == "Highlight");
-                    !index.list().is_empty()
-                };
+            let has_world_gui_or_fx = has_extra_world_gui
+                || !self.gui.world_batches.is_empty()
+                || self.effects.drawn().is_some_and(|fx| !fx.draws.is_empty());
+            let has_highlights = !self.extra_highlights.is_empty() || {
+                let index = self.highlight_index.get_or_insert_with(|| {
+                    rustudio_core::doc::ClassIndex::new(rustudio_core::doc::Reader::Highlights)
+                });
+                index.update(&mut self.doc, |class| class == "Highlight");
+                !index.list().is_empty()
+            };
             match (self.renderer.as_mut(), self.render_state.as_ref()) {
             (Some(r), Some(rs)) => {
-                r.defer_postfx = !no_world_gui_or_fx;
-                r.need_depth_after_render = !no_world_gui_or_fx || !self.extra_adorn.is_empty() || has_highlights;
+                r.defer_postfx = has_world_gui_or_fx;
+                r.need_depth_after_render = has_world_gui_or_fx || !self.extra_adorn.is_empty() || has_highlights;
                 r.batch_frame_submit = true;
                 r.render(
                 rs,
@@ -2886,28 +2883,31 @@ impl Game {
                 // then (update_game_mouse). Other grabs (a right-drag look)
                 // show nothing.
                 if !emul_touch {
-                    let menu = play.as_ref().is_some_and(|s| s.game.menu_open)
+                    let menu_active = play.as_ref().is_some_and(|s| s.game.menu_open)
                         || rustudio_engine::gui::share().core_menu_open;
-                    let locked_center = gui.pointer_override.is_some();
-                    let (image, at) = if locked_center {
-                        (
-                            play.as_ref().and_then(|s| {
-                                rustudio_engine::mouse_lock::locked_icon(s.mouse_icon, s.cursor_image.as_deref())
-                            }),
-                            Some(view_rect.center()),
-                        )
+                    let center_locked = gui.pointer_override.is_some();
+                    let (cursor_asset, draw_pos) = if center_locked {
+                        let locked_asset = play.as_ref().and_then(|s| {
+                            rustudio_engine::mouse_lock::locked_icon(
+                                s.mouse_icon,
+                                s.cursor_image.as_deref(),
+                            )
+                        });
+                        (locked_asset, Some(view_rect.center()))
                     } else {
-                        (
-                            play.as_ref()
-                                .filter(|s| s.mouse_icon && game_grab.is_none() && !menu)
-                                .and_then(|s| s.cursor_image.clone()),
-                            ctx.input(|i| i.pointer.latest_pos()).filter(|p| view_rect.contains(*p)),
-                        )
+                        let free_asset = play
+                            .as_ref()
+                            .filter(|s| s.mouse_icon && game_grab.is_none() && !menu_active)
+                            .and_then(|s| s.cursor_image.clone());
+                        let pointer_pos = ctx
+                            .input(|input| input.pointer.latest_pos())
+                            .filter(|pos| view_rect.contains(*pos));
+                        (free_asset, pointer_pos)
                     };
-                    if let (Some(id), Some(at)) = (image, at) {
-                        if gui.draw_cursor(&ctx, &painter, assets, doc_dir.as_deref(), &id, at)
-                            && !locked_center
-                        {
+                    if let (Some(asset_id), Some(pos)) = (cursor_asset, draw_pos) {
+                        let drew_custom =
+                            gui.draw_cursor(&ctx, &painter, assets, doc_dir.as_deref(), &asset_id, pos);
+                        if drew_custom && !center_locked {
                             ctx.set_cursor_icon(egui::CursorIcon::None);
                         }
                     }
@@ -3169,22 +3169,24 @@ impl Game {
             let room = rustudio_render::highlight::MAX.saturating_sub(hl.len());
             hl.extend(self.extra_highlights.iter().take(room).cloned());
         }
-        if let (Some(r), Some(rs)) = (self.renderer.as_mut(), self.render_state.as_ref()) {
-            let _g = rustudio_core::bench::scope("gui_world_pass");
-            // The same tone curve rule as the 3D view (lighting::tone_curve_on).
-            let curve = rustudio_render::lighting::tone_curve_on(&self.doc).then_some(mech::TONE_CURVE);
+        if let (Some(renderer), Some(rs)) = (self.renderer.as_mut(), self.render_state.as_ref()) {
+            let _scope = rustudio_core::bench::scope("gui_world_pass");
+            let tone_curve =
+                rustudio_render::lighting::tone_curve_on(&self.doc).then_some(mech::TONE_CURVE);
+            let font_delta = ctx.font_texture_update();
+            let fx_draws = self.effects.drawn();
             if extra_world_batches.is_empty() {
-                r.draw_world_gui(rs, ctx.font_texture_update(), &self.gui.world_batches, self.effects.drawn(), curve);
+                renderer.draw_world_gui(rs, font_delta, &self.gui.world_batches, fx_draws, tone_curve);
             } else {
-                let mut combined = Vec::with_capacity(self.gui.world_batches.len() + extra_world_batches.len());
-                combined.extend_from_slice(&self.gui.world_batches);
-                combined.extend_from_slice(extra_world_batches);
-                r.draw_world_gui(rs, ctx.font_texture_update(), &combined, self.effects.drawn(), curve);
+                let mut merged_batches =
+                    Vec::with_capacity(self.gui.world_batches.len() + extra_world_batches.len());
+                merged_batches.extend_from_slice(&self.gui.world_batches);
+                merged_batches.extend_from_slice(extra_world_batches);
+                renderer.draw_world_gui(rs, font_delta, &merged_batches, fx_draws, tone_curve);
             }
-            // 3D viewport adornments (Team Create collaborator camera gizmos, adorn.rs).
-            r.draw_adorn(rs, &self.extra_adorn);
-            r.draw_highlights(rs, &hl);
-            r.flush_frame_submits(rs);
+            renderer.draw_adorn(rs, &self.extra_adorn);
+            renderer.draw_highlights(rs, &hl);
+            renderer.flush_frame_submits(rs);
         }
         if let Some(s) = self
             .play

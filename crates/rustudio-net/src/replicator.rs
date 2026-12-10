@@ -85,7 +85,7 @@ pub struct TerrainChunk {
     pub size_log2: u8,
     pub lod: u8,
     pub runs: Vec<TerrainRun>,
-    /// Offset and extent within the chunk, in voxels.
+    /// Half-open `[start, end)` sub-box bounds within the chunk, in chunk-local voxels.
     pub boxes: Vec<([u8; 3], [u8; 3])>,
 }
 
@@ -1740,7 +1740,12 @@ fn terrain_packet(body: &[u8], streaming: bool) -> R<RepOp> {
         let mut boxes = Vec::new();
         for _ in 0..count {
             let axes: [u8; 3] = c.take(3)?.try_into().unwrap();
-            boxes.push((axes.map(|b| b & 15), axes.map(|b| (b >> 4) + 1)));
+            let start = axes.map(|b| b & 15);
+            let end = axes.map(|b| (b >> 4) + 1);
+            if (0..3).any(|a| start[a] >= end[a]) {
+                return bad("invalid terrain box bounds");
+            }
+            boxes.push((start, end));
         }
         chunks.push(TerrainChunk { mode, origin, size_log2, lod, runs, boxes });
     }

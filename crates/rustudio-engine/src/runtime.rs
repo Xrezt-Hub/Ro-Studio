@@ -974,15 +974,24 @@ impl World {
         self.abs_laid.remove(&r);
     }
 
+    #[inline]
     pub fn conn_seq(&self) -> u64 {
         self.conn_seq
     }
 
-    pub fn fire(&mut self, r: Ref, name: &str, args: Vec<Value>) {
-        self.fire_at_seq(r, name, args, self.conn_seq);
+    #[inline]
+    pub(crate) fn record_conn_seq(&mut self, seq: u64) {
+        if seq > self.conn_seq {
+            self.conn_seq = seq;
+        }
     }
 
-    pub fn fire_at_seq(&mut self, r: Ref, name: &str, args: Vec<Value>, seq: u64) {
+    pub fn fire(&mut self, r: Ref, name: &str, args: Vec<Value>) {
+        let cutoff = self.conn_seq;
+        self.fire_at_seq(r, name, args, cutoff);
+    }
+
+    pub fn fire_at_seq(&mut self, r: Ref, name: &str, args: Vec<Value>, cutoff_seq: u64) {
         rustudio_core::telemetry::fired(name);
         if name == "Changed" || name.starts_with("Tag") {
             domains::services::on_fire(self, r, name, &args);
@@ -991,9 +1000,9 @@ impl World {
             return;
         }
         if self.signal_mode.defers(name, &args) {
-            self.events.push((r, name.to_string(), args, seq, self.defer_depth));
+            self.events.push((r, name.to_string(), args, cutoff_seq, self.defer_depth));
         } else {
-            self.now.push((r, name.to_string(), args, seq));
+            self.now.push((r, name.to_string(), args, cutoff_seq));
         }
     }
 
@@ -1156,9 +1165,9 @@ impl UserData for $ty {
         });
     }
 
-    // No __eq (matches Roblox: an Instance's metatable has __index, __newindex,
-    // __namecall, __tostring and no __eq). Each instance is interned to one Lua
-    // value, so `==` and `table.find` compare identities directly in the VM.
+    // Deliberately omit `__eq` so Luau compares interned Instance handles by
+    // direct userdata identity in `==` and `table.find` without metamethod
+    // dispatch overhead (matching Roblox's Instance metatable surface).
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
         m.add_meta_method(MetaMethod::ToString, |lua, this, ()| {
             Ok(world(lua)?
@@ -1329,6 +1338,7 @@ const LUA_METHODS: &[(&str, &str)] = &[
     ("Invoke", "BindableFunction"),
     ("InvokeServer", "RemoteFunction"),
     ("InvokeClient", "RemoteFunction"),
+    ("GetCore", "StarterGui"),
 ];
 
 /// Property lookup through the class chain; aliases resolve to their
@@ -5355,7 +5365,7 @@ fn destroy_inst(lua: &Lua, r: Ref) -> mlua::Result<()> {
         }
         if retired {
             s.next_id += 1;
-            world(lua)?.conn_seq = s.next_id;
+            world(lua)?.record_conn_seq(s.next_id);
         }
     }
     if let Ok(mut s) = signals(lua) {
@@ -6536,6 +6546,33 @@ function __rs_lua_methods.InvokeClient(self, player, ...)
     member(self, "RemoteFunction", "InvokeClient")
     error("InvokeClient can only be called from the server", 2)
 end
+function __rs_lua_methods.GetCore(self, name)
+    member(self, "StarterGui", "GetCore")
+    local side_ok, side_err = __rs_get_core_check_side()
+    if not side_ok then
+        error(side_err, 0)
+    end
+    if type(name) ~= "string" then
+        error("StarterGui:GetCore: parameterName string expected", 0)
+    end
+    if type(__rs_core_get_core) == "function" then
+        local found, val = __rs_core_get_core(name)
+        if found then
+            return val
+        end
+    end
+    if string.sub(name, 1, 4) == "Chat" and type(__rs_pc_get_core) == "function" then
+        local ok, val = pcall(__rs_pc_get_core, name)
+        if ok then
+            return val
+        end
+    end
+    local ok, val = __rs_get_core_fallback(name)
+    if not ok then
+        error(val, 0)
+    end
+    return val
+end
 
 return inst_index, inst_newindex, wrap
 "##;
@@ -7007,7 +7044,7 @@ impl Runtime {
                 };
                 let mut w = world(lua)?;
                 w.item_changed |= item_changed;
-                w.conn_seq = id;
+                w.record_conn_seq(id);
                 if touch {
                     w.note_touch_interest(inst.0, "Touched");
                 }
@@ -7111,7 +7148,7 @@ impl Runtime {
                     (id, pending)
                 };
                 if let Some(mut w) = lua.app_data_mut::<World>() {
-                    w.conn_seq = id;
+                    w.record_conn_seq(id);
                     w.item_changed |= name == "ItemChanged";
                     w.note_touch_interest(inst.0, &name);
                     w.note_listener(inst.0, true);
@@ -7531,6 +7568,43 @@ impl Runtime {
         g.set(
             "__rs_is_destroyed",
             lua.create_function(|lua, inst: LInst| Ok(world(lua)?.destroyed.contains(&inst.0)))?,
+        )?;
+        g.set(
+            "__rs_get_core_check_side",
+            lua.create_function(|lua, ()| {
+                if world(lua)?.side != Side::Client {
+                    Ok((false, Value::String(lua.create_string("StarterGui:GetCore must be called from a local script.")?)))
+                } else {
+                    Ok((true, Value::Nil))
+                }
+            })?,
+        )?;
+        g.set(
+            "__rs_get_core_fallback",
+            lua.create_function(|lua, key: String| {
+                if key == "TopbarEnabled" {
+                    return Ok((true, Value::Boolean(!world(lua)?.topbar_off)));
+                }
+                if let Ok(store) = lua.named_registry_value::<Table>("__rs_set_core_store") {
+                    if let Ok(v) = store.get::<Value>(key.as_str()) {
+                        if !matches!(v, Value::Nil) {
+                            return Ok((true, v));
+                        }
+                    }
+                }
+                match key.as_str() {
+                    "ResetButtonCallback"
+                    | "PointsNotificationsActive"
+                    | "BadgesNotificationsActive" => Ok((true, Value::Boolean(true))),
+                    "DevConsoleVisible" => Ok((true, Value::Boolean(false))),
+                    _ => Ok((
+                        false,
+                        Value::String(lua.create_string(format!(
+                            "GetCore: {key} has not been registered by the CoreScripts"
+                        ))?),
+                    )),
+                }
+            })?,
         )?;
         g.set(
             "__rs_bindable_copy",

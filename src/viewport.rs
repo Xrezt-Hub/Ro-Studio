@@ -1620,9 +1620,7 @@ impl Editor {
             {
                 return true;
             }
-            if self.plugin_ui.core_object_at(pos).is_some()
-                || self.plugin_ui.core_pointer_over_interactive_or_opaque(pos)
-            {
+            if self.touch_hits_core_gui(pos) {
                 return true;
             }
         }
@@ -1633,6 +1631,13 @@ impl Editor {
             let _ch = rustudio_engine::gui::share_channel(1);
             rustudio_engine::gui::share().adorn_hot
         }
+    }
+
+    /// Returns true when a viewport touch or pointer coordinate lands on a visible CoreGui plugin object.
+    fn touch_hits_core_gui(&self, pos: Pos2) -> bool {
+        self.ui.show_gui
+            && (self.plugin_ui.core_object_at(pos).is_some()
+                || self.plugin_ui.core_pointer_over_interactive_or_opaque(pos))
     }
 
     fn has_core_world_gui_roots(&self) -> bool {
@@ -1754,32 +1759,38 @@ impl Editor {
         if !driving && !modal_open && !press_started_on_overlay && !ui_pointer && !ui_scrolling && (!hover_on_overlay || self.game.look_grab.is_some()) && (!over_selector || self.game.look_grab.is_some()) {
             // Camera look (mouse RMB drag, virtual mouse RMB drag, and Android touch Mode::Look)
             // must ALWAYS remain available even while a plugin like Eclipse Animator is active.
-            let core_hit_pos = ctx.input(|i| {
-                i.pointer
+            let cam_prefs = crate::studio_settings::camera_prefs();
+            let active_pointer_pos = ctx.input(|inp| {
+                inp.pointer
                     .press_origin()
-                    .or_else(|| i.pointer.interact_pos())
-                    .or_else(|| i.pointer.hover_pos())
+                    .or_else(|| inp.pointer.interact_pos())
+                    .or_else(|| inp.pointer.hover_pos())
             });
-            let over_core_gui = self.game.look_grab.is_none()
+            let blocked_by_core_gui = self.game.look_grab.is_none()
                 && self.ui.show_gui
-                && core_hit_pos.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p));
-            let allow_look = self.game.look_grab.is_some() || !over_core_gui;
-            if allow_look {
-                let look = self.game.update_look_grab(&ctx, &resp, delta);
-                if let Some(d) = look {
-                    let sens = if self.game.touch.mode() == Some(rustudio_engine::touch_input::Mode::Look) {
+                && active_pointer_pos
+                    .is_some_and(|pos| self.plugin_ui.core_pointer_over_interactive_or_opaque(pos));
+            if self.game.look_grab.is_some() || !blocked_by_core_gui {
+                if let Some(look_delta) = self.game.update_look_grab(&ctx, &resp, delta) {
+                    let touch_scale = if self.game.touch.mode()
+                        == Some(rustudio_engine::touch_input::Mode::Look)
+                    {
                         self.joystick_config.clamped().look_sensitivity
                     } else {
                         1.0
                     };
-                    self.game.cam.rotate(d.x * sens, d.y * sens, &crate::studio_settings::camera_prefs());
+                    self.game.cam.rotate(
+                        look_delta.x * touch_scale,
+                        look_delta.y * touch_scale,
+                        &cam_prefs,
+                    );
                 }
             }
             if resp.dragged_by(PointerButton::Middle) {
-                self.game.cam.pan(delta.x, delta.y, &crate::studio_settings::camera_prefs());
+                self.game.cam.pan(delta.x, delta.y, &cam_prefs);
             }
-            if alt && resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !over_core_gui {
-                self.game.cam.orbit(delta.x, delta.y, &crate::studio_settings::camera_prefs());
+            if alt && resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !blocked_by_core_gui {
+                self.game.cam.orbit(delta.x, delta.y, &cam_prefs);
             }
         }
         // Editor virtual joystick (left side) & right-side touch camera rotation (Edit mode only).

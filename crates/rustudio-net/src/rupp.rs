@@ -43,13 +43,20 @@ struct TokenState {
     token: [u8; 16],
 }
 
-/// Build the client->relay header for this token and RCC endpoint into a fixed 31-byte array.
-#[cfg(not(target_arch = "wasm32"))]
-fn client_header_array(kind: u8, token: &[u8; 16], rcc: (Ipv4Addr, u16)) -> [u8; 31] {
-    let mut h = [0u8; 31];
+/// Fixed byte length of a client->relay RUPP header (version + flags + len + TokenTlv + Ipv4Tlv).
+pub const CLIENT_HEADER_LEN: usize = 31;
+
+/// Build the client->relay header for this token and RCC endpoint into a
+/// zero-allocation fixed-size stack byte array.
+pub fn client_header_array(
+    kind: u8,
+    token: &[u8; 16],
+    rcc: (Ipv4Addr, u16),
+) -> [u8; CLIENT_HEADER_LEN] {
+    let mut h = [0u8; CLIENT_HEADER_LEN];
     h[0] = 1;
     h[1] = 0;
-    h[2..4].copy_from_slice(&31u16.to_be_bytes());
+    h[2..4].copy_from_slice(&(CLIENT_HEADER_LEN as u16).to_be_bytes());
     h[4] = TLV_TOKEN;
     h[5] = 17;
     h[6] = kind;
@@ -63,16 +70,7 @@ fn client_header_array(kind: u8, token: &[u8; 16], rcc: (Ipv4Addr, u16)) -> [u8;
 
 /// Build the client->relay header for this token and RCC endpoint.
 pub fn client_header(kind: u8, token: &[u8; 16], rcc: (Ipv4Addr, u16)) -> Vec<u8> {
-    let mut h = Vec::with_capacity(31);
-    h.extend_from_slice(&[1, 0, 0, 0]);
-    h.extend_from_slice(&[TLV_TOKEN, 17, kind]);
-    h.extend_from_slice(token);
-    h.extend_from_slice(&[TLV_IPV4, 6]);
-    h.extend_from_slice(&rcc.0.octets());
-    h.extend_from_slice(&rcc.1.to_be_bytes());
-    let n = h.len() as u16;
-    h[2..4].copy_from_slice(&n.to_be_bytes());
-    h
+    client_header_array(kind, token, rcc).to_vec()
 }
 
 /// Parse a relay datagram: returns (header length, the token TLV if any).

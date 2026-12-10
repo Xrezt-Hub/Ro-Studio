@@ -7677,82 +7677,143 @@ mod binary_salvage_tests {
 }
 
 
-/// Strips XML 1.0-invalid numeric character references (such as `&#24;` from
-/// Roblox's XML writer in `EmotesDataInternal` or `Text` properties) outside
-/// CDATA sections so `rbx_xml`'s strict XML 1.0 parser can decode `.rbxlx`
-/// files produced by Roblox Studio. Borrows without copying when none exist.
+/// Sanitizes XML 1.0 numeric character references before `.rbxlx`/`.rbxmx` decoding.
+///
+/// Strips illegal XML 1.0 control character references (`&#0;`–`&#8;`, `&#11;`,
+/// `&#12;`, `&#14;`–`&#31;`, surrogates, non-characters, and hex equivalents)
+/// outside CDATA blocks while keeping valid tab/LF/CR and Unicode references
+/// intact. Returns `Cow::Borrowed` without allocating when nothing needs removal.
 fn strip_invalid_xml_char_refs(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let mut out: Option<Vec<u8>> = None;
-    let mut copied = 0usize;
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"<![CDATA[") {
-            if let Some(end_rel) = bytes[i + 9..].windows(3).position(|w| w == b"]]>") {
-                i = i + 9 + end_rel + 3;
-            } else {
-                break;
-            }
-            continue;
-        }
-        if bytes[i] == b'&' && bytes.get(i + 1) == Some(&b'#') {
-            if let Some((end, valid)) = parse_xml_char_ref(bytes, i) {
-                if !valid {
-                    let buf = out.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
-                    buf.extend_from_slice(&bytes[copied..i]);
-                    copied = end;
+    let mut output: Option<Vec<u8>> = None;
+    let mut flush_from = 0usize;
+    let mut cursor = 0usize;
+
+    while cursor < bytes.len() {
+        if bytes[cursor..].starts_with(b"<![CDATA[") {
+            let body_start = cursor + 9;
+            match bytes[body_start..].windows(3).position(|w| w == b"]]>") {
+                Some(rel_end) => {
+                    cursor = body_start + rel_end + 3;
+                    continue;
                 }
-                i = end;
+                None => break,
+            }
+        }
+
+        if bytes[cursor] == b'&' && bytes.get(cursor + 1) == Some(&b'#') {
+            if let Some((ref_end, is_legal)) = scan_xml_numeric_char_ref(bytes, cursor) {
+                if !is_legal {
+                    let buf = output.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+                    buf.extend_from_slice(&bytes[flush_from..cursor]);
+                    flush_from = ref_end;
+                }
+                cursor = ref_end;
                 continue;
             }
         }
-        i += 1;
+        cursor += 1;
     }
-    match out {
+
+    match output {
         Some(mut buf) => {
-            buf.extend_from_slice(&bytes[copied..]);
+            buf.extend_from_slice(&bytes[flush_from..]);
             std::borrow::Cow::Owned(buf)
         }
         None => std::borrow::Cow::Borrowed(bytes),
     }
 }
 
-fn parse_xml_char_ref(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
-    let mut pos = start + 2;
-    let (radix, first_digit) = match bytes.get(pos) {
+/// Checks whether `cp` is an XML 1.0 (Fifth Edition, production `[2] Char`) codepoint.
+#[inline]
+fn is_valid_xml_1_0_codepoint(cp: u32) -> bool {
+    matches!(
+        cp,
+        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
+/// Scans an XML numeric character reference starting at `start` (`&#...;` or `&#x...;`).
+/// Returns `Some((end_exclusive, is_legal_xml_1_0))` if syntactically complete.
+fn scan_xml_numeric_char_ref(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut idx = start + 2;
+    let radix = match bytes.get(idx) {
         Some(b'x' | b'X') => {
-            pos += 1;
-            (16u32, pos)
+            idx += 1;
+            16u32
         }
-        _ => (10u32, pos),
+        _ => 10u32,
     };
-    let mut cp: u32 = 0;
-    let mut overflow = false;
-    while let Some(&b) = bytes.get(pos) {
+    let digits_start = idx;
+    let mut codepoint = 0u32;
+    let mut overflowed = false;
+
+    while let Some(&b) = bytes.get(idx) {
         if b == b';' {
-            if pos == first_digit {
+            if idx == digits_start {
                 return None;
             }
-            let valid = !overflow
-                && matches!(
-                    cp,
-                    0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
-                );
-            return Some((pos + 1, valid));
+            let legal = !overflowed && is_valid_xml_1_0_codepoint(codepoint);
+            return Some((idx + 1, legal));
         }
-        let digit = match (radix, b) {
-            (10, b'0'..=b'9') => (b - b'0') as u32,
-            (16, b'0'..=b'9') => (b - b'0') as u32,
+        let val = match (radix, b) {
+            (10, b'0'..=b'9') | (16, b'0'..=b'9') => (b - b'0') as u32,
             (16, b'a'..=b'f') => (b - b'a' + 10) as u32,
             (16, b'A'..=b'F') => (b - b'A' + 10) as u32,
             _ => return None,
         };
-        if !overflow {
-            match cp.checked_mul(radix).and_then(|v| v.checked_add(digit)) {
-                Some(v) => cp = v,
-                None => overflow = true,
+        if !overflowed {
+            match codepoint.checked_mul(radix).and_then(|v| v.checked_add(val)) {
+                Some(next) => codepoint = next,
+                None => overflowed = true,
             }
         }
-        pos += 1;
+        idx += 1;
     }
     None
+}
+
+#[cfg(test)]
+mod xml_char_ref_sanitizer_tests {
+    use super::*;
+    use std::borrow::Cow;
+
+    #[test]
+    fn borrows_clean_xml_without_allocation() {
+        let input = b"<roblox><string>Hello &#9;&#10;&#13; &#65; &#x1F600; &amp;</string></roblox>";
+        let out = strip_invalid_xml_char_refs(input);
+        assert!(matches!(out, Cow::Borrowed(_)));
+        assert_eq!(out.as_ref(), input);
+    }
+
+    #[test]
+    fn strips_illegal_decimal_and_hex_control_refs_while_keeping_valid_ones() {
+        let input = b"A&#0;&#1;&#8;&#9;&#10;&#11;&#12;&#13;&#14;&#24;&#31;&#32;B&#x0;&#x08;&#x9;&#xA;&#xB;&#x0C;&#xD;&#x0E;&#X1F;&#x20;C";
+        let out = strip_invalid_xml_char_refs(input);
+        assert_eq!(
+            String::from_utf8_lossy(out.as_ref()),
+            "A&#9;&#10;&#13;&#32;B&#x9;&#xA;&#xD;&#x20;C"
+        );
+    }
+
+    #[test]
+    fn strips_surrogates_noncharacters_and_overflows_but_preserves_cdata_and_malformed() {
+        let input = b"&#xD800;&#xDFFF;&#xFFFE;&#xFFFF;&#x110000;&#99999999999999999999;<![CDATA[&#0;&#24;]]>&#;&#x;&#12z;&#24";
+        let out = strip_invalid_xml_char_refs(input);
+        assert_eq!(
+            String::from_utf8_lossy(out.as_ref()),
+            "<![CDATA[&#0;&#24;]]>&#;&#x;&#12z;&#24"
+        );
+    }
+
+    #[test]
+    fn decode_xml_recovers_from_illegal_control_char_refs() {
+        let xml = br#"<roblox version="4"><Item class="StringValue"><Properties><string name="Name">S</string><string name="Value">ok&#24;&#x0B;&#10;&#x1F600;</string></Properties></Item></roblox>"#;
+        let dom = Document::decode_xml(xml).expect("sanitized XML should decode");
+        let child = dom.root().children()[0];
+        let inst = dom.get_by_ref(child).unwrap();
+        assert_eq!(
+            inst.properties.get(&ustr("Value")),
+            Some(&Variant::String("ok\n\u{1F600}".to_string()))
+        );
+    }
 }

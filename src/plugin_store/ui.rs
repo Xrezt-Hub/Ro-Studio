@@ -211,7 +211,7 @@ pub fn show(
                     });
                 ui.add_space(6.0);
             }
-            // Tab switcher: My Plugins vs Built-in Suite (17 bundled Luau/Vide + native Rust tools)
+            // Top tab bar switching between user/cloud plugins and the Built-in Suite.
             ui.horizontal(|ui| {
                 tab_button(
                     ui,
@@ -226,15 +226,18 @@ pub fn show(
                         ManageTab::BuiltIn,
                         format!("Built-in Suite ({})", suite.len()),
                     );
+                } else if m.ui.tab == ManageTab::BuiltIn {
+                    m.ui.tab = ManageTab::Plugins;
                 }
             });
             ui.add_space(4.0);
             if m.ui.tab == ManageTab::BuiltIn {
                 ui.horizontal(|ui| {
+                    let filter_w = (ui.available_width() - 120.0).max(120.0);
                     ui.add(
                         egui::TextEdit::singleline(&mut m.ui.suite_filter)
-                            .hint_text("Filter built-in plugins...")
-                            .desired_width((ui.available_width() - 120.0).max(120.0)),
+                            .hint_text("Filter built-in tools...")
+                            .desired_width(filter_w),
                     );
                     if let Some(dir) = suite_dir {
                         if ui.button("Open Folder").clicked() {
@@ -284,29 +287,31 @@ pub fn show(
     actions
 }
 
-fn tab_button(ui: &mut egui::Ui, active: &mut ManageTab, target: ManageTab, label: String) {
+fn tab_button(ui: &mut egui::Ui, current: &mut ManageTab, target: ManageTab, label: String) {
     let pal = theme::current();
-    let selected = *active == target;
-    let fill = if selected { pal.selection } else { Color32::TRANSPARENT };
-    let text_color = if selected { pal.text_on_accent } else { pal.text_dim };
-    let btn = egui::Button::new(RichText::new(label).size(13.0).strong().color(text_color))
-        .fill(fill)
+    let is_active = *current == target;
+    let bg = if is_active { pal.selection } else { Color32::TRANSPARENT };
+    let fg = if is_active { pal.text_on_accent } else { pal.text_dim };
+    let button = egui::Button::new(RichText::new(label).size(13.0).strong().color(fg))
+        .fill(bg)
         .corner_radius(4.0)
         .min_size(Vec2::new(0.0, 26.0));
-    if ui.add(btn).clicked() {
-        *active = target;
+    if ui.add(button).clicked() {
+        *current = target;
     }
 }
 
-fn switch_compact(ui: &mut egui::Ui, on: bool, enabled: bool) -> egui::Response {
+fn switch_compact(ui: &mut egui::Ui, checked: bool, interactive: bool) -> egui::Response {
     let pal = theme::current();
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), if enabled { Sense::click() } else { Sense::hover() });
-    let p = ui.painter();
-    let bg = if on { pal.success } else { pal.border_strong };
-    p.rect_filled(r, 9.0, if enabled { bg } else { bg.gamma_multiply(0.5) });
-    let x = if on { r.right() - 9.0 } else { r.left() + 9.0 };
-    p.circle_filled(egui::pos2(x, r.center().y), 7.0, pal.text_on_accent);
-    resp
+    let sense = if interactive { Sense::click() } else { Sense::hover() };
+    let (track, response) = ui.allocate_exact_size(Vec2::new(34.0, 18.0), sense);
+    let painter = ui.painter();
+    let base_fill = if checked { pal.success } else { pal.border_strong };
+    let track_fill = if interactive { base_fill } else { base_fill.gamma_multiply(0.5) };
+    painter.rect_filled(track, 9.0, track_fill);
+    let knob_x = if checked { track.right() - 9.0 } else { track.left() + 9.0 };
+    painter.circle_filled(egui::pos2(knob_x, track.center().y), 7.0, pal.text_on_accent);
+    response
 }
 
 fn suite_section(
@@ -317,19 +322,19 @@ fn suite_section(
     actions: &mut Vec<SuiteAction>,
 ) {
     let pal = theme::current();
-    let q = filter.trim().to_ascii_lowercase();
-    let matches = |item: &SuiteItem| {
-        q.is_empty()
-            || item.name.to_ascii_lowercase().contains(&q)
-            || item.description.to_ascii_lowercase().contains(&q)
+    let needle = filter.trim().to_ascii_lowercase();
+    let matches_query = |item: &SuiteItem| {
+        needle.is_empty()
+            || item.name.to_ascii_lowercase().contains(&needle)
+            || item.description.to_ascii_lowercase().contains(&needle)
     };
-    let luau: Vec<&SuiteItem> = suite
+    let bundled: Vec<&SuiteItem> = suite
         .iter()
-        .filter(|i| i.kind == SuiteItemKind::BundledLuau && matches(i))
+        .filter(|entry| entry.kind == SuiteItemKind::BundledLuau && matches_query(entry))
         .collect();
-    let rust: Vec<&SuiteItem> = suite
+    let native: Vec<&SuiteItem> = suite
         .iter()
-        .filter(|i| i.kind == SuiteItemKind::NativeRust && matches(i))
+        .filter(|entry| entry.kind == SuiteItemKind::NativeRust && matches_query(entry))
         .collect();
 
     if let Some(dir) = suite_dir {
@@ -341,80 +346,89 @@ fn suite_section(
         ui.add_space(4.0);
     }
 
-    if luau.is_empty() && rust.is_empty() {
+    if bundled.is_empty() && native.is_empty() {
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
-            ui.label(RichText::new("No matching built-in plugins.").color(pal.text_dim));
+            ui.label(RichText::new("No matching built-in tools.").color(pal.text_dim));
         });
         return;
     }
 
-    for (heading, items) in [
-        (format!("Luau / Vide ({})", luau.len()), luau),
-        (format!("Native Rust ({})", rust.len()), rust),
+    for (section_title, group) in [
+        (format!("Luau / Vide ({})", bundled.len()), bundled),
+        (format!("Native Rust ({})", native.len()), native),
     ] {
-        if items.is_empty() {
+        if group.is_empty() {
             continue;
         }
         ui.add_space(4.0);
-        ui.label(RichText::new(heading).small().strong().color(pal.text_dim));
+        ui.label(RichText::new(section_title).small().strong().color(pal.text_dim));
         ui.add_space(2.0);
-        for (idx, item) in items.iter().enumerate() {
-            suite_row(ui, item, idx % 2 == 1, actions);
+        for (row_idx, item) in group.iter().enumerate() {
+            suite_row(ui, item, row_idx % 2 == 1, actions);
         }
         ui.add_space(6.0);
     }
 }
 
-fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, alt: bool, actions: &mut Vec<SuiteAction>) {
+fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, zebra: bool, actions: &mut Vec<SuiteAction>) {
     let pal = theme::current();
-    let frame = egui::Frame::NONE
-        .fill(if alt { pal.panel_alt } else { Color32::TRANSPARENT })
+    let row_frame = egui::Frame::NONE
+        .fill(if zebra { pal.panel_alt } else { Color32::TRANSPARENT })
         .corner_radius(3.0)
         .inner_margin(egui::Margin::symmetric(8, 4));
-    frame.show(ui, |ui| {
+    row_frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            let right_w = if item.kind == SuiteItemKind::BundledLuau { 104.0 } else { 44.0 };
-            let text_w = (ui.available_width() - right_w).max(160.0);
-            ui.allocate_ui_with_layout(Vec2::new(text_w, 18.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_max_width(text_w);
-                let name_color = if item.enabled && !item.overridden_by_roblox {
-                    pal.text
-                } else {
-                    pal.text_dim
-                };
-                let name_resp = ui.label(RichText::new(&item.name).size(13.0).strong().color(name_color));
-                if !item.description.is_empty() {
-                    name_resp.on_hover_text(&item.description);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&item.description).small().color(pal.text_dim),
+            let controls_w = if item.kind == SuiteItemKind::BundledLuau { 104.0 } else { 44.0 };
+            let label_w = (ui.available_width() - controls_w).max(160.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(label_w, 18.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.set_max_width(label_w);
+                    let title_color = if item.enabled && !item.overridden_by_roblox {
+                        pal.text
+                    } else {
+                        pal.text_dim
+                    };
+                    let title_resp =
+                        ui.label(RichText::new(&item.name).size(13.0).strong().color(title_color));
+                    if !item.description.is_empty() {
+                        title_resp.on_hover_text(&item.description);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&item.description).small().color(pal.text_dim),
+                            )
+                            .truncate(),
                         )
-                        .truncate(),
-                    )
-                    .on_hover_text(&item.description);
-                }
-            });
+                        .on_hover_text(&item.description);
+                    }
+                },
+            );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let interactive = !item.overridden_by_roblox;
-                let resp = switch_compact(ui, item.enabled && interactive, interactive);
-                if interactive && resp.clicked() {
-                    let next = !item.enabled;
+                let can_toggle = !item.overridden_by_roblox;
+                let toggle_resp = switch_compact(ui, item.enabled && can_toggle, can_toggle);
+                if can_toggle && toggle_resp.clicked() {
+                    let target_state = !item.enabled;
                     match item.kind {
-                        SuiteItemKind::NativeRust => actions.push(SuiteAction::ToggleNative(item.id.clone(), next)),
+                        SuiteItemKind::NativeRust => {
+                            actions.push(SuiteAction::ToggleNative(item.id.clone(), target_state));
+                        }
                         SuiteItemKind::BundledLuau => {
-                            if let Some(p) = &item.path {
-                                actions.push(SuiteAction::ToggleBundled(p.clone(), next));
+                            if let Some(path) = &item.path {
+                                actions.push(SuiteAction::ToggleBundled(path.clone(), target_state));
                             }
                         }
                     }
                 }
                 if item.kind == SuiteItemKind::BundledLuau && item.enabled {
-                    if let Some(p) = &item.path {
+                    if let Some(path) = &item.path {
                         ui.add_space(4.0);
-                        if ui.add(egui::Button::new(RichText::new("Reload").small()).min_size(Vec2::new(0.0, 18.0))).clicked() {
-                            actions.push(SuiteAction::ReloadBundled(p.clone()));
+                        let reload_btn = egui::Button::new(RichText::new("Reload").small())
+                            .min_size(Vec2::new(0.0, 18.0));
+                        if ui.add(reload_btn).clicked() {
+                            actions.push(SuiteAction::ReloadBundled(path.clone()));
                         }
                     }
                 }
@@ -427,8 +441,8 @@ fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, alt: bool, actions: &mut Vec<S
                     .color(pal.warning),
             );
         }
-        for e in &item.errors {
-            ui.label(RichText::new(e).small().color(pal.danger));
+        for err in &item.errors {
+            ui.label(RichText::new(err).small().color(pal.danger));
         }
     });
 }

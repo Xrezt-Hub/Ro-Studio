@@ -296,3 +296,57 @@ fn terrain_packet_decodes_all_studio_modes_and_rejects_invalid() {
     assert_eq!(chunks[0].mode, None);
     assert_eq!(chunks[0].origin, [16, 32, 48]);
 }
+
+#[test]
+fn terrain_chunk_box_start_end_bounds_roundtrip_and_reject_inverted() {
+    // Build a 16x16x16 chunk (size_log2=4, lod=0) filled with Grass (material=2),
+    // restricted to the half-open sub-box [2..6, 1..5, 3..7] (4*4*4 = 64 voxels).
+    let chunk = TerrainChunk {
+        mode: Some(2),
+        origin: [0, 0, 0],
+        size_log2: 4,
+        lod: 0,
+        runs: vec![
+            TerrainRun {
+                length: 256,
+                material: 2,
+                occupancy: 255,
+                water: 0,
+            };
+            16
+        ],
+        boxes: vec![([2, 1, 3], [6, 5, 7])],
+    };
+
+    let frame = rustudio_net::writer::terrain(0x2f86, true, &[chunk]).unwrap();
+    let mut dec = Decoder::new();
+    let ops = dec.decode_frame(frame[0], &frame[1..]);
+    assert!(dec.errors.is_empty(), "{:?}", dec.errors);
+    let [RepOp::Terrain { id: 0x2f86, chunks }] = ops.as_slice() else {
+        panic!("expected Terrain op, got {ops:?}");
+    };
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].boxes, vec![([2, 1, 3], [6, 5, 7])]);
+
+    let mut grid = HashMap::new();
+    let mut lods = HashMap::new();
+    apply_chunks(&mut grid, &mut lods, chunks.clone());
+    assert_eq!(grid.len(), 64);
+    assert!(grid.contains_key(&[2, 1, 3]));
+    assert!(grid.contains_key(&[5, 4, 6]));
+    assert!(!grid.contains_key(&[1, 1, 3]));
+    assert!(!grid.contains_key(&[6, 1, 3]));
+
+    // Inverted box bounds (start=5, end=2 -> byte 0x15) must be rejected cleanly.
+    let raw_bad = [0xc1u8, 0, 0, 0, 1, 1, 0x15, 0x10, 0x10];
+    let comp_bad = zstd::bulk::compress(&raw_bad, 0).unwrap();
+    let mut bad_frame = vec![0x8d, 1, 0x86, 0x2f, 0, 0, 2];
+    bad_frame.extend_from_slice(&(comp_bad.len() as u32).to_le_bytes());
+    bad_frame.extend_from_slice(&(raw_bad.len() as u32).to_le_bytes());
+    bad_frame.extend_from_slice(&comp_bad);
+
+    let mut dec_bad = Decoder::new();
+    let ops_bad = dec_bad.decode_frame(bad_frame[0], &bad_frame[1..]);
+    assert!(ops_bad.is_empty());
+    assert_eq!(dec_bad.errors.len(), 1);
+}

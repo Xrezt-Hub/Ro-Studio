@@ -802,22 +802,28 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     // selection tools leave the press to it (Studio's priority).
     g.set(
         "set_adorn_hot",
-        lua.create_function(|_, (on, handles): (bool, Option<bool>)| {
-            let mut s = crate::gui::share();
-            s.adorn_hot = on;
-            s.adorn_handles = on && handles.unwrap_or(false);
+        lua.create_function(|_, (active, is_handles): (bool, Option<bool>)| {
+            let mut shared = crate::gui::share();
+            shared.adorn_hot = active;
+            shared.adorn_handles = active && is_handles.unwrap_or(false);
             Ok(())
         })?,
     )?;
     g.set(
         "adorn_interactive",
         lua.create_function(|lua, inst: Value| {
-            let Some(r) = opt_inst(&inst) else {
+            const ADORN_POINTER_SIGNALS: [&str; 4] = [
+                "MouseButton1Down",
+                "MouseButton1Up",
+                "MouseEnter",
+                "MouseLeave",
+            ];
+            let Some(target) = opt_inst(&inst) else {
                 return Ok(false);
             };
-            Ok(["MouseButton1Down", "MouseButton1Up", "MouseEnter", "MouseLeave"]
+            Ok(ADORN_POINTER_SIGNALS
                 .iter()
-                .any(|&ev| hears(lua, r, ev)))
+                .any(|&sig| hears(lua, target, sig)))
         })?,
     )?;
     g.set(

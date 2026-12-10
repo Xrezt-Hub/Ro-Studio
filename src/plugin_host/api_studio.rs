@@ -105,26 +105,31 @@ fn parent_of(lua: &Lua, r: Ref) -> mlua::Result<Ref> {
     Ok(world(lua)?.d().dom.get_by_ref(r).map(|i| i.parent()).unwrap_or_else(Ref::none))
 }
 
+/// Picks the primary CSG source part for parent resolution, preferring the
+/// first non-`NegateOperation` input part and falling back to `parts[0]`.
+fn resolve_csg_primary_part(lua: &Lua, parts: &[Ref]) -> mlua::Result<Ref> {
+    let w = world(lua)?;
+    let doc = w.d();
+    let chosen = parts
+        .iter()
+        .copied()
+        .find(|&r| !matches!(doc.class_of(r).as_deref(), Some("NegateOperation")))
+        .unwrap_or(parts[0]);
+    Ok(chosen)
+}
+
 fn csg(lua: &Lua, name: &str, parts: &[Ref]) -> mlua::Result<MultiValue> {
     use rustudio_engine::runtime::domains::geometry::ops;
     match name {
         "Union" | "Intersect" => {
-            let main = {
-                let w = world(lua)?;
-                let d = w.d();
-                parts
-                    .iter()
-                    .copied()
-                    .find(|&r| d.class_of(r).as_deref() != Some("NegateOperation"))
-                    .unwrap_or(parts[0])
-            };
-            let parent = parent_of(lua, main)?;
-            let r = ops::editor_csg(lua, name, parts)?;
-            set_parent(lua, r, parent)?;
-            for p in parts {
-                set_parent(lua, *p, Ref::none())?;
+            let primary = resolve_csg_primary_part(lua, parts)?;
+            let target_parent = parent_of(lua, primary)?;
+            let result_ref = ops::editor_csg(lua, name, parts)?;
+            set_parent(lua, result_ref, target_parent)?;
+            for &src in parts {
+                set_parent(lua, src, Ref::none())?;
             }
-            ret1(inst_value(lua, r)?)
+            ret1(inst_value(lua, result_ref)?)
         }
         "Negate" => {
             let mut out = Vec::new();

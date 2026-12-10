@@ -715,10 +715,9 @@ impl EditorJoystick {
             return false;
         }
         let cfg = config.clamped();
-        let rate = CAMERA_JOYSTICK_BASE_RATE * cfg.camera_joystick_sensitivity * dt;
-        let dx = vel.x * rate;
-        let dy = -vel.y * rate;
-        cam.rotate(dx, dy, &crate::studio_settings::camera_prefs());
+        let step_scale = CAMERA_JOYSTICK_BASE_RATE * cfg.camera_joystick_sensitivity * dt;
+        let prefs = crate::studio_settings::camera_prefs();
+        cam.rotate(vel.x * step_scale, -vel.y * step_scale, &prefs);
         true
     }
 
@@ -1385,10 +1384,11 @@ impl TouchLookController {
     }
 
     pub fn apply_to_camera(&self, cam: &mut Camera, delta: Vec2) -> bool {
-        if delta == Vec2::ZERO || !delta.is_finite() {
+        if !delta.is_finite() || delta == Vec2::ZERO {
             return false;
         }
-        cam.rotate(delta.x, delta.y, &crate::studio_settings::camera_prefs());
+        let prefs = crate::studio_settings::camera_prefs();
+        cam.rotate(delta.x, delta.y, &prefs);
         true
     }
 }

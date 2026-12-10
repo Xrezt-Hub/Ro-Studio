@@ -849,66 +849,75 @@ pub const CAMERA_SENSITIVITY_DEFAULT: f32 = 1.0;
 pub const CAMERA_SENSITIVITY_MIN: f32 = 0.01;
 pub const CAMERA_SENSITIVITY_MAX: f32 = 10.0;
 
-/// Parses a positive numeric multiplier ("0.25", "0.25x", "25%") clamped to `[min, max]`.
+/// Parses a positive floating-point scale (`"0.5"`, `"0.5x"`, `"50%"`) and clamps to `[min, max]`.
 pub fn parse_float(raw: &str, min: f32, max: f32) -> Option<f32> {
-    let t = raw.trim();
-    if t.is_empty() {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
         return None;
     }
-    let val = if let Some(pct) = t.strip_suffix('%') {
-        pct.trim().parse::<f32>().ok()? / 100.0
+    let parsed = if let Some(percent) = trimmed.strip_suffix('%') {
+        percent.trim().parse::<f32>().ok()? / 100.0
+    } else if let Some(mult) = trimmed.strip_suffix(['x', 'X']) {
+        mult.trim().parse::<f32>().ok()?
     } else {
-        t.trim_end_matches(|c: char| c == 'x' || c == 'X')
-            .trim()
-            .parse::<f32>()
-            .ok()?
+        trimmed.parse::<f32>().ok()?
     };
-    (val.is_finite() && val > 0.0).then(|| val.clamp(min, max))
+    (parsed.is_finite() && parsed > 0.0).then(|| parsed.clamp(min, max))
 }
 
+/// Formats a floating-point setting value with two decimal places.
 pub fn format_float(v: f32) -> String {
     format!("{v:.2}")
 }
 
+/// Resolves a bounded positive float setting with precedence: `env > saved > default`.
 pub fn resolve_float(env: Option<&str>, saved: Option<&Value>, default: f32, min: f32, max: f32) -> f32 {
-    if let Some(raw) = env {
-        return parse_float(raw, min, max).unwrap_or(default);
+    if let Some(raw_env) = env {
+        return parse_float(raw_env, min, max).unwrap_or(default);
     }
-    if let Some(v) = saved {
-        if let Some(n) = v.as_f64() {
-            let f = n as f32;
-            if f.is_finite() && f > 0.0 {
-                return f.clamp(min, max);
+    if let Some(val) = saved {
+        match val {
+            Value::Number(num) => {
+                if let Some(f) = num.as_f64().map(|n| n as f32) {
+                    if f.is_finite() && f > 0.0 {
+                        return f.clamp(min, max);
+                    }
+                }
             }
-        } else if let Some(s) = v.as_str() {
-            if let Some(f) = parse_float(s, min, max) {
-                return f;
+            Value::String(text) => {
+                if let Some(f) = parse_float(text, min, max) {
+                    return f;
+                }
             }
+            _ => {}
         }
     }
     default
 }
 
+/// Resolves a boolean flag that defaults to `false` (`env` truthy: `1`, `true`, `on`).
 pub fn resolve_bool_off_default(env: Option<&str>, saved: Option<&Value>) -> bool {
     match env {
-        Some(v) => {
-            let v = v.trim();
-            v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on")
+        Some(raw) => {
+            let token = raw.trim();
+            token == "1" || token.eq_ignore_ascii_case("true") || token.eq_ignore_ascii_case("on")
         }
         None => saved.and_then(Value::as_bool).unwrap_or(false),
     }
 }
 
+/// Resolves a boolean flag that defaults to `true` (`env` falsy: `0`, `false`, `off`).
 pub fn resolve_bool_on_default(env: Option<&str>, saved: Option<&Value>) -> bool {
     match env {
-        Some(v) => {
-            let v = v.trim();
-            !(v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"))
+        Some(raw) => {
+            let token = raw.trim();
+            !(token == "0" || token.eq_ignore_ascii_case("false") || token.eq_ignore_ascii_case("off"))
         }
         None => saved.and_then(Value::as_bool).unwrap_or(true),
     }
 }
 
+/// Editor viewport camera look sensitivity multiplier.
 pub fn camera_sensitivity() -> f32 {
     resolve_float(
         env("RUSTUDIO_CAMERA_SENSITIVITY").as_deref(),
@@ -919,6 +928,7 @@ pub fn camera_sensitivity() -> f32 {
     )
 }
 
+/// Playtest raw mouse look sensitivity multiplier.
 pub fn play_mouse_sensitivity() -> f32 {
     resolve_float(
         env("RUSTUDIO_PLAY_MOUSE_SENSITIVITY").as_deref(),
@@ -929,6 +939,7 @@ pub fn play_mouse_sensitivity() -> f32 {
     )
 }
 
+/// Whether vertical camera mouse look is inverted in the editor viewport.
 pub fn camera_invert_y() -> bool {
     resolve_bool_off_default(
         env("RUSTUDIO_CAMERA_INVERT_Y").as_deref(),
@@ -936,27 +947,25 @@ pub fn camera_invert_y() -> bool {
     )
 }
 
+/// Whether verbose diagnostic debug logging is enabled (on by default on Android, off on desktop).
 pub fn debug_logging() -> bool {
+    let env_val = env("RUSTUDIO_DEBUG_LOGGING");
+    let saved_val = saved("debug_logging");
     if cfg!(target_os = "android") {
-        return resolve_bool_on_default(
-            env("RUSTUDIO_DEBUG_LOGGING").as_deref(),
-            saved("debug_logging").as_ref(),
-        );
+        resolve_bool_on_default(env_val.as_deref(), saved_val.as_ref())
+    } else {
+        resolve_bool_off_default(env_val.as_deref(), saved_val.as_ref())
     }
-    resolve_bool_off_default(
-        env("RUSTUDIO_DEBUG_LOGGING").as_deref(),
-        saved("debug_logging").as_ref(),
-    )
 }
 
+/// Persists a bounded floating-point setting, removing the key when equal to `default`.
 pub fn set_float(key: &str, v: f32, default: f32, min: f32, max: f32) {
     if !v.is_finite() {
         return;
     }
-    let clamped = v.clamp(min, max);
-    let rounded = ((clamped as f64) * 10_000.0).round() / 10_000.0;
-    let keep = (rounded - default as f64).abs() > 1e-4;
-    set(key, keep.then(|| serde_json::json!(rounded)));
+    let quantized = ((v.clamp(min, max) as f64) * 10_000.0).round() / 10_000.0;
+    let is_non_default = (quantized - default as f64).abs() > 1e-4;
+    set(key, is_non_default.then(|| serde_json::json!(quantized)));
 }
 
 /// The solver: `RUSTUDIO_SOLVER` (as before: unset/empty/studio, rapier,
@@ -2455,5 +2464,40 @@ mod tests {
         set_active_theme("dark");
         assert_eq!(active_theme(), "dark");
         assert_eq!(saved("active_theme"), None);
+    }
+
+    #[test]
+    fn float_camera_and_debug_settings_resolve_and_persist() {
+        assert_eq!(parse_float("0.5", 0.01, 10.0), Some(0.5));
+        assert_eq!(parse_float("1.25x", 0.01, 10.0), Some(1.25));
+        assert_eq!(parse_float("50%", 0.01, 10.0), Some(0.5));
+        assert_eq!(parse_float("0.0001", 0.01, 10.0), Some(0.01));
+        assert_eq!(parse_float("999", 0.01, 10.0), Some(10.0));
+        assert_eq!(parse_float("0", 0.01, 10.0), None);
+        assert_eq!(parse_float("-2", 0.01, 10.0), None);
+        assert_eq!(parse_float("", 0.01, 10.0), None);
+        assert_eq!(format_float(1.5), "1.50");
+
+        assert!((resolve_float(Some("2.5x"), Some(&json!(0.5)), 1.0, 0.01, 10.0) - 2.5).abs() < 1e-6);
+        assert!((resolve_float(None, Some(&json!(0.75)), 1.0, 0.01, 10.0) - 0.75).abs() < 1e-6);
+        assert!((resolve_float(None, Some(&json!("25%")), 1.0, 0.01, 10.0) - 0.25).abs() < 1e-6);
+        assert!((resolve_float(None, None, 1.0, 0.01, 10.0) - 1.0).abs() < 1e-6);
+
+        assert!(resolve_bool_off_default(Some("true"), Some(&json!(false))));
+        assert!(!resolve_bool_off_default(Some("0"), Some(&json!(true))));
+        assert!(!resolve_bool_off_default(None, None));
+        assert!(resolve_bool_on_default(None, None));
+        assert!(!resolve_bool_on_default(Some("off"), Some(&json!(true))));
+
+        set_float("camera_sensitivity", 0.4, CAMERA_SENSITIVITY_DEFAULT, CAMERA_SENSITIVITY_MIN, CAMERA_SENSITIVITY_MAX);
+        assert!((camera_sensitivity() - 0.4).abs() < 1e-4);
+        set_float("camera_sensitivity", CAMERA_SENSITIVITY_DEFAULT, CAMERA_SENSITIVITY_DEFAULT, CAMERA_SENSITIVITY_MIN, CAMERA_SENSITIVITY_MAX);
+        assert_eq!(saved("camera_sensitivity"), None);
+
+        set_bool("camera_invert_y", true);
+        assert!(camera_invert_y());
+        set_bool("camera_invert_y", false);
+        assert!(!camera_invert_y());
+        assert_eq!(saved("camera_invert_y"), None);
     }
 }

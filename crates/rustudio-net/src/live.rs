@@ -10,6 +10,7 @@
 
 use crate::error::{NetError, Result};
 use crate::handshake::{self, ProtocolSyncTemplate, TicketTemplate};
+use crate::jupiter::{JupiterClient, Operation as OtOperation, OtError, StampedOp};
 use crate::matchmaker::{LiveJoinConsent, Matchmaker, PollBudget};
 use crate::replicator::{packet_id, Decoder, PropValue, RepOp, Schema};
 use crate::rtcio::{self, lane_tag, CH_CONTROL0, CH_PING, CH_REPLICATION, TAG_CTRL};
@@ -443,6 +444,7 @@ pub struct LiveSession {
     next_id: Arc<AtomicU64>,
     progress: Arc<SharedProgress>,
     diag: DiagLog,
+    ot_sessions: Arc<Mutex<HashMap<String, JupiterClient>>>,
 }
 
 impl LiveSession {
@@ -539,6 +541,7 @@ impl LiveSession {
             next_id,
             progress,
             diag,
+            ot_sessions: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
@@ -609,6 +612,62 @@ impl LiveSession {
     }
     pub fn reset_failed(&self, ids: Vec<u64>, clear_rejected: bool) -> Result<()> {
         self.send_edit(LiveEdit::ResetFailed { ids, clear_rejected })
+    }
+
+    /// Initialize or reset the Jupiter OT client state for `script_guid`.
+    pub fn open_script_ot(
+        &self,
+        script_guid: impl Into<String>,
+        initial_source: impl Into<String>,
+    ) {
+        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.insert(script_guid.into(), JupiterClient::new(initial_source));
+    }
+
+    /// Drop the Jupiter OT state for `script_guid` when leaving an edit session.
+    pub fn close_script_ot(&self, script_guid: &str) {
+        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(script_guid);
+    }
+
+    /// Apply a local collaborative script edit to the Jupiter OT state machine.
+    pub fn apply_local_script_op(
+        &self,
+        script_guid: &str,
+        op: OtOperation,
+    ) -> std::result::Result<StampedOp, OtError> {
+        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let client = map
+            .entry(script_guid.to_owned())
+            .or_insert_with(|| JupiterClient::new(String::new()));
+        client.apply_local(op)
+    }
+
+    /// Transform and apply a remote server script edit through Jupiter OT.
+    pub fn apply_remote_script_op(
+        &self,
+        script_guid: &str,
+        remote: StampedOp,
+    ) -> std::result::Result<OtOperation, OtError> {
+        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        let client = map
+            .entry(script_guid.to_owned())
+            .or_insert_with(|| JupiterClient::new(String::new()));
+        client.receive_remote(remote)
+    }
+
+    /// Drain acknowledged local operations up to `ack_local_rev` for `script_guid`.
+    pub fn ack_script_ot(&self, script_guid: &str, ack_local_rev: u64) {
+        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(client) = map.get_mut(script_guid) {
+            client.acknowledge(ack_local_rev);
+        }
+    }
+
+    /// Current OT-synchronized text for `script_guid`, if tracked.
+    pub fn script_ot_text(&self, script_guid: &str) -> Option<String> {
+        let map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(script_guid).map(|c| c.text().to_owned())
     }
 }
 
