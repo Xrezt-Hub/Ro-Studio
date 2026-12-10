@@ -7,10 +7,10 @@ use std::path::Path;
 
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
 use rbx_dom_weak::types::Ref;
-use rustudio_core::doc::Document;
-use rustudio_core::mesh::{MeshAsset, MeshData};
-use rustudio_render::render::MeshKind;
-use rustudio_render::scene::Scene;
+use rostudio_core::doc::Document;
+use rostudio_core::mesh::{MeshAsset, MeshData};
+use rostudio_render::render::MeshKind;
+use rostudio_render::scene::Scene;
 
 /// One world-space part mesh ready to write to OBJ or glTF.
 pub struct ExportPart {
@@ -156,13 +156,13 @@ fn load_cached_texture(id: &str, doc_dir: Option<&Path>, depth: u8) -> Option<Ve
     if id.is_empty() || depth > 2 {
         return None;
     }
-    let bytes: Vec<u8> = rustudio_core::assets::generated(id)
+    let bytes: Vec<u8> = rostudio_core::assets::generated(id)
         .map(|b| b.to_vec())
-        .or_else(|| match rustudio_core::assets::asset_ref(id) {
-            Some(a) => rustudio_core::assets::local_asset_path(a.id)
+        .or_else(|| match rostudio_core::assets::asset_ref(id) {
+            Some(a) => rostudio_core::assets::local_asset_path(a.id)
                 .and_then(|p| std::fs::read(p).ok())
-                .or_else(|| std::fs::read(rustudio_core::assets::cache_path(a)).ok()),
-            None => rustudio_core::assets::resolve(id, doc_dir)
+                .or_else(|| std::fs::read(rostudio_core::assets::cache_path(a)).ok()),
+            None => rostudio_core::assets::resolve(id, doc_dir)
                 .and_then(|p| std::fs::read(p).ok())
                 .or_else(|| {
                     let p = Path::new(id);
@@ -176,8 +176,8 @@ fn load_cached_texture(id: &str, doc_dir: Option<&Path>, depth: u8) -> Option<Ve
                     }
                 }),
         })?;
-    if rustudio_core::assets::is_roblox_asset_bytes(&bytes) {
-        if let Some(inner) = rustudio_core::assets::unwrap_decal_uri(&bytes) {
+    if rostudio_core::assets::is_roblox_asset_bytes(&bytes) {
+        if let Some(inner) = rostudio_core::assets::unwrap_decal_uri(&bytes) {
             if inner != id {
                 return load_cached_texture(&inner, doc_dir, depth + 1);
             }
@@ -189,7 +189,7 @@ fn load_cached_texture(id: &str, doc_dir: Option<&Path>, depth: u8) -> Option<Ve
 
 fn resolve_part_diffuse_texture(
     doc: &Document,
-    sp: &rustudio_render::scene::ScenePart,
+    sp: &rostudio_render::scene::ScenePart,
     doc_dir: Option<&Path>,
 ) -> Option<Vec<u8>> {
     let mut candidates: Vec<String> = Vec::new();
@@ -323,15 +323,15 @@ pub fn collect_parts(doc: &Document, scene: &Scene, roots: &[Ref]) -> Vec<Export
 
 fn load_cached_mesh(asset: &MeshAsset, doc_dir: Option<&Path>) -> Option<MeshData> {
     let id = asset.id.as_str();
-    let bytes: Vec<u8> = rustudio_core::assets::generated(id)
+    let bytes: Vec<u8> = rostudio_core::assets::generated(id)
         .map(|b| b.to_vec())
-        .or_else(|| match rustudio_core::assets::asset_ref(id) {
-            Some(a) => rustudio_core::assets::local_asset_path(a.id)
+        .or_else(|| match rostudio_core::assets::asset_ref(id) {
+            Some(a) => rostudio_core::assets::local_asset_path(a.id)
                 .and_then(|p| std::fs::read(p).ok())
-                .or_else(|| std::fs::read(rustudio_core::assets::cache_path(a)).ok()),
-            None => rustudio_core::assets::resolve(id, doc_dir).and_then(|p| std::fs::read(p).ok()),
+                .or_else(|| std::fs::read(rostudio_core::assets::cache_path(a)).ok()),
+            None => rostudio_core::assets::resolve(id, doc_dir).and_then(|p| std::fs::read(p).ok()),
         })?;
-    let m = rustudio_core::mesh::parse(&bytes).ok()?;
+    let m = rostudio_core::mesh::parse(&bytes).ok()?;
     if m.positions.len() < 3 {
         return None;
     }
@@ -588,9 +588,9 @@ pub fn write_obj(path: &Path, parts: &[ExportPart]) -> Result<(), String> {
 
     let mut obj = String::with_capacity(parts.len() * 512);
     let mut mtl = String::with_capacity(parts.len() * 128);
-    let _ = writeln!(obj, "# Exported by rustudio");
+    let _ = writeln!(obj, "# Exported by rostudio");
     let _ = writeln!(obj, "mtllib {mtl_name}");
-    let _ = writeln!(mtl, "# Materials exported by rustudio");
+    let _ = writeln!(mtl, "# Materials exported by rostudio");
 
     // Deduplicate exported PNG textures by raw bytes so shared textures are written once.
     let mut written_textures: HashMap<Vec<u8>, String> = HashMap::new();
@@ -858,7 +858,7 @@ pub fn write_gltf(path: &Path, parts: &[ExportPart]) -> Result<(), String> {
             .and_then(|n| n.to_str())
             .unwrap_or("scene.bin");
         let mut doc = serde_json::json!({
-            "asset": { "version": "2.0", "generator": "rustudio" },
+            "asset": { "version": "2.0", "generator": "rostudio" },
             "scene": 0,
             "scenes": [{ "nodes": node_indices }],
             "nodes": nodes,
@@ -883,7 +883,7 @@ pub fn write_gltf(path: &Path, parts: &[ExportPart]) -> Result<(), String> {
         bin.push(0);
     }
     let mut doc = serde_json::json!({
-        "asset": { "version": "2.0", "generator": "rustudio" },
+        "asset": { "version": "2.0", "generator": "rostudio" },
         "scene": 0,
         "scenes": [{ "nodes": node_indices }],
         "nodes": nodes,
@@ -920,7 +920,7 @@ pub fn write_gltf(path: &Path, parts: &[ExportPart]) -> Result<(), String> {
 }
 
 /// Encodes de-indexed triangles into Roblox "version 2.00" binary mesh bytes,
-/// ready for `rustudio_core::assets::register_generated`.
+/// ready for `rostudio_core::assets::register_generated`.
 pub fn mesh_data_to_v2(positions: &[Vec3], normals: &[Vec3], uvs: &[Vec2]) -> Vec<u8> {
     let n = positions.len() - (positions.len() % 3);
     let mut b = Vec::with_capacity(32 + n * 36 + (n / 3) * 12);
@@ -986,7 +986,7 @@ pub fn mesh_data_to_v2_colored(
 
 /// Encodes de-indexed triangles with optional per-vertex sRGB RGBA8 colours and
 /// skinning into Roblox `"version 4.00"` binary mesh bytes via
-/// [`rustudio_core::mesh::encode_mesh_v4_skinned`].
+/// [`rostudio_core::mesh::encode_mesh_v4_skinned`].
 pub fn mesh_data_to_v4_skinned(
     positions: &[Vec3],
     normals: &[Vec3],
@@ -1000,30 +1000,30 @@ pub fn mesh_data_to_v4_skinned(
     } else {
         None
     };
-    let bones: Vec<rustudio_core::mesh::SkinBoneInput> = skin
+    let bones: Vec<rostudio_core::mesh::SkinBoneInput> = skin
         .bones
         .iter()
-        .map(|b| rustudio_core::mesh::SkinBoneInput {
+        .map(|b| rostudio_core::mesh::SkinBoneInput {
             name: b.name.clone(),
             parent: b.parent,
             rot: b.rot,
             pos: b.pos,
         })
         .collect();
-    let weights: Vec<rustudio_core::mesh::SkinWeightInput> = skin
+    let weights: Vec<rostudio_core::mesh::SkinWeightInput> = skin
         .corner_bones
         .iter()
         .zip(skin.corner_weights.iter())
-        .map(|(&bones, &weights)| rustudio_core::mesh::SkinWeightInput { bones, weights })
+        .map(|(&bones, &weights)| rostudio_core::mesh::SkinWeightInput { bones, weights })
         .collect();
-    rustudio_core::mesh::encode_mesh_v4_skinned(positions, normals, uvs, color_slice, &bones, &weights)
+    rostudio_core::mesh::encode_mesh_v4_skinned(positions, normals, uvs, color_slice, &bones, &weights)
 }
 
 /// Decoded 3D scene from a `.zip` bundle (`.glb`/`.gltf`, `.fbx`, `.obj`, `.ply`, or `.stl`).
 pub enum Zip3DScene {
     Gltf(Vec<ImportedMesh>),
-    Fbx(Vec<rustudio_core::fbx::ImportNode>),
-    Obj(Vec<rustudio_core::mesh::ObjMeshPart>),
+    Fbx(Vec<rostudio_core::fbx::ImportNode>),
+    Obj(Vec<rostudio_core::mesh::ObjMeshPart>),
     Stl(Vec<ImportedMesh>),
     Ply(Vec<ImportedMesh>),
 }
@@ -1078,7 +1078,7 @@ pub fn parse_zip_3d(bytes: &[u8]) -> Result<Zip3DScene, String> {
     }
 
     let seq = ZIP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir().join(format!("rustudio_gltf_zip_{}_{}", std::process::id(), seq));
+    let tmp_dir = std::env::temp_dir().join(format!("rostudio_gltf_zip_{}_{}", std::process::id(), seq));
     std::fs::create_dir_all(&tmp_dir)
         .map_err(|e| format!("Could not create temp dir for ZIP extraction: {e}"))?;
     let _guard = TempDirGuard(tmp_dir.clone());
@@ -1214,9 +1214,9 @@ pub fn parse_zip_3d(bytes: &[u8]) -> Result<Zip3DScene, String> {
         .unwrap_or_default();
     match ext_low.as_str() {
         "glb" | "gltf" => parse_gltf(&main_path, &main_bytes).map(Zip3DScene::Gltf),
-        "fbx" => rustudio_core::fbx::import_with_base_dir(&main_bytes, main_path.parent())
+        "fbx" => rostudio_core::fbx::import_with_base_dir(&main_bytes, main_path.parent())
             .map(Zip3DScene::Fbx),
-        "obj" => rustudio_core::mesh::parse_obj_scene(&main_bytes, main_path.parent())
+        "obj" => rostudio_core::mesh::parse_obj_scene(&main_bytes, main_path.parent())
             .map(Zip3DScene::Obj),
         "stl" => parse_stl(&main_path, &main_bytes).map(Zip3DScene::Stl),
         "ply" => parse_ply(&main_path, &main_bytes).map(Zip3DScene::Ply),
@@ -6159,7 +6159,7 @@ mod gltf_import_tests {
 
         // Round-trip through Roblox Mesh v4.00 skinned encoder.
         let v4 = mesh_data_to_v4_skinned(&meshes[0].positions, &meshes[0].normals, &meshes[0].uvs, &meshes[0].colors, skin);
-        let parsed = rustudio_core::mesh::parse(&v4).expect("parse v4 from gltf skin");
+        let parsed = rostudio_core::mesh::parse(&v4).expect("parse v4 from gltf skin");
         let ps = parsed.skin.expect("v4 skin present");
         assert_eq!(ps.bones.len(), 2);
         assert_eq!(ps.bones[1].name, "ChildBone");
@@ -6478,7 +6478,7 @@ mod gltf_import_tests {
 
         // Round-trip all 63 bones, positions, bone indices, and weights through v4 skinned encoding.
         let v4 = mesh_data_to_v4_skinned(&body.positions, &body.normals, &body.uvs, &body.colors, skin);
-        let parsed = rustudio_core::mesh::parse(&v4).expect("parse v4 skinned granny_7");
+        let parsed = rostudio_core::mesh::parse(&v4).expect("parse v4 skinned granny_7");
         assert_eq!(parsed.positions.len(), body.positions.len());
         let pskin = parsed.skin.expect("parsed v4 mesh missing skin");
         assert_eq!(pskin.bones.len(), skin.bones.len());
@@ -6851,12 +6851,12 @@ mod gltf_import_tests {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
 
-        let tex_mesh_id = "rbxtemp://rustudio/import/test_export/mesh_tex_1";
-        let tex_sa_id = "rbxtemp://rustudio/import/test_export/sa_tex_2";
-        let tex_decal_id = "rbxtemp://rustudio/import/test_export/decal_tex_3";
-        rustudio_core::assets::register_generated(tex_mesh_id, make_tiny_png([255, 0, 0, 255]));
-        rustudio_core::assets::register_generated(tex_sa_id, make_tiny_png([0, 255, 0, 255]));
-        rustudio_core::assets::register_generated(tex_decal_id, make_tiny_png([0, 0, 255, 255]));
+        let tex_mesh_id = "rbxtemp://rostudio/import/test_export/mesh_tex_1";
+        let tex_sa_id = "rbxtemp://rostudio/import/test_export/sa_tex_2";
+        let tex_decal_id = "rbxtemp://rostudio/import/test_export/decal_tex_3";
+        rostudio_core::assets::register_generated(tex_mesh_id, make_tiny_png([255, 0, 0, 255]));
+        rostudio_core::assets::register_generated(tex_sa_id, make_tiny_png([0, 255, 0, 255]));
+        rostudio_core::assets::register_generated(tex_decal_id, make_tiny_png([0, 0, 255, 255]));
 
         // Selected Model containing a MeshPart with TextureID, a Part with SurfaceAppearance,
         // and a Part with a Decal.
@@ -6899,7 +6899,7 @@ mod gltf_import_tests {
         assert!(parts.iter().all(|p| p.diffuse_texture.is_some()), "all 3 texture sources must resolve");
 
         let tmp = std::env::temp_dir().join(format!(
-            "rustudio_obj_sel_test_{}_{}",
+            "rostudio_obj_sel_test_{}_{}",
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         ));
@@ -6940,9 +6940,9 @@ mod gltf_import_tests {
         assert!(imported.iter().all(|m| m.texture.is_some()));
 
         let _ = std::fs::remove_dir_all(&tmp);
-        rustudio_core::assets::unregister_generated(tex_mesh_id);
-        rustudio_core::assets::unregister_generated(tex_sa_id);
-        rustudio_core::assets::unregister_generated(tex_decal_id);
+        rostudio_core::assets::unregister_generated(tex_mesh_id);
+        rostudio_core::assets::unregister_generated(tex_sa_id);
+        rostudio_core::assets::unregister_generated(tex_decal_id);
     }
 
     #[test]

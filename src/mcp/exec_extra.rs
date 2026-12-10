@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::{Attributes, Color3, Enum, Ref, Tags, Variant, Vector3};
 use rbx_dom_weak::{ustr, InstanceBuilder};
-use rustudio_core::math::Xform;
+use rostudio_core::math::Xform;
 use serde_json::{json, Value as J};
 
 use super::server::ToolResult;
@@ -53,7 +53,7 @@ fn color3_arg(a: &J, k: &str) -> Option<Color3> {
 }
 
 fn material_enum(name: &str) -> Option<u32> {
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     let e = db.enums.get("Material")?;
     e.items.get(name).copied().or_else(|| {
         e.items
@@ -1195,7 +1195,7 @@ impl Editor {
                 for inst in self.game.doc.dom.descendants_of(start) {
                     let r = inst.referent();
                     {
-                        if rustudio_core::doc::is_a(inst.class.as_str(), cls) {
+                        if rostudio_core::doc::is_a(inst.class.as_str(), cls) {
                             out.push(tree::path(&self.game.doc, r));
                             if out.len() >= limit {
                                 break;
@@ -1215,7 +1215,7 @@ impl Editor {
                     total += 1;
                     {
                         let c = i.class.as_str();
-                        if rustudio_core::doc::is_a(c, "BasePart") {
+                        if rostudio_core::doc::is_a(c, "BasePart") {
                             parts += 1;
                         }
                         if matches!(c, "Script" | "LocalScript" | "ModuleScript") {
@@ -1379,7 +1379,7 @@ impl Editor {
                     None => self.mcp_service_opt("Workspace").unwrap_or_else(|| self.game.doc.dom.root_ref()),
                 };
                 let hits: Vec<Ref> = self.game.doc.dom.descendants_of(start).filter(|i| {
-                    rustudio_core::doc::is_a(i.class.as_str(), cls)
+                    rostudio_core::doc::is_a(i.class.as_str(), cls)
                 }).map(|i| i.referent()).collect();
                 self.game.doc.selection = hits.clone();
                 Ok(ToolResult::json(&json!({ "selected": hits.len() })).into())
@@ -1629,12 +1629,12 @@ impl Editor {
 
     fn collect_baseparts(&self, root: Ref, recursive: bool) -> Vec<Ref> {
         let mut out = Vec::new();
-        if self.game.doc.dom.get_by_ref(root).is_some_and(|i| rustudio_core::doc::is_a(i.class.as_str(), "BasePart")) {
+        if self.game.doc.dom.get_by_ref(root).is_some_and(|i| rostudio_core::doc::is_a(i.class.as_str(), "BasePart")) {
             out.push(root);
         }
         if recursive {
             for i in self.game.doc.dom.descendants_of(root) {
-                if rustudio_core::doc::is_a(i.class.as_str(), "BasePart") {
+                if rostudio_core::doc::is_a(i.class.as_str(), "BasePart") {
                     out.push(i.referent());
                 }
             }
@@ -1681,7 +1681,7 @@ impl Editor {
         let parent = self.mcp_parent_or_workspace(a)?;
         let name = s(a, "name").unwrap_or(cls);
         let mut b = InstanceBuilder::new(cls).with_name(name);
-        if rustudio_core::doc::is_a(cls, "BasePart") {
+        if rostudio_core::doc::is_a(cls, "BasePart") {
             b = b.with_property("Anchored", Variant::Bool(true));
         }
         let r = self.game.doc.insert(parent, b);
@@ -2171,7 +2171,7 @@ impl Editor {
         let default_name = tool.strip_prefix("build_").unwrap_or(tool);
         let name = s(a, "name").unwrap_or(default_name);
 
-        let mk_part = |doc: &mut rustudio_core::doc::Document, par: Ref, pname: &str, ppos: [f32; 3], psz: [f32; 3], pcol: Color3, mat: &str| -> Ref {
+        let mk_part = |doc: &mut rostudio_core::doc::Document, par: Ref, pname: &str, ppos: [f32; 3], psz: [f32; 3], pcol: Color3, mat: &str| -> Ref {
             let mut b = InstanceBuilder::new("Part")
                 .with_name(pname)
                 .with_property("Size", Variant::Vector3(Vector3::new(psz[0], psz[1], psz[2])))

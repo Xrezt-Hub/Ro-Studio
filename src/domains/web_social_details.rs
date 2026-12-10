@@ -7,13 +7,13 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
     ctx.set("client",lua.create_function(|lua,()|Ok(world(lua)?.side==Side::Client))?)?;
     ctx.set("begin",lua.create_function(|lua,(kind,id):(String,i64)| {
         http::background(lua,move|session,scope| {
-            use rustudio_account::web_social::Read;
+            use rostudio_account::web_social::Read;
             let read=match kind.as_str(){"info"=>Read::ExperienceInfo(id),"playability"=>Read::ExperiencePlayability(id),"votes"=>Read::ExperienceVotes(id),"age"=>Read::ExperienceAgeRecommendation(id),_=>return Err("Unknown experience detail request".into())};
             read.fetch_in(&session,&scope).map_err(|e|e.to_string())
         })
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.details").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.details").call(ctx)?;
     lua.globals().get::<Table>("__rs_lua_methods")?.set("PromptExperienceDetailsAsync",module.get::<mlua::Function>("prompt")?)?;
     lua.set_named_registry_value("web_social.details",module)
 }

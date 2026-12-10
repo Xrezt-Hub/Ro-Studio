@@ -2,7 +2,7 @@
 //! from Roblox outfits and avatars. Studio's Rig Builder plugin is a list of
 //! outfit ids (RigPresets: GetHumanoidDescriptionFromOutfitId →
 //! CreateHumanoidModelFromDescription, grey 0.5 body, prebaked animations
-//! cleared, model "Rig" dropped where the screen centre hits). rustudio's
+//! cleared, model "Rig" dropped where the screen centre hits). rostudio's
 //! keeps those presets and adds thumbnails, the person's own saved outfits,
 //! friends and player search, options (anchored, clothing, real colours,
 //! Animate script) and inserting as StarterPlayer.StarterCharacter.
@@ -13,12 +13,12 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use egui::{Rect, Sense, Vec2};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{ustr, InstanceBuilder};
-use rustudio_account::characters::{self, Outfit, Person, Thumb};
+use rostudio_account::characters::{self, Outfit, Person, Thumb};
 
 use crate::app::Editor;
-use rustudio_engine::avatar::{self, AvatarLook};
-use rustudio_core::doc;
-use rustudio_engine::rig::{self, RigType};
+use rostudio_engine::avatar::{self, AvatarLook};
+use rostudio_core::doc;
+use rostudio_engine::rig::{self, RigType};
 
 /// Studio's presets (RigGenerator/Src/RigPresets): label, masculine outfit,
 /// feminine outfit.
@@ -230,7 +230,7 @@ fn tab_button(ui: &mut egui::Ui, icon: &str, label: &str, on: bool) -> bool {
         p.rect_filled(r, 5.0, pal.tab_hover);
     }
     let col = if on { pal.text } else { pal.text_muted };
-    rustudio_engine::ti::paint(p, Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), Vec2::splat(15.0)), icon, col);
+    rostudio_engine::ti::paint(p, Rect::from_center_size(egui::pos2(r.min.x + 14.0, r.center().y), Vec2::splat(15.0)), icon, col);
     p.text(egui::pos2(r.min.x + 25.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, col);
     if on {
         p.rect_filled(Rect::from_min_max(egui::pos2(r.min.x + 4.0, r.max.y - 2.0), egui::pos2(r.max.x - 4.0, r.max.y)), 1.0, pal.accent);
@@ -295,7 +295,7 @@ impl CharBuilder {
                     Pick::Outfit { .. } => "shirt",
                     Pick::User { .. } => "user",
                 };
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, pal.text_muted);
+                rostudio_engine::ti::paint(ui.painter(), Rect::from_center_size(img.center(), Vec2::splat(34.0)), icon, pal.text_muted);
             }
         }
         if busy {
@@ -586,7 +586,7 @@ impl Editor {
         let m = rig::insert_character(&mut tmp.dom, root, &name, rig_type, &look.colors, &scales, humanoid);
         avatar::dress(&mut tmp, m, &look);
         if animate {
-            rustudio_core::default_scripts::insert_character_scripts(&mut tmp, m, rig_type);
+            rostudio_core::default_scripts::insert_character_scripts(&mut tmp, m, rig_type);
             if rig_type == RigType::R15 {
                 avatar::put_on_animations(&mut tmp, m, &look);
             }
@@ -603,7 +603,7 @@ impl Editor {
             .into_iter()
             .filter_map(|c| {
                 let i = tmp.dom.get_by_ref(c)?;
-                doc::is_a(&i.class, "BasePart").then(|| (c, rustudio_engine::rig::studio_collides(&i.name, rig_type)))
+                doc::is_a(&i.class, "BasePart").then(|| (c, rostudio_engine::rig::studio_collides(&i.name, rig_type)))
             })
             .collect();
         for (c, on) in body {
@@ -840,7 +840,7 @@ impl Editor {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
                 ui.painter().rect_filled(r, 6.0, pal.input_bg);
                 ui.painter().rect_stroke(r, 6.0, egui::Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", pal.text_muted);
+                rostudio_engine::ti::paint(ui.painter(), Rect::from_center_size(egui::pos2(r.min.x + 15.0, r.center().y), Vec2::splat(15.0)), "search", pal.text_muted);
                 let edit = egui::TextEdit::singleline(&mut cb.query)
                     .hint_text("Find a player by name or id")
                     .frame(egui::Frame::NONE)
@@ -852,7 +852,7 @@ impl Editor {
                 if !cb.query.is_empty() {
                     let x = Rect::from_center_size(egui::pos2(r.max.x - 14.0, r.center().y), Vec2::splat(18.0));
                     let xr = ui.interact(x, ui.id().with("char-search-clear"), Sense::click());
-                    rustudio_engine::ti::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { pal.text } else { pal.text_muted });
+                    rostudio_engine::ti::paint(ui.painter(), x.shrink(2.0), "x", if xr.hovered() { pal.text } else { pal.text_muted });
                     if xr.clicked() {
                         cb.query.clear();
                         cb.searched.clear();
@@ -968,7 +968,7 @@ impl Editor {
 /// Moves a model so its feet stand on `ground` (its root over it), turned
 /// `yaw` radians about Y from the rig's built facing.
 fn place_model(d: &mut doc::Document, m: Ref, ground: glam::Vec3, yaw: f32) {
-    use rustudio_core::math::Xform;
+    use rostudio_core::math::Xform;
     let parts: Vec<Ref> = d.dom.descendants_of(m).filter(|i| doc::is_a(&i.class, "BasePart")).map(|i| i.referent()).collect();
     let xf = |d: &doc::Document, r: Ref| match d.dom.get_by_ref(r).and_then(|i| i.properties.get(&ustr("CFrame"))) {
         Some(Variant::CFrame(c)) => Some(Xform::from_cframe(c)),
@@ -1042,7 +1042,7 @@ fn fix_color_types(d: &mut doc::Document, m: Ref) {
 /// in the rest pose: Part1 = Part0 · C0 · C1⁻¹ (Motor6D, Weld, ManualWeld,
 /// Snap, Glue), either way round, each part once.
 fn solve_rest_pose(d: &mut doc::Document, m: Ref) {
-    use rustudio_core::math::Xform;
+    use rostudio_core::math::Xform;
     use std::collections::{HashMap, HashSet, VecDeque};
     let cf = |d: &doc::Document, r: Ref, k: &str| match d.dom.get_by_ref(r).and_then(|i| i.properties.get(&ustr(k))) {
         Some(Variant::CFrame(c)) => Some(Xform::from_cframe(c)),

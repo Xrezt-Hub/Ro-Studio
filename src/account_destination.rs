@@ -2,13 +2,13 @@ use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 use egui::{Button, Color32, RichText};
-use rustudio_account::{
+use rostudio_account::{
     cloud::{CloudPlace, GroupInfo},
     Client, CloudApi, Error, Experience, ExperienceSource, VersionType,
 };
 
 use super::{client_snapshot, divider, theme, Editor, SessionState};
-use rustudio_core::{assets::SharedClient, doc::DocKind};
+use rostudio_core::{assets::SharedClient, doc::DocKind};
 
 
 
@@ -42,7 +42,7 @@ enum Reply {
 }
 
 impl Request {
-    fn execute(self, client: Client) -> rustudio_account::Result<Reply> {
+    fn execute(self, client: Client) -> rostudio_account::Result<Reply> {
         match self {
             Self::CreateExperience(name, description, group) => {
                 let (universe, place) = client.create_experience(&name, &description, group)?;
@@ -96,14 +96,14 @@ pub(crate) struct Picker {
     place_choice: Option<PlaceChoice>,
     thumbnails: HashMap<u64, egui::TextureHandle>,
     thumbnail_worker: Option<Receiver<(u64, egui::ColorImage)>>,
-    groups: Option<rustudio_account::Result<Vec<GroupInfo>>>,
-    group_worker: Option<Receiver<rustudio_account::Result<Vec<GroupInfo>>>>,
+    groups: Option<rostudio_account::Result<Vec<GroupInfo>>>,
+    group_worker: Option<Receiver<rostudio_account::Result<Vec<GroupInfo>>>>,
     search: String,
     name: String,
     description: String,
     error: Option<String>,
     submitted: Option<(u64, u64)>,
-    worker: Option<Receiver<rustudio_account::Result<Reply>>>,
+    worker: Option<Receiver<rostudio_account::Result<Reply>>>,
     creating: bool,
     show_sign_in: bool,
 }
@@ -147,8 +147,8 @@ impl Picker {
         &self,
         ctx: &egui::Context,
         client: SharedClient,
-        fetch: impl FnOnce(Client) -> rustudio_account::Result<T> + Send + 'static,
-    ) -> Receiver<rustudio_account::Result<T>> {
+        fetch: impl FnOnce(Client) -> rostudio_account::Result<T> + Send + 'static,
+    ) -> Receiver<rostudio_account::Result<T>> {
         let (tx, rx) = mpsc::channel();
         let owner = self.owner;
         let ctx = ctx.clone();
@@ -241,7 +241,7 @@ impl Picker {
     }
 
     fn fetch_place_thumbnails(&mut self, ctx: &egui::Context, ids: Vec<u64>) {
-        use rustudio_account::characters::{thumbnails, Thumb};
+        use rostudio_account::characters::{thumbnails, Thumb};
 
         if ids.is_empty() {
             return;
@@ -567,7 +567,7 @@ impl Picker {
                     };
                     let button = ui.add_sized(
                         [creator_width, ui.spacing().interact_size.y],
-                        Button::new(creator_name).right_text(rustudio_engine::ti::text("chevron-down", 12.0)).truncate(),
+                        Button::new(creator_name).right_text(rostudio_engine::ti::text("chevron-down", 12.0)).truncate(),
                     );
                     egui::Popup::menu(&button)
                         .width(creator_width)
@@ -1063,7 +1063,7 @@ fn paint_thumbnail(
     } else {
         let pal = theme::current();
         painter.rect_filled(bounds, 6.0, pal.pill_bg);
-        rustudio_engine::ti::paint(
+        rostudio_engine::ti::paint(
             painter,
             bounds.shrink(bounds.width() * 0.28),
             placeholder,

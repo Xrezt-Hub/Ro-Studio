@@ -31,7 +31,7 @@ const COPIED_FLASH: Duration = Duration::from_millis(1600);
 fn current_exe_string() -> String {
     std::env::current_exe()
         .map(|p| p.display().to_string())
-        .unwrap_or_else(|_| "rustudio".to_string())
+        .unwrap_or_else(|_| "rostudio".to_string())
 }
 
 fn shell_quote(s: &str) -> String {
@@ -66,14 +66,14 @@ pub fn snippets(url: &str, token: Option<&str>) -> Snippets {
         http_cfg["headers"] = serde_json::json!({ "Authorization": format!("Bearer {t}") });
     }
     Snippets {
-        claude_http: format!("claude mcp add --scope user --transport http rustudio {url}{header_flag}"),
-        claude_stdio: format!("claude mcp add --scope user rustudio -- {} mcp", shell_quote(&bin)),
+        claude_http: format!("claude mcp add --scope user --transport http rostudio {url}{header_flag}"),
+        claude_stdio: format!("claude mcp add --scope user rostudio -- {} mcp", shell_quote(&bin)),
         json_http: serde_json::to_string_pretty(&serde_json::json!({
-            "mcpServers": { "rustudio": http_cfg }
+            "mcpServers": { "rostudio": http_cfg }
         }))
         .unwrap_or_default(),
         json_stdio: serde_json::to_string_pretty(&serde_json::json!({
-            "mcpServers": { "rustudio": { "command": bin, "args": ["mcp"] } }
+            "mcpServers": { "rostudio": { "command": bin, "args": ["mcp"] } }
         }))
         .unwrap_or_default(),
     }
@@ -246,7 +246,7 @@ impl Editor {
         };
         ui.painter().rect_filled(rect, 6.0, bg);
         let icon_rect = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-        rustudio_engine::ti::paint(ui.painter(), icon_rect, "mcp", t.text);
+        rostudio_engine::ti::paint(ui.painter(), icon_rect, "mcp", t.text);
         ui.painter()
             .circle_filled(egui::pos2(rect.max.x - 5.5, rect.min.y + 5.5), 3.5, dot_color);
         if client_count > 0 {
@@ -740,10 +740,10 @@ impl Editor {
                             badge(ui, "1", tint(t.accent, 36), t.accent);
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("Connector Name").small().color(t.text_dim));
-                                ui.label(RichText::new("Rustudio").monospace().strong().color(t.text));
+                                ui.label(RichText::new("RoStudio").monospace().strong().color(t.text));
                             });
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                copy_btn(ui, t, "claude_connector_name", "Copy", "Rustudio", false);
+                                copy_btn(ui, t, "claude_connector_name", "Copy", "RoStudio", false);
                             });
                         });
                     });
@@ -762,7 +762,7 @@ impl Editor {
                 }
                 ClientKind::ChatGpt => {
                     ui.label(
-                        RichText::new("Add Rustudio as a ChatGPT MCP connector (Developer Mode) or via Connect Code:")
+                        RichText::new("Add RoStudio as a ChatGPT MCP connector (Developer Mode) or via Connect Code:")
                             .small()
                             .color(t.text_muted),
                     );
@@ -882,7 +882,7 @@ impl Editor {
                 .id_salt("mcp_cli_claude_stdio")
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new("Automatically discovers open Rustudio windows on this machine.")
+                        RichText::new("Automatically discovers open RoStudio windows on this machine.")
                             .small()
                             .color(t.text_dim),
                     );
@@ -894,7 +894,7 @@ impl Editor {
                             .clicked()
                         {
                             let out = std::process::Command::new("claude")
-                                .args(["mcp", "add", "--scope", "user", "rustudio", "--", &current_exe_string(), "mcp"])
+                                .args(["mcp", "add", "--scope", "user", "rostudio", "--", &current_exe_string(), "mcp"])
                                 .output();
                             let msg = match out {
                                 Ok(o) if o.status.success() => {
@@ -993,7 +993,7 @@ impl Editor {
                 }
                 if let Some(bound) = self.mcp.port() {
                     if self.mcp.env_port.is_some() {
-                        ui.label(RichText::new(format!("active on {bound} (RUSTUDIO_MCP)")).small().color(t.text_dim));
+                        ui.label(RichText::new(format!("active on {bound} (ROSTUDIO_MCP)")).small().color(t.text_dim));
                     } else if bound != self.mcp.settings.port {
                         ui.label(RichText::new(format!("active on {bound} (preferred port busy)")).small().color(t.text_dim));
                     }
@@ -1333,13 +1333,13 @@ mod tests {
         let s = super::snippets("http://127.0.0.1:44755/mcp", Some("abc"));
         assert!(
             s.claude_http
-                .contains("--transport http rustudio http://127.0.0.1:44755/mcp --header \"Authorization: Bearer abc\""),
+                .contains("--transport http rostudio http://127.0.0.1:44755/mcp --header \"Authorization: Bearer abc\""),
             "{}",
             s.claude_http
         );
         assert!(s.claude_stdio.ends_with(" mcp") && s.claude_stdio.contains("-- "));
         let j: serde_json::Value = serde_json::from_str(&s.json_http).unwrap();
-        assert_eq!(j["mcpServers"]["rustudio"]["headers"]["Authorization"], "Bearer abc");
+        assert_eq!(j["mcpServers"]["rostudio"]["headers"]["Authorization"], "Bearer abc");
         let n = super::snippets("http://x/mcp", None);
         assert!(!n.claude_http.contains("--header"));
         assert_eq!(super::shell_quote("/a b/c"), "'/a b/c'");

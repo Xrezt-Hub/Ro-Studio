@@ -26,7 +26,7 @@
 //!   around them: Y +90°, Z −90°, X does nothing (as Studio). MouseMove
 //!   errors before MouseDown / after MouseUp with Studio's messages.
 //!   (Studio's very first MouseMove after MouseDown jumps the parts near
-//!   the origin — a Studio bug rustudio doesn't copy.)
+//!   the origin — a Studio bug rostudio doesn't copy.)
 //! - WireframeHandleAdornment: AddLine / AddLines (pairs; an odd last point
 //!   is dropped) / AddPath (loop closes it) / AddText (size 12) / Clear keep
 //!   the geometry the viewport draws (viewport.rs): only with an Adornee
@@ -35,7 +35,7 @@
 //!   AlwaysOnTop; text at CFrame × p (Studio ignores the Adornee for text),
 //!   monospace, baseline-left on the point. Thickness has no visible effect
 //!   in Studio's lines.
-//! - DragDetector, outside a drag (rustudio's Play has no 3D drag input
+//! - DragDetector, outside a drag (rostudio's Play has no 3D drag input
 //!   yet, so DragStart / DragContinue / DragEnd don't fire):
 //!   GetReferenceFrame is ReferenceInstance's frame (an Attachment's world
 //!   CFrame, a part's or model's pivot), else identity; SetDragStyleFunction

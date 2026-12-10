@@ -25,7 +25,7 @@ behaviour, from a server Script in a Run (F8) test.
 | events (my classes) | 17 / 48 | 34 / 48 |
 | `_unassigned` events | 60 / 101 | 86 / 101 |
 
-## What Studio does (measured) and rustudio now does
+## What Studio does (measured) and rostudio now does
 
 - **LogService**: GetLogHistory = this session's lines `{message, messageType,
   timestamp}` (print = MessageOutput, Studio's blue lines and stack lines =
@@ -113,7 +113,7 @@ behaviour, from a server Script in a Run (F8) test.
   Found)", transport "HttpError: ConnectFail" etc. RequestAsync →
   {Success, StatusCode, StatusMessage, Headers (lower-case), Body}.
   GetSecret → "Can't find secret with given key". Verified against a local
-  server in rustudio (the offline Studio's Studio is network-isolated, so only its
+  server in rostudio (the offline Studio's Studio is network-isolated, so only its
   errors were comparable).
 - **CollectionService**: CreateCollection "Collections are not enabled",
   GetCollection / GetCollections {}. TagAdded fires the first time a tag is
@@ -168,17 +168,17 @@ behaviour, from a server Script in a Run (F8) test.
 
 - IsInSandbox, PredictionMode, FrameNumber, RunState, BindTo*Parallel: Studio
   errors on them from game scripts (not scriptable / capability / "not a
-  valid member" for the Parallel binds in 0.744); rustudio errors the same way,
+  valid member" for the Parallel binds in 0.744); rostudio errors the same way,
   so the probe counts them missing.
 - WebSocketService / WebSocketClient, WebStreamClient (+ their events),
   LanguageService: `GetService` returns nil in this Studio for game scripts
   *and* the command bar, so there is nothing reachable to measure;
-  rustudio's CreateWebStreamClient gives game scripts the HTTP-disabled error
+  rostudio's CreateWebStreamClient gives game scripts the HTTP-disabled error
   measured for RequestAsync (not measured for this call); plugins (and
   HttpEnabled places) get a working WebStreamClient (SSE, RawStream,
   WebSocket: src/domains/services_stream.rs, checks/plugins/webstream/check.py;
   Rojo 7.7.1 syncs through it against the official `rojo serve`). Its event
-  codes/messages, headers format and edge cases are rustudio's choices
+  codes/messages, headers format and edge cases are rostudio's choices
   pending a Studio measurement (services_stream.rs header).
 - (done) RunService.Misprediction: Connect/connect/Once → "cannot connect
   'Misprediction' (lacking capability PluginOrOpenCloud)", Wait → "cannot
@@ -191,7 +191,7 @@ behaviour, from a server Script in a Run (F8) test.
   NetworkMarker, TerrainReadOperation.Ready, RuntimeContentService,
   NotificationService, HopperBin, FlagStand, ImportSession, GuiButton
   .SecondaryActivated: input/UI, legacy tools or backends outside this domain.
-- MicroProfilerService: no profiler in rustudio, so GetDataSize 0 (Studio
+- MicroProfilerService: no profiler in rostudio, so GetDataSize 0 (Studio
   180976).
 - Object.IsA started showing as flagged in `--api-coverage` mid-push; it works
   in a real run (AccessoryDescription.IsA reads fine, no gap), so some probe-time

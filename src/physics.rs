@@ -25,7 +25,7 @@ mod joints;
 pub mod hum_body;
 
 // Fixed hasher (FxHash): iteration over these maps decides body creation, removal and
-// stepping order, and under RUSTUDIO_DETERMINISTIC (counter refs) must be the same on every
+// stepping order, and under ROSTUDIO_DETERMINISTIC (counter refs) must be the same on every
 // run; std's RandomState differs per process.
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::sync::Mutex;
@@ -273,7 +273,7 @@ fn mesh_shape(sig: &Sig) -> Option<(rp::SharedShape, bool)> {
 
 fn mesh_shape_uncached(sig: &Sig, id: &str) -> Option<(rp::SharedShape, bool)> {
     use crate::collision::{self as col, Lookup};
-    // RUSTUDIO_DETERMINISTIC=1 (test runs): wait for the decomposition, so the part has
+    // ROSTUDIO_DETERMINISTIC=1 (test runs): wait for the decomposition, so the part has
     // its final shape from its first tick on every run (the workers finish on wall time).
     let found = if rbx_dom_weak::deterministic() {
         col::wait_ready(id, sig.fidelity, std::time::Duration::from_secs(60))
@@ -1029,7 +1029,7 @@ pub struct Physics {
     external: HashSet<Ref>,
     /// Bumped whenever a dynamic body is added or removed.
     dyn_version: u64,
-    /// RUSTUDIO_SOLVER=studio: the connector descriptions of the last frame and what
+    /// ROSTUDIO_SOLVER=studio: the connector descriptions of the last frame and what
     /// each was read from (physics_joints.rs `studio_constraints`).
     pub(super) sj_cache: Option<joints::SjCache>,
     /// How far a fixed collider may lag its part's CFrame (studs, rotation):
@@ -1103,17 +1103,17 @@ pub struct Physics {
     pub char_group: String,
     /// Humanoid characters as dynamic assemblies (physics_humanoid.rs).
     pub hums: hum_body::Hums,
-    /// RUSTUDIO_SOLVER=studio: the player's character and the client's own loose parts
+    /// ROSTUDIO_SOLVER=studio: the player's character and the client's own loose parts
     /// (physics_client_link.rs).
     pub(crate) link: client_link::Link,
     /// The loose bodies the player's client owns besides its character
     /// (SetNetworkOwner(player)), set by Play each frame: their client-side
     /// CFrame writes move them here (`follow_client`).
     pub client_owned: HashSet<rp::RigidBodyHandle>,
-    /// RUSTUDIO_SOLVER=studio: the Studio solver port steps the bodies and
+    /// ROSTUDIO_SOLVER=studio: the Studio solver port steps the bodies and
     /// rapier only finds the contacts (src/solver). None = rapier's pipeline.
     pub studio: Option<Box<crate::solver::StudioSolver>>,
-    /// RUSTUDIO_SOLVER_STATS=1: bodies / contacts / islands counted after
+    /// ROSTUDIO_SOLVER_STATS=1: bodies / contacts / islands counted after
     /// every world step (either solver; checks/humanoid-physics/solver/perf.sh).
     census: Option<Box<crate::solver::Census>>,
 }
@@ -1125,15 +1125,15 @@ fn find_path(doc: &Document, from: Ref, path: &str) -> Option<Ref> {
 
 fn tick_dump_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_TICK_DUMP").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_TICK_DUMP").is_some())
 }
 
 /// The world step: Studio's 1/240 s. (hz, iterations, max steps a frame)
-/// RUSTUDIO_HUM_DEBUG is set (read once: the Humanoid paths asked the
+/// ROSTUDIO_HUM_DEBUG is set (read once: the Humanoid paths asked the
 /// environment per character per step).
 pub fn hum_debug() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_HUM_DEBUG").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_HUM_DEBUG").is_some())
 }
 
 pub fn step_rate() -> (f32, usize, usize) {
@@ -1245,7 +1245,7 @@ impl Physics {
             link: Default::default(),
             client_owned: HashSet::default(),
             studio: (crate::solver::kind() != crate::solver::SolverKind::Rapier).then(|| Box::new(crate::solver::StudioSolver::new(crate::solver::kind()))),
-            census: std::env::var_os("RUSTUDIO_SOLVER_STATS").is_some().then(Default::default),
+            census: std::env::var_os("ROSTUDIO_SOLVER_STATS").is_some().then(Default::default),
         };
         p.skip = skip;
         // Start reading the journal from here.
@@ -1418,7 +1418,7 @@ impl Physics {
         // 1. Close over welds and old assemblies.
         let b1 = crate::bench::scope("pb_close");
         let mut all: HashSet<Ref> = HashSet::default();
-        // (Sets are walked in ref order: with RUSTUDIO_DETERMINISTIC refs follow
+        // (Sets are walked in ref order: with ROSTUDIO_DETERMINISTIC refs follow
         // creation order, and rapier's arena indices — the solver's body and contact
         // order — come out the same on every run.)
         let mut stack: Vec<Ref> = seeds.into_iter().collect();
@@ -1705,7 +1705,7 @@ impl Physics {
                 })
                 .collect(),
         };
-        // RUSTUDIO_SOLVER=studio: replicated parts the client took out of its Workspace
+        // ROSTUDIO_SOLVER=studio: replicated parts the client took out of its Workspace
         // (physics_client_link.rs).
         if self.studio.is_some() && !client_link::off() && (all || !trees.is_empty()) {
             let _l = crate::bench::scope("ps_link_trees");
@@ -2560,7 +2560,7 @@ impl Physics {
         let mut out: Vec<(rp::RigidBodyHandle, Vec3, Vec3)> = Vec::new();
         let mut states: HashMap<rp::RigidBodyHandle, BodyState> = HashMap::default();
         let mut lv_axes: HashMap<rp::RigidBodyHandle, Vec<Vec3>> = HashMap::default();
-        // RUSTUDIO_SOLVER=studio: every mover class is the solver's (rows, a Solver::Force
+        // ROSTUDIO_SOLVER=studio: every mover class is the solver's (rows, a Solver::Force
         // item, or a JOINT Open hook): studio_constraints.
         let studio = self.studio.is_some();
         // (A client-owned assembly's movers too: their connectors are built from the
@@ -2742,7 +2742,7 @@ impl Physics {
         self.asms.get(&id).map(|a| a.body)
     }
 
-    /// Harness (--solver-ticks RUSTUDIO_SOLVER_REPLAY): puts a part's body exactly at
+    /// Harness (--solver-ticks ROSTUDIO_SOLVER_REPLAY): puts a part's body exactly at
     /// a recorded pose and velocity (no teleport tolerance).
     pub fn harness_set_state(&mut self, r: Ref, xf: &Xform, v: Vec3, w: Vec3) {
         let Some(pb) = self.parts.get(&r) else { return };
@@ -2802,11 +2802,11 @@ impl Physics {
         }
     }
 
-    /// RUSTUDIO_TICK_DUMP=FILE (checks/humanoid-physics/ticks/solver, character
+    /// ROSTUDIO_TICK_DUMP=FILE (checks/humanoid-physics/ticks/solver, character
     /// scenes in Play): once Workspace.StepLab holds a child named "Tick0", every
     /// world tick appends `tick name` + the 18 columns of --solver-ticks for the
-    /// parts named in RUSTUDIO_TICK_TRACK (comma-separated, searched under
-    /// StepLab), positions relative to RUSTUDIO_TICK_ORIGIN (default 3000,500,3000).
+    /// parts named in ROSTUDIO_TICK_TRACK (comma-separated, searched under
+    /// StepLab), positions relative to ROSTUDIO_TICK_ORIGIN (default 3000,500,3000).
     /// Only the world that first sees Tick0 with a moving tracked part dumps.
     fn dump_tick(&self, doc: &Document) {
         use std::io::Write;
@@ -2834,15 +2834,15 @@ impl Physics {
             if doc.find_named(lab, "Tick0").is_none() {
                 return;
             }
-            let names: Vec<String> = std::env::var("RUSTUDIO_TICK_TRACK").unwrap_or_default().split(',').filter(|n| !n.is_empty()).map(String::from).collect();
+            let names: Vec<String> = std::env::var("ROSTUDIO_TICK_TRACK").unwrap_or_default().split(',').filter(|n| !n.is_empty()).map(String::from).collect();
             let moving = names.iter().filter_map(|n| find_path(doc, lab, n)).any(|r| self.part_motion(r).is_some());
-            let Ok(f) = std::fs::File::create(std::env::var("RUSTUDIO_TICK_DUMP").unwrap_or_default()) else { return };
+            let Ok(f) = std::fs::File::create(std::env::var("ROSTUDIO_TICK_DUMP").unwrap_or_default()) else { return };
             if !moving {
                 return;
             }
-            let o: Vec<f64> = std::env::var("RUSTUDIO_TICK_ORIGIN").unwrap_or_else(|_| "3000,500,3000".into()).split(',').filter_map(|x| x.parse().ok()).collect();
+            let o: Vec<f64> = std::env::var("ROSTUDIO_TICK_ORIGIN").unwrap_or_else(|_| "3000,500,3000".into()).split(',').filter_map(|x| x.parse().ok()).collect();
             let mut out = std::io::BufWriter::new(f);
-            writeln!(out, "# engine rustudio-play solver {} start step {}", crate::solver::kind().name(), self.steps).ok();
+            writeln!(out, "# engine rostudio-play solver {} start step {}", crate::solver::kind().name(), self.steps).ok();
             *g = Some(Dump { out, owner: me, start: self.steps, names, origin: [o[0], o[1], o[2]] });
         }
         let Some(d) = g.as_mut() else { return };
@@ -3000,7 +3000,7 @@ impl Physics {
     /// Studio tests a part's overlaps only when it has a TouchTransmitter (a script
     /// connected to its touch events): an NPC's 1271 CanCollide=false limbs and
     /// accessories in the NPC test place have none (204 weapon Handles do), and overlap tests
-    /// of such pairs were most of rustudio's collision step. A sensor pair between two
+    /// of such pairs were most of rostudio's collision step. A sensor pair between two
     /// parts nobody hears is never made (rapier `touch_quiet`); it would only have
     /// fired events with no listener. Contact pairs are unaffected.
     fn apply_touch_quiet(&mut self) {
@@ -3185,17 +3185,17 @@ impl Physics {
             Some(sv) => sv.stats.awake as usize,
             None => self.world.islands.active_bodies().count(),
         };
-        // RUSTUDIO_SOLVER_SERIAL=1 (perf runs): every step on the one thread,
+        // ROSTUDIO_SOLVER_SERIAL=1 (perf runs): every step on the one thread,
         // so the instruction counter sees all of it (solver/perf.sh).
         static ALL_SERIAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let all_serial = *ALL_SERIAL.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_SERIAL").is_some());
+        let all_serial = *ALL_SERIAL.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_SERIAL").is_some());
         let serial = all_serial || awake <= mech::PHYSICS_SERIAL_MAX_AWAKE;
         let (world, collector) = (&mut self.world, &self.collector);
         // (Contacts across the network-ownership boundary: physics_humanoid.rs.)
         let owner_hooks = hum_body::OwnerHooks(&self.hums.roles, self.gravity, &self.hums.mid, &self.link, &self.by_collider);
         let hooks: &dyn rp::PhysicsHooks = if self.hums.by_model.is_empty() && self.link.is_empty() { &() } else { &owner_hooks };
         if let Some(sv) = self.studio.as_mut() {
-            // RUSTUDIO_SOLVER=studio: rapier's collision detection, then
+            // ROSTUDIO_SOLVER=studio: rapier's collision detection, then
             // src/solver for islands, rows, the solve and integration.
             sv.joint_instances.clear();
             for (r, l) in &self.live_joints {
@@ -4742,11 +4742,11 @@ mod tests {
     #[test]
     fn mesh_part_collides_by_its_decomposition() {
         use rbx_dom_weak::types::{ContentId, Enum};
-        let id = "rbxtemp://rustudio/test/physics-l.obj";
+        let id = "rbxtemp://rostudio/test/physics-l.obj";
         crate::assets::register_generated(id, crate::collision::l_prism_obj().into_bytes());
         std::env::set_var(
-            "RUSTUDIO_CACHE_DIR",
-            std::env::temp_dir().join("rustudio-physics-mesh-test"),
+            "ROSTUDIO_CACHE_DIR",
+            std::env::temp_dir().join("rostudio-physics-mesh-test"),
         );
         let _ = crate::collision::wait_ready(
             id,
@@ -5117,7 +5117,7 @@ mod tests {
         b
     }
 
-    /// Run with: cargo test --release --bin rustudio terrain_collider_perf -- --ignored --nocapture
+    /// Run with: cargo test --release --bin rostudio terrain_collider_perf -- --ignored --nocapture
     #[test]
     #[ignore]
     fn terrain_collider_perf() {

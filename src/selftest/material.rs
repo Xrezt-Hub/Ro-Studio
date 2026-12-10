@@ -9,7 +9,7 @@ use rbx_dom_weak::InstanceBuilder;
 
 use super::{SelfTest, Step};
 use crate::app::Editor;
-use rustudio_core::doc::{new_part, Document};
+use rostudio_core::doc::{new_part, Document};
 
 /// (name, SurfaceType on every face, x): the surface row, front faces at z = 2.
 const SURFACES: [(&str, u32, f32); 4] = [
@@ -155,13 +155,13 @@ impl SelfTest {
         // constants at the shader consumed by the actual GPU pipeline.
         for reflectance in [0.0, 0.5, 1.0] {
             for material in [256, 272, 1568] {
-                ok &= rustudio_render::render::material_reflectance(material, reflectance) == reflectance;
+                ok &= rostudio_render::render::material_reflectance(material, reflectance) == reflectance;
             }
-            ok &= rustudio_render::render::material_reflectance(1088, reflectance) == 0.0;
+            ok &= rostudio_render::render::material_reflectance(1088, reflectance) == 0.0;
         }
-        // (crates/rustudio-render/src/shader.wgsl;
+        // (crates/rostudio-render/src/shader.wgsl;
         // the same file the GPU pipeline compiles.)
-        let shader = include_str!("../../crates/rustudio-render/src/shader.wgsl");
+        let shader = include_str!("../../crates/rostudio-render/src/shader.wgsl");
         for law in [
             "mix(0.66, 1.0, (1.0 - alpha) * (1.0 - alpha))",
             "normal * (3.0 * (1.0 - eta))",
@@ -175,7 +175,7 @@ impl SelfTest {
         }
 
         let mut notes = Vec::new();
-        let installed = rustudio_core::default_scripts::studio_dir().is_some();
+        let installed = rostudio_core::default_scripts::studio_dir().is_some();
         let frame = ed.game
             .renderer
             .as_ref()
@@ -206,9 +206,9 @@ impl SelfTest {
         }
         // Studio's default terrain colours (its materials.json; GetMaterialColor in an offline Studio).
         let grass =
-            rustudio_core::terrain::material_color(rustudio_core::terrain::material_index("Grass").unwrap_or(2));
+            rostudio_core::terrain::material_color(rostudio_core::terrain::material_index("Grass").unwrap_or(2));
         let rock =
-            rustudio_core::terrain::material_color(rustudio_core::terrain::material_index("Rock").unwrap_or(8));
+            rostudio_core::terrain::material_color(rostudio_core::terrain::material_index("Rock").unwrap_or(8));
         let terrain_ok = !installed || (grass == [106, 127, 63] && rock == [102, 108, 111]);
         ok &= terrain_ok;
         notes.push(format!("terrain Grass {grass:?}, Rock {rock:?} (Studio's GetMaterialColor: [106, 127, 63], [102, 108, 111])"));
@@ -216,7 +216,7 @@ impl SelfTest {
         let variant = ed.game
             .doc
             .workspace()
-            .and_then(|ws| rustudio_core::default_scripts::child_named(&ed.game.doc, ws, "Variant"));
+            .and_then(|ws| rostudio_core::default_scripts::child_named(&ed.game.doc, ws, "Variant"));
         let quads = variant
             .and_then(|v| ed.game.scene.parts.iter().find(|p| p.r == v))
             .map(|p| {

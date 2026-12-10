@@ -1,6 +1,6 @@
-# Contributing to rustudio
+# Contributing to rostudio
 
-Thank you for contributing to **rustudio**! Please read this guide carefully before opening an issue or pull request so your changes fit cleanly into the codebase and pass all checks.
+Thank you for contributing to **rostudio**! Please read this guide carefully before opening an issue or pull request so your changes fit cleanly into the codebase and pass all checks.
 
 ## Table of Contents
 
@@ -25,19 +25,19 @@ Thank you for contributing to **rustudio**! Please read this guide carefully bef
   ```
 - **Standalone player**:
   ```bash
-  cargo build -p rustudio-player
+  cargo build -p rostudio-player
   ```
 
 ### Android (`arm64-v8a`, `x86_64`, `armeabi-v7a`, `x86`)
 
-- **Package ID**: `com.logosforgestudios.rustudio` (`crates/rustudio-android/manifest.yaml`)
+- **Package ID**: `com.logosforge.studios.rostudio` (`crates/rostudio-android/manifest.yaml`)
 - **Targets & tools**:
   ```bash
   rustup target add aarch64-linux-android
   ```
   Build the release APK with `xbuild` (`x`):
   ```bash
-  CARGO_PROFILE_RELEASE_LTO=thin x build -p rustudio-android --platform android --arch arm64 --format apk --release
+  CARGO_PROFILE_RELEASE_LTO=thin x build -p rostudio-android --platform android --arch arm64 --format apk --release
   ```
   xbuild only builds `arm64` and `x64`. The 32-bit ABIs (`armeabi-v7a`, `x86`) come from `tools/android/build-32bit.sh` (NDK r25+ in `ANDROID_NDK_HOME`), which `rustup target add`s `armv7-linux-androideabi` and `i686-linux-android` itself.
 - See [docs/ANDROID.md](docs/ANDROID.md) for Android NDK/SDK setup, touch input architecture, and device debugging.
@@ -49,14 +49,14 @@ Thank you for contributing to **rustudio**! Please read this guide carefully bef
 | Path | Responsibility |
 | --- | --- |
 | `src/` | Studio editor UI, panels, mobile floating windows, virtual joystick, Play session orchestration |
-| `crates/rustudio-core/` | DataModel (`Document`), settings, serialization, profiling, mechanical constants |
-| `crates/rustudio-render/` | `wgpu` renderer, WGSL shaders, shadow cascades, SSAO, PostFx, quality profiles |
-| `crates/rustudio-engine/` | Luau runtime, engine domains, GUI layout/rendering, touch input, environment probes |
-| `crates/rustudio-physics/` | Physics solver and collision/joint simulation |
-| `crates/rustudio-player/` | Shared `Game` view, offscreen device setup, Play loop |
-| `crates/rustudio-net/` | Team Create matchmaking, QUIC transport, replication |
-| `crates/rustudio-account/` | Roblox authentication, cloud APIs, session management |
-| `crates/rustudio-android/` | Android `NativeActivity` entry point and `manifest.yaml` |
+| `crates/rostudio-core/` | DataModel (`Document`), settings, serialization, profiling, mechanical constants |
+| `crates/rostudio-render/` | `wgpu` renderer, WGSL shaders, shadow cascades, SSAO, PostFx, quality profiles |
+| `crates/rostudio-engine/` | Luau runtime, engine domains, GUI layout/rendering, touch input, environment probes |
+| `crates/rostudio-physics/` | Physics solver and collision/joint simulation |
+| `crates/rostudio-player/` | Shared `Game` view, offscreen device setup, Play loop |
+| `crates/rostudio-net/` | Team Create matchmaking, QUIC transport, replication |
+| `crates/rostudio-account/` | Roblox authentication, cloud APIs, session management |
+| `crates/rostudio-android/` | Android `NativeActivity` entry point and `manifest.yaml` |
 
 ---
 
@@ -88,17 +88,17 @@ Before submitting a pull request, run the relevant test suites:
 
 ```bash
 # Core, renderer, and networking unit tests
-cargo test -p rustudio-core --lib
-cargo test -p rustudio-render --lib
-cargo test -p rustudio-net --lib
+cargo test -p rostudio-core --lib
+cargo test -p rostudio-render --lib
+cargo test -p rostudio-net --lib
 
 # Mandatory after any WGSL / pipeline change
-cargo test -p rustudio-render --lib -- render::gpu_tests::renderer_pipelines_build_on_this_gpu
+cargo test -p rostudio-render --lib -- render::gpu_tests::renderer_pipelines_build_on_this_gpu
 ```
 
 If your PR touches Android:
-- Confirm `crates/rustudio-android/manifest.yaml` keeps `package: com.logosforgestudios.rustudio`.
-- Confirm the built APK contains only `librustudio_android.so` per ABI (`lib/arm64-v8a`, `lib/x86_64`, `lib/armeabi-v7a`, `lib/x86`) and no Turnip/PanVK/adrenotools `.so` files.
+- Confirm `crates/rostudio-android/manifest.yaml` keeps `package: com.logosforge.studios.rostudio`.
+- Confirm the built APK contains only `librostudio_android.so` per ABI (`lib/arm64-v8a`, `lib/x86_64`, `lib/armeabi-v7a`, `lib/x86`) and no Turnip/PanVK/adrenotools `.so` files.
 - Keep new code buildable for 32-bit targets (`usize` is 32 bits; no `u64`/`usize` mixing, no pointer-size layout assumptions) and keep anything arm64/x86_64-only behind a runtime or `cfg(target_arch)` fallback.
 
 ---
@@ -113,4 +113,4 @@ If your PR touches Android:
    - Screenshots or FPS measurements if the change affects UI or rendering.
 4. Respond to review feedback and keep your branch up to date with `main`.
 
-Need help or want to discuss a bigger change first? Join the [rustudio Discord](https://discord.gg/8EX6cpgsRx) or open an issue!
+Need help or want to discuss a bigger change first? Join the [rostudio Discord](https://discord.gg/8EX6cpgsRx) or open an issue!

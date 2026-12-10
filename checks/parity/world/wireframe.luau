@@ -1,5 +1,5 @@
 -- WireframeHandleAdornment scene (same code in Studio's command bar and as
--- a rustudio client --luau): lines, a path, text, AlwaysOnTop on/off.
+-- a rostudio client --luau): lines, a path, text, AlwaysOnTop on/off.
 for _, c in workspace:GetChildren() do
 	if (c:IsA("BasePart") and c.Name ~= "Baseplate" and not c:IsA("Terrain")) or c.Name == "Drag" or c.Name == "WF" then c:Destroy() end
 end

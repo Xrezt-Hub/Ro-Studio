@@ -1,45 +1,45 @@
 [workspace]
 # The root package is a member by itself (Cargo adds it); listing it as "."
 # as well makes xbuild refuse the workspace ("Did not expect a [workspace]").
-members = ["crates/rustudio-profiler-ui", "crates/rustudio-core", "crates/rustudio-physics", "crates/rustudio-render", "crates/rustudio-engine", "crates/rustudio-player", "crates/rustudio-account", "crates/rustudio-net", "crates/rustudio-android"]
+members = ["crates/rostudio-profiler-ui", "crates/rostudio-core", "crates/rostudio-physics", "crates/rostudio-render", "crates/rostudio-engine", "crates/rostudio-player", "crates/rostudio-account", "crates/rostudio-net", "crates/rostudio-android"]
 resolver = "2"
 
 [workspace.package]
 edition = "2021"
-license = "GPL-3.0-only"
+license = "LicenseRef-Proprietary"
 version = "1.1.3"
 
 [package]
-name = "rustudio"
+name = "rostudio"
 description = "A native game editor for Roblox place and model files"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-default-run = "rustudio"
+default-run = "rostudio"
 
 # The app is a library (src/lib.rs) with two front ends: the desktop binary
-# (src/main.rs) and the Android cdylib (crates/rustudio-android), which is
+# (src/main.rs) and the Android cdylib (crates/rostudio-android), which is
 # what xbuild packages into the APK. No doctests: the `///` comments quote
 # Luau and shell, not Rust.
 [lib]
-name = "rustudio"
+name = "rostudio"
 path = "src/lib.rs"
 doctest = false
 
 [[bin]]
-name = "rustudio"
+name = "rostudio"
 path = "src/main.rs"
 
 [dependencies]
 log = "0.4"
-rustudio-account = { path = "crates/rustudio-account" }
-rustudio-core = { path = "crates/rustudio-core" }
-rustudio-physics = { path = "crates/rustudio-physics" }
-rustudio-render = { path = "crates/rustudio-render" }
-rustudio-engine = { path = "crates/rustudio-engine" }
-rustudio-player = { path = "crates/rustudio-player" }
-rustudio-profiler-ui = { path = "crates/rustudio-profiler-ui" }
-rustudio-net = { path = "crates/rustudio-net" }
+rostudio-account = { path = "crates/rostudio-account" }
+rostudio-core = { path = "crates/rostudio-core" }
+rostudio-physics = { path = "crates/rostudio-physics" }
+rostudio-render = { path = "crates/rostudio-render" }
+rostudio-engine = { path = "crates/rostudio-engine" }
+rostudio-player = { path = "crates/rostudio-player" }
+rostudio-profiler-ui = { path = "crates/rostudio-profiler-ui" }
+rostudio-net = { path = "crates/rostudio-net" }
 libc = "0.2"
 eframe = { version = "0.36", default-features = false, features = ["wgpu", "wayland", "x11", "default_fonts", "links"] }
 winit = { version = "0.30", default-features = false }
@@ -71,7 +71,7 @@ rustc-hash = "2"
 ureq = "3"
 # HttpService:CreateWebStreamClient (WebSocket type). Mozilla's roots too:
 # Android's CA store is one rustls-native-certs can't read (as
-# crates/rustudio-account), which would leave wss:// with no roots.
+# crates/rostudio-account), which would leave wss:// with no roots.
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots", "rustls-tls-webpki-roots"] }
 zstd = "0.13"
 sha2 = "0.10"
@@ -118,7 +118,7 @@ ndk-context = "0.1"
 # / gyroscope / rotation for UserInputService), ALooper.
 ndk = "0.9"
 ndk-sys = "0.6"
-# log → logcat (eframe, wgpu and rustudio's own lines; stdout / stderr are
+# log → logcat (eframe, wgpu and rostudio's own lines; stdout / stderr are
 # piped there too, see src/android/logcat.rs).
 log = "0.4"
 android_logger = "0.15"
@@ -151,7 +151,7 @@ rustls = { path = "vendor/rustls" }
 # runs out of the 200 local registers. mlua-sys 0.13.0 is vendored only to
 # accept it (dep 0.22 -> 0.23, bytecode version max 11 -> 14). See
 # runtime::luau_flags. Also patched (lvmload.cpp resolveImportSafe, marked
-# rustudio): a script's global chains (CFrame.new, math.sin) resolve at load
+# rostudio): a script's global chains (CFrame.new, math.sin) resolve at load
 # through the environment the chunk is loaded with, as Roblox's do.
 luau0-src = { path = "vendor/luau0-src" }
 mlua-sys = { path = "vendor/mlua-sys" }
@@ -159,7 +159,7 @@ mlua-sys = { path = "vendor/mlua-sys" }
 # local_support_feature_toward): a hull face of more than 4 corners gives the
 # 4 around the contact, not its first 4 (stones rocking on union ground).
 parry3d = { path = "vendor/parry3d" }
-# mlua 0.12.2 + Lua::with_current_state (src/state.rs, marked rustudio):
+# mlua 0.12.2 + Lua::with_current_state (src/state.rs, marked rostudio):
 # the direct Instance bridge (runtime_routes.rs) calls Rust from raw C
 # functions and must make the calling Lua thread mlua's current one, as
 # mlua's own callbacks do. RawLua::rs_lua / rs_stack_value (state/raw.rs):
@@ -172,24 +172,24 @@ mlua = { path = "vendor/mlua" }
 # triple click select on the press, not the release, like Studio.
 egui = { path = "vendor/egui" }
 # egui-wgpu 0.36.2 + a Mailbox request that falls back to Fifo when the
-# surface lists no mailbox (src/winit.rs, marked rustudio): the editor's
+# surface lists no mailbox (src/winit.rs, marked rostudio): the editor's
 # interactive present mode (offscreen.rs wgpu_options).
 egui-wgpu = { path = "vendor/egui-wgpu" }
-# epaint 0.36.2 + Fonts::set_measure_only (marked rustudio): TextScaled's
+# epaint 0.36.2 + Fonts::set_measure_only (marked rostudio): TextScaled's
 # trial sizes are laid out without rasterizing their glyphs. Rasterizing was
 # ~94% of each trial on a game's ~1,000 TextScaled signs, so the per-frame text
 # budget ran a handful of trials and the signs stayed unfitted for the whole
 # session, their GUIs walked again every frame (round 3).
 epaint = { path = "vendor/epaint" }
 # egui_dock 0.21.1 + a pop-out button next to each tab's close × (TabViewer::
-# show_pop_out_button / on_pop_out, marked rustudio): src/panels.rs.
+# show_pop_out_button / on_pop_out, marked rostudio): src/panels.rs.
 egui_dock = { path = "vendor/egui_dock" }
 # rbx_dom_weak 4.2.0 + detach_children / detach_descendants and an
 # end-first child removal: bulk Destroy / ClearAllChildren without a scan
 # of the parent's child list per child (round 2 perf, bulk).
 rbx_dom_weak = { path = "vendor/rbx_dom_weak" }
 # rapier3d 0.36.1 + CollisionPipeline::contact_recycle_distance (marked
-# rustudio): the Studio solver port (the default; src/solver) runs
+# rostudio): the Studio solver port (the default; src/solver) runs
 # rapier's collision detection alone and needs its contact recycling to cost
 # what the narrow phase costs inside rapier's own pipeline
 # (checks/humanoid-physics/solver/HARNESS.md "The switch").
@@ -203,7 +203,7 @@ winit = { path = "vendor/winit" }
 # Fast rebuilds for test runs by agents and for local iteration: release
 # optimisation, but compiled in many small units that are reused between
 # builds, so a one-file change recompiles only what it touched.
-# Use: cargo build --profile agent   (binary: target/agent/rustudio)
+# Use: cargo build --profile agent   (binary: target/agent/rostudio)
 # Slightly slower at run time than --release; measure performance and build
 # what gets installed with --release.
 [profile.agent]

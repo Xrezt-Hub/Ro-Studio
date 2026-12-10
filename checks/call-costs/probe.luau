@@ -2,7 +2,7 @@
 --   Q ...   world query results (rays, shapecasts, overlaps, legacy FindPartOnRay*) on a fixed set of inputs
 --   S ...   Changed / GetPropertyChangedSignal / game.ItemChanged behaviour of property writes
 --   V ...   value type behaviour (tostring, typeof, equality, table keys, arithmetic)
---   MB name value   per-call cost: ns under RUSTUDIO_CPU_CLOCK=1, instructions under RUSTUDIO_INSTR_CLOCK=1
+--   MB name value   per-call cost: ns under ROSTUDIO_CPU_CLOCK=1, instructions under ROSTUDIO_INSTR_CLOCK=1
 -- and "CALLCOSTS DONE" at the end. Q / S / V lines must not change between builds; MB lines are the costs.
 local RunService = game:GetService("RunService")
 local t0 = os.clock()

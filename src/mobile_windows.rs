@@ -1357,7 +1357,7 @@ impl MobileWindowManager {
                             ),
                             Vec2::splat(icon_sz),
                         );
-                        rustudio_engine::ti::paint(
+                        rostudio_engine::ti::paint(
                             &title_clip,
                             icon_rect,
                             self.windows[idx].tab.icon_name(),

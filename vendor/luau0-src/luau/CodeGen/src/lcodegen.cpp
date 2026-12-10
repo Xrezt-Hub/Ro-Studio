@@ -21,7 +21,7 @@ void luau_codegen_compile(lua_State* L, int idx)
     Luau::CodeGen::compile(L, idx, options);
 }
 
-// rustudio: see luacodegen.h
+// rostudio: see luacodegen.h
 void luau_codegen_compile_native(lua_State* L, int idx)
 {
     Luau::CodeGen::CompilationOptions options;

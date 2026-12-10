@@ -57,7 +57,7 @@ fn published(universe: u64) -> Option<serde_json::Value> {
     if let Some(v) = web_cache().lock().ok()?.get(&universe) {
         return v.clone();
     }
-    let v = rustudio_account::characters::game_start_info(universe).ok();
+    let v = rostudio_account::characters::game_start_info(universe).ok();
     web_cache().lock().ok()?.insert(universe, v.clone());
     v
 }
@@ -158,7 +158,7 @@ pub fn package(client: Option<&SharedClient>, id: u64) -> Option<Vec<u8>> {
         let guard = c.lock().ok()?;
         guard.as_ref()?.download_asset(id, None).ok()
     });
-    let bytes = bytes.or_else(|| rustudio_account::public_asset(id).ok());
+    let bytes = bytes.or_else(|| rostudio_account::public_asset(id).ok());
     package_cache().lock().ok()?.insert(id, bytes.clone());
     bytes
 }

@@ -7,7 +7,7 @@
 //!   number: a cloud asset, read from the disk cache or downloaded (needs a
 //!   signed-in account or API key with `legacy-asset:manage`).
 //! * `rbxasset://path`: inside the content folder the person chooses
-//!   (RUSTUDIO_CONTENT_DIR, else ~/.local/share/rustudio/content).
+//!   (ROSTUDIO_CONTENT_DIR, else ~/.local/share/rostudio/content).
 //! * `file://` URLs and plain paths (relative ones next to the open file).
 
 use std::collections::{HashMap, HashSet};
@@ -16,7 +16,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use rustudio_account::api::{public_asset_typed, AssetDownloadError};
+use rostudio_account::api::{public_asset_typed, AssetDownloadError};
 
 use glam::{Vec2, Vec3};
 
@@ -65,18 +65,18 @@ fn track_fetch(id: &str, result: &Fetch) {
     content_track(id,match result {Fetch::Ready(_)=>2,Fetch::Pending=>1,Fetch::Unavailable(_)=>3});
 }
 
-pub type SharedClient = Arc<Mutex<Option<rustudio_account::Client>>>;
+pub type SharedClient = Arc<Mutex<Option<rostudio_account::Client>>>;
 
 pub fn content_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("RUSTUDIO_CONTENT_DIR") {
+    if let Ok(p) = std::env::var("ROSTUDIO_CONTENT_DIR") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
-    let link = crate::paths::data().join("rustudio/content");
+    let link = crate::paths::data().join("rostudio/content");
     if !link.exists() {
         // No link to a Studio install: Studio installed on this Mac, else
-        // the copy rustudio downloaded.
+        // the copy rostudio downloaded.
         if let Some(d) = crate::paths::installed_studio().or_else(crate::studio_content::installed) {
             return d.join("content");
         }
@@ -84,21 +84,21 @@ pub fn content_dir() -> PathBuf {
     link
 }
 
-/// The asset cache folder: RUSTUDIO_CACHE_DIR, else ~/.cache/rustudio.
+/// The asset cache folder: ROSTUDIO_CACHE_DIR, else ~/.cache/rostudio.
 pub fn cache_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("RUSTUDIO_CACHE_DIR") {
+    if let Ok(p) = std::env::var("ROSTUDIO_CACHE_DIR") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
-    crate::paths::cache().join("rustudio")
+    crate::paths::cache().join("rostudio")
 }
 
 /// An optional local asset store: a folder of `<id>` or `<id>.<ext>` files,
-/// named by `RUSTUDIO_LOCAL_ASSETS`. Off unless that is set. Read only.
+/// named by `ROSTUDIO_LOCAL_ASSETS`. Off unless that is set. Read only.
 pub fn local_assets_dir() -> Option<PathBuf> {
-    // (or the rustudio option: src/rustudio_settings.rs)
-    crate::rustudio_settings::local_assets()
+    // (or the rostudio option: src/rostudio_settings.rs)
+    crate::rostudio_settings::local_assets()
 }
 
 fn local_asset(id: u64) -> Option<Vec<u8>> {
@@ -106,7 +106,7 @@ fn local_asset(id: u64) -> Option<Vec<u8>> {
 }
 
 /// The file behind an asset id on this machine: the local store
-/// (`RUSTUDIO_LOCAL_ASSETS`, if set), then the rbxasset upload ledger
+/// (`ROSTUDIO_LOCAL_ASSETS`, if set), then the rbxasset upload ledger
 /// (~/.local/share/rbxasset/ledger.json: your uploads → their original files).
 pub fn local_asset_path(id: u64) -> Option<PathBuf> {
     local_store_path(id).or_else(|| ledger_path(id))
@@ -144,20 +144,20 @@ fn local_store_path(id: u64) -> Option<PathBuf> {
 }
 
 /// An upload's source file on this machine: rbxasset's upload ledger
-/// (`path` per entry), else rustudio's own `asset-sources.json`
-/// (`{"<asset id>": "<file>"}`, ~/.local/share/rustudio/) for uploads whose
+/// (`path` per entry), else rostudio's own `asset-sources.json`
+/// (`{"<asset id>": "<file>"}`, ~/.local/share/rostudio/) for uploads whose
 /// recorded source is gone (a /tmp upload copy) but an equivalent file
 /// exists. Needed because Roblox refuses another creator's private models to
 /// a collaborator's session (a live Team Create join), so the place's own
 /// InsertService:LoadAsset packs can only come from disk.
 fn ledger_path(id: u64) -> Option<PathBuf> {
     let data = crate::paths::data();
-    let ledger = std::env::var("RUSTUDIO_ASSET_LEDGER")
+    let ledger = std::env::var("ROSTUDIO_ASSET_LEDGER")
         .map(PathBuf::from)
         .unwrap_or_else(|_| data.join("rbxasset/ledger.json"));
-    let sources = std::env::var("RUSTUDIO_ASSET_SOURCES")
+    let sources = std::env::var("ROSTUDIO_ASSET_SOURCES")
         .map(PathBuf::from)
-        .unwrap_or_else(|_| data.join("rustudio/asset-sources.json"));
+        .unwrap_or_else(|_| data.join("rostudio/asset-sources.json"));
     static LEDGER: Mutex<Option<(std::time::SystemTime, HashMap<u64, PathBuf>)>> = Mutex::new(None);
     static SOURCES: Mutex<Option<(std::time::SystemTime, HashMap<u64, PathBuf>)>> = Mutex::new(None);
     path_map(&LEDGER, &ledger, id)
@@ -200,7 +200,7 @@ fn path_map(
 }
 
 /// Content made while the program runs (meshes and textures from imported
-/// FBX models), under `rbxtemp://rustudio/...` ids.
+/// FBX models), under `rbxtemp://rostudio/...` ids.
 static GENERATED: Mutex<Option<HashMap<String, Arc<Vec<u8>>>>> = Mutex::new(None);
 
 pub fn register_generated(id: &str, bytes: Vec<u8>) {
@@ -216,7 +216,7 @@ pub fn unregister_generated(id:&str){
 }
 
 pub fn generated(id: &str) -> Option<Arc<Vec<u8>>> {
-    if !id.starts_with("rbxtemp://rustudio/") {
+    if !id.starts_with("rbxtemp://rostudio/") {
         return None;
     }
     GENERATED.lock().ok()?.as_ref()?.get(id).cloned()
@@ -323,10 +323,10 @@ pub fn resolve(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
                 return Some(alt);
             }
             // The retired death sound: Studio plays sounds/oof.ogg (its 2022
-            // replacement) for it; rustudio plays the classic Oof once fetched.
+            // replacement) for it; rostudio plays the classic Oof once fetched.
             if matches!(rest.to_ascii_lowercase().as_str(), "sounds/uuhhh.mp3" | "sounds/uuhhh.wav") {
                 let classic = crate::studio_content::classic_oof();
-                if classic.is_file() && crate::rustudio_settings::classic_death_sound_use() {
+                if classic.is_file() && crate::rostudio_settings::classic_death_sound_use() {
                     return Some(classic);
                 }
                 crate::studio_content::fetch_classic_oof_once();
@@ -727,12 +727,12 @@ pub fn scripts_running() -> bool {
     SCRIPTS_RUNNING.load(std::sync::atomic::Ordering::SeqCst) > 0
 }
 
-/// RUSTUDIO_ALLOW_LOCAL_CONTENT=1: local development, place properties may
+/// ROSTUDIO_ALLOW_LOCAL_CONTENT=1: local development, place properties may
 /// name files on this computer in Play too (scripts can then read them back
 /// through audio analysis or captures, so only for your own places).
 pub fn local_content_opt_in() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("RUSTUDIO_ALLOW_LOCAL_CONTENT").is_ok_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var("ROSTUDIO_ALLOW_LOCAL_CONTENT").is_ok_and(|v| v == "1"))
 }
 
 /// Whether `id` names a file on this computer (`file://`, an absolute or a
@@ -744,7 +744,7 @@ pub fn is_local_path(id: &str) -> bool {
 }
 
 /// The marker that opts one folder's files in as place content during Play.
-pub const LOCAL_CONTENT_MARKER: &str = ".rustudio-local-content";
+pub const LOCAL_CONTENT_MARKER: &str = ".rostudio-local-content";
 
 /// Folders of opened places that carry [`LOCAL_CONTENT_MARKER`] (canonical).
 fn opted_in_folders() -> &'static std::sync::Mutex<Vec<PathBuf>> {
@@ -782,7 +782,7 @@ fn opted_in_file(id: &str) -> Option<PathBuf> {
 
 /// Whether place content (a property's image, mesh or sound) may load given
 /// whether scripts are running. Roblox never loads local files for a place;
-/// rustudio's editor does (MECHANICS.md), but not while scripts run: what is
+/// rostudio's editor does (MECHANICS.md), but not while scripts run: what is
 /// rendered or played can be read back (CaptureService +
 /// CreateEditableImageAsync, GetWaveformAsync, AudioAnalyzer, raycasts and
 /// unions against a mesh). Checked before any cache keyed by id (#16).
@@ -795,12 +795,12 @@ pub fn place_content_ok(id: &str) -> bool {
     place_content_allowed(id, scripts_running())
 }
 
-const LOCAL_IN_PLAY: &str = "local files aren't place content while scripts run (RUSTUDIO_ALLOW_LOCAL_CONTENT=1 allows them)";
+const LOCAL_IN_PLAY: &str = "local files aren't place content while scripts run (ROSTUDIO_ALLOW_LOCAL_CONTENT=1 allows them)";
 
 /// [`content_blocking`] for a running script that gets back what it loads
 /// (EditableImage pixels, EditableMesh vertices, video frames): Roblox content
 /// only. `file://` and plain paths would let a place's scripts read the
-/// person's own files. One exception (rustudio only; Roblox has no local files):
+/// person's own files. One exception (rostudio only; Roblox has no local files):
 /// a file inside the folder of an opened place that carries
 /// [`LOCAL_CONTENT_MARKER`], named as its MeshId / TextureId would name it
 /// (a path relative to that folder, or absolute inside it). The same folders
@@ -932,7 +932,7 @@ pub fn product_info(id: u64, kind: &str) -> Fetch {
     map.insert(key.clone(), None);
     std::thread::spawn(move || {
         let r = (|| {
-            let mut r = rustudio_account::api::agent()
+            let mut r = rostudio_account::api::agent()
                 .get(&url)
                 .call()
                 .map_err(|e| e.to_string())?;
@@ -1197,7 +1197,7 @@ fn load_mesh_projected(bytes: &[u8]) -> Result<(Vec<Vec3>, Vec<Vec3>, Vec<Vec2>,
     }
     let extent = (m.max - m.min).max(Vec3::splat(1e-4));
     let center = (m.max + m.min) * 0.5;
-    if std::env::var_os("RUSTUDIO_MESH_DENSITY_TRACE").is_some() {
+    if std::env::var_os("ROSTUDIO_MESH_DENSITY_TRACE").is_some() {
         eprintln!("MESH_BOUNDS {:?}..{:?} extent={:?} authored_uvs={} projection_tags={}", m.min, m.max, extent, m.uvs.len(), m.projection_tags.len());
     }
     let positions = m.positions.iter().map(|p| (*p - center) / extent).collect();
@@ -1232,7 +1232,7 @@ impl MeshCache {
     /// `id`'s mesh; `colors` false: without its vertex colours when the
     /// mesh is in a Roblox format (a SpecialMesh's, scene.rs
     /// MeshAsset::vertex_colors: Studio drops them), cached apart. Decided
-    /// by the bytes, once per id: a local file only rustudio can read (OBJ)
+    /// by the bytes, once per id: a local file only rostudio can read (OBJ)
     /// keeps its colours (the exception noted at MeshAsset::vertex_colors).
     pub fn get_colored(
         &mut self,
@@ -1287,7 +1287,7 @@ impl MeshCache {
         store: &mut AssetStore,
         upload: &mut MeshUpload,
     ) -> Option<LoadedMesh> {
-        if let Some(spec) = id.strip_prefix("rustudio-truss:") {
+        if let Some(spec) = id.strip_prefix("rostudio-truss:") {
             if let Some(cached) = self.entries.get(id) { return *cached; }
             let fields: Vec<_> = spec.split(':').collect();
             if fields.len() != 4 { return None; }
@@ -1400,7 +1400,7 @@ impl MeshCache {
     }
 }
 
-/// RUSTUDIO_SYNC_DECODE=1 (and --fixed-dt) decodes in the requesting frame.
+/// ROSTUDIO_SYNC_DECODE=1 (and --fixed-dt) decodes in the requesting frame.
 /// Texture upload time per frame before further uploads wait a frame.
 const UPLOAD_BUDGET_MS: f32 = 6.0;
 
@@ -1408,12 +1408,12 @@ const UPLOAD_BUDGET_MS: f32 = 6.0;
 /// uploads wait a frame. With the mip chains made on the decode workers an
 /// upload is only a copy, so the time budget alone let a map load push
 /// hundreds of MB through the upload staging memory in a few frames.
-/// RUSTUDIO_UPLOAD_BUDGET_MB overrides it (0: no byte budget).
+/// ROSTUDIO_UPLOAD_BUDGET_MB overrides it (0: no byte budget).
 const UPLOAD_BUDGET_BYTES: usize = 16 << 20;
 
 fn upload_budget_bytes() -> usize {
     static B: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *B.get_or_init(|| parse_upload_budget(std::env::var("RUSTUDIO_UPLOAD_BUDGET_MB").ok().as_deref()))
+    *B.get_or_init(|| parse_upload_budget(std::env::var("ROSTUDIO_UPLOAD_BUDGET_MB").ok().as_deref()))
 }
 
 /// At least 1 byte: a budget of 0 would hold every texture back for good
@@ -1433,7 +1433,7 @@ fn sync_decode() -> bool {
     // in the requesting frame, rather than blocking workers whose memory
     // budget can only be released by subsequent render passes.
     crate::sim_clock::on()
-        || *ON.get_or_init(|| std::env::var_os("RUSTUDIO_SYNC_DECODE").is_some())
+        || *ON.get_or_init(|| std::env::var_os("ROSTUDIO_SYNC_DECODE").is_some())
 }
 
 /// A texture on the GPU plus its pixels (clothing compositing reads them).
@@ -1491,7 +1491,7 @@ impl TextureCache {
         (self.decoding.len() + self.decoded.len(), self.entries.len())
     }
 
-    /// An EditableImage's pixels (`rbxtemp://rustudio/editable/img/<n>@<gen>`),
+    /// An EditableImage's pixels (`rbxtemp://rostudio/editable/img/<n>@<gen>`),
     /// re-uploaded in place when they changed.
     fn editable_image(&mut self, id: &str, upload: &mut TextureUpload) -> Option<LoadedTexture> {
         let (base, gen) = crate::runtime::editable::image_key(id)?;
@@ -1521,7 +1521,7 @@ impl TextureCache {
         store: &mut AssetStore,
         upload: &mut TextureUpload,
     ) -> Option<LoadedTexture> {
-        if id.starts_with("rbxtemp://rustudio/editable/") {
+        if id.starts_with("rbxtemp://rostudio/editable/") {
             return self.editable_image(id, upload);
         }
         if !store.allows(id) {
@@ -1630,7 +1630,7 @@ impl TextureCache {
     /// A loaded texture's pixels: the kept ones, else decoded again from its
     /// file (in this frame: rare, a composite made after its inputs went).
     pub fn pixels(&mut self, id: &str, doc_dir: Option<&Path>, store: &mut AssetStore) -> Option<Arc<Rgba>> {
-        if id.starts_with("rbxtemp://rustudio/editable/") {
+        if id.starts_with("rbxtemp://rostudio/editable/") {
             return crate::runtime::editable::image_pixels(id).map(|(_, img)| Arc::new(img));
         }
         if let Some(px) = self.pixels.get(id) {
@@ -2291,7 +2291,7 @@ mod tests {
         AssetDownloadError::Transient {
             status,
             retry_after: retry_after.map(|value| value.parse().unwrap()),
-            error: rustudio_account::Error::new(format!("HTTP {status}")),
+            error: rostudio_account::Error::new(format!("HTTP {status}")),
         }
     }
 
@@ -2408,7 +2408,7 @@ mod tests {
     #[test]
     fn editor_download_falls_back_on_auth_refusal_only_for_unversioned_assets() {
         let downloads = AssetDownloads::new([Duration::ZERO; ASSET_BACKOFF.len()]);
-        let auth = || Err(rustudio_account::Error::new("Authentication required").into());
+        let auth = || Err(rostudio_account::Error::new("Authentication required").into());
         assert_eq!(
             downloads
                 .editor_download(None, Some(auth), || Ok(vec![42]))
@@ -2560,7 +2560,7 @@ mod tests {
         // (Against an empty content folder: a Studio content download that
         // still ships one of them, as the Windows one does SwordTexture.png,
         // wins over the table.)
-        let empty = std::env::temp_dir().join(format!("rustudio-legacy-empty-{}", std::process::id()));
+        let empty = std::env::temp_dir().join(format!("rostudio-legacy-empty-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&empty);
         let table = legacy_table(&empty);
         let id = |s: &str| legacy_lookup(&table, s.strip_prefix("rbxasset://").unwrap());
@@ -2584,7 +2584,7 @@ mod tests {
     /// folder and generated images still load, and Edit keeps local files.
     #[test]
     fn local_place_content_is_not_loaded_while_scripts_run() {
-        let dir = std::env::temp_dir().join(format!("rustudio-play-content-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-play-content-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("private.png");
         let mut png = std::io::Cursor::new(Vec::new());
@@ -2610,7 +2610,7 @@ mod tests {
             assert!(!store.allows(id), "{id}");
         }
         // Generated (capture) images and Roblox ids still do.
-        let id = "rbxtemp://rustudio/test-play-content.png";
+        let id = "rbxtemp://rostudio/test-play-content.png";
         register_generated(id, bytes.clone());
         let generated_ok = matches!(store.content(id, None), Fetch::Ready(b) if *b == bytes)
             && textures.image(id, None, &mut store, &mut up).is_some();
@@ -2632,7 +2632,7 @@ mod tests {
             assert!(place_content_allowed(id, false), "{id}");
             assert!(!place_content_allowed(id, true) || local_content_opt_in(), "{id}");
         }
-        for id in ["rbxassetid://1", "rbxasset://sounds/x.wav", "rbxtemp://rustudio/x", "1234", "rbxthumb://type=Asset&id=1&w=150&h=150", ""] {
+        for id in ["rbxassetid://1", "rbxasset://sounds/x.wav", "rbxtemp://rostudio/x", "1234", "rbxthumb://type=Asset&id=1&w=150&h=150", ""] {
             assert!(!is_local_path(id), "{id}");
             assert!(place_content_allowed(id, true), "{id}");
         }

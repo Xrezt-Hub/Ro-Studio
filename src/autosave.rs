@@ -1,6 +1,6 @@
 //! Per-place background auto-save and crash recovery.
 //!
-//! Snapshots live under `rustudio_core::paths::data().join("AutoSaves")` and
+//! Snapshots live under `rostudio_core::paths::data().join("AutoSaves")` and
 //! are keyed deterministically by the open document's origin:
 //! - Roblox Cloud / Team Create place: `cloud_u{universe_id}_p{place_id}.rbxl` (+ `.meta.json`)
 //! - Local file: `local_{hash64}.rbxl` (+ `.meta.json`)
@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use egui::RichText;
-use rustudio_account::CloudOrigin;
-use rustudio_core::doc::Document;
+use rostudio_account::CloudOrigin;
+use rostudio_core::doc::Document;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
@@ -26,7 +26,7 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Directory where per-place auto-recovery snapshots are stored.
 pub fn dir() -> PathBuf {
-    rustudio_core::paths::data().join("AutoSaves")
+    rostudio_core::paths::data().join("AutoSaves")
 }
 
 /// Deterministic 64-bit FNV-1a hash (stable across Rust versions and platforms).
@@ -184,7 +184,7 @@ pub fn write_recovery_dom(
     roots: Vec<rbx_dom_weak::types::Ref>,
     meta: &RecoveryMeta,
 ) -> std::io::Result<()> {
-    rustudio_core::doc::sanitize_dom_for_serialization(&mut dom, &roots);
+    rostudio_core::doc::sanitize_dom_for_serialization(&mut dom, &roots);
     let root = dir();
     std::fs::create_dir_all(&root)?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -198,7 +198,7 @@ pub fn write_recovery_dom(
         writer.into_inner().map_err(|e| e.into_error())
     })();
     drop(dom);
-    rustudio_core::heap::trim();
+    rostudio_core::heap::trim();
     let file = match write_res {
         Ok(f) => f,
         Err(e) => {
@@ -329,10 +329,10 @@ impl AutoSaveState {
         if (doc.id, doc.revision) == self.last_saved_tuple() {
             return;
         }
-        if !rustudio_core::rustudio_settings::autosave_enabled() {
+        if !rostudio_core::rostudio_settings::autosave_enabled() {
             return;
         }
-        let interval = Duration::from_secs(rustudio_core::rustudio_settings::autosave_interval_secs());
+        let interval = Duration::from_secs(rostudio_core::rostudio_settings::autosave_interval_secs());
         if self.last_attempt.elapsed() < interval {
             return;
         }
@@ -372,7 +372,7 @@ impl AutoSaveState {
     }
 
     pub fn flush_sync(&mut self, doc: &Document, playing: bool) {
-        if !rustudio_core::rustudio_settings::autosave_enabled() {
+        if !rostudio_core::rostudio_settings::autosave_enabled() {
             return;
         }
         if playing || self.pending_recovery.is_some() || !doc.dirty() {
@@ -414,7 +414,7 @@ impl AutoSaveState {
 
     /// Checks for a matching crash-recovery file after opening a Roblox Cloud place.
     pub fn check_cloud_recovery(&mut self, origin: &CloudOrigin) {
-        if !rustudio_core::rustudio_settings::autosave_enabled() {
+        if !rostudio_core::rostudio_settings::autosave_enabled() {
             return;
         }
         let key = RecoveryKey::Cloud {
@@ -440,7 +440,7 @@ impl AutoSaveState {
 
     /// Checks for a matching crash-recovery file after opening a local place file.
     pub fn check_local_recovery(&mut self, path: &Path) {
-        if !rustudio_core::rustudio_settings::autosave_enabled() {
+        if !rostudio_core::rostudio_settings::autosave_enabled() {
             return;
         }
         let key = RecoveryKey::Local(path.to_path_buf());
@@ -516,7 +516,7 @@ impl Editor {
                         ui.label(
                             RichText::new(format!("Auto-saved {}", format_age(ts)))
                                 .small()
-                                .color(rustudio_engine::theme::TEXT_DIM),
+                                .color(rostudio_engine::theme::TEXT_DIM),
                         );
                     }
                     ui.add_space(6.0);

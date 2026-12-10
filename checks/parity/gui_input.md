@@ -15,7 +15,7 @@ database: API-dump hierarchy, creatable).
 Probe: `checks/parity/gui_input/{place.rbxlx,client.luau,server.luau}`; each
 line of client.luau carries Studio's answer.
 
-    gamescope --backend headless -- env RUSTUDIO_NO_AUDIO=1 ./target/release/rustudio \
+    gamescope --backend headless -- env ROSTUDIO_NO_AUDIO=1 ./target/release/rostudio \
       checks/parity/gui_input/place.rbxlx --play --screenshot /tmp/gi.png --shot-after 22 \
       --luau server checks/parity/gui_input/server.luau@3 \
       --luau client checks/parity/gui_input/client.luau@4 --log /tmp/gi.log
@@ -82,7 +82,7 @@ UIPageLayout (Play)
   JumpToIndex is 0-based and wraps (10 of 3 → 2nd); JumpTo(non-GuiObject) →
   `Workspace passed to PageLayout JumpTo is not a GuiObject`. Stopped(page)
   after the tween when Animated, none when not. PageEnter / PageLeave did not
-  fire in the (hidden, non-rendering) Studio, so rustudio doesn't fire them.
+  fire in the (hidden, non-rendering) Studio, so rostudio doesn't fire them.
 
 Styles
 - StyleRule.SetProperty accepts any name; nil removes; SelectorError is ""
@@ -143,7 +143,7 @@ ParticleEmitter2D / UIBlur (src/gui_fx.rs)
   plus UIBoundsTracking / UITextureUsingNewJobFlow) through a briefly edited
   ClientAppSettings.json for one an offline Studio instance (restored right after), it
   still drew nothing, and with the last flag its viewport stopped
-  presenting. So there is no Studio picture to compare with; rustudio
+  presenting. So there is no Studio picture to compare with; rostudio
   follows the properties (ParticleEmitter's rules in 2D; a 12-tap disc blur
   of the 3D view and the GUI drawn before it, Light 4 / Medium 8 / Heavy 16
   px). Probe: gui_input/fx.luau (blurred stripes and studs, sparkles).
@@ -157,7 +157,7 @@ Handle adornments (gui_input.luau, src/gui_adorn.rs)
   measured on the ring plane. Geometry: Handles spheres at half size + 2
   studs per face; ArcHandles rings of radius |half size| + 2, spheres for
   Z on ±Y, Y on ±X, X on ±Z, coloured X red / Y green / Z blue.
-- rustudio draws them over the view without depth (Studio depth-tests the
+- rostudio draws them over the view without depth (Studio depth-tests the
   non-AlwaysOnTop ones). The harness clicks press and release in one frame;
   the hit-test reads both edges (GuiShare.mouse_edges).
 
@@ -181,13 +181,13 @@ Inspect menu (src/game_menu.rs)
   InspectPlayerFromUserId - Got invalid userId."; FromHumanoidDescription
   titles it "<name>'s Avatar". Layout (862 × 677 view): panel inset 31 / 92
   / 31 / 35 px, a 608 px column, title 208 px down, Buy items 120 × 40, item
-  rows 100 px with 16 px gaps. rustudio lists the worn items (avatar API)
+  rows 100 px with 16 px gaps. rostudio lists the worn items (avatar API)
   with GetProductInfoAsync prices; there's no 3D avatar preview, and Buy
   items does nothing (no purchases).
 
 ## Left, and why
 
-- Event timing: rustudio queues every event and dispatches after the call
+- Event timing: rostudio queues every event and dispatches after the call
   (engine-wide), Studio fires these synchronously (e.g. Focused before
   CaptureFocus returns). Same order, later.
 - Handle adornments draw without depth testing; ArcHandles' rings

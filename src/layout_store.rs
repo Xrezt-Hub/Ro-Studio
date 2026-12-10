@@ -4,11 +4,11 @@
 //! where each panel was last docked, the window's size, position and
 //! maximized state, UI zoom, ribbon tab, run type, snapping and grid.
 //! Studio keeps these between sessions; so do we, in
-//! `$XDG_CONFIG_HOME/rustudio/layout.json`.
+//! `$XDG_CONFIG_HOME/rostudio/layout.json`.
 //!
 //! Only plain interactive runs read or write it (`Harness::plain`, no
 //! `--window`): tests, benches and screenshots keep the default layout.
-//! `RUSTUDIO_NO_LAYOUT=1` ignores it too; `RUSTUDIO_LAYOUT=1` forces it on. Script tabs aren't kept (they
+//! `ROSTUDIO_NO_LAYOUT=1` ignores it too; `ROSTUDIO_LAYOUT=1` forces it on. Script tabs aren't kept (they
 //! name instances of the place that was open).
 
 use std::collections::HashMap;
@@ -77,7 +77,7 @@ impl SavedTab {
     }
 }
 
-/// A panel window (src/panels.rs): its key (app id `rustudio-panel-<key>`),
+/// A panel window (src/panels.rs): its key (app id `rostudio-panel-<key>`),
 /// its tabs, inner size and outer position in logical pixels.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SavedPopped {
@@ -165,8 +165,8 @@ pub struct DraggerSettings {
 }
 
 fn path() -> PathBuf {
-    let base = rustudio_core::paths::config();
-    base.join("rustudio").join("layout.json")
+    let base = rostudio_core::paths::config();
+    base.join("rostudio").join("layout.json")
 }
 
 impl Harness {
@@ -191,7 +191,7 @@ impl Harness {
 }
 
 impl Harness {
-    /// The in-game settings (crates/rustudio-core/src/game_settings.rs) are the user's: kept for
+    /// The in-game settings (crates/rostudio-core/src/game_settings.rs) are the user's: kept for
     /// any run a person plays in (`--play` / opening a Roblox place too),
     /// never for tests, benches, screenshots or scripted input.
     pub fn keeps_game_settings(&self) -> bool {
@@ -201,18 +201,18 @@ impl Harness {
             && self.ui_shots.is_none()
             && self.run.input.actions.is_empty()
             && self.run.shots.is_empty()
-            && std::env::var_os("RUSTUDIO_NO_LAYOUT").is_none()
+            && std::env::var_os("ROSTUDIO_NO_LAYOUT").is_none()
     }
 }
 
 /// Whether this run keeps its layout (see the module doc).
 pub fn enabled(h: &Harness) -> bool {
-    // RUSTUDIO_LAYOUT=1 forces it (checking a saved layout with --screenshot).
-    if std::env::var_os("RUSTUDIO_LAYOUT").is_some() {
+    // ROSTUDIO_LAYOUT=1 forces it (checking a saved layout with --screenshot).
+    if std::env::var_os("ROSTUDIO_LAYOUT").is_some() {
         return true;
     }
     let window_arg = std::env::args().any(|a| a == "--window");
-    h.plain() && !window_arg && std::env::var_os("RUSTUDIO_NO_LAYOUT").is_none()
+    h.plain() && !window_arg && std::env::var_os("ROSTUDIO_NO_LAYOUT").is_none()
 }
 
 /// Migrates an older saved layout to the current schema version.
@@ -243,7 +243,7 @@ pub fn load() -> Option<Layout> {
     match serde_json::from_str::<Layout>(&text) {
         Ok(l) => migrate_layout(l),
         Err(e) => {
-            eprintln!("rustudio: ignoring {}: {e}", path().display());
+            eprintln!("rostudio: ignoring {}: {e}", path().display());
             None
         }
     }
@@ -340,7 +340,7 @@ impl Layout {
         if let Some(v) = self.show_grid { ed.show_grid = v; }
         if let Some(v) = self.grid_size.and_then(finite).filter(|v| *v > 0.0) { ed.ui.grid_size = v; }
         if let Some(v) = self.show_gui { ed.ui.show_gui = v; }
-        if let Some(v) = self.play_full.filter(|_| std::env::var_os("RUSTUDIO_PLAY_FULL").is_none()) { ed.ui.play_full = v; }
+        if let Some(v) = self.play_full.filter(|_| std::env::var_os("ROSTUDIO_PLAY_FULL").is_none()) { ed.ui.play_full = v; }
         if let Some(v) = self.snap_move { ed.game.snap_move = v; }
         if let Some(v) = self.move_inc.and_then(finite).filter(|v| *v > 0.0) { ed.game.move_inc = v; }
         if let Some(v) = self.snap_rotate { ed.game.snap_rotate = v; }
@@ -651,12 +651,12 @@ mod tests {
         assert_eq!(restored.popped.len(), 2, "the scripts-only window isn't kept");
         let out = &restored.popped[0];
         assert_eq!(out.key, "output");
-        assert_eq!(out.app_id(), "rustudio-panel-output");
+        assert_eq!(out.app_id(), "rostudio-panel-output");
         assert_eq!(out.tabs(), vec![Tab::Output, Tab::TerrainEditor]);
         assert_eq!(out.size, [640.0, 360.0]);
         assert_eq!(out.pos, Some([2000.0, 100.0]));
         let b = out.builder();
-        assert_eq!(b.app_id.as_deref(), Some("rustudio-panel-output"));
+        assert_eq!(b.app_id.as_deref(), Some("rostudio-panel-output"));
         assert_eq!(b.position, Some(egui::pos2(2000.0, 100.0)));
         assert_eq!(b.inner_size, Some(egui::vec2(640.0, 360.0)));
         let props = &restored.popped[1];

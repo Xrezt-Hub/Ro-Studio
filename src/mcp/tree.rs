@@ -9,7 +9,7 @@
 //! also has an id (`#` + its referent) that names it exactly.
 
 use rbx_dom_weak::types::{Ref, Variant};
-use rustudio_core::doc::Document;
+use rostudio_core::doc::Document;
 use serde_json::{json, Value as J};
 
 fn needs_quotes(name: &str) -> bool {
@@ -148,7 +148,7 @@ pub fn list(doc: &Document, root: Ref, q: &TreeQuery) -> J {
         .unwrap_or_default();
     while let Some((r, d)) = stack.pop() {
         let Some(inst) = doc.dom.get_by_ref(r) else { continue };
-        let class_ok = q.class.is_none_or(|c| rustudio_core::doc::is_a(inst.class.as_str(), c));
+        let class_ok = q.class.is_none_or(|c| rostudio_core::doc::is_a(inst.class.as_str(), c));
         let name_ok = name.as_ref().is_none_or(|n| inst.name.to_lowercase().contains(n));
         if class_ok && name_ok {
             if total >= q.offset && items.len() < q.limit {
@@ -178,7 +178,7 @@ pub fn list(doc: &Document, root: Ref, q: &TreeQuery) -> J {
 
 /// A property value as JSON (project-file form), else its debug text.
 pub fn value_json(class: &str, prop: &str, v: &Variant) -> J {
-    rustudio_core::project_values::to_json(class, prop, v).unwrap_or_else(|| {
+    rostudio_core::project_values::to_json(class, prop, v).unwrap_or_else(|| {
         let mut s = format!("{v:?}");
         if s.len() > 400 {
             s.truncate(s.floor_char_boundary(400));

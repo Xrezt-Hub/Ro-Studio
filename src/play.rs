@@ -121,7 +121,7 @@ pub enum RigSource {
     Place,
     /// The signed-in person's avatar (playerAvatarType).
     Avatar,
-    /// Nothing chose: rustudio's default.
+    /// Nothing chose: rostudio's default.
     Default,
 }
 
@@ -191,7 +191,7 @@ pub struct PlaySession {
     /// engine itself took out of the tree (fallen) for it to free.
     gc_at: f64,
     engine_orphans: Vec<Ref>,
-    /// RUSTUDIO_MEMSTATS: when the last line was printed, and frames since.
+    /// ROSTUDIO_MEMSTATS: when the last line was printed, and frames since.
     memstats_at: f64,
     memstats_frames: u32,
     memstats_worst: f32,
@@ -493,9 +493,9 @@ impl Editor {
         if self.defer_play_until_loaded(mode) {
             return;
         }
-        // rustudio's per-session physics options (solver, spin guard, client
-        // link): RUSTUDIO_* env, else the saved option, read once per Play.
-        let solver = crate::rustudio_settings::latch_for_play();
+        // rostudio's per-session physics options (solver, spin guard, client
+        // link): ROSTUDIO_* env, else the saved option, read once per Play.
+        let solver = crate::rostudio_settings::latch_for_play();
         // Studio Settings > Output > Clear Output On Start, for runs a person
         // drives (harness logs and --log keep everything).
         if self.harness.plain() && crate::studio_settings::flag("Studio", "Clear Output On Start", true) {
@@ -530,12 +530,12 @@ impl Editor {
                 crate::app::Level::Warn,
                 format!(
                     "DataStores, MemoryStores and Messaging stay in memory for this Play \
-                     (universe {universe} is a published game; Studio Settings > rustudio > \
+                     (universe {universe} is a published game; Studio Settings > rostudio > \
                      Use live DataStores uses its real data)"
                 ),
             );
         }
-        if crate::rustudio_settings::live_data() {
+        if crate::rostudio_settings::live_data() {
             self.info("DataStores: live");
         }
         let server = match new_side(mode, Side::Server, two) {
@@ -1247,7 +1247,7 @@ impl Editor {
                 .map(|w| std::mem::take(&mut w.outbox))
                 .unwrap_or_default();
             crate::runtime::domains::services::perf::remotes(false, &to_server);
-            if std::env::var_os("RUSTUDIO_GUI_DEBUG").is_some() {
+            if std::env::var_os("ROSTUDIO_GUI_DEBUG").is_some() {
                 for m in &to_server {
                     let name = self
                         .play_other_doc()
@@ -1506,9 +1506,9 @@ impl Editor {
                 // three ways at once; say which one it is.
                 if meshes == 0 && crate::default_scripts::studio_dir().is_none() {
                     self.warn(concat!(
-                        "Studio's content isn't installed yet, so this character is rustudio's stand-in: ",
+                        "Studio's content isn't installed yet, so this character is rostudio's stand-in: ",
                         "no face, no animations, and no camera or movement scripts follow it. ",
-                        "The download that starts with rustudio ends with a \"Studio content … installed\" line above ",
+                        "The download that starts with rostudio ends with a \"Studio content … installed\" line above ",
                         "(or says what failed); stop and press Play again after it.",
                     ));
                 }
@@ -1596,7 +1596,7 @@ impl Editor {
             .unwrap_or_else(Ref::none);
         // Which parts collide, as on Studio's spawned character (round 22,
         // movement_probe: R15 HumanoidRootPart, UpperTorso, LowerTorso, Head;
-        // R6 Torso, Head; limbs and R6's root don't). rustudio's controller
+        // R6 Torso, Head; limbs and R6's root don't). rostudio's controller
         // moves the body itself; scripts read these.
         let body: Vec<(Ref, bool)> = self
             .doc
@@ -3279,7 +3279,7 @@ impl Editor {
                 // and carries the character standing on it). Here the server's world
                 // is the one simulation: they go there. (Replicated parts the client
                 // does not own stay as they were: Studio ignores those writes.)
-                // (RUSTUDIO_SOLVER=studio only: the rapier path keeps its behaviour.)
+                // (ROSTUDIO_SOLVER=studio only: the rapier path keeps its behaviour.)
                 let player = s.player;
                 let roots: Vec<Ref> = if studio_path() {
                     crate::runtime::domains::world::part::player_owned_roots_of(server_doc, player)
@@ -3410,7 +3410,7 @@ impl Editor {
             self.cam.ortho = None;
             self.cam.stretch = 1.0;
         }
-        // RUSTUDIO_FEEL_TRACE: what this frame draws (the view's camera and
+        // ROSTUDIO_FEEL_TRACE: what this frame draws (the view's camera and
         // the character's root as they are when the tick ends), for
         // checks/humanoid-physics/feel.
         if feel_trace() {
@@ -3547,10 +3547,10 @@ impl Editor {
     }
 }
 
-/// `RUSTUDIO_FEEL_TRACE` is set (the per-frame FEELR lines, with RUSTUDIO_LOG_TEE).
+/// `ROSTUDIO_FEEL_TRACE` is set (the per-frame FEELR lines, with ROSTUDIO_LOG_TEE).
 fn feel_trace() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_FEEL_TRACE").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FEEL_TRACE").is_some())
 }
 
 fn script_enabled(d: &Document, r: Ref) -> bool {
@@ -3642,7 +3642,7 @@ pub(crate) fn studio_collides(name: &str, rig: RigType) -> bool {
     }
 }
 
-/// RUSTUDIO_SOLVER=studio (or studio-nextgen): the Play-side changes that came with the
+/// ROSTUDIO_SOLVER=studio (or studio-nextgen): the Play-side changes that came with the
 /// Studio solver port (client-owned assemblies' script velocities, shift lock's turn
 /// before the frame is drawn) apply; the default rapier path keeps its old behaviour.
 fn studio_path() -> bool {

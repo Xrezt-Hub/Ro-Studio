@@ -1,10 +1,10 @@
 //! The MCP server's settings: on/off, port, token, permanent connect code,
 //! relay URL, the tool groups an agent may use and which calls wait for the
-//! person's OK. Kept in `$XDG_CONFIG_HOME/rustudio/mcp.json` (mode 0600: it
+//! person's OK. Kept in `$XDG_CONFIG_HOME/rostudio/mcp.json` (mode 0600: it
 //! holds secrets) for runs a person drives, like the Studio settings
-//! (`layout_store::enabled`); `RUSTUDIO_MCP_SETTINGS=<file>` picks the file
+//! (`layout_store::enabled`); `ROSTUDIO_MCP_SETTINGS=<file>` picks the file
 //! for any run. Test and harness runs start from the defaults and only listen
-//! when `RUSTUDIO_MCP=<port>` asks them to.
+//! when `ROSTUDIO_MCP=<port>` asks them to.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,11 +12,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_PORT: u16 = 44755;
-/// Ports tried after the configured one when it is taken (another rustudio
+/// Ports tried after the configured one when it is taken (another rostudio
 /// window listens there).
 pub const PORT_TRIES: u16 = 20;
 /// Default public relay base URL used for permanent MCP links and ChatGPT Connect Codes.
-pub const DEFAULT_RELAY_URL: &str = "https://rustudio-mcp.vercel.app";
+pub const DEFAULT_RELAY_URL: &str = "https://rostudio-mcp.vercel.app";
 /// Exact character length of a generated permanent connect code (`rs_` + 97 alphanumeric chars).
 pub const CONNECT_CODE_LEN: usize = 100;
 /// Prefix for generated permanent connect codes.
@@ -149,7 +149,7 @@ pub struct McpSettings {
     /// Permanent 100-character URL-safe connect code (`rs_` + 97 random alphanumeric chars).
     #[serde(default)]
     pub connect_code: String,
-    /// Base URL of the Rustudio MCP relay (e.g. `https://rustudio-mcp.vercel.app`).
+    /// Base URL of the RoStudio MCP relay (e.g. `https://rostudio-mcp.vercel.app`).
     #[serde(default = "default_relay_url")]
     pub relay_url: String,
     pub groups: Groups,
@@ -177,10 +177,10 @@ impl Default for McpSettings {
 
 /// The settings file, when this run keeps settings.
 pub fn path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("RUSTUDIO_MCP_SETTINGS") {
+    if let Some(p) = std::env::var_os("ROSTUDIO_MCP_SETTINGS") {
         return Some(PathBuf::from(p));
     }
-    Some(dirs::config_dir()?.join("rustudio").join("mcp.json"))
+    Some(dirs::config_dir()?.join("rostudio").join("mcp.json"))
 }
 
 impl McpSettings {
@@ -192,7 +192,7 @@ impl McpSettings {
             .and_then(|t| match serde_json::from_str::<McpSettings>(&t) {
                 Ok(s) => Some(s),
                 Err(e) => {
-                    eprintln!("rustudio: ignoring the MCP settings ({e})");
+                    eprintln!("rostudio: ignoring the MCP settings ({e})");
                     None
                 }
             })
@@ -364,7 +364,7 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_the_file() {
-        let dir = std::env::temp_dir().join(format!("rustudio-mcp-settings-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-mcp-settings-{}", std::process::id()));
         let file = dir.join("mcp.json");
         let mut s = McpSettings::load(None);
         s.enabled = true;

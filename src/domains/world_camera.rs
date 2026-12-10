@@ -14,7 +14,7 @@
 //!   position looking at focus and Focus to focus over `duration`, then
 //!   fires InterpolationFinished; a new Interpolate replaces a running one
 //!   without firing. (Studio's path curves about the focus and its final
-//!   Focus differs; rustudio's is straight.)
+//!   Focus differs; rostudio's is straight.)
 //! - ProjectionType / OrthographicMode / OrthographicSize / ViewStretch:
 //!   kept and read back (defaults Perspective, Vertical, 300, 1;
 //!   OrthographicSize clamped to [0.001, 100000]). Studio gates them on the
@@ -22,7 +22,7 @@
 //! which refuses anything but Perspective while the flag at
 //! is off): an offline Studio has it off and ignores
 //!   the writes; with it on (as live Roblox) the camera renders
-//!   orthographic — rustudio behaves as the flag-on Studio: camera.rs
+//!   orthographic — rostudio behaves as the flag-on Studio: camera.rs
 //!   (projection, rays), render.rs (no sky), library.luau (rays / points).
 
 use std::cell::RefCell;

@@ -41,5 +41,5 @@ M.CreateTextureAsync=function(self,content)
     task.wait()
     error('AssetService::CreateTextureAsync is not yet enabled',0)
 end
-"#).set_name("=rustudio.assets_cloud.decal").exec()
+"#).set_name("=rostudio.assets_cloud.decal").exec()
 }

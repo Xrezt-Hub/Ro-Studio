@@ -77,7 +77,7 @@ pub struct History {
 const MAX_EVENTS: usize = 256;
 
 /// The waypoint name Studio gives the person's own edits, where measured
-/// (OnUndo / GetCanUndo); rustudio's other labels are its own.
+/// (OnUndo / GetCanUndo); rostudio's other labels are its own.
 pub fn studio_step_name(label: &str) -> &str {
     match label {
         "Delete" => "DeleteSelectedAction",
@@ -222,7 +222,7 @@ impl Document {
     /// where it was before (the default parent when that is gone), and its
     /// recorded moves through the insert's instances are rewritten to that
     /// place (`retract_rewrite_foreign`). No OnUndo / OnRedo (none is fired
-    /// for this in rustudio; Studio's behaviour there is unmeasured). False
+    /// for this in rostudio; Studio's behaviour there is unmeasured). False
     /// when none of `roots` came from a recorded insert or still exists.
     pub fn retract_inserted(&mut self, roots: &[Ref], made: &std::collections::HashSet<Ref>) -> bool {
         let is_root_create = |c: &Change| matches!(c, Change::Create { r, .. } if roots.contains(r));

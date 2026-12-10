@@ -1,4 +1,4 @@
-//! Write-back: edits made in rustudio to synced instances go to the file
+//! Write-back: edits made in rostudio to synced instances go to the file
 //! each one came from (src/project_sync.rs keeps the map). Only changed bytes
 //! are written, in place, with the file's own line endings; new instances
 //! get new files in the folder their parent maps to; removed ones move to
@@ -11,9 +11,9 @@ use std::path::{Path, PathBuf};
 use rbx_dom_weak::types::{Ref, Variant};
 
 use super::ProjectState;
-use rustudio_core::doc::{self, Document, Marks};
+use rostudio_core::doc::{self, Document, Marks};
 use crate::project::{self, data_path_for_file, FileKind, Origin};
-use rustudio_core::project_values::to_json;
+use rostudio_core::project_values::to_json;
 
 /// The line endings to write over a file's bytes: the project's setting,
 /// else the file's own (CRLF when it has any).
@@ -176,10 +176,10 @@ impl ProjectState {
             }
             return;
         }
-        // RUSTUDIO_TRASH_DIR: an XDG-layout trash folder used on every
+        // ROSTUDIO_TRASH_DIR: an XDG-layout trash folder used on every
         // system instead of the desktop's own (tests).
-        let own = std::env::var_os("RUSTUDIO_TRASH_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
-        if let Some(r) = own.is_none().then(|| rustudio_core::platform::native_trash(path)).flatten() {
+        let own = std::env::var_os("ROSTUDIO_TRASH_DIR").filter(|d| !d.is_empty()).map(PathBuf::from);
+        if let Some(r) = own.is_none().then(|| rostudio_core::platform::native_trash(path)).flatten() {
             match r {
                 Ok(()) => {
                     self.log.push(format!("moved to trash: {}", path.display()));
@@ -191,7 +191,7 @@ impl ProjectState {
             return;
         }
         let base = own.unwrap_or_else(|| {
-            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(rustudio_core::paths::data).join("Trash")
+            std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).unwrap_or_else(rostudio_core::paths::data).join("Trash")
         });
         let (files, info) = (base.join("files"), base.join("info"));
         let _ = std::fs::create_dir_all(&files);

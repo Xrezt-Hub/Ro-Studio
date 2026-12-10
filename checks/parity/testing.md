@@ -44,7 +44,7 @@ Measured against Studio build 1708278 in an offline Studio (own instance, `testp
     otherwise) and, with any, Error `TestService: fatal Timeout waiting for
     alltestfinished reply from server`. Studio posts the frames to Roblox's
     internal image harness at 127.0.0.1:8001 (`submit_image_snapshot`),
-    which isn't there; rustudio doesn't connect (port 8001 is a local Argon
+    which isn't there; rostudio doesn't connect (port 8001 is a local Argon
     server on this machine) and fails each test the same way.
   - Verified: run_sync / run_timeout / run_done / run_empty places give the
     same lines in the same order as Studio.
@@ -80,14 +80,14 @@ Measured against Studio build 1708278 in an offline Studio (own instance, `testp
 Pass / Passed → a passing Check; Warn → a failing Warn; Error / Failed → a
 failing Check (Error output, no "fatal"). Outside the DataModel → `Can't find
 TestService`. **Gap outside this domain**: `doc::is_creatable` refuses
-Deprecated classes, so `Instance.new("FunctionalTest")` fails in rustudio;
+Deprecated classes, so `Instance.new("FunctionalTest")` fails in rostudio;
 Studio creates deprecated classes (FunctionalTest, Hint, Message…). One
 line in src/doc.rs (shared) — left for the lead.
 
 ## StudioTestService and the agent test run
 
-- `GetTestArgs()` → nil in a plain Play/Run (Studio). In rustudio,
-  `RUSTUDIO_TEST_ARGS` (JSON) is what Studio's `ExecutePlayModeAsync(args)`
+- `GetTestArgs()` → nil in a plain Play/Run (Studio). In rostudio,
+  `ROSTUDIO_TEST_ARGS` (JSON) is what Studio's `ExecutePlayModeAsync(args)`
   / `ExecuteRunModeAsync(args)` pass.
 - `EndTest(value)` on the server stops the session (Studio stops Play/Run
   the same way; the calling script runs on until it yields). On a client →
@@ -96,21 +96,21 @@ line in src/doc.rs (shared) — left for the lead.
 - `AddPlayers` → `AddPlayers: can only be called from the server DataModel of
   a running Studio test session`; `CanLeaveTest / LeaveTest` → `CanLeaveTest/
   LeaveTest: can only be called from the client DataModel of a running Studio
-  test session` (rustudio has no server + clients test session).
+  test session` (rostudio has no server + clients test session).
 - Headless agent run:
 
   ```
-  RUSTUDIO_NO_AUDIO=1 RUSTUDIO_TEST_ARGS='{"n":42}' RUSTUDIO_TEST_RESULT=out.json \
-    gamescope --backend headless -- rustudio place.rbxl --play \
+  ROSTUDIO_NO_AUDIO=1 ROSTUDIO_TEST_ARGS='{"n":42}' ROSTUDIO_TEST_RESULT=out.json \
+    gamescope --backend headless -- rostudio place.rbxl --play \
     --screenshot /tmp/x.png --shot-after 600
   ```
 
-  When a server script calls `EndTest(v)`, Play stops and rustudio writes
+  When a server script calls `EndTest(v)`, Play stops and rostudio writes
   `{"ended":"EndTest","value":v,"output":[[level,text]…]}` to out.json and
   exits 0 (≈2 s for a small place). Use `--action run@1` instead of
   `--play` for a Run.
 - ExecutePlayModeAsync / ExecuteRunModeAsync are PluginSecurity (not in this
-  push's Security None scope); rustudio has no plugin runtime to call them.
+  push's Security None scope); rostudio has no plugin runtime to call them.
 
 ## Debugger (legacy, inert in Studio)
 
@@ -130,8 +130,8 @@ one), so IsPaused false, CurrentLine 0, EncounteredBreak / Resuming never
 fire, stack / variable calls → `Cannot perform this operation unless the
 thread is paused`, `GetWatchValue(nonwatch)` → `bad watch argument`, steps
 → `Can't step while running`, Resume does nothing. IsDebugging turns true
-once the script has run. rustudio reproduces all of that; real pausing would
-diverge from Studio, so it isn't done. (rustudio's GetService still returns
+once the script has run. rostudio reproduces all of that; real pausing would
+diverge from Studio, so it isn't done. (rostudio's GetService still returns
 DebuggerManager / StudioService / DraggerService / LiveSyncService /
 TestCoordinatorService to game scripts where Studio gives nil: that's
 runtime.rs's get_service, not this domain.)
@@ -141,25 +141,25 @@ runtime.rs's get_service, not this domain.)
 - StudioService: GridSize = move increment when move snapping is on else 0;
   RotateIncrement likewise; StudioLocaleId en_US; DrawConstraintsOnTop
   true; DraggerSolveConstraints / ShowConstraintDetails false; ActiveScript
-  nil (rustudio's script editor isn't mirrored into the play DataModel).
+  nil (rostudio's script editor isn't mirrored into the play DataModel).
 - DraggerService: LinearSnapEnabled/Increment, AngleSnapEnabled/Increment,
   DraggerCoordinateSpace (Object when local space) from the editor; the rest
   Studio's defaults (GeometrySnapColor 1,0,1, HoverThickness 4, ShowHover
   true…). Script writes stick on the service and don't move StudioService
   (Studio: `LinearSnapIncrement = 2` left GridSize at 1).
-- Plugin.GridSize / CollisionEnabled from the editor (rustudio has no
+- Plugin.GridSize / CollisionEnabled from the editor (rostudio has no
   collisions toggle: false, Studio's default).
 - Collaborator: what Team Create replicated, else defaults.
 - LiveSyncService: GetService nil in Studio; HasSyncedInstances false,
   GetSyncState(i) → Enum.InstanceFileSyncStatus.NotSynced (nothing is
-  file-synced in rustudio; the return shape beyond the status wasn't
+  file-synced in rostudio; the return shape beyond the status wasn't
   observable).
 - Studio.LocalAssetsFolder: reading errors `Unable to get property
-  LocalAssetsFolder, type QDir` in Studio and in rustudio (so the coverage
+  LocalAssetsFolder, type QDir` in Studio and in rostudio (so the coverage
   probe counts it missing).
 - PluginAction defaults ActionId "", AllowBinding true, StatusTip "";
   PluginGui:BindToClose keeps the callback (no plugin widget closes in
-  rustudio). RenderingTest:RenderdocTriggerCapture → Error output
+  rostudio). RenderingTest:RenderdocTriggerCapture → Error output
   `RenderDoc support is disabled.`
 
 ## Counts (my classes, Security None, coverage probe)

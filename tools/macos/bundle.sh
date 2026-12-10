@@ -1,10 +1,10 @@
 #!/bin/sh
-# Builds rustudio.app (and a zip of it) for macOS.
+# Builds rostudio.app (and a zip of it) for macOS.
 #
 #   tools/macos/bundle.sh                # this Mac's architecture
 #   tools/macos/bundle.sh --universal    # Apple Silicon + Intel in one app
 #
-# Output: target/macos/rustudio.app and target/macos/rustudio-<version>-macos-<arch>.zip
+# Output: target/macos/rostudio.app and target/macos/rostudio-<version>-macos-<arch>.zip
 #
 # The app is ad-hoc signed, not notarized: the first time, open it with
 # right-click > Open (or System Settings > Privacy & Security > Open Anyway).
@@ -26,7 +26,7 @@ VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 export MACOSX_DEPLOYMENT_TARGET=11.0
 
 OUT="$ROOT/target/macos"
-APP="$OUT/rustudio.app"
+APP="$OUT/rostudio.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
@@ -37,28 +37,28 @@ if [ "$UNIVERSAL" = 1 ]; then
         cargo build --workspace --release --locked --target "$t"
     done
     lipo -create \
-        target/aarch64-apple-darwin/release/rustudio \
-        target/x86_64-apple-darwin/release/rustudio \
-        -output "$APP/Contents/MacOS/rustudio"
+        target/aarch64-apple-darwin/release/rostudio \
+        target/x86_64-apple-darwin/release/rostudio \
+        -output "$APP/Contents/MacOS/rostudio"
 else
     ARCH=$(uname -m)
     cargo build --workspace --release --locked
-    cp target/release/rustudio "$APP/Contents/MacOS/rustudio"
+    cp target/release/rostudio "$APP/Contents/MacOS/rostudio"
 fi
 
 # Data files read at run time (platform::resource).
 cp api-dump.json "$APP/Contents/Resources/"
 
 # Icon: an .iconset from the PNGs in assets/icons.
-ICONSET="$OUT/rustudio.iconset"
+ICONSET="$OUT/rostudio.iconset"
 rm -rf "$ICONSET"
 mkdir -p "$ICONSET"
 for s in 16 32 128 256 512; do
-    cp "assets/icons/rustudio-$s.png" "$ICONSET/icon_${s}x${s}.png"
+    cp "assets/icons/rostudio-$s.png" "$ICONSET/icon_${s}x${s}.png"
     d=$((s * 2))
-    cp "assets/icons/rustudio-$d.png" "$ICONSET/icon_${s}x${s}@2x.png"
+    cp "assets/icons/rostudio-$d.png" "$ICONSET/icon_${s}x${s}@2x.png"
 done
-iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/rustudio.icns"
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/rostudio.icns"
 rm -rf "$ICONSET"
 
 # Info.plist versions are three integers: a pre-release (0.3.3-alpha.1)
@@ -70,8 +70,8 @@ plutil -lint "$APP/Contents/Info.plist" >/dev/null
 codesign --force --deep --sign - "$APP"
 codesign --verify --strict "$APP"
 
-ZIP="$OUT/rustudio-$VERSION-macos-$ARCH.zip"
+ZIP="$OUT/rostudio-$VERSION-macos-$ARCH.zip"
 rm -f "$ZIP"
-(cd "$OUT" && ditto -c -k --keepParent rustudio.app "$ZIP")
+(cd "$OUT" && ditto -c -k --keepParent rostudio.app "$ZIP")
 echo "$APP"
 echo "$ZIP"

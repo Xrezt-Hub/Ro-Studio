@@ -98,7 +98,7 @@ impl RawLua {
         unsafe { (*self.extra.get()).lua() }
     }
 
-    /// rustudio: the `Lua` handle, for a `FromLua::from_stack` /
+    /// rostudio: the `Lua` handle, for a `FromLua::from_stack` /
     /// `IntoLua::push_into_stack` override that falls back to the value
     /// conversion (natively stored datatypes, ltypes.rs).
     #[doc(hidden)]
@@ -107,7 +107,7 @@ impl RawLua {
         self.lua()
     }
 
-    /// rustudio: `try_stack_value` for those overrides.
+    /// rostudio: `try_stack_value` for those overrides.
     #[doc(hidden)]
     pub unsafe fn rs_stack_value(&self, idx: c_int) -> Result<Value> {
         self.try_stack_value(idx, None)
@@ -420,7 +420,7 @@ impl RawLua {
                 _ => 0,
             },
         );
-        // rustudio: native code for --!native modules and @native functions
+        // rostudio: native code for --!native modules and @native functions
         // only, as Roblox (luau_codegen_compile_native: a flag test for any
         // other chunk).
         #[cfg(feature = "luau-jit")]
@@ -1407,7 +1407,7 @@ impl RawLua {
         }
     }
 
-    /// rustudio: the type of the mlua userdata at `idx` of `state`, if it
+    /// rostudio: the type of the mlua userdata at `idx` of `state`, if it
     /// is one this Lua made (natively answered property writes,
     /// runtime_routes.rs).
     #[doc(hidden)]

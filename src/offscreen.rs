@@ -25,7 +25,7 @@ pub struct Options {
     pub paced: bool,
 }
 
-/// The wgpu device as eframe would make it (rustudio's limits and
+/// The wgpu device as eframe would make it (rostudio's limits and
 /// features: main.rs), without a surface.
 fn render_state(config: &egui_wgpu::WgpuConfiguration) -> Result<egui_wgpu::RenderState, String> {
     pollster::block_on(async {
@@ -108,7 +108,7 @@ fn read_back(rs: &egui_wgpu::RenderState, t: &Target, size: [u32; 2]) -> egui::C
 pub fn run(
     config: egui_wgpu::WgpuConfiguration,
     opts: Options,
-    make: impl FnOnce(&egui::Context, Option<egui_wgpu::RenderState>) -> crate::app::RustudioApp,
+    make: impl FnOnce(&egui::Context, Option<egui_wgpu::RenderState>) -> crate::app::RoStudioApp,
 ) -> i32 {
     let ctx = egui::Context::default();
     let rs = if opts.render {

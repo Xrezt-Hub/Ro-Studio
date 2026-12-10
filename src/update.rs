@@ -1,11 +1,11 @@
-//! Update screen: on every start, rustudio asks GitHub for the latest
+//! Update screen: on every start, rostudio asks GitHub for the latest
 //! release. When it is newer than this build, a sleek full-panel Update
 //! Available screen offers it. Update downloads this platform's file, checks
 //! it against the release's SHA256SUMS, puts it in place of the running copy
 //! and asks for a restart (or invokes the Android APK installer). A build from
 //! source (running out of a cargo `target` folder) gets `git pull`
 //! instructions instead. Dismissing the notice hides it for 12 hours.
-//! `RUSTUDIO_NO_UPDATE_CHECK=1` turns the check off; `RUSTUDIO_UPDATE_URL`
+//! `ROSTUDIO_NO_UPDATE_CHECK=1` turns the check off; `ROSTUDIO_UPDATE_URL`
 //! points it at another release feed (for testing).
 
 use crate::studio_ui::theme;
@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
-const FEED: &str = "https://api.github.com/repos/GoyDevv/Rustudio-Android/releases/latest";
+const FEED: &str = "https://api.github.com/repos/GoyDevv/RoStudio-Android/releases/latest";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
@@ -145,7 +145,7 @@ fn hero_primary_button(ui: &mut egui::Ui, width: f32, icon: &str, label: &str) -
         egui::pos2(start_x + icon_sz * 0.5, rect.center().y),
         Vec2::splat(icon_sz),
     );
-    rustudio_engine::ti::paint(p, icon_rect, icon, pal.text_on_accent);
+    rostudio_engine::ti::paint(p, icon_rect, icon, pal.text_on_accent);
     p.galley(
         egui::pos2(start_x + icon_sz + gap, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -189,7 +189,7 @@ fn hero_secondary_button(ui: &mut egui::Ui, width: f32, label: &str) -> egui::Re
 impl Updater {
     pub fn start() -> Self {
         let stage = Arc::new(Mutex::new(Stage::Checking));
-        let off = !rustudio_core::rustudio_settings::update_check();
+        let off = !rostudio_core::rostudio_settings::update_check();
         if off {
             *stage.lock().unwrap() = Stage::Current;
         } else {
@@ -254,7 +254,7 @@ impl Updater {
                 let bg_resp = ui.allocate_rect(screen, Sense::click_and_drag());
                 ui.painter().rect_filled(bg_resp.rect, 0.0, pal.canvas);
 
-                // Top-left Rustudio brand lockup (own bundled app icon + bold "rustudio").
+                // Top-left RoStudio brand lockup (own bundled app icon + bold "rostudio").
                 let brand_pos = screen.min + Vec2::new(18.0, 14.0);
                 let brand_rect = egui::Rect::from_min_size(brand_pos, Vec2::new(180.0, 28.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(brand_rect), |ui| {
@@ -262,7 +262,7 @@ impl Updater {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         crate::icons::logo(ui, 22.0);
                         ui.label(
-                            RichText::new("rustudio")
+                            RichText::new("rostudio")
                                 .size(15.5)
                                 .strong()
                                 .color(pal.text),
@@ -291,7 +291,7 @@ impl Updater {
                                 ui.set_width(card_w);
                                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 0.0);
 
-                                // Centered Rustudio app icon.
+                                // Centered RoStudio app icon.
                                 crate::icons::logo(ui, 52.0);
                                 ui.add_space(14.0);
 
@@ -299,12 +299,12 @@ impl Updater {
                                 let (heading, subtitle, heading_col) = match &stage {
                                     Stage::Available(_) => (
                                         "Update Available",
-                                        "A new version of Rustudio is ready to install.",
+                                        "A new version of RoStudio is ready to install.",
                                         pal.text,
                                     ),
                                     Stage::Downloading(_) => (
                                         "Downloading Update",
-                                        "Downloading the latest version of Rustudio…",
+                                        "Downloading the latest version of RoStudio…",
                                         pal.text,
                                     ),
                                     Stage::Installed(_) => (
@@ -312,7 +312,7 @@ impl Updater {
                                         if cfg!(target_os = "android") {
                                             "Download complete — follow the Android installer prompt."
                                         } else {
-                                            "Restart Rustudio to finish installing the update."
+                                            "Restart RoStudio to finish installing the update."
                                         },
                                         pal.text,
                                     ),
@@ -357,7 +357,7 @@ impl Updater {
                                             ui.vertical(|ui| {
                                                 ui.spacing_mut().item_spacing.y = 3.0;
                                                 ui.label(
-                                                    RichText::new(format!("Rustudio {}", rel.version))
+                                                    RichText::new(format!("RoStudio {}", rel.version))
                                                         .size(16.0)
                                                         .strong()
                                                         .color(pal.text),
@@ -536,7 +536,7 @@ impl Updater {
                                         // Keep download uninterrupted; show subtle status pill.
                                         ui.add_space(4.0);
                                         ui.label(
-                                            RichText::new("Please keep Rustudio open while downloading…")
+                                            RichText::new("Please keep RoStudio open while downloading…")
                                                 .size(12.0)
                                                 .color(pal.text_muted),
                                         );
@@ -660,22 +660,22 @@ impl Updater {
 }
 
 fn agent() -> ureq::Agent {
-    rustudio_account::http::agent(
+    rostudio_account::http::agent(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_global(None)
-            .timeout_connect(Some(rustudio_account::http::CONNECT_TIMEOUT))
+            .timeout_connect(Some(rostudio_account::http::CONNECT_TIMEOUT))
             .timeout_recv_response(Some(Duration::from_secs(45)))
             .timeout_per_read(Some(Duration::from_secs(60)))
-            .max_idle_connections_per_host(rustudio_account::http::MAX_IDLE_CONNECTIONS_PER_HOST)
-            .max_idle_connections(rustudio_account::http::MAX_IDLE_CONNECTIONS)
-            .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+            .max_idle_connections_per_host(rostudio_account::http::MAX_IDLE_CONNECTIONS_PER_HOST)
+            .max_idle_connections(rostudio_account::http::MAX_IDLE_CONNECTIONS)
+            .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
             .build(),
     )
 }
 
 fn get(url: &str) -> Result<Vec<u8>, String> {
-    let (status, bytes) = rustudio_account::http::retry_idempotent(
+    let (status, bytes) = rostudio_account::http::retry_idempotent(
         None,
         |_| {
             let mut resp = agent().get(url).call()?;
@@ -717,12 +717,12 @@ fn download(url: &str, progress: &Progress) -> Result<Vec<u8>, String> {
         let mut resp = match req.call() {
             Ok(r) => r,
             Err(e) => {
-                let retryable = rustudio_account::http::is_transient_ureq_error(&e);
+                let retryable = rostudio_account::http::is_transient_ureq_error(&e);
                 last_err = format!("{url}: {e}");
                 if !retryable || attempt == MAX_ATTEMPTS {
                     return Err(last_err);
                 }
-                std::thread::sleep(rustudio_account::http::retry_backoff(attempt - 1));
+                std::thread::sleep(rostudio_account::http::retry_backoff(attempt - 1));
                 continue;
             }
         };
@@ -734,9 +734,9 @@ fn download(url: &str, progress: &Progress) -> Result<Vec<u8>, String> {
             progress.done.store(0, Relaxed);
             continue;
         }
-        if rustudio_account::http::is_transient_status(status) && attempt < MAX_ATTEMPTS {
+        if rostudio_account::http::is_transient_status(status) && attempt < MAX_ATTEMPTS {
             last_err = format!("{url}: HTTP {status}");
-            std::thread::sleep(rustudio_account::http::retry_backoff(attempt - 1));
+            std::thread::sleep(rostudio_account::http::retry_backoff(attempt - 1));
             continue;
         }
         if status != 200 && status != 206 {
@@ -773,7 +773,7 @@ fn download(url: &str, progress: &Progress) -> Result<Vec<u8>, String> {
                 }
                 Err(e) => {
                     last_err = format!("{url}: {e}");
-                    if !rustudio_account::http::is_transient_io_error(&e) || attempt == MAX_ATTEMPTS {
+                    if !rostudio_account::http::is_transient_io_error(&e) || attempt == MAX_ATTEMPTS {
                         return Err(last_err);
                     }
                     dropped = true;
@@ -792,12 +792,12 @@ fn download(url: &str, progress: &Progress) -> Result<Vec<u8>, String> {
                 last_err
             });
         }
-        std::thread::sleep(rustudio_account::http::retry_backoff(attempt - 1));
+        std::thread::sleep(rostudio_account::http::retry_backoff(attempt - 1));
     }
     Err(last_err)
 }
 
-/// A release version that orders like semver for the tags rustudio uses:
+/// A release version that orders like semver for the tags rostudio uses:
 /// `0.3.3-alpha.1 < 0.3.3-beta.1 < 0.3.3-rc.1 < 0.3.3`. A pre-release
 /// sorts below its own release, so someone on an alpha is offered the
 /// stable version once it is out. Build metadata (`+...`) is ignored.
@@ -864,13 +864,13 @@ fn asset_suffix() -> Option<&'static str> {
 }
 
 fn check() -> Result<Option<Release>, String> {
-    let url = std::env::var("RUSTUDIO_UPDATE_URL").unwrap_or_else(|_| FEED.into());
+    let url = std::env::var("ROSTUDIO_UPDATE_URL").unwrap_or_else(|_| FEED.into());
     let feed: serde_json::Value = serde_json::from_slice(&get(&url)?).map_err(|e| format!("{url}: {e}"))?;
     let tag = feed["tag_name"].as_str().ok_or("release without tag_name")?;
     let (Some(latest), Some(ours)) = (version_of(tag), version_of(env!("CARGO_PKG_VERSION"))) else {
         return Err(format!("can't compare versions {tag} and {}", env!("CARGO_PKG_VERSION")));
     };
-    // A feed that does list a pre-release (RUSTUDIO_UPDATE_URL) offers it
+    // A feed that does list a pre-release (ROSTUDIO_UPDATE_URL) offers it
     // only to someone already on a pre-release.
     let stable = ours.pre.0 >= 3;
     if latest <= ours || (stable && feed["prerelease"].as_bool() == Some(true)) {
@@ -937,7 +937,7 @@ fn check() -> Result<Option<Release>, String> {
     };
     Ok(Some(Release {
         version: tag.trim_start_matches('v').to_string(),
-        page: feed["html_url"].as_str().unwrap_or("https://github.com/GoyDevv/Rustudio-Android/releases").to_string(),
+        page: feed["html_url"].as_str().unwrap_or("https://github.com/GoyDevv/RoStudio-Android/releases").to_string(),
         asset,
         asset_size,
         notes,
@@ -956,7 +956,7 @@ fn source_build() -> bool {
 }
 
 fn snooze_file() -> PathBuf {
-    rustudio_core::paths::config().join("rustudio").join("update-dismissed")
+    rostudio_core::paths::config().join("rostudio").join("update-dismissed")
 }
 
 fn now() -> u64 {
@@ -981,14 +981,14 @@ fn snooze() {
 /// The folder whose contents an update replaces: the `.app` bundle on macOS,
 /// else the executable's folder.
 fn install_root() -> Result<PathBuf, String> {
-    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("can't find rustudio's own file: {e}"))?;
+    let exe = std::env::current_exe().and_then(|e| e.canonicalize()).map_err(|e| format!("can't find rostudio's own file: {e}"))?;
     if cfg!(target_os = "macos") {
         exe.ancestors()
             .find(|p| p.extension().is_some_and(|x| x == "app"))
             .map(Path::to_path_buf)
-            .ok_or_else(|| "rustudio isn't running from an .app bundle".into())
+            .ok_or_else(|| "rostudio isn't running from an .app bundle".into())
     } else {
-        exe.parent().map(Path::to_path_buf).ok_or_else(|| "rustudio's folder is unknown".into())
+        exe.parent().map(Path::to_path_buf).ok_or_else(|| "rostudio's folder is unknown".into())
     }
 }
 
@@ -1038,7 +1038,7 @@ fn install(r: &Release, progress: &Progress) -> Result<PathBuf, String> {
             }
         }
     }
-    let apk_path = cache.join("rustudio-update.apk");
+    let apk_path = cache.join("rostudio-update.apk");
     std::fs::write(&apk_path, &bytes).map_err(|e| format!("Failed to write update APK: {e}"))?;
     let status = crate::android::jni::install_apk(&apk_path)
         .map_err(|e| format!("Failed to launch Android installer: {e}"))?;
@@ -1068,7 +1068,7 @@ fn install(r: &Release, progress: &Progress) -> Result<PathBuf, String> {
         return Err(format!("{name}: checksum mismatch, nothing was changed"));
     }
     // Unpack next to the install so the final renames stay on one disk.
-    let stage = root.parent().ok_or("no folder above the install")?.join(format!(".rustudio-update-{}", std::process::id()));
+    let stage = root.parent().ok_or("no folder above the install")?.join(format!(".rostudio-update-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&stage);
     std::fs::create_dir_all(&stage).map_err(|e| format!("can't write next to {}: {e}", root.display()))?;
     let result = unpack_and_swap(&data, &name, &stage, &root);
@@ -1093,9 +1093,9 @@ fn unpack_and_swap(data: &[u8], name: &str, stage: &Path, root: &Path) -> Result
         Err(e) => return Err(format!("can't run the unpacker: {e}")),
     }
     if cfg!(target_os = "macos") {
-        let new_app = out.join("rustudio.app");
+        let new_app = out.join("rostudio.app");
         if !new_app.is_dir() {
-            return Err(format!("{name} has no rustudio.app"));
+            return Err(format!("{name} has no rostudio.app"));
         }
         let old = root.with_extension("app.old");
         let _ = std::fs::remove_dir_all(&old);
@@ -1104,7 +1104,7 @@ fn unpack_and_swap(data: &[u8], name: &str, stage: &Path, root: &Path) -> Result
             let _ = std::fs::rename(&old, root);
             return Err(format!("can't put the new app in place: {e}"));
         }
-        return Ok(root.join("Contents/MacOS/rustudio"));
+        return Ok(root.join("Contents/MacOS/rostudio"));
     }
     // Linux / Windows: one folder holding the executable and its data files.
     let folder = std::fs::read_dir(&out)
@@ -1113,7 +1113,7 @@ fn unpack_and_swap(data: &[u8], name: &str, stage: &Path, root: &Path) -> Result
         .map(|e| e.path())
         .find(|p| p.is_dir())
         .ok_or_else(|| format!("{name} has no folder inside"))?;
-    let exe_name = if cfg!(windows) { "rustudio.exe" } else { "rustudio" };
+    let exe_name = if cfg!(windows) { "rostudio.exe" } else { "rostudio" };
     if !folder.join(exe_name).is_file() {
         return Err(format!("{name} has no {exe_name}"));
     }

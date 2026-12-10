@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Generates crates/rustudio-core/src/api_stubs.rs from api-dump.json: every member a game script
+"""Generates crates/rostudio-core/src/api_stubs.rs from api-dump.json: every member a game script
 may reach (Security None; properties by their read security) with a typed
-default, so a member rustudio doesn't implement yet still exists — reads give
+default, so a member rostudio doesn't implement yet still exists — reads give
 the default, writes are kept, calls return the typed empty value, events are
 connectable signals nothing fires. The runtime only consults this table after
 its own lookups fail, so real implementations always win (src/stubs.rs).
@@ -10,14 +10,14 @@ Left out: members tagged NotScriptable, and the classes only plugins or
 Studio itself reach (names containing Plugin or Studio, and the editor
 services below).
 
-    python3 tools/gen_stubs.py            # rewrites crates/rustudio-core/src/api_stubs.rs
+    python3 tools/gen_stubs.py            # rewrites crates/rostudio-core/src/api_stubs.rs
 """
 import json
 import os
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DUMP = os.path.join(APP, "api-dump.json")
-OUT = os.path.join(APP, "crates", "rustudio-core", "src", "api_stubs.rs")
+OUT = os.path.join(APP, "crates", "rostudio-core", "src", "api_stubs.rs")
 
 EDITOR_ONLY = {
     "Selection", "ChangeHistoryService", "ScriptEditorService", "DraggerService",
@@ -26,7 +26,7 @@ EDITOR_ONLY = {
     "QWidgetPluginGui", "ScriptRegistrationService", "PackageUIService", "TestService",
 }
 
-# Typed empty values (Luau expressions rustudio's runtime evaluates; "" =
+# Typed empty values (Luau expressions rostudio's runtime evaluates; "" =
 # nothing returned; "@signal" = a connectable signal).
 DATATYPE = {
     "Vector3": "Vector3.new()", "Vector2": "Vector2.new()", "CFrame": "CFrame.new()",

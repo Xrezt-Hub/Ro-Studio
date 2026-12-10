@@ -1,4 +1,4 @@
-//! Animation curve key datatypes Studio has and rustudio's ltypes.rs
+//! Animation curve key datatypes Studio has and rostudio's ltypes.rs
 //! doesn't: RotationCurveKey and ValueCurveKey (FloatCurveKey is in
 //! ltypes.rs). Measured in Studio (offline Studio, 2026-11-07):
 //! - `RotationCurveKey.new(time, cframe, interp = Cubic)` keeps only the

@@ -14,22 +14,22 @@
 //!   TestService run).
 //! - The registration API (RegisterTest / RegisterSuite / ListTests /
 //!   ResetTestRegistry / RunTestsAsync, TestCase:Check / Require) is behind
-//!   FFlag EnableTestServiceRegistrationAPI, off in Studio: rustudio gives
+//!   FFlag EnableTestServiceRegistrationAPI, off in Studio: rostudio gives
 //!   Studio's "Feature flag is disabled" errors. Members tagged with the
 //!   InternalTest capability (StartTestSession, TakeSnapshot,
 //!   TestCoordinatorService…) give Studio's capability error. The result
 //!   objects (TestCase, TestResult, TestSuite, TestFailure, TestRunResult)
 //!   answer from what they carry.
 //! - StudioTestService: GetTestArgs / EndTest drive a headless test run
-//!   (RUSTUDIO_TEST_ARGS in, EndTest stops Play and writes
-//!   RUSTUDIO_TEST_RESULT); AddPlayers / CanLeaveTest / LeaveTest give
-//!   Studio's errors outside a server + clients session (rustudio has none).
+//!   (ROSTUDIO_TEST_ARGS in, EndTest stops Play and writes
+//!   ROSTUDIO_TEST_RESULT); AddPlayers / CanLeaveTest / LeaveTest give
+//!   Studio's errors outside a server + clients session (rostudio has none).
 //! - DebuggerManager / ScriptDebugger / DebuggerBreakpoint / DebuggerWatch
 //!   (testing_debug.rs): Studio's legacy script debugger, which no longer
 //!   stops at its breakpoints (Studio's Luau debugger replaced it): the
 //!   objects, events and errors behave as in Studio, nothing ever pauses.
 //! - Studio-side services and plugin objects (testing_studio.rs):
-//!   StudioService / DraggerService / Plugin read rustudio's editor settings
+//!   StudioService / DraggerService / Plugin read rostudio's editor settings
 //!   (snapping, local space), as Studio's read its toolbar; Collaborator,
 //!   LiveSyncService, PluginAction, PluginDragEvent, PluginGui,
 //!   DockWidgetPluginGui, Studio.

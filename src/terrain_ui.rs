@@ -118,10 +118,10 @@ pub fn tiles<T: Copy + PartialEq>(ui: &mut Ui, items: &[(T, &str, TileIcon)], cu
             p.rect_filled(tr, 6.0, bg);
             p.rect_stroke(tr, 6.0, Stroke::new(1.0, border), StrokeKind::Inside);
             let ic = Rect::from_center_size(pos2(tr.center().x, tr.min.y + 20.0), Vec2::splat(25.0));
-            rustudio_engine::ti::paint(p, ic, icon.icon, fg);
+            rostudio_engine::ti::paint(p, ic, icon.icon, fg);
             if let Some((m, c)) = icon.mark {
                 let mr = Rect::from_center_size(ic.right_top() + vec2(-1.0, 3.0), Vec2::splat(13.0));
-                rustudio_engine::ti::paint(p, mr, m, c);
+                rostudio_engine::ti::paint(p, mr, m, c);
             }
             p.text(pos2(tr.center().x, tr.max.y - 12.0), Align2::CENTER_CENTER, *name, font(), fg);
             if resp.clicked() {
@@ -146,7 +146,7 @@ pub fn section(ui: &mut Ui, title: &str) -> bool {
     }
     let p = ui.painter();
     let chev = Rect::from_center_size(pos2(r.min.x + 17.0, r.center().y), Vec2::splat(14.0));
-    rustudio_engine::ti::paint(p, chev, if open { "chevron-down" } else { "chevron-right" }, pal.text_muted);
+    rostudio_engine::ti::paint(p, chev, if open { "chevron-down" } else { "chevron-right" }, pal.text_muted);
     p.text(pos2(r.min.x + INDENT, r.center().y), Align2::LEFT_CENTER, title, header_font(ui), pal.text);
     open
 }
@@ -230,7 +230,7 @@ pub fn segmented<T: Copy + PartialEq>(ui: &mut Ui, value: &mut T, opts: &[(T, Se
                 p.galley(sr.center() - galley.size() * 0.5, galley, fg);
             }
             Seg::Icon(ic) => {
-                rustudio_engine::ti::paint(p, Rect::from_center_size(sr.center(), Vec2::splat(30.0)), ic, fg);
+                rostudio_engine::ti::paint(p, Rect::from_center_size(sr.center(), Vec2::splat(30.0)), ic, fg);
             }
         }
     }
@@ -336,7 +336,7 @@ pub fn checkbox(ui: &mut Ui, value: &mut bool, text: Option<&str>) -> bool {
     let p = ui.painter();
     if *value {
         p.rect_filled(b, 4.0, pal.accent);
-        rustudio_engine::ti::paint(p, b.shrink(2.0), "check", pal.text_on_accent);
+        rostudio_engine::ti::paint(p, b.shrink(2.0), "check", pal.text_on_accent);
     } else {
         p.rect_filled(b, 4.0, pal.checkbox_bg);
         p.rect_stroke(b, 4.0, Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border_strong }), StrokeKind::Inside);
@@ -438,7 +438,7 @@ pub fn image_box(ui: &mut Ui, name: Option<&str>, preview: Option<&egui::Texture
     } else if let Some(n) = name {
         p.text(r.center(), Align2::CENTER_CENTER, n, FontId::proportional(11.0), pal.text_muted);
     } else {
-        rustudio_engine::ti::paint(p, Rect::from_center_size(r.center(), Vec2::splat(22.0)), "photo-plus", pal.text_muted);
+        rostudio_engine::ti::paint(p, Rect::from_center_size(r.center(), Vec2::splat(22.0)), "photo-plus", pal.text_muted);
     }
     resp
 }
@@ -465,7 +465,7 @@ thread_local! {
 }
 
 fn plain_ball_tex_id(ctx: &egui::Context, cache: &mut BallCache, m: u8) -> egui::TextureId {
-    let col = rustudio_core::terrain::material_color(m);
+    let col = rostudio_core::terrain::material_color(m);
     if let Some(t) = cache.plain.get(&col) {
         return t.id();
     }
@@ -487,7 +487,7 @@ fn plain_ball_tex_id(ctx: &egui::Context, cache: &mut BallCache, m: u8) -> egui:
 fn resolve_material_balls(ctx: &egui::Context, items: &[u8], out: &mut Vec<Option<egui::TextureId>>) {
     out.clear();
     out.reserve(items.len());
-    let use2022 = rustudio_core::terrain::use2022();
+    let use2022 = rostudio_core::terrain::use2022();
     let cache_lock = BALL_CACHE.get_or_init(Default::default);
     let Ok(mut cache) = cache_lock.lock() else {
         out.resize(items.len(), None);
@@ -501,7 +501,7 @@ fn resolve_material_balls(ctx: &egui::Context, items: &[u8], out: &mut Vec<Optio
             Some(CachedBall::Ready(tex)) => tex.id(),
             Some(CachedBall::Unavailable) => plain_ball_tex_id(ctx, &mut cache, m),
             None => {
-                let pack = rustudio_core::terrain_mat::material(m, use2022)
+                let pack = rostudio_core::terrain_mat::material(m, use2022)
                     .and_then(|mat| mat.faces[0].as_ref().map(|t| t.pack))
                     .filter(|p| *p != 0);
                 match pack {
@@ -514,8 +514,8 @@ fn resolve_material_balls(ctx: &egui::Context, items: &[u8], out: &mut Vec<Optio
                             more_to_bake = true;
                             plain_ball_tex_id(ctx, &mut cache, m)
                         } else {
-                            match rustudio_render::matpack::terrain_pack_preview(pack, 0xff80_8080) {
-                                rustudio_render::matpack::Lookup::Ready(maps) => {
+                            match rostudio_render::matpack::terrain_pack_preview(pack, 0xff80_8080) {
+                                rostudio_render::matpack::Lookup::Ready(maps) => {
                                     bakes_left -= 1;
                                     let image = ball_image(&maps.preview, BALL_PX);
                                     let tex = ctx.load_texture(
@@ -527,11 +527,11 @@ fn resolve_material_balls(ctx: &egui::Context, items: &[u8], out: &mut Vec<Optio
                                     cache.textured.insert((m, use2022), CachedBall::Ready(tex));
                                     id
                                 }
-                                rustudio_render::matpack::Lookup::Pending => {
+                                rostudio_render::matpack::Lookup::Pending => {
                                     any_pending = true;
                                     plain_ball_tex_id(ctx, &mut cache, m)
                                 }
-                                rustudio_render::matpack::Lookup::Unavailable(_) => {
+                                rostudio_render::matpack::Lookup::Unavailable(_) => {
                                     cache.textured.insert((m, use2022), CachedBall::Unavailable);
                                     plain_ball_tex_id(ctx, &mut cache, m)
                                 }
@@ -576,12 +576,12 @@ pub fn material_grid(ui: &mut Ui, id: &str, items: &[u8], current: u8) -> Option
                     let br = Rect::from_center_size(cr.center(), ball_size);
                     p.image(tex_id, br, uv, Color32::WHITE);
                 } else {
-                    let col = rustudio_core::terrain::material_color(*m);
+                    let col = rostudio_core::terrain::material_color(*m);
                     ball(p, cr.center(), radius, Color32::from_rgb(col[0], col[1], col[2]));
                 }
                 let stroke = if *m == current { Stroke::new(1.5, pal.accent) } else { Stroke::new(1.0, pal.border) };
                 p.rect_stroke(cr, 6.0, stroke, StrokeKind::Inside);
-                if resp.on_hover_text(rustudio_core::terrain::material_name(*m)).clicked() {
+                if resp.on_hover_text(rostudio_core::terrain::material_name(*m)).clicked() {
                     out = Some(*m);
                 }
             }
@@ -669,7 +669,7 @@ fn ball_sample_lut() -> &'static BallSampleLut {
 fn ball_image(albedo: &[u8], px: usize) -> egui::ColorImage {
     debug_assert_eq!(px, BALL_PX);
     // The mip about 2 texels per screen pixel across one wrap.
-    let levels = rustudio_render::matpack::preview_levels();
+    let levels = rostudio_render::matpack::preview_levels();
     let want = (px as u32).max(1);
     let (off, size) = levels.iter().copied().find(|(_, s)| *s <= want).unwrap_or(levels[0]);
     let size = size as usize;

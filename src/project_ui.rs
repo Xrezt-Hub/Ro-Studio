@@ -90,7 +90,7 @@ impl Editor {
             .as_ref()
             .and_then(|p| p.parent())
             .map(PathBuf::from)
-            .unwrap_or_else(rustudio_core::paths::home);
+            .unwrap_or_else(rostudio_core::paths::home);
         self.project_export = Some(ExportDialog {
             opts: ExportOptions { name: safe_name(&name), ..Default::default() },
             parent: parent.display().to_string(),
@@ -439,7 +439,7 @@ impl Editor {
                                             if ui.add_enabled(i + 1 < n, egui::Button::new("↓").small()).clicked() {
                                                 swap = Some((i, i + 1));
                                             }
-                                            if ui.small_button(rustudio_engine::ti::text("x", 12.0)).clicked() {
+                                            if ui.small_button(rostudio_engine::ti::text("x", 12.0)).clicked() {
                                                 remove = Some(i);
                                             }
                                         });
@@ -464,7 +464,7 @@ impl Editor {
                             }
                         });
                         ui.add_space(6.0);
-                        ui.label("Saved to rustudio.toml, and the shared keys (syncRules, ignore globs, emitLegacyScripts) into the project file so Rojo / Argon use them too.");
+                        ui.label("Saved to rostudio.toml, and the shared keys (syncRules, ignore globs, emitLegacyScripts) into the project file so Rojo / Argon use them too.");
                         if let Some(e) = &d.error {
                             ui.add_space(4.0);
                             ui.colored_label(theme::current().danger, e);

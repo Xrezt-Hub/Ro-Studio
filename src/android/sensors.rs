@@ -31,11 +31,11 @@ const RATE_USEC: i32 = 16_666;
 /// and TYPE_GRAVITY in m/s², TYPE_GYROSCOPE in rad/s,
 /// TYPE_GAME_ROTATION_VECTOR — else TYPE_ROTATION_VECTOR — as a unit
 /// quaternion, and a count of the samples of each).
-pub use rustudio_engine::device_sensors::Reading;
+pub use rostudio_engine::device_sensors::Reading;
 
 /// The engine's view of these sensors (`device_sensors::install` at start).
-pub fn source() -> rustudio_engine::device_sensors::Source {
-    rustudio_engine::device_sensors::Source {
+pub fn source() -> rostudio_engine::device_sensors::Source {
+    rostudio_engine::device_sensors::Source {
         available: || {
             let a = available();
             (a.accelerometer, a.gyroscope)

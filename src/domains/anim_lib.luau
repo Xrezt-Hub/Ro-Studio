@@ -1,4 +1,4 @@
--- rustudio anim domain (src/domains/anim.rs): the members written in Luau.
+-- rostudio anim domain (src/domains/anim.rs): the members written in Luau.
 -- Every behaviour here was measured in Roblox Studio in an offline Studio
 -- (2026-11-07); checks/parity/anim.md has the notes. Loaded once per Lua
 -- state with (create, fire, setbin); returns (methods, props, writes).
@@ -708,7 +708,7 @@ end
 -- the rig yet, and a Motor6D named after it (less "RigAttachment") joins
 -- them at the two attachments, kept and re-seated when it exists.
 -- (Studio 0.746 builds AnimationConstraint + BallSocketConstraint joints
--- instead when StarterPlayer.AvatarJointUpgrade is on; rustudio's rigs
+-- instead when StarterPlayer.AvatarJointUpgrade is on; rostudio's rigs
 -- are Motor6D throughout.)
 local function build_rig(humanoid)
     local model = humanoid.Parent

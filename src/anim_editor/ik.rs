@@ -2,10 +2,10 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Mat3, Quat, Vec3};
 use rbx_dom_weak::types::Ref;
-use rustudio_core::doc::Document;
-use rustudio_core::math::Xform;
-use rustudio_engine::ltypes::{cf_inv, cf_mul};
-use rustudio_engine::rig::Rig;
+use rostudio_core::doc::Document;
+use rostudio_core::math::Xform;
+use rostudio_engine::ltypes::{cf_inv, cf_mul};
+use rostudio_engine::rig::Rig;
 
 use super::{is_animatable_joint_class, safe_quat_from_mat3};
 

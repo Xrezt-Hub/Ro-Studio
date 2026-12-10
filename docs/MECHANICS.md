@@ -6,39 +6,39 @@
 | Fly step per camera tick | step = 0.5 studs; if Shift is not held and the keys have been held for more than 120 ticks, step = min(ticks / 240, 15). The key direction (W/S, A/D, Q/E, each ±1) is normalised and scaled by the step | |
 | Fly move | the step is multiplied by Camera Speed (1.5), and by Camera Shift Speed (0.2) while Shift is held, turned into camera space and added to the camera and its focus | |
 | Fly hold counter | +1 each camera tick a movement key is down; reset to 0 as soon as no movement key is down, and while Shift is held | , counter at |
-| Fly tick rate | Studio ticks the camera once per rendered frame, so its fly speed follows the frame rate. rustudio uses a fixed 142.7 ticks/s, the rate that reproduces the offline Studio's measurement: 107 studs/s at first, then 300 studs after 2 s (measured 300) and 1 065 after 4 s (measured 1 070) | inferred from the rule above and the offline Studio measurement |
+| Fly tick rate | Studio ticks the camera once per rendered frame, so its fly speed follows the frame rate. rostudio uses a fixed 142.7 ticks/s, the rate that reproduces the offline Studio's measurement: 107 studs/s at first, then 300 studs after 2 s (measured 300) and 1 065 after 4 s (measured 1 070) | inferred from the rule above and the offline Studio measurement |
 | Wheel zoom | each notch moves the camera and its focus together by Camera Mouse Wheel Speed (15 studs) × notches, or by Camera Shift Speed (0.2 studs) with Shift (KeyCode 303/304) held. With Zoom to Mouse Position on (default) the direction is the ray under the mouse, otherwise straight ahead. There is no slow-down or stop near what is under the cursor |– |
 | Snap increments | typing a move increment above 0 turns move snapping on; same for the rotate increment and rotate snapping | ("Linear snap increment change -> enable linear snap"), ("Angle snap increment change -> enable angle snap") |
-| ScrollingFrame wheel | each wheel notch adds wheel × ScrollWheelDeltaAmount (100) × a per-frame scale to CanvasPosition, then clamps it to the canvas. rustudio scrolls 100 px per notch | flag name set, default 100 (FInt values sit 8 bytes before their name slot);, clamp |
-| Top bar inset | the FInt InGameGlobalGuiInset defaults to 36 (the older top bar) and is handed to the inset; Studio's current top bar makes GuiService:GetGuiInset report 58 at run time, so rustudio keeps the measured 58 |, |
-| AutoButtonColor | a GuiButton bool, read by getter and written (fires Changed); GuiState is what hover / press change. The code that darkens the colour wasn't found, so rustudio's 30% / 50% stay estimated | (registration) |
-| Light Range | the Range setters clamp to [0, 120] before storing; rustudio used 60 before | SpotLight, PointLight/SurfaceLight |
+| ScrollingFrame wheel | each wheel notch adds wheel × ScrollWheelDeltaAmount (100) × a per-frame scale to CanvasPosition, then clamps it to the canvas. rostudio scrolls 100 px per notch | flag name set, default 100 (FInt values sit 8 bytes before their name slot);, clamp |
+| Top bar inset | the FInt InGameGlobalGuiInset defaults to 36 (the older top bar) and is handed to the inset; Studio's current top bar makes GuiService:GetGuiInset report 58 at run time, so rostudio keeps the measured 58 |, |
+| AutoButtonColor | a GuiButton bool, read by getter and written (fires Changed); GuiState is what hover / press change. The code that darkens the colour wasn't found, so rostudio's 30% / 50% stay estimated | (registration) |
+| Light Range | the Range setters clamp to [0, 120] before storing; rostudio used 60 before | SpotLight, PointLight/SurfaceLight |
 | Light Angle | SpotLight.Angle and SurfaceLight.Angle clamp to [0, 180] | |
 | ClockTime | the setter clamps to [0, 24], multiplies by 3600, truncates to whole seconds and stores microseconds (× 1 000 000) as the time of day; so values outside 0–24 clamp rather than wrap, and fractions of a second are dropped |, then |
 | EnvironmentDiffuseScale | clamped to [0, 1] | (, category "Appearance") |
 | ShadowSoftness | clamped to [0, 1] | |
 | Lighting.Brightness, ExposureCompensation | stored as given, no clamp in the setter | (, category "Exposure") |
-| Light.Brightness | the Light base setter passes the value through a per-class virtual before storing (limit not visible statically); rustudio stores as given | |
+| Light.Brightness | the Light base setter passes the value through a per-class virtual before storing (limit not visible statically); rostudio stores as given | |
 | GeographicLatitude |  |, getter |
 | GetSunDirection |  | |
-| Humanoid jump speed | GetJumpVelocity: if UseJumpPower return JumpPower; else v = √(2·g·JumpHeight) / 1.06, clamped to [0, 1000], g from Workspace. Its inverse gives the jump height of a speed as (1.06·v)² / (2g), and is √(2·a·b) / 1.06: the Humanoid leaves the ground at 1.06 × the commanded speed. rustudio: take-off = 1.06 × commanded (JumpPower 50 → 7.16 studs; an offline Studio measured 7.27, the rest is the hip spring settling) |, inverse |
+| Humanoid jump speed | GetJumpVelocity: if UseJumpPower return JumpPower; else v = √(2·g·JumpHeight) / 1.06, clamped to [0, 1000], g from Workspace. Its inverse gives the jump height of a speed as (1.06·v)² / (2g), and is √(2·a·b) / 1.06: the Humanoid leaves the ground at 1.06 × the commanded speed. rostudio: take-off = 1.06 × commanded (JumpPower 50 → 7.16 studs; an offline Studio measured 7.27, the rest is the hip spring settling) |, inverse |
 | Humanoid jump fields |  | ("Jump Settings"), |
-| Turning with the camera | each step the Humanoid sets its "face the camera" flag = AutoRotate && UserGameSettings.RotationType is CameraRelative; the Running state reads it. rustudio faces the camera only then. The turn toward MoveDirection itself sits in split state code the lifter can't follow: rustudio keeps the measured exp(−7 t) |, reader |
+| Turning with the camera | each step the Humanoid sets its "face the camera" flag = AutoRotate && UserGameSettings.RotationType is CameraRelative; the Running state reads it. rostudio faces the camera only then. The turn toward MoveDirection itself sits in split state code the lifter can't follow: rostudio keeps the measured exp(−7 t) |, reader |
 | Default character scripts | a new character's Animate: R6 → avatar/scripts/humanoidAnimatePlayEmote.rbxm; R15 → avatar/scripts/humanoidAnimateR15_DEPRECATED_20260813.rbxm unless the flag picks the Lua / server-authority Animate (off in this build: Studio offline inserted the.rbxm); Health from avatar/scripts/humanoidHealthRegenScript.rbxmx through the content-model loader | |
 | Default player scripts | StarterPlayerScripts' children are compared by name with "PlayerScriptsLoader", "PlayerModule" and "RbxCharacterSounds"; only the missing ones are inserted (a place's own of the same name wins). Which layout: `Workspace.PlayerScriptsUseInputActionSystem` Default / Disabled → these three in StarterPlayerScripts (the client's PlayerScripts); Enabled → `StarterPlayer.PlayerModule` (with its own PlayerScriptsLoader and InputContexts) and RbxCharacterSounds alone in StarterPlayerScripts, no PlayerModule when `StarterPlayer.CreateDefaultPlayerModule` is false. `PLAYER_SCRIPTS_DEFAULT_IAS` false: Default means the classic layout | Roblox's rollout (devforum "Input Action System: PlayerScripts rollout", t/4678416): phase 1 through 2026 Default = Disabled, phase 2 early 2027 Default = Enabled; a live Baseplate's Player.PlayerScripts holds the three |
-| Legacy surfaces | the part shader: VARYING1 = (uv.x · 4, uv.y, surface − 1) from the vertex (surface code in NORMAL.w); texel = StudsMapTexture((u, (fract(v) + band) · 0.25)).r; colour × texel × 2, then squared. With the vertex stud coordinates that is 2 studs across and 8 per band. rustudio: the same, red channel only | Studio's shaders (StudsMapTexture fragment and vertex shaders); texture bound |
+| Legacy surfaces | the part shader: VARYING1 = (uv.x · 4, uv.y, surface − 1) from the vertex (surface code in NORMAL.w); texel = StudsMapTexture((u, (fract(v) + band) · 0.25)).r; colour × texel × 2, then squared. With the vertex stud coordinates that is 2 studs across and 8 per band. rostudio: the same, red channel only | Studio's shaders (StudsMapTexture fragment and vertex shaders); texture bound |
 | Wheel input | no conversion constant for the game's wheel input (120 / 240 next to an int-to-float) was found: the 0.5 per notch stays measured | searched .text for cvtsi2ss + mulss/divss by 120, 240, 1/120, 1/240 |
-| FBX | Studio's only FBX code is the rig / animation importer (ImportFbxRig, ImportFbxAnimation, FbxMemoryAllocator); FBX model uploads are converted by Roblox's servers, not by Studio, so rustudio's import rules come from Place A' records of what its uploads became (FBX section below) | strings… |
-| Mesh collision decomposition | Studio decomposes Default / PreciseConvexDecomposition MeshParts with HACD tuned by fast-ints: HACDConcavityMillionth 10 000 000 over HACDNormalizationDistanceMillionth 1 000 000 000 (concavity 1% of the mesh size), HACDQuantizationDistanceMillionth 100 000, HACDSpatialGridSizeTenths 1000, HACDPointSampleDistApartTenths 300, HACDPreprocessNaiveMultiplierTenth 5, HACDNumPreprocessSteps 4, HACDMaximumQuickhullReprocessAttempts 2. rustudio decomposes with V-HACD at concavity 0.01 | registrations.. |
+| FBX | Studio's only FBX code is the rig / animation importer (ImportFbxRig, ImportFbxAnimation, FbxMemoryAllocator); FBX model uploads are converted by Roblox's servers, not by Studio, so rostudio's import rules come from Place A' records of what its uploads became (FBX section below) | strings… |
+| Mesh collision decomposition | Studio decomposes Default / PreciseConvexDecomposition MeshParts with HACD tuned by fast-ints: HACDConcavityMillionth 10 000 000 over HACDNormalizationDistanceMillionth 1 000 000 000 (concavity 1% of the mesh size), HACDQuantizationDistanceMillionth 100 000, HACDSpatialGridSizeTenths 1000, HACDPointSampleDistApartTenths 300, HACDPreprocessNaiveMultiplierTenth 5, HACDNumPreprocessSteps 4, HACDMaximumQuickhullReprocessAttempts 2. rostudio decomposes with V-HACD at concavity 0.01 | registrations.. |
 | Part material tables | one function builds three tables of 43 entries (0x58 bytes each): PartMaterialInfosPre2022, then — when the bool RenderEnablePartBaseMaterial4K (default 1) is set — the 4K 2022 table, else the plain 2022 table. Each entry: texture pack id string, detail (normal-only) pack id string, average colour 0xAABBGGRR, one 16-bit word. Slot order is the Enum.Material list (Plastic, SmoothPlastic, Snow, Sandstone, Neon, Wood, …, Rubber). Ids and colours in matpack.rs |..; id strings.. |
-| Material colour | the table colour is the material's average: pre-2022 Fabric 0x666869 against its colour map's mean 101, 100, 98; squared, the pre-2022 colours equal the darkening measured on offline Studio's flat materials within 0.013 (CorrodedMetal 0.39 / 0.22 / 0.14 vs 0.38 / 0.22 / 0.14). rustudio draws it when a material's maps aren't loaded | colour map 7547100606 measured; matcal.json |
+| Material colour | the table colour is the material's average: pre-2022 Fabric 0x666869 against its colour map's mean 101, 100, 98; squared, the pre-2022 colours equal the darkening measured on offline Studio's flat materials within 0.013 (CorrodedMetal 0.39 / 0.22 / 0.14 vs 0.38 / 0.22 / 0.14). rostudio draws it when a material's maps aren't loaded | colour map 7547100606 measured; matcal.json |
 | Material texture coordinate | every part shader samples the material maps at TEXCOORD0, the same vertex coordinate the studs use at × 4 with 2-stud stud tiles, i.e. studs ÷ 8: a material repeats every 8 studs (× the pack's tiling). The 2022 shader: albedo = (DiffuseMap × colour)², normal from NormalMap .wy (x, y; z rebuilt), SpecularMap .x metalness and .y roughness (0.089 + 0.911 r) | Studio's shaders (part vertex shaders: VARYING0 = TEXCOORD0; PBR fragment shaders) |
-| WrapLayer.Puffiness / ShrinkFactor | The default puffiness is FInt WrapPuffinessDefaultPercent = 100 (%). rustudio clamps Puffiness the same way (its fitting multiplies the garment's height above the inner cage by it); ShrinkFactor is read but not used | setters, flag name set, |
+| WrapLayer.Puffiness / ShrinkFactor | The default puffiness is FInt WrapPuffinessDefaultPercent = 100 (%). rostudio clamps Puffiness the same way (its fitting multiplies the garment's height above the inner cage by it); ShrinkFactor is read but not used | setters, flag name set, |
 | Mesh 7.00 COREMESH v2 | the chunk must hold at least 4 bytes (else "COREMESH chunk too small to hold the compressed mesh data size"); a u32 compressed size follows, which must fit in the rest (else "Compressed mesh data size exceeds COREMESH chunk size"); the Draco stream is decoded into the same 40-byte vertices and 12-byte faces as COREMESH v1 | |
 | Draco attributes |  | |
-| Play avatar | Studio asks avatar.roblox.com/v2/avatar/avatar-fetch/?placeId={place}&userId={user} and takes the rig from `resolvedAvatarType` ("R6" or "R15"; anything else or missing is an error): Roblox's server resolves the place's avatar setting with the person's avatar. A universe whose `universeAnimationType` is missing or "PlayerChoice" leaves it to the player. rustudio loads the Play avatar from the same request (place 0 for a local file) | request built ("placeId=%s&userId=%s"), parsed by AvatarFetchParser::parseUseR15; PlayerChoice check |
-| CSRF | after a reply, a 403 (0x193) to a method other than GET, HEAD, OPTIONS or TRACE is retried when its `X-CSRF-TOKEN` header is non-empty and differs from the token sent, at most 3 times; rustudio does the same | |
-| Secret cookies | Studio keeps a set of cookie names it treats as secrets:.ROBLOSECURITY,.RBXIDCHECK,.RBXID. rustudio never shows any of them (a reply naming one is left out of error text) | |
+| Play avatar | Studio asks avatar.roblox.com/v2/avatar/avatar-fetch/?placeId={place}&userId={user} and takes the rig from `resolvedAvatarType` ("R6" or "R15"; anything else or missing is an error): Roblox's server resolves the place's avatar setting with the person's avatar. A universe whose `universeAnimationType` is missing or "PlayerChoice" leaves it to the player. rostudio loads the Play avatar from the same request (place 0 for a local file) | request built ("placeId=%s&userId=%s"), parsed by AvatarFetchParser::parseUseR15; PlayerChoice check |
+| CSRF | after a reply, a 403 (0x193) to a method other than GET, HEAD, OPTIONS or TRACE is retried when its `X-CSRF-TOKEN` header is non-empty and differs from the token sent, at most 3 times; rostudio does the same | |
+| Secret cookies | Studio keeps a set of cookie names it treats as secrets:.ROBLOSECURITY,.RBXIDCHECK,.RBXID. rostudio never shows any of them (a reply naming one is left out of error text) | |
 
 ## Play, Run and Stop
 
@@ -92,7 +92,7 @@
 | Walk speed | Humanoid.MoveDirection × WalkSpeed (16), full speed from the first frame; the client's Humanoid counts (a LocalScript changing WalkSpeed moves the player at once) | Studio: 15.8 studs/s from the first frame |
 | Jump | while Humanoid.Jump is set (the ControlModule holds it while Space is down): commanded speed JumpPower with UseJumpPower, else √(2·g·JumpHeight) / 1.06 clamped to [0, 1000]; it leaves the ground at 1.06 × that | Studio code Studio (table at the top); Studio: JumpPower 50 → 7.27 studs, 100 → 28.86; JumpHeight 7.2 → 7.31, 3 → 3.07; 0.51 s in the air at 50 |
 | States | Running ↔ Jumping → Freefall → Landed (0.1 s) → Running; Dead on death. GetState, StateChanged, Jumping, FreeFalling, Running events | Roblox docs (HumanoidStateType); Landed duration estimated; Climbing: see Climbing below |
-| Animation | each joint is posed by its Motor6D.Transform (Part1 = Part0 · C0 · Transform · C1⁻¹) as the client has it; AnimationTracks write it ("Animation" below), and so can a game's own scripts. No procedural swing: Studio offline can't load the default animations (their tracks report Length 0) and its character stands still, as rustudio's does | Studio: Animate's idle tracks playing with Length 0 |
+| Animation | each joint is posed by its Motor6D.Transform (Part1 = Part0 · C0 · Transform · C1⁻¹) as the client has it; AnimationTracks write it ("Animation" below), and so can a game's own scripts. No procedural swing: Studio offline can't load the default animations (their tracks report Length 0) and its character stands still, as rostudio's does | Studio: Animate's idle tracks playing with Length 0 |
 | Network owner | the client moves its own character and sends the pose to the server | Roblox docs (network ownership) |
 | Default look (no avatar) | blocky parts in Studio's offline colours: head and arms (245, 205, 48), torso (13, 105, 172), legs (164, 189, 71) | Roblox Studio: the Play character's Head / UpperTorso / RightUpperArm / RightUpperLeg Color |
 | Avatar | signed in (or Account → avatar username): body type, BodyColors, scales, Shirt / Pants / T-shirt, face decal, rigid accessories by attachment name | Roblox docs (avatar API, HumanoidDescription) |
@@ -108,7 +108,7 @@
 ## Player controller (Roblox's default scripts, Play)
 
 Studio's own scripts run unchanged, read from the Studio install at Play
-start (nothing copied into rustudio). Checked in Studio by listing the
+start (nothing copied into rostudio). Checked in Studio by listing the
 client's PlayerScripts and the character during Play and matching each
 script's source length with the files.
 
@@ -116,20 +116,20 @@ script's source length with the files.
 |---|---|---|
 | Which scripts | StarterPlayerScripts gets PlayerScriptsLoader, PlayerModule (CameraModule, ControlModule, CommonUtils; `*.spec.lua` left out) from ExtraContent/scripts/PlayerScripts/StarterPlayerScripts, and RbxCharacterSounds (+ AtomicBinding) from StarterPlayerScriptsCommon (`Workspace.PlayerScriptsUseInputActionSystem` Default or Disabled; Enabled: the install's PlayerScripts.rbxp project — StarterPlayer.PlayerModule with InputContexts — see "Default player scripts" above). Each character gets Health (content/avatar/scripts/humanoidHealthRegenScript.rbxmx) and Animate (R15: content/avatar/scripts/humanoidAnimateR15_DEPRECATED_20260813.rbxm; R6: humanoidAnimatePlayEmote.rbxm) | Studio: PlayerModule 793, CameraModule 25 338, ControlModule 24 195, Animate 28 802, Health 703 characters, equal to those files; the R6 / R15 choice and the name rule from Studio code Studio (table at the top) |
 | Overrides | a place's own script of the same name in StarterPlayerScripts / StarterCharacterScripts wins; Place A keeps the defaults and turns the controls off itself (GetControls():Disable()) | Roblox behaviour |
-| Not inserted | Studio's legacy ChatScript / BubbleChat; rustudio keeps its own chat box | rustudio |
+| Not inserted | Studio's legacy ChatScript / BubbleChat; rostudio keeps its own chat box | rostudio |
 | Player settings | each Player copies StarterPlayer's CameraMaxZoomDistance, CameraMinZoomDistance, CameraMode, DevCameraOcclusionMode, DevComputerCameraMovementMode → DevComputerCameraMode, DevComputerMovementMode, DevTouchCameraMovementMode → DevTouchCameraMode, DevTouchMovementMode, EnableMouseLockOption → DevEnableMouseLock, AutoJumpEnabled, Health / NameDisplayDistance | Roblox docs (StarterPlayer) |
 | Core services | Play makes Players, ReplicatedStorage, ReplicatedFirst, StarterGui, StarterPack, StarterPlayer (with its two script folders) when the file has none | Roblox: every DataModel has them |
 | Device | keyboard and mouse: TouchEnabled, GamepadEnabled, VREnabled false; PreferredInput KeyboardAndMouse; touch and gamepad modules load but stay idle | Studio's Play on a desktop |
 | User feature flags | UserSettings():IsUserFeatureEnabled answers as Studio does for the 22 flags the scripts read (UserFixStuckShiftLock, UserRaycastUpdateAPI2, UserCurrentCameraUpdate2… true; UserPSSinkUnknownTouchEvents, UserFixVRImmersionAutoRotate, UserAnimateRemoveEmoteChatHook, UserAnimationAbilityManagerFixed false); unknown names error, like Studio's | Studio, 2026-11-01 |
 | Input order | every key, mouse button, mouse move and wheel becomes one InputObject per device (a userdata: typeof gives "InputObject"); ContextActionService's bound actions see it first, highest priority first (newest first among equal), nil / Sink stops it, Pass hands it on, End goes to the actions that took the Begin; then UserInputService InputBegan / InputChanged / InputEnded, and PointerAction for the wheel | Roblox docs |
 | Mouse motion | InputObject.Delta and GetMouseDelta are non-zero only while the cursor is locked (MouseBehavior LockCenter or LockCurrentPosition); the view grabs the cursor then (Locked, Confined where locking isn't possible) and lets go when the game sets Default | Roblox docs; CameraInput relies on it |
-| Wheel | 0.5 of wheel input (InputObject.Position.Z, PointerAction) per notch | Studio: one wheel event of −3 / +2 / −1 notches zoomed 12.5 → 23.375 → 14.917 → 19.146 studs, ZoomController's step for 0.5 per notch; rustudio gives the same numbers |
+| Wheel | 0.5 of wheel input (InputObject.Position.Z, PointerAction) per notch | Studio: one wheel event of −3 / +2 / −1 notches zoomed 12.5 → 23.375 → 14.917 → 19.146 studs, ZoomController's step for 0.5 per notch; rostudio gives the same numbers |
 | Client frame order | input → RenderStepped / PreRender (BindToRenderStep: ControlModule at Input 100, CameraModule at Camera 200) → PreAnimation (AnimationTracks) → Stepped / PreSimulation → PostSimulation / Heartbeat; the character moves next frame from what the client's Humanoid holds | Roblox docs (RunService); Place A moves its player on PreSimulation |
 | Humanoid:Move / Player:Move | sets MoveDirection (length at most 1), turned by the camera's heading when relative | Roblox docs |
-| Root constraints | a LinearVelocity (Plane, World) on the player's HumanoidRootPart sets its horizontal velocity, a rigid one-attachment AlignOrientation its facing, a script setting AssemblyLinearVelocity its vertical speed; AssemblyLinearVelocity / AssemblyMass read back the character's | Roblox physics (rustudio's character is kinematic); Place A' "pmove" |
+| Root constraints | a LinearVelocity (Plane, World) on the player's HumanoidRootPart sets its horizontal velocity, a rigid one-attachment AlignOrientation its facing, a script setting AssemblyLinearVelocity its vertical speed; AssemblyLinearVelocity / AssemblyMass read back the character's | Roblox physics (rostudio's character is kinematic); Place A' "pmove" |
 | Shift-lock / first person | MouseLockController (LeftShift) and zooming in to 0.5 studs set MouseBehavior LockCenter and RotationType CameraRelative; the head and accessories fade (LocalTransparencyModifier) | the scripts; self-test "player-module" |
 | Right-drag | CameraInput turns 0.5° per pixel (vertical × 0.77) while MouseBehavior is LockCurrentPosition | CameraInput source |
-| Place A match | its own movement now gets its keys and frame events, but the player stays put: Nacht's collision MeshParts collide as boxes in rustudio's physics (and some hull brushes fall back to boxes offline), so the capsule starts inside them | open; physics shapes, not the controller |
+| Place A match | its own movement now gets its keys and frame events, but the player stays put: Nacht's collision MeshParts collide as boxes in rostudio's physics (and some hull brushes fall back to boxes offline), so the capsule starts inside them | open; physics shapes, not the controller |
 
 ## Animation
 
@@ -148,13 +148,13 @@ Studio's install only holds the textures for legacy surfaces (studs.dds),
 Plastic and water. Every other material's textures are TexturePack assets
 Studio downloads at run time (ids in its three material tables, see "Read
 from Studio's program"); offline Studio can't, and draws them flat
-in the table's colour. rustudio downloads them the way MATERIALS.md
+in the table's colour. rostudio downloads them the way MATERIALS.md
 describes (public asset delivery, no login, gzip, two hops) and caches them
 by id.
 
 | Value | Setting | Source |
 |---|---|---|
-| Legacy surfaces | Studs, Inlet, Weld (Glue drawn the same), Universal on block parts, from Studio's PlatformContent/pc/textures/studs.dds: 128 px wide, four 512 px bands (studs, weld, inlet, universal) of 2 × 8 studs, counted from the face's corner; its grey 0.5 leaves the colour, the bevels scale it (squared) | Studio (offline Studio) at the same view (mat.rbxlx, 607 × 522 from (−3, 9, 18)): face level / contrast studs 125 / 16.8, inlet 121 / 18.9, weld 103 / 34.1, universal 123 / 18.8; rustudio 126 / 12.6, 126 / 14.5, 110 / 32.4, 126 / 16.7 |
+| Legacy surfaces | Studs, Inlet, Weld (Glue drawn the same), Universal on block parts, from Studio's PlatformContent/pc/textures/studs.dds: 128 px wide, four 512 px bands (studs, weld, inlet, universal) of 2 × 8 studs, counted from the face's corner; its grey 0.5 leaves the colour, the bevels scale it (squared) | Studio (offline Studio) at the same view (mat.rbxlx, 607 × 522 from (−3, 9, 18)): face level / contrast studs 125 / 16.8, inlet 121 / 18.9, weld 103 / 34.1, universal 123 / 18.8; rostudio 126 / 12.6, 126 / 14.5, 110 / 32.4, 126 / 16.7 |
 | Terrain colours | Studio's PlatformContent/pc/terrain/materials.json base_color per material (Grass 106, 127, 63 …) unless the place sets Terrain.MaterialColors; materials2022.json and materialTransitions.json (texture tiling, transitions) need the texture packs and aren't used | Studio (offline Studio): Terrain:GetMaterialColor equals them for Grass, Rock, Sand, Snow, Mud, Slate, Brick |
 | MaterialVariant | Part.MaterialVariant, else MaterialService.<Material>Name, names a MaterialVariant in MaterialService with the same BaseMaterial: its ColorMap covers every face, tiled every StudsPerTile (default 10), tinted by the part colour; NormalMap / RoughnessMap / MetalnessMap not used yet | Roblox docs |
 | Use2022Materials | MaterialService.Use2022Materials true picks the 2022 table (its 4K variant, RenderEnablePartBaseMaterial4K's default), false or absent the pre-2022 table | Studio table builder; offline Studio's flat colours match the pre-2022 table |
@@ -168,10 +168,10 @@ by id.
 |---|---|---|
 | CollisionFidelity | Box (2): the part's box; Hull (1): one convex hull of the mesh's vertices; Default (0) and PreciseConvexDecomposition (3): a convex decomposition of the mesh | Roblox docs (Enum.CollisionFidelity) |
 | Decomposition | V-HACD at concavity 0.01 (Studio's HACD flags: 1% of the mesh size), voxel resolution 64 for Precise, 32 for Default; hulls kept in the mesh's unit box and stretched to each part's Size | Studio HACD fast-ints; resolutions estimated (Precise documented as the finer) |
-| While computing | decompositions run on background threads; an anchored part collides with the mesh's exact triangles meanwhile, an unanchored one with its hull; the finished pieces replace them within 0.25 s | rustudio |
-| Cache | ~/.cache/rustudio/collision/{hash}.bin, keyed by mesh id, fidelity and settings version | rustudio |
+| While computing | decompositions run on background threads; an anchored part collides with the mesh's exact triangles meanwhile, an unanchored one with its hull; the finished pieces replace them within 0.25 s | rostudio |
+| Cache | ~/.cache/rostudio/collision/{hash}.bin, keyed by mesh id, fidelity and settings version | rostudio |
 | Rules kept | CanCollide / Anchored / welds / assemblies as for other parts; a character's own parts never block it | as in "Physics" |
-| Place A | Nacht's map pieces use PreciseConvexDecomposition, brushes Hull (its Bo3Map CreateMeshPartAsync options); in a match the character walks (4000, 3.1, −34) → (4006.7, 3.1, −45.2) → (4025.7, 4, −34.1) → (4014.7, 3, −11) → (3993.6, 3.1, −22.1) | rustudio, Place A match walk |
+| Place A | Nacht's map pieces use PreciseConvexDecomposition, brushes Hull (its Bo3Map CreateMeshPartAsync options); in a match the character walks (4000, 3.1, −34) → (4006.7, 3.1, −45.2) → (4025.7, 4, −34.1) → (4014.7, 3, −11) → (3993.6, 3.1, −22.1) | rostudio, Place A match walk |
 
 ## Avatar (bodies and layered clothing)
 
@@ -183,7 +183,7 @@ by id.
 | Head mesh type | SpecialMesh MeshType Head draws Studio's content/avatar/heads/head.mesh (1.2 studs native), round across the part's smaller horizontal side × Scale | Studio install; diameter rule estimated |
 | R15 scales | each part's OriginalSize and each attachment's OriginalPosition × (width, height, depth) (the head × head scale); Motor6Ds re-seated on their RigAttachments; HipHeight × height | values stored in the body file |
 | Collisions | Head, UpperTorso, LowerTorso (R6: Torso) and the HumanoidRootPart collide; limbs don't | Studio (CanCollide of the default rigs) |
-| Layered clothing | an Accessory whose Handle has an enabled WrapLayer fits onto the character's WrapTarget cages: inner cage (ReferenceMeshContent at ReferenceOrigin) and body cage points paired by template UV; garments go on in Order, each next one onto the previous one's fitted outer cage (CageMeshContent at CageOrigin); each garment vertex follows its 4 nearest inner-cage points (inverse-square weights) and its height above them × Puffiness (clamped to [−1, 1], default 1, as Studio's setter does); accessories put on during Play attach by matching attachment names like spawn-time ones; drawn cut by body part so it follows the joints | Roblox docs (WrapLayer, WrapTarget, cages share one template); Puffiness range and default from Studio (Studio, WrapPuffinessDefaultPercent); binding rule rustudio's |
+| Layered clothing | an Accessory whose Handle has an enabled WrapLayer fits onto the character's WrapTarget cages: inner cage (ReferenceMeshContent at ReferenceOrigin) and body cage points paired by template UV; garments go on in Order, each next one onto the previous one's fitted outer cage (CageMeshContent at CageOrigin); each garment vertex follows its 4 nearest inner-cage points (inverse-square weights) and its height above them × Puffiness (clamped to [−1, 1], default 1, as Studio's setter does); accessories put on during Play attach by matching attachment names like spawn-time ones; drawn cut by body part so it follows the joints | Roblox docs (WrapLayer, WrapTarget, cages share one template); Puffiness range and default from Studio (Studio, WrapPuffinessDefaultPercent); binding rule rostudio's |
 
 ## Physics (rapier3d)
 
@@ -194,7 +194,7 @@ by id.
 | Assemblies | parts joined by rigid joints (Weld, ManualWeld, WeldConstraint, Snap, Glue, Motor6D, Motor) are one assembly; an assembly with an Anchored part is anchored | Roblox docs (Assemblies) |
 | Bodies | anchored assembly → fixed colliders built once; other assembly → one dynamic body with one collider per part (root = biggest part); CanCollide=false → sensor (still reports touches) | Roblox docs (Anchored, CanCollide, CanTouch); root choice estimated |
 | Sleeping | bodies that stay still for 2 s sleep; rapier length scale 5 studs for its sleep thresholds and contact tolerances | estimated |
-| Updates | only assemblies whose parts, joints or flags changed are rebuilt; a script moving a part moves its whole assembly | Roblox docs; incremental update is rustudio's |
+| Updates | only assemblies whose parts, joints or flags changed are rebuilt; a script moving a part moves its whole assembly | Roblox docs; incremental update is rostudio's |
 | Humanoid models | an assembly holding a HumanoidRootPart keeps its rotation locked (stays upright) | estimated |
 | Material | density 0.7, friction 0.3, elasticity 0.5 for every part | Plastic PhysicalProperties (Roblox docs); per-material values not used yet |
 | Shapes | Block, Ball (radius = smallest size / 2), Cylinder (along X), Wedge, CornerWedge; MeshParts by CollisionFidelity (see "Collision"); Unions use their box | Roblox docs |
@@ -208,7 +208,7 @@ by id.
 | Value | Setting | Source |
 |---|---|---|
 | Formats | Roblox mesh 1.00–5.00, 6.00 and 7.00 (plain COREMESH), OBJ; Draco-compressed 7.00 meshes are skipped with an Output warning | community-documented mesh format |
-| Sources | `rbxasset://` → the content folder you choose (RUSTUDIO_CONTENT_DIR, else ~/.local/share/rustudio/content); `file://`, absolute and relative paths (for a place's own properties in Edit only: while scripts run (Play/Run) place content — images, meshes, sounds — loads only `rbxasset://` inside the content folder, cloud ids and engine-generated `rbxtemp://` ids, checked before every cache, since what renders or plays can be read back; RUSTUDIO_ALLOW_LOCAL_CONTENT=1 lifts that for local development. A place folder holding a `.rustudio-local-content` marker keeps its own files loadable in Play too. A script loading content itself (CreateEditableMeshAsync / CreateEditableImageAsync) never gets local files, except files inside such a marked folder, named as a MeshId would name them); `rbxassetid://`, `?id=` and plain ids download (below) | clean room: no Roblox program files, no private endpoints |
+| Sources | `rbxasset://` → the content folder you choose (ROSTUDIO_CONTENT_DIR, else ~/.local/share/rostudio/content); `file://`, absolute and relative paths (for a place's own properties in Edit only: while scripts run (Play/Run) place content — images, meshes, sounds — loads only `rbxasset://` inside the content folder, cloud ids and engine-generated `rbxtemp://` ids, checked before every cache, since what renders or plays can be read back; ROSTUDIO_ALLOW_LOCAL_CONTENT=1 lifts that for local development. A place folder holding a `.rostudio-local-content` marker keeps its own files loadable in Play too. A script loading content itself (CreateEditableMeshAsync / CreateEditableImageAsync) never gets local files, except files inside such a marked folder, named as a MeshId would name them); `rbxassetid://`, `?id=` and plain ids download (below) | clean room: no Roblox program files, no private endpoints |
 | MeshPart | mesh stretched to the part's Size | Roblox docs |
 | SpecialMesh (FileMesh) | mesh at its own size × Scale, shifted by Offset | Roblox docs |
 
@@ -220,7 +220,7 @@ by id.
 | Auth | signed in: the session cookie (assets served only to signed-in accounts included: the current dynamic head, catalog layered clothing, the account's private places); signed out or refused: the same endpoint anonymously for public assets. Background loads (cages, animations, packs) try anonymous first, then the session | AUTH.md; round 10 probes |
 | Meshes 7.00 | COREMESH chunk v2 = u32 length + a Draco bitstream (Position, Normal, TexCoord attributes and triangles), decoded with draco-core; e.g. the dynamic head 123480233606534: 5 406 points, 1.196 × 1.203 × 1.198 studs, the Head part's Size in Studio's file | the mesh bytes ("DRACO" magic after the length); characterR15DynamicHeadV2.rbxm |
 | InsertService:LoadAsset | the local asset store, the upload ledger, the cache; signed in, a model not on disk is downloaded with the session (waiting for it; a failure is remembered for the run) | Roblox docs (LoadAsset yields) |
-| Cache | ~/.cache/rustudio/assets/{id}_v{version or latest}.bin (RUSTUDIO_CACHE_DIR overrides); read before any download, gzip bodies unpacked first | chosen |
+| Cache | ~/.cache/rostudio/assets/{id}_v{version or latest}.bin (ROSTUDIO_CACHE_DIR overrides); read before any download, gzip bodies unpacked first | chosen |
 | Textures | PNG, JPEG, DDS (BC1/BC2/BC3 and uncompressed) | community-documented formats |
 | Applied | MeshId / MeshContent, TextureID, SpecialMesh TextureId, SurfaceAppearance ColorMap (replaces the part colour where opaque), Decal (one image stretched over a face) and Texture (repeats every StudsPerTileU/V, offset by OffsetStudsU/V) | Roblox docs |
 | Decal look | multiplied by Color3, Transparency respected, drawn just above the face | Roblox docs; draw offset estimated |
@@ -243,7 +243,7 @@ by id.
 | New / Open / Save / Save as | Ctrl+N / Ctrl+O / Ctrl+S / Ctrl+Shift+S | estimated |
 | Multi-select | Ctrl or Shift click (viewport), Ctrl toggle / Shift range (Explorer), drag box | request (multi-select) |
 
-## Touch screens (Android, crates/rustudio-engine/src/touch_input.rs)
+## Touch screens (Android, crates/rostudio-engine/src/touch_input.rs)
 
 | Rule | What the code does | Source |
 |---|---|---|
@@ -253,7 +253,7 @@ by id.
 | Pinch zoom | a pinch that doubles the distance between two fingers zooms like 4 wheel notches (`PINCH_NOTCHES_PER_DOUBLING`), toward the point between the fingers; in Play it is the game's wheel input | estimated (Roblox's touch camera zooms about that far for that pinch) |
 | Movement stick | in Play a finger landing in the bottom-left 35% × 50% of the view is the stick; its knob moves up to 56 pt from where the finger landed, nothing within 10 pt, and a direction counts past ~22° off the other axis (eight directions, W/A/S/D held) | estimated (Roblox's dynamic thumbstick appears under the finger the same way) |
 | Jump button | a 72 pt square 28 pt from the bottom-right corner holds Space | estimated (Roblox's is 70 × 70) |
-| The game's fingers | with touch identity (Android, `RUSTUDIO_TOUCH`), fingers on the game view are the game's: each is one `UserInputType.Touch` InputObject for its life (GuiObject InputBegan / InputChanged / InputEnded, UserInputService InputBegan / TouchStarted …), and the stick and jump button above give way to Roblox's own (the PlayerModule's DynamicThumbstick / TouchJump through the input action system: `TouchPosition`, `TouchDelta`, `TouchPinch`, `UIButton`, `UIModifier`). Gestures (`TOUCH_TAP_MS` 300 ms within 12 px → TouchTap / TouchTapInWorld / GuiObject.TouchTap; still 500 ms → TouchLongPress; 10 px → TouchPan; two fingers → TouchPinch / TouchRotate; a pan lifted over 1000 px/s and 50 px → TouchSwipe) | estimated (iOS's recognizers, which Roblox's gestures follow: 10 pt pan slop, 0.5 s long press; Android's 300 ms tap timeout) |
+| The game's fingers | with touch identity (Android, `ROSTUDIO_TOUCH`), fingers on the game view are the game's: each is one `UserInputType.Touch` InputObject for its life (GuiObject InputBegan / InputChanged / InputEnded, UserInputService InputBegan / TouchStarted …), and the stick and jump button above give way to Roblox's own (the PlayerModule's DynamicThumbstick / TouchJump through the input action system: `TouchPosition`, `TouchDelta`, `TouchPinch`, `UIButton`, `UIModifier`). Gestures (`TOUCH_TAP_MS` 300 ms within 12 px → TouchTap / TouchTapInWorld / GuiObject.TouchTap; still 500 ms → TouchLongPress; 10 px → TouchPan; two fingers → TouchPinch / TouchRotate; a pan lifted over 1000 px/s and 50 px → TouchSwipe) | estimated (iOS's recognizers, which Roblox's gestures follow: 10 pt pan slop, 0.5 s long press; Android's 300 ms tap timeout) |
 
 ## New objects and the starter place
 
@@ -301,8 +301,8 @@ levels; "linear" is light before the tone curve.
 | ColorShift_Top | tints the sun by its hue only (averaged to 1); black/grey/white change nothing | calib2 clock14shift; ColorShift_Bottom has no effect (clock14shiftbot) |
 | Sun direction | (cos θ cos φ, sin θ cos φ, sin φ), θ = (ClockTime − 6)·15°, φ = latitude − 23.5°; ClockTime first clamped to [0, 24] and cut to whole seconds | Lighting:GetSunDirection at 5 clock times, error < 0.001; cached at Lighting |
 | Ambient / OutdoorAmbient | Ambient² + max(Outdoor² − Ambient², 0) × sky visibility (outdoors: the larger of the two), at night too | calib.json; future_night side face 130 vs 132 |
-| Sky visibility (rustudio) | 0 under a roof: highest underside of mostly-opaque parts over each 4-stud cell, 128² cells around the camera | rustudio approximation of Studio's 4-stud lighting voxels |
-| Sun shadows | 2048² shadow map, ±128 studs around the view, 3×3 filter | rustudio; Studio's edge is slightly softer (future_day base_shadow 29 vs 30) |
+| Sky visibility (rostudio) | 0 under a roof: highest underside of mostly-opaque parts over each 4-stud cell, 128² cells around the camera | rostudio approximation of Studio's 4-stud lighting voxels |
+| Sun shadows | 2048² shadow map, ±128 studs around the view, 3×3 filter | rostudio; Studio's edge is slightly softer (future_day base_shadow 29 vs 30) |
 | Local lights (LightingStyle Realistic) | Color² × Brightness × 1.06 × window × 110/(110 + x²) × N·L, x = clamp(d, 0.7R, R) − 0.7R, window = 2t³ − 3t² + 1, t = x / 0.3R | 5 PointLight profiles (B 0.5–2, R 20–40, height 4–8), RMS ~3 levels (lightcal.json, fit_light3.py) |
 | SpotLight cone | Angle is the full cone: cos cut = cos(Angle/2), strength × sat((cos − cos cut)/(1 − cos cut))² | Future spot 60° at height 10: 97 under it vs 99 predicted, edge at 5.5 studs vs 5.77 (studio_spot60.png); a Light1-like spot (studio_spot2.png) |
 | Lights in Attachments | at the attachment's world CFrame, Face relative to it (Front = LookVector) | studio_spot2 (Attachment spot) matches |
@@ -353,10 +353,10 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | Explorer | rows rebuilt only when the tree, names, expansion or filter change; only visible rows are drawn | estimated |
 | Malicious scripts | scripts named like the classic free-model "Virus" don't run: "Script X detected as malicious.  Script will not run." | Roblox Studio (offline Studio) Output on og.rbxl |
 | Unpublished DataStores | GetDataStore errors "You must publish this place to the web to access DataStore." while PlaceId is 0 | Roblox Studio (offline Studio) Output on og.rbxl |
-| Local asset store | asset ids load from ~/.local/share/rustudio/assets/<id>[.ext] (RUSTUDIO_LOCAL_ASSETS) before downloading, read only | person's request (offline Studio serves its assets from there) |
+| Local asset store | asset ids load from ~/.local/share/rostudio/assets/<id>[.ext] (ROSTUDIO_LOCAL_ASSETS) before downloading, read only | person's request (offline Studio serves its assets from there) |
 | Script budget | each side resumes waiting scripts for at most 6 ms per frame; the rest resume next frame; a single resume over 3 s errors with the script and line | estimated |
 | Replication | physics movement is copied without Changed events (as in Roblox); property ops are de-duplicated per frame; removals walk only the removed subtree | Roblox docs (Changed doesn't fire for physics); rest estimated |
-| Self-test perf check | opens og.rbxl (or RUSTUDIO_PERF_PLACE), Play for 10 s after a 3 s warm-up, records average and 1% low; passes at ≥ 60 fps average | person's request |
+| Self-test perf check | opens og.rbxl (or ROSTUDIO_PERF_PLACE), Play for 10 s after a 3 s warm-up, records average and 1% low; passes at ≥ 60 fps average | person's request |
 
 ## Shapes and meshes on parts
 
@@ -376,7 +376,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | Serialised twins | Humanoid.Health reads Health_XML when the file stores it that way | rbx-dom reflection database |
 | ClickDetector | MouseClick / RightMouseClick (player), MouseHoverEnter / MouseHoverLeave; the detector can sit in the part or any Model above it; within MaxActivationDistance (default 32) of the character; hand cursor over clickable parts | Roblox docs |
 | Mouse | Player:GetMouse(): Hit, Target, Origin, UnitRay, X, Y, ViewSizeX/Y; Button1/2 Down/Up | Roblox docs |
-| Chat | "/" opens a chat box over the viewport; Enter fires Player.Chatted(message) on both sides and shows the line for 30 s; ServerScriptService.ChatServiceRunner with a ChatService stand-in module is added when missing | Roblox docs; the stand-in is rustudio's own |
+| Chat | "/" opens a chat box over the viewport; Enter fires Player.Chatted(message) on both sides and shows the line for 30 s; ServerScriptService.ChatServiceRunner with a ChatService stand-in module is added when missing | Roblox docs; the stand-in is rostudio's own |
 | Sound | Play, Stop, Pause, Resume, Playing, Looped, Volume, PlaybackSpeed, TimePosition, TimeLength, IsPlaying; Played / Stopped / Paused / Resumed / Ended / DidLoop; real audio (Ogg, MP3, WAV, FLAC) from the content folder, files or asset ids; sounds saved Playing start with the game; sounds in parts fade as min(1, RollOffMinDistance / distance), silent past RollOffMaxDistance | Roblox docs; Volume above 1 grows as 1 + 0.5·ln(v) (estimated) |
 | Humanoid | Health / MaxHealth / Died / TakeDamage; MoveTo and WalkToPoint walk the player or an NPC at WalkSpeed (reached within 1 stud, gives up after 8 s, MoveToFinished); Jump; Sit and PlatformStand stop walking; LoadAnimation returns an AnimationTrack (Play / Stop / Stopped / Ended, no keyframes yet); EquipTool / UnequipTools; ChangeState(Jumping); accessories | Roblox docs; reach distance estimated |
 | Tools | StarterPack tools in the Backpack (their Scripts run there); hotbar over the viewport (keys 1–9 or click); equipping welds the Handle to the right hand (RightGripAttachment × Tool.Grip⁻¹), Equipped / Unequipped; left click fires Activated / Deactivated | Roblox docs |
@@ -385,7 +385,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | CollectionService | AddTag / RemoveTag / HasTag / GetTags / GetTagged / GetAllTags / GetInstanceAddedSignal / GetInstanceRemovedSignal, and Instance:AddTag/HasTag/RemoveTag/GetTags (tags stored in the Tags property) | Roblox docs |
 | Debris | AddItem(instance, lifetime = 10) | Roblox docs |
 | World queries | Raycast (RaycastParams), FindPartOnRay(+IgnoreList/Whitelist), FindPartsInRegion3(+lists), GetPartBoundsInBox / InRadius, GetPartsInPart (true shapes, see "Spatial queries") | Roblox docs |
-| Other services | HttpService JSONEncode / JSONDecode / GenerateGUID / UrlEncode (requests error "Http requests are not enabled", like a place with HTTP off); DataStores kept in memory for the session; PhysicsService collision groups recorded but not yet used by physics; ContextActionService BindAction on keys; RunService BindToRenderStep; Marketplace / Teleport / Badge calls warn and do nothing | Roblox docs; in-memory DataStores and inert purchases are rustudio's choices |
+| Other services | HttpService JSONEncode / JSONDecode / GenerateGUID / UrlEncode (requests error "Http requests are not enabled", like a place with HTTP off); DataStores kept in memory for the session; PhysicsService collision groups recorded but not yet used by physics; ContextActionService BindAction on keys; RunService BindToRenderStep; Marketplace / Teleport / Badge calls warn and do nothing | Roblox docs; in-memory DataStores and inert purchases are rostudio's choices |
 | Terrain editing | FillBlock, FillBall, … warn once and leave the terrain as saved | not implemented yet |
 | Avatar type | StarterPlayer.GameSettingsAvatar R6 / R15 picks the rig; PlayerChoice uses the avatar or toolbar | Roblox docs |
 
@@ -394,17 +394,17 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | Value | Setting | Source |
 |---|---|---|
 | Voxels | Workspace.Terrain.SmoothGrid, 4-stud voxels, occupancy (b + 1) / 256 | rbx-dom community docs |
-| Surface | surface nets at occupancy 0.5, one mesh per material | rustudio's choice |
-| Colours | the place's Terrain.MaterialColors, else rustudio's own flat colour per material; water 45% opaque | MaterialColors layout from rbx-dom docs; colours and water opacity estimated |
+| Surface | surface nets at occupancy 0.5, one mesh per material | rostudio's choice |
+| Colours | the place's Terrain.MaterialColors, else rostudio's own flat colour per material; water 45% opaque | MaterialColors layout from rbx-dom docs; colours and water opacity estimated |
 
 ## Side by side with Roblox Studio (offline Studio, offline)
 
-| Place | Studio | rustudio | Source |
+| Place | Studio | rostudio | Source |
 |---|---|---|---|
-| og.rbxl, edit, camera (0, 600, 600) pitch −35° | the same zones, buildings and terrain water; Studio draws the mesh trees, rocks and lava from local assets and lighter, more opaque water | same layout; meshes now load from the same local store | an offline Studio screenshot 1-20261101-020500-066.png vs `rustudio --camera 0,600,600,0,-35` |
+| og.rbxl, edit, camera (0, 600, 600) pitch −35° | the same zones, buildings and terrain water; Studio draws the mesh trees, rocks and lava from local assets and lighter, more opaque water | same layout; meshes now load from the same local store | an offline Studio screenshot 1-20261101-020500-066.png vs `rostudio --camera 0,600,600,0,-35` |
 | og.rbxl, Play, Output | asset-fetch failures (offline), "Virus … detected as malicious. Script will not run." ×3, "You must publish this place to the web to access DataStore.", UserHasBadgeAsync internal error, infinite yields on Torso (R15) and charactersCollected | matches for scripts: viruses refused, DataStore error, the same infinite yields | an offline Studio logs |
-| Place A latest, Play (lobby) | lobby room with Place A's menu GUI and scripted camera at the altar; Output: offline asset warnings, GetHumanoidDescriptionFromUserId HTTP 503 | lobby room built and drawn from local assets (≈286 fps); Output: FBX uploads not imported yet (gun kits, perk bottle, grenades, map packs), one missing asset; no GUI drawn; camera follows Place A's Scriptable camera but lands at the player | an offline Studio logs + screenshot 1-20261101-021551-071.png, rustudio --bench / --screenshot |
-| Place A (2026-11-01 build), lobby menu, 863×675 view | "PRIVATE GAME" title and the START GAME / CHANGE MAP / WEAPON KITS / GOBBLEGUM / DR. MONTY'S FACTORY list on tilted panels (SurfaceGuis on parts in front of the camera, AlwaysOnTop), START GAME highlighted orange, party panel top right, map card bottom left, "P Settings" footer; camera at the altar, FOV 50 | the same panels in the same places and perspective, the same fonts (Studio's Builder Extended / Sarpanch / Oswald files), the orange highlight; camera at the altar, no character. The room is darker (lighting look not matched yet) | an offline Studio screenshot 0-20261101-085209-816.png vs `rustudio … --play --window 1148x1104 --screenshot … --shot-after 40` |
+| Place A latest, Play (lobby) | lobby room with Place A's menu GUI and scripted camera at the altar; Output: offline asset warnings, GetHumanoidDescriptionFromUserId HTTP 503 | lobby room built and drawn from local assets (≈286 fps); Output: FBX uploads not imported yet (gun kits, perk bottle, grenades, map packs), one missing asset; no GUI drawn; camera follows Place A's Scriptable camera but lands at the player | an offline Studio logs + screenshot 1-20261101-021551-071.png, rostudio --bench / --screenshot |
+| Place A (2026-11-01 build), lobby menu, 863×675 view | "PRIVATE GAME" title and the START GAME / CHANGE MAP / WEAPON KITS / GOBBLEGUM / DR. MONTY'S FACTORY list on tilted panels (SurfaceGuis on parts in front of the camera, AlwaysOnTop), START GAME highlighted orange, party panel top right, map card bottom left, "P Settings" footer; camera at the altar, FOV 50 | the same panels in the same places and perspective, the same fonts (Studio's Builder Extended / Sarpanch / Oswald files), the orange highlight; camera at the altar, no character. The room is darker (lighting look not matched yet) | an offline Studio screenshot 0-20261101-085209-816.png vs `rostudio … --play --window 1148x1104 --screenshot … --shot-after 40` |
 | … Weapon Kits (click WEAPON KITS) | dark page, "WEAPON KITS" title, eight category cards in a grid with gun outline images and names | the same page, grid positions and images (the click goes through the SurfaceGui button) | an offline Studio 0-20261101-085218-785.png vs `--click 110,209@38` |
 | … in a match (START GAME, Map 1) | loading screen, then the HUD: portrait and 500 points bottom left, crosshair, ammo 8 / 32 "MR6" with the grenade icon bottom right; view on the shelves; the MR6 (its part replica: the FBX packs don't load in Studio offline) held by the yellow right arm from the bottom right. Viewmodel at render time: MR6 0.90–1.50 studs ahead, 0.07–0.45 below the eye; right arm at (0.34, −0.54, −0.32) from the camera | the same loading screen, HUD and view; the MR6 drawn from its imported FBX meshes in the same place, 0.94–1.50 ahead and 0.06–0.42 below; right arm at (0.34, −0.54, −0.32) in the same yellow | an offline Studio 0-20261101-105553-348.png plus a render-step probe vs `--luau client vm.luau@101 --shot-after 104` |
 
@@ -438,7 +438,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 
 | Value | Setting | Source |
 |---|---|---|
-| Where | an asset id whose file in the local asset store (`<id>.fbx`) or the rbxasset upload ledger is an FBX; read only and imported in memory (meshes kept as rbxtemp://rustudio/fbx/<id>/<n>); nothing is written to the store or the ledger | person's rule (the offline Studio and rbxasset folders are shared) |
+| Where | an asset id whose file in the local asset store (`<id>.fbx`) or the rbxasset upload ledger is an FBX; read only and imported in memory (meshes kept as rbxtemp://rostudio/fbx/<id>/<n>); nothing is written to the store or the ledger | person's rule (the offline Studio and rbxasset folders are shared) |
 | What comes out | a Model holding one MeshPart per mesh node, named after the node; empty nodes become Models and children nest under them; MeshParts are re-centred on their own bounds (CFrame at the centre, Size = bounds) and anchored; a material's DiffuseColor becomes Color, an embedded texture the TextureID | Roblox's FBX import; Place A' loaders keep the MeshParts by name |
 | Units and axes | node transforms (translation, pre/post rotation, XYZ rotation, scaling, pivots) and GlobalSettings UnitScaleFactor applied; 1 metre (100 cm) = 1 stud; then turned 180° about Y | Place A' Shared/GunMeshes records the uploaded meshes' sizes and centres "turned 180 degrees about Y" from gun space; the sample pack imports to exactly those (unit test) |
 | Formats | binary FBX 7.x (zlib-compressed arrays included); ASCII FBX gives a clear error | FBX file layout (community docs) |
@@ -450,7 +450,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 | Raycast, GetPartBoundsInBox / InRadius, GetPartsInPart, FindPartsInRegion3 | a 16-stud grid over the Workspace's parts, kept up to date from the document's change journal; rays walk it 64 studs at a time; parts covering more than 512 cells, and boxes over 4 096 cells, fall back to testing every part | estimated; Place A's nav grid (tens of thousands of include-list rays) now builds in 40 s, Studio's own time, instead of minutes |
 
 | Ray starting inside a part | a ray that starts inside a part's box doesn't hit that part | Roblox docs (raycasting); Place A's gun-near-a-wall check had pulled the gun back because its ray started inside a big collision part |
-| MeshParts / unions | queried by Studio's stored collision pieces (PhysicalConfigData, `CSGPHS` v8: convex hulls split by an Edgebreaker CLERS stream, plus explicit triangle pieces; crates/rustudio-physics/src/physics_mesh.rs), stretched by Size / InitialSize; the blob also gives CollisionFidelity (type byte 1 Hull, 2 Default, 3 Precise, `BLOCK` Box: the file has no such property). Rays meet the pieces as stored; a ray starting inside any piece (or on a solid piece's face) skips the whole part; flat pieces are hit but never contain the origin. Spherecast / Blockcast / Shapecast meet the pieces scaled towards the part's centre by (half − 0.05) / half per axis, and skip only the pieces they start in. Box fidelity is the box. Without a blob: the mesh's own triangles (CollisionFidelity other than Box) | Studio encoder Studio / decoder Studio / CLERS writer Studio; Studio probes (checks/laser-tag-parity/raycast); Place A's "Terrain" collision meshes for the blob-less case |
+| MeshParts / unions | queried by Studio's stored collision pieces (PhysicalConfigData, `CSGPHS` v8: convex hulls split by an Edgebreaker CLERS stream, plus explicit triangle pieces; crates/rostudio-physics/src/physics_mesh.rs), stretched by Size / InitialSize; the blob also gives CollisionFidelity (type byte 1 Hull, 2 Default, 3 Precise, `BLOCK` Box: the file has no such property). Rays meet the pieces as stored; a ray starting inside any piece (or on a solid piece's face) skips the whole part; flat pieces are hit but never contain the origin. Spherecast / Blockcast / Shapecast meet the pieces scaled towards the part's centre by (half − 0.05) / half per axis, and skip only the pieces they start in. Box fidelity is the box. Without a blob: the mesh's own triangles (CollisionFidelity other than Box) | Studio encoder Studio / decoder Studio / CLERS writer Studio; Studio probes (checks/laser-tag-parity/raycast); Place A's "Terrain" collision meshes for the blob-less case |
 | CanQuery | only counts once CanCollide is off: a CanCollide part is queried whatever its CanQuery | Studio: Laser Tag's spawn forcefields and containment walls (CanCollide, CanQuery false) are hit |
 | Box contacts | rays: a ray that only touches an edge or corner (no length inside) misses; the normal is the face entered, or the faces entered together summed at an edge / corner ((-1, -1, 1) / √3 into a corner); a ray along a face's plane enters through the face ahead. Sweeps against boxes are exact (sphere: root of the centre-to-box distance; box: moving separating axes) | Studio probes; parry's GJK cast was up to 0.29 studs short on Laser Tag's 381-stud FLOOR |
 | CollisionGroup | RaycastParams / OverlapParams.CollisionGroup skips parts whose CollisionGroup was set not to collide with it (PhysicsService:CollisionGroupSetCollidable on that side) | Roblox docs; Place A's "WeaponRay" group |
@@ -459,7 +459,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 
 | Value | Setting | Source |
 |---|---|---|
-| rbxasset:// | read at run time from RUSTUDIO_CONTENT_DIR or ~/.local/share/rustudio/content (which the person may point at their own Studio install); nothing from it is copied, cached or shipped | person's request |
+| rbxasset:// | read at run time from ROSTUDIO_CONTENT_DIR or ~/.local/share/rostudio/content (which the person may point at their own Studio install); nothing from it is copied, cached or shipped | person's request |
 | Formats | .mesh (text 1.00/1.01 and binary 2.00–7.00), PNG, JPEG, DDS, and Ogg / MP3 / WAV / FLAC sounds | community docs |
 | Tests | the self-test writes its own generated mesh, PNG and WAV into a temporary content folder | no Studio files needed |
 
@@ -469,15 +469,15 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 |---|---|---|
 | Frames before the screenshot | 120 (or `--shot-after S` seconds, which also saves FILE.view.png, just the 3D view) | Craft Anything requirement |
 | Timed input | `--click X,Y@S` (3D view pixels), `--key NAME@S`, `--luau server|client FILE@S` (runs Luau on that side of Play, like the offline Studio's run_luau), `--log FILE` (Output), `--window WxH` (1148×1104 gives Studio's 863×675 view); `--play` starts once the view has its size | test harness |
-| Test runs | --screenshot, --self-test and --bench run inside a headless gamescope (RUSTUDIO_VISIBLE_TESTS=1 shows them) | person's request |
+| Test runs | --screenshot, --self-test and --bench run inside a headless gamescope (ROSTUDIO_VISIBLE_TESTS=1 shows them) | person's request |
 | --bench | 3 s warm-up, then N s (default 10) without vsync at 1265×900; edit mode frames the whole place and turns the camera 36°/s | estimated |
-| Lighting checks | RUSTUDIO_NO_GRID=1 hides the editor grid (Studio's test views have none); RUSTUDIO_SHADE_DEBUG=normals, albedo or uv draws that instead of light; RUSTUDIO_LIGHT_DEBUG=1 prints the nearest lights sent to the shader | test harness |
+| Lighting checks | ROSTUDIO_NO_GRID=1 hides the editor grid (Studio's test views have none); ROSTUDIO_SHADE_DEBUG=normals, albedo or uv draws that instead of light; ROSTUDIO_LIGHT_DEBUG=1 prints the nearest lights sent to the shader | test harness |
 
 ## Round 12: engine (Place A playable, sounds, API gaps)
 
 ### Sounds
 
-| Rule | Roblox | rustudio |
+| Rule | Roblox | rostudio |
 |---|---|---|
 | PlaybackRegionsEnabled | the sound plays PlaybackRegion (Min..Max) of its asset; looped, it wraps over LoopRegion (else PlaybackRegion) | `audio::Region`: the source starts at Min (unless TimePosition is inside), stops at Max, wraps over the loop span; TimePosition / Ended / DidLoop follow the same spans. Place A's SoundBank keeps many clips in one sheet: without this every clip played the whole sheet |
 | A Sound leaving the DataModel | stops (Destroy, Debris, Parent = nil) | each frame, a track whose Sound no longer descends from the DataModel on either side is stopped |
@@ -488,7 +488,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 
 ### From Studio (Studio, round 12)
 
-| Member | Studio's code | Rule | rustudio |
+| Member | Studio's code | Rule | rostudio |
 |---|---|---|---|
 | Sound.IsPaused | getter: `return Sound == 0` | the same byte Playing and IsPlaying read: **IsPaused = not Playing**, so a sound that never played or has ended reads IsPaused true | restored (round 12 had briefly made it "only after Pause"; AUDIO-BUG.md's "Defect 1" was Studio's real behaviour) |
 | Sound.Playing (set) | ; `cmp al,; je return` | setting the value it already has does nothing; otherwise stores it and calls the sound's play-state hook | idempotent, as implemented |
@@ -501,7 +501,7 @@ now sit where Place A puts them (Attachment.WorldCFrame was missing).
 
 ### Spatial queries (the Place A match: enemies never spawned)
 
-| Query | Roblox | rustudio |
+| Query | Roblox | rostudio |
 |---|---|---|
 | Raycast normal on a MeshPart | the hit triangle's surface normal | `assets::ray_triangles_normal`, to world by the inverse-transpose of the mesh scale (it was the bounding box face's: Normal.Y = 0 on Map 1's baked terrain, so Place A's nav grid found no floor outside and no spawn reached a window) |
 | Raycast on a Ball / Cylinder / Wedge / CornerWedge | the true shape: a ray down at x = 1 onto a 4-stud ball at y 110 hits (1, 111.732, 0) n (0.5, 0.866, 0) d 8.268; a WedgePart's slope (normal (0, 0.707, -0.707), rising toward +Z) at its centre height | `query_shapes::ray_part`: sphere / X-axis cylinder (radius = min of the Y, Z half sizes) / convex faces in unit-cube space, normal by the inverse-transpose of the size (it was the box's top face: wedge ramps read as 4-stud steps) |
@@ -521,15 +521,15 @@ LastInputTypeChanged, Humanoid.PlatformStanding.
 
 | What | Rule | Evidence |
 |---|---|---|
-| Default glow | without a BloomEffect, the bloom pass runs with BloomEffect's defaults (`DEFAULT_GLOW_*`: Intensity 1, Size 24 px, Threshold 2) | Studio's control shot glows ~12 px around a 1-stud Neon bar in a place with no post effects; rustudio's halo now within ~8 levels |
-| os.clock | seconds since the process started (Studio: 2633 s into a long session), not the machine's uptime (Luau's built-in on Linux); `RUSTUDIO_CLOCK_BASE` (harness only) = Studio's reading at Play + time() | Place A's menu camera, which sways on os.clock, now matches Studio's to 0.15 studs, 0° |
+| Default glow | without a BloomEffect, the bloom pass runs with BloomEffect's defaults (`DEFAULT_GLOW_*`: Intensity 1, Size 24 px, Threshold 2) | Studio's control shot glows ~12 px around a 1-stud Neon bar in a place with no post effects; rostudio's halo now within ~8 levels |
+| os.clock | seconds since the process started (Studio: 2633 s into a long session), not the machine's uptime (Luau's built-in on Linux); `ROSTUDIO_CLOCK_BASE` (harness only) = Studio's reading at Play + time() | Place A's menu camera, which sways on os.clock, now matches Studio's to 0.15 studs, 0° |
 | Coplanar faces | the per-part depth nudge comes from the part's size and position, not its Ref (random per run) | the self-test's night scene read either of two coplanar floors from run to run (8 levels apart) |
-| Lighting self-test | material packs off for the lighting steps (`matpack::set_enabled`) | their Studio references were captured offline in an offline Studio, which can't download packs; rustudio passed only while its packs hadn't arrived |
+| Lighting self-test | material packs off for the lighting steps (`matpack::set_enabled`) | their Studio references were captured offline in an offline Studio, which can't download packs; rostudio passed only while its packs hadn't arrived |
 
 ### Gap telemetry and coverage
 
-`RUSTUDIO_GAPS=FILE` (crates/rustudio-core/src/telemetry.rs) records, against app/api-dump.json,
-every touch of a real member rustudio lacks (missing, call-unimplemented,
+`ROSTUDIO_GAPS=FILE` (crates/rostudio-core/src/telemetry.rs) records, against app/api-dump.json,
+every touch of a real member rostudio lacks (missing, call-unimplemented,
 default-only run-time properties, write-ignored, event-unwired), with the
 scripts. build.rs scans the engine's sources for the properties it reads or
 writes (`prop(…, "X")`, `ustr("X")`) and the event names it mentions outside
@@ -553,7 +553,7 @@ fired 11 shots, downed, 0 error lines).
 
 ## Round 13: humanoid states, collision groups, Place A as a game
 
-### Collision groups (crates/rustudio-core/src/collision_groups.rs)
+### Collision groups (crates/rostudio-core/src/collision_groups.rs)
 
 PhysicsService groups were a Luau table in each script VM, so the client
 never saw the groups Place A's server registers: its weapon rays
@@ -593,20 +593,20 @@ Place A's chapel at run time (Shared/NightLighting: ClockTime 07:45, Brightness
 0.35, Ambient (8, 9, 14), OutdoorAmbient (12, 15, 24), ColorShift_Top
 (140, 175, 230), EnvironmentDiffuseScale 0.08, fog 40–400, GlobalShadows
 off, Technology Voxel → Soft) in a roofed room with Place A's spot / point light
-values, no spawn ForceField. Studio vs rustudio at 10 s: MAE 20.4. The sun
+values, no spawn ForceField. Studio vs rostudio at 10 s: MAE 20.4. The sun
 through the walls (GlobalShadows off) matches; the gap is Soft spot lights:
 Studio spreads a downward SpotLight (Brightness 2, Range 32, Angle 60) over
-the back wall 10 studs off its axis, rustudio keeps it inside the cone. The
+the back wall 10 studs off its axis, rostudio keeps it inside the cone. The
 captures are in `../checks/compare/night/` (a calibration, not in score.json).
 
 Studio also draws the spawn ForceField bubble at 10 s in demo and control
-(SpawnLocation.Duration 10); rustudio draws no ForceField yet.
+(SpawnLocation.Duration 10); rostudio draws no ForceField yet.
 
 ### From Studio (Studio, round 13)
 
 **Collision groups** (PhysicsService / WorldRoot):
 
-| Rule | Function | rustudio |
+| Rule | Function | rostudio |
 |---|---|---|
 | Name: empty → "Collision group requires a valid name."; "Default" → "Can not use/change the Default collision group."; over 100 bytes (0x64) → "Collision group name length cannot exceed 100 chars" | | `collision_groups::check_name` (Register, Unregister, Rename) |
 | RegisterCollisionGroup: the name check, then ≥ 32 groups (Default counts) → "Cannot register more than 32 collision groups.", then a taken name → "Could not register collision group, the name already exists." | | `CollisionGroups::register` (was: silently ignored) |
@@ -624,8 +624,8 @@ immediate "SeatWeld"; Part0 = seat, Part1 = the root, parent = seat):
   the basis built from (0, −1, 0) and (0, 0, −1), i.e.
   Angles(−π/2, 0, 0). 0.5 is.
 - R6: y = −(max(root.Size.Y, 0.05) × 0.5 + 0.5) : −1.5 for the 2-stud root.
-Measured:   −1.487 on rustudio's default R15 rig, root 1.99 over the seat's centre.
-- rustudio builds the weld this way (library.luau `__rs_seat`) and places
+Measured:   −1.487 on rostudio's default R15 rig, root 1.99 over the seat's centre.
+- rostudio builds the weld this way (library.luau `__rs_seat`) and places
   the seated root at seat · C0 · C1⁻¹ from the weld itself (play.rs), so a
   script editing the SeatWeld moves the sitter as in Roblox. (The old fixed
   1.5-stud offset was only the R6 case.)
@@ -641,9 +641,9 @@ Proved: StateChanged   Ragdoll → GettingUp → Running after ChangeState(Ragdo
 every state's timer at 0):
 
 - RBX::HUMAN::FallingDown,: timer = 3.0
-  (0x40400000), then GettingUp. rustudio: `FALLING_DOWN_S` 3.0 (was a 1 s
+  (0x40400000), then GettingUp. rostudio: `FALLING_DOWN_S` 3.0 (was a 1 s
   estimate). Proved: StateChanged FallingDown@0.0 → GettingUp@3.0.
-The controller's character never tips,   so rustudio leaves GettingUp on the next step (`GETTING_UP_S` 0).
+The controller's character never tips,   so rostudio leaves GettingUp on the next step (`GETTING_UP_S` 0).
 
 **Climbing**:
 
@@ -663,7 +663,7 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   1/240 s step: vertical closes 0.625 of the gap (re-grab from −0.8175:
   6.6934, then 10.5663, 11.1109 after two more steps each); horizontal the
   same but at most 3.0902 per step (walk-off 0 → 3.0902 → 9.2705 →
-  14.6352). rustudio: `physics::climb_step`, `mech::climb_controller`,
+  14.6352). rostudio: `physics::climb_step`, `mech::climb_controller`,
   `CLIMB_GAIN_PER_STEP`, `CLIMB_HORIZONTAL_STEP_MAX`, `humanoid_steps`.
 - FindLadder (classic, Studio; Studio is the
   ControllerManager sensor). Look = the root CFrame's look vector. Broad
@@ -693,7 +693,7 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   entry and Climbing is enabled — Running (found → Climbing), Freefall
   (→ Climbing), Climbing (lost → Running); Jumping and Landed have none —
   and then every vtable  updates: Climbing and Freefall 0
-  (Studio), Running/Landed/Jumping 2 (Studio). rustudio:
+  (Studio), Running/Landed/Jumping 2 (Studio). rostudio:
   `play::ladder_interval`, `Character::ladder` / `ladder_wait`.
 - Tilt. Own hidden Studio pid 6184, R6, 80-stud truss centred (0,40,0)
   rotated about X so it leans over the climber; 1 s averages: 0°
@@ -703,9 +703,9 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   away (−5, −10, −20°) the climber bounces off and on (Climbing ↔ Running),
   following the face on average (dz/dy −0.07, −0.14, −0.37). The path
   follows the face exactly (angle within 0.05°) while the speed settles 0.04
-  to 0.33 under 11.2. rustudio: the target is the vertical climb speed turned
+  to 0.33 under 11.2. rostudio: the target is the vertical climb speed turned
   into the plane of the sensor's hit normal, speed kept
-  (`mech::climb_velocity`, a fit, not Studio code); rustudio 10°
+  (`mech::climb_velocity`, a fit, not Studio code); rostudio 10°
   (0,11.0288,1.9508), 20° (0,10.5245,3.8306).
 - Jumping (constructor Studio, previous state 12): impulse along
   normalize(up − flat look); update Studio tops the velocity along it
@@ -716,7 +716,7 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   gravity only: 41.2022); Jumping → Freefall at the next frame start;
   Freefall → Climbing after one step (vy −0.8175); then the 0.625 response.
   StateChanged fires at frame starts, so states change per frame while
-  forces act per step. rustudio: Jumping cannot enter Climbing (its row has
+  forces act per step. rostudio: Jumping cannot enter Climbing (its row has
   no ladder entry), so Climbing → Jumping → Freefall → Climbing takes three
   frames, as in Studio.
 - Held Jump (2026-11-11). Table Studio, row = state + 1 (the reader
@@ -731,7 +731,7 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   Jumping → Freefall → Climbing at 3.034, 3.500, 4.090, 4.590, 5.062,
   5.652 s; rungs and R15 the same. Running on a floor with Jump held jumps
   even next to a ladder (R15 rungs, 1.17 from the face: Running → Jumping).
-  rustudio had climbed only with Jump up, so after one jump off it never
+  rostudio had climbed only with Jump up, so after one jump off it never
   grabbed again. Now `physics::climbs(climbing, on_floor, ladder, jump)` =
   ladder && !(jump && (climbing || on_floor)), used by play.rs.
 - Distance from the ladder (2026-11-11). Nothing pulls the climber in:
@@ -745,15 +745,15 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   0.770 (grabbed at 0.863), rungs 0.519 (torso flush, depth 1); R15 truss
   1.435, rungs 1.035. The 4-stud parts with 1-stud gaps ("Tall" lane) are
   only found at a gap (walked into, Running against a wall at 0.48); grabbed
-  from a jump, 0.49–0.68. rustudio had moved the climber with the old
+  from a jump, 0.49–0.68. rostudio had moved the climber with the old
   radius-1 capsule (`move_character_floating`): root ≥ 1.0 off the face,
   and the round bottom rode out over each rung's lower edge (0.52 → 0.75
   within 4 studs on the Tall lane, more on long climbs). `climb_step` now
   moves the Humanoid body box (`hum_body_shape`, the one Running uses)
-  each 1/240 s step with `hum_controller`. rustudio 60 fps walk-in: R6 0.809,
+  each 1/240 s step with `hum_controller`. rostudio 60 fps walk-in: R6 0.809,
   R15 1.609 (Studio's range: 0.5–0.9 R6, 0.58–1.65 R15).
 - Top lip, pid 6184, 20-stud truss (top Y 20): Climbing at root.Y 22.4788,
-  released at 22.5721 (lowest sample root − 2.557 clears the top; rustudio
+  released at 22.5721 (lowest sample root − 2.557 clears the top; rostudio
   threshold 22.557). Climbing → Running with (0,11.2,0); Running's one step
   (0,10.3825,−0.5958): gravity plus 0.5958/step = 143 studs/s² air steering
   (`HUMANOID_AIR_ACCEL`); Running → Freefall next frame; Freefall → Landed at
@@ -763,7 +763,7 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
   −4.2000, −0.5906, −0.0831; horizontal 3.0902, 9.2705, 14.6352);
   Climbing → Running at 4.0269 with (0,−0.0831,14.6352) once the ladder
   leaves the sensor (root 0.19 further out); then Running falls to rest.
-  rustudio (R6 floor reach root − 4.2): walk-off from 4.157, released at
+  rostudio (R6 floor reach root − 4.2): walk-off from 4.157, released at
   4.145 with (0,−0.22,12.36); its capsule (radius 1) loses the 1.05 sample
   rays sooner than Studio's body.
 - Tests: `ladder_floor_adjusts_scan_origin`,
@@ -819,13 +819,13 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
     the lip. Nothing pushes it over: the vertical climb speed it keeps,
     plus walking on, carries it (Climbing's update Studio has no
     exit impulse).
-  rustudio: the same lanes in the real app (hidden `--play` runs of the
-  same places, the LocalScript using `time()` because rustudio's
+  rostudio: the same lanes in the real app (hidden `--play` runs of the
+  same places, the LocalScript using `time()` because rostudio's
   DistributedGameTime stays 0), and in the test harness at 30–240 fps,
   give the same states and end positions: no block climbs; the table and
   the bar get climbed; the shelves flicker; truss and rung tops end on top
   (R6 climbs 1.038 / 1.050 s for truss and 0.98 s for rungs, R15 1.05 /
-  0.98). The only difference is at the R6 lip, where rustudio's floor rays
+  0.98). The only difference is at the R6 lip, where rostudio's floor rays
   find the top on the first Running frame, so it goes straight to Running
   with no Freefall → Landed. Tests: `walking_into_a_block_never_climbs_like_studio`,
   `overhang_ledges_climb_like_studio`, `ladder_tops_carry_over_like_studio`,
@@ -843,14 +843,14 @@ The controller's character never tips,   so rustudio leaves GettingUp on the nex
 
 - Desired velocity = the move vector v; when its horizontal length is over
   2 × |v.y| it swims flat with v's full length.
-So   the velocity closes on the move vector at 35 /s and Jump settles at   500 / 35 ≈ 14.3 studs/s up. rustudio: `SWIM_GAIN`, `SWIM_RISE_SPEED`   (was 8, estimated). The idle float is the water's buoyancy, not this   state: `SWIM_FLOAT_SPEED` stays an estimate.
+So   the velocity closes on the move vector at 35 /s and Jump settles at   500 / 35 ≈ 14.3 studs/s up. rostudio: `SWIM_GAIN`, `SWIM_RISE_SPEED`   (was 8, estimated). The idle float is the water's buoyancy, not this   state: `SWIM_FLOAT_SPEED` stays an estimate.
 
 **Attributes**:
 
 - Empty → "Attribute name cannot be empty"; over 100 bytes (0x64) →
   "Attribute name exceeds 100 character limit"; any byte that isn't
   alphanumeric (isalnum), '_' or '-' '.' '/' (c − 0x2d ≤ 2) → "Attribute
-  name contains illegal character '%c'". rustudio: `check_attribute_name`
+  name contains illegal character '%c'". rostudio: `check_attribute_name`
   (runtime.rs), `ATTRIBUTE_NAME_MAX`. Proved with "", "a b", 101 × "x"
   and "ok_-./9".
 
@@ -860,7 +860,7 @@ in it, so `SEAT_COOLDOWN_S` stays an estimate.
 ## Round 14: API surface (from Studio)
 
 **Member access messages** (Luau instance bridge, Studio; strings at
-…). The stubs (crates/rustudio-engine/src/stubs.rs) and the runtime
+…). The stubs (crates/rostudio-engine/src/stubs.rs) and the runtime
 use Studio's own wording:
 
 - `%s is not a valid member of %s "%s"` (, raised from
@@ -870,22 +870,22 @@ use Studio's own wording:
 - `%s is a callback member of %s; you can only set the callback value, get
   is not available` (, raised by the __index path at
 ): **reading any callback errors, set or not.**
-  rustudio did answer callback reads (the stored function, or nil); now
+  rostudio did answer callback reads (the stored function, or nil); now
   `index` refuses for every member the dump marks Callback, and the engine's
   own Invoke code reads them through `__rs_get_callback`. The coverage probe
   counts that error as "exists"; only OnInvoke / OnServerInvoke /
-  OnClientInvoke (which rustudio calls) count as "real".
-- Also in the bridge, not yet used by rustudio's messages: `Unable to assign
+  OnClientInvoke (which rostudio calls) count as "real".
+- Also in the bridge, not yet used by rostudio's messages: `Unable to assign
   property %s. It is not scriptable`, `… %s
   expected, got %s`, `… EnumItem of type %s expected, got an
   EnumItem of type %s`.
 
 **Model.WorldPivot** (registration, category "Pivot"):
 
-The box takes each   part's half size through the absolute   rotation matrix: the parts' real extents, not   their centres. rustudio's `model_pivot` fallback did the centres only;   now the extents (two parts 10 and 2 studs long at x 0 and 10: pivot x 3,   was 5). (With a PrimaryPart rustudio keeps the documented   PrimaryPart.CFrame · PivotOffset.)
-- Setter: records an undo step when the value changes , applies it through the model's virtual setter, then   raises the property-changed signal for WorldPivot (descriptor ). rustudio now fires Changed("WorldPivot") /   GetPropertyChangedSignal("WorldPivot") after storing it (PrimaryPart's   PivotOffset, else WorldPivotData).
+The box takes each   part's half size through the absolute   rotation matrix: the parts' real extents, not   their centres. rostudio's `model_pivot` fallback did the centres only;   now the extents (two parts 10 and 2 studs long at x 0 and 10: pivot x 3,   was 5). (With a PrimaryPart rostudio keeps the documented   PrimaryPart.CFrame · PivotOffset.)
+- Setter: records an undo step when the value changes , applies it through the model's virtual setter, then   raises the property-changed signal for WorldPivot (descriptor ). rostudio now fires Changed("WorldPivot") /   GetPropertyChangedSignal("WorldPivot") after storing it (PrimaryPart's   PivotOffset, else WorldPivotData).
 
-**UserInputService:GetGamepadConnected** (registration, implementation): the UserInputType is looked up (FNV-1a over its 4 bytes: basis 0xcbf29ce484222325, prime 0x100000001b3) in the service's gamepad table; found → that entry's connected byte, not found → false. No error for non-gamepad values. rustudio: Gamepad1…8 against the pads its device scan saw, else false.
+**UserInputService:GetGamepadConnected** (registration, implementation): the UserInputType is looked up (FNV-1a over its 4 bytes: basis 0xcbf29ce484222325, prime 0x100000001b3) in the service's gamepad table; found → that entry's connected byte, not found → false. No error for non-gamepad values. rostudio: Gamepad1…8 against the pads its device scan saw, else false.
 
 **Tween.PlaybackState** (registration, category "Behavior"):
 a plain field read; its values come from the tween's
@@ -894,7 +894,7 @@ Playing, Paused, Completed, Cancelled).
 
 ## Round 16: Studio's window, measured in an offline Studio
 
-| What | Studio | rustudio | How it was measured |
+| What | Studio | rostudio | How it was measured |
 |---|---|---|---|
 | Q / E fly direction | along the camera's own up: E held 600 ms with the camera pitched down moved it along CFrame.UpVector (0, 0.914, −0.406) exactly | `camera.rs` `fly` uses `Camera::up()` | a Studio MCP bridge `key e` on the viewport, positions read with `run_luau` |
 | Fly keys | WASD / Q / E work with the mouse anywhere | anywhere but a focused text field / script editor / game TextBox / Play input | Studio behaviour; self-test `camera-keys-anywhere` |
@@ -907,7 +907,7 @@ Playing, Paused, Completed, Cancelled).
 
 ### Round 16, read from Studio
 
-| What | Studio's code | rustudio |
+| What | Studio's code | rostudio |
 |---|---|---|
 | Fly direction | : the key vector at [rsi] is multiplied by the camera's 3×3 rotation loaded from,,; the look column is negated with the sign mask. The y (Q/E) term uses the rotation's up column, so Q/E move along the camera's own up axis. The step is × Camera Speed, and × Camera Shift Speed while Shift is held unless and a setting at == 1 both hold — that exception is not identified yet | `camera.rs` `fly`: normalise the key vector, then right·x + up·y + forward·z (the same orthonormal basis); measured in an offline Studio: E moved along CFrame.UpVector exactly |
 | StarterPlayer.GameSettingsAvatar |  | Avatar Settings (`studio_panels.rs` `set_avatar_type`): an unchanged value makes no edit and no undo step |
@@ -920,7 +920,7 @@ Playing, Paused, Completed, Cancelled).
 Measured over a Studio MCP bridge in the hidden Studio (1280×891, the control place);
 pictures in `checks/ui/studio/`.
 
-| What | Studio (measured) | rustudio |
+| What | Studio (measured) | rostudio |
 |---|---|---|
 | Part drag, snap off | a 4-stud cube at (−12, 2, −16), pressed and dragged with the Select tool, slid over the baseplate to (−9.33, 2, −1.98): it stays resting on the surface under the cursor (Y = 2 = half its height), keeps the grab offset along the surface | `part_drag.rs`: centre = surface hit − grab offset (in the surface plane) + normal × half-extent along the normal |
 | Part drag, 1-stud snap | the same drag ends at (−7, 2, −2): the axes along the surface snap to the Move increment, the axis along the normal doesn't | axes with \|n\| < 0.9 snap to `move_inc` when snapping is on |
@@ -935,15 +935,15 @@ pictures in `checks/ui/studio/`.
 
 ### Round 17, from Studio
 
-Read from `~/.local/share/rustudio/studio/Studio` (sha256 81be5bc2…, an offline Studio) and from the DraggerFramework inside `BuiltInPlugins/Optimized_Embedded_Signature/SelectDragger.rbxm`. Theme colours were confirmed by asking the hidden offline Studio (`settings().Studio.Theme:GetColor`).
+Read from `~/.local/share/rostudio/studio/Studio` (sha256 81be5bc2…, an offline Studio) and from the DraggerFramework inside `BuiltInPlugins/Optimized_Embedded_Signature/SelectDragger.rbxm`. Theme colours were confirmed by asking the hidden offline Studio (`settings().Studio.Theme:GetColor`).
 
-| What | Studio's code | rustudio |
+| What | Studio's code | rostudio |
 |---|---|---|
 | Output colour per message type | builds a list of theme colours indexed by message type: 0 Log → StudioStyleGuideColor 37 MainText (188, 190, 200), 1 Information → 45 InfoText (143, 180, 255), 2 Warning → 43 WarningText (245, 118, 48), 3 Error → 44 ErrorText (231, 87, 80), 4 System → 46 SensitiveText (223, 106, 247); sets it as the foreground (QTextFormat property 0x821) and FontWeight (0x2003) 63 (DemiBold) for types above Information, else 50 | `output_panel.rs` PRINT / INFO / WARN / ERROR; warnings and errors in Builder Mono Bold (no semi-bold face ships) |
 | Output type names |: 0 "Log", 1 "Information", 2 "Warning", 3 "Error", 4 "System" (Studio.App.RobloxOutputRibbonDropdown.*) | kinds Print / Info / Warn / Error |
 | Context bar |: context 1 (client) → `<span style="background:#349AD5">&nbsp;</span>`, 2 (server) → `#00CC67`, else `&nbsp;`; then one more `&nbsp;` | the bar is one monospace space wide, then one space |
 | Timestamp |: `QTime::toString("hh:mm:ss.zzz")` of the message's time (local) | `app.rs` `timestamp` in local time (libc `localtime_r`) |
-| Stack after an error |: "Stack Begin"; per frame (0xa0 bytes each; frames with line < 0 skipped) "Script '{}', Line {} - function {}" when the frame has a function name, else "Script '{}', Line {}"; "Stack End"; posted as MessageInfo (blue) | `runtime.rs` `report_frames`, with the frames from Luau's own `debug.traceback(thread)` (C frames and rustudio's own chunks left out); unit test `error_stack_lines` |
+| Stack after an error |: "Stack Begin"; per frame (0xa0 bytes each; frames with line < 0 skipped) "Script '{}', Line {} - function {}" when the frame has a function name, else "Script '{}', Line {}"; "Stack End"; posted as MessageInfo (blue) | `runtime.rs` `report_frames`, with the frames from Luau's own `debug.traceback(thread)` (C frames and rostudio's own chunks left out); unit test `error_stack_lines` |
 | Box select | DraggerSchemaCore.beginBoxSelect (line 9): candidates are Workspace's unlocked BaseParts as their selectable (top Model or the part); centre = Model:GetBoundingBox().Position, else the part's ExtentsCFrame.Position (in a Tool: the part's Position); visible Attachments by WorldPosition. DragSelector.updateDrag (line 110): on every mouse move once `(mouse − start).Magnitude >= 3`; getSelectionFrustum (line 48) makes 4 planes from the camera rays through the box's corners; in when `(Center − origin):Dot(normal) >= 0` for all four; Shift / Ctrl extend from the selection at the press | `viewport.rs` `marquee_pick` (one centre per selectable, a Model by its parts' box; the old "parts over 200 studs" filter is gone: only Locked parts are skipped); `mech::DRAG_SELECT_MIN_PX` = 3 |
 | Drag: grab point | dispatchWorldClick.buildFreeformDragInfo (line 44): with grid snap on, the clicked point is rounded in the clicked face's TargetMatrix on X and Z: `math.floor(x / grid + 0.5) * grid` | `part_drag.rs` `start_part_drag` |
 | Drag: surface frame | DragHelper.getSurfaceSnapForPartTreatedAsBox (line 578), buildSurfaceMatrix (line 175): the face is the box axis most aligned with the hit normal; the frame's origin is the face corner nearest the hit, Y = the face normal, X = −(normal × edge) with edge the face axis whose edge is nearer | `part_drag.rs` `Face::of_box` |
@@ -955,7 +955,7 @@ Read from `~/.local/share/rustudio/studio/Studio` (sha256 81be5bc2…, an offlin
 
 ## Round 18: Properties editors, measured in an offline Studio
 
-| What | Studio (measured / read) | rustudio |
+| What | Studio (measured / read) | rostudio |
 |---|---|---|
 | BrickColor popup | `ColorPickerPopup` 368 × 400 on (25, 26, 31); pointy-top hexagon cells 26 × 29, centres 27.75 px apart, rows 24 px apart from y 22.9, row r holding 7 + min(r, 12 − r) cells starting at x 100.5 − 13.875 · min(r, 12 − r); `BrickColor.palette(0 … 126)` fills the rows in order; grey row at y 339.5 from x 30.8; More Colors bar (53, 55, 65) at y 365; current colour ringed 2 px red outside 2 px yellow | `color_editors::popup_cells`, unit test `studio_layouts` |
 | Select Color | Qt QColorDialog 522 × 399: field 220 × 200 at (248, 21), hue = 360 − x · 360 / 219, saturation = 255 − y · 255 / 199, drawn at value 200; cross = 20 × 2 and 2 × 20 black bars; value strip 13 × 200 at (486, 21), value = 255 − y · 255 / 199, arrow at its right; basic colours R ∈ {0, 170} (rows 0–2) or {85, 255} (rows 3–5) by column parity, G = 0 / 85 / 170 / 255 by column pair, B = 0 / 127 / 255 by row; HSV as QColor (grey 163, 162, 165 → 260, 5, 165) | `color_editors::color_dialog_ui` |
@@ -968,9 +968,9 @@ Read from `~/.local/share/rustudio/studio/Studio` (sha256 81be5bc2…, an offlin
 Calibration scenes (`tools/fidelity/corpus/*.rbxlx`, `"calibration": true`
 in corpus.json, run only when named: `fidelity.py run --places bloom`):
 
-| What | Studio (measured) | rustudio before → now | Where |
+| What | Studio (measured) | rostudio before → now | Where |
 |---|---|---|---|
-| Neon bloom (`bloom`: orange Neon balls of 1, 2, 4 studs at 15–60 studs, a white ball, a bar, over black) | a smooth halo in the part's hue, the same width in pixels at every distance: two Gaussians of σ 3.28 and 8.72 px (863×675 view), 0.533 of the wide one, 2.98 × the colour value next to a Neon part (Neon is 4× its colour); the halo's hue is the colour value's (green / red 0.651 for Color (255, 170, 0)), not linear light's (0.444). Fit RMS 1.06 levels over 32 px, R and G | 4 rings × 8 taps of the full image at Size/4 steps, threshold subtracted per channel: concentric rings and petals, a red halo on orange, blue on cyan → bright pass at half resolution (per pixel: hue √(c / max) × (max − Threshold) × 1.49), separable two-Gaussian blur with every texel weighted, bilinear composite before the tone curve. Ball4 +2 / +6 / +12 px: Studio 219 / 163 / 71, rustudio 212 / 155 / 67 | `shader.wgsl` fs_bloom_*, `mech::BLOOM_*`; self-test `bloom-smooth` (phases 114–115) fails on a rise > 1 level, a kink > 6, petals > 2.5 px, a profile > 14 levels off Studio's or the wrong hue (the old bloom: kink 16.3, profile 20.9 off, green / red 0) |
+| Neon bloom (`bloom`: orange Neon balls of 1, 2, 4 studs at 15–60 studs, a white ball, a bar, over black) | a smooth halo in the part's hue, the same width in pixels at every distance: two Gaussians of σ 3.28 and 8.72 px (863×675 view), 0.533 of the wide one, 2.98 × the colour value next to a Neon part (Neon is 4× its colour); the halo's hue is the colour value's (green / red 0.651 for Color (255, 170, 0)), not linear light's (0.444). Fit RMS 1.06 levels over 32 px, R and G | 4 rings × 8 taps of the full image at Size/4 steps, threshold subtracted per channel: concentric rings and petals, a red halo on orange, blue on cyan → bright pass at half resolution (per pixel: hue √(c / max) × (max − Threshold) × 1.49), separable two-Gaussian blur with every texel weighted, bilinear composite before the tone curve. Ball4 +2 / +6 / +12 px: Studio 219 / 163 / 71, rostudio 212 / 155 / 67 | `shader.wgsl` fs_bloom_*, `mech::BLOOM_*`; self-test `bloom-smooth` (phases 114–115) fails on a rise > 1 level, a kink > 6, petals > 2.5 px, a profile > 14 levels off Studio's or the wrong hue (the old bloom: kink 16.3, profile 20.9 off, green / red 0) |
 | Local lights, LightingStyle Soft (`lightcap-soft`: PointLights Range 12 at 4 studs over a (40, 40, 40) floor, Brightness 0.5–32, four overlapping, one Range 45) | 38 / 67 / 112 / 164 / 211 under Brightness 2 / 4 / 8 / 16 / 32; the four overlapping 210 | 34 / 63 / 106 / 158 / 205; 206: no cap needed | unchanged |
 | Local lights, Realistic (`lightcap-real`) | 96 / 170 / 220 / 235 under Brightness 1 / 2 / 4 / 8; 4 studs off, 75 at Brightness 4 | 43 / 42 / 74 / 121; 56 | **open**: near a light Studio's Future falloff is far brighter (an inverse-square-like core the fitted model lacks) |
 | CFrame.lookAt near vertical | right = look × up however short (1e-5 off straight down keeps right +X); exactly parallel: right = look × X (down: right +Z, up +X; up: right −Z); the two-Vector3 CFrame.new(pos, at) already falls back 1e-5 off vertical | fell back below 1e-8 with look × Z: a top-down camera turned 180° | `ltypes::look_at` / `look_at_legacy`, unit test `look_at_vertical_like_studio` |
@@ -979,11 +979,11 @@ in corpus.json, run only when named: `fidelity.py run --places bloom`):
 | UserSettings():IsUserFeatureEnabled | UserNewPoppercam4 true (the Popper camera), UserPoppercamLooseOpacityThreshold true, … 16 names the corpus games ask; UserAllowDisableCustomAnims2 and UserPortraitPopperFix error | unknown names errored, so Place B's PlayerModule fell back to Poppercam_Classic and the camera never pulled in | `library.luau` user_features |
 | Technology → LightingStyle on load | ShadowMap (Place B's og.rbxl saves only Technology 3) reads Soft with PrioritizeLightingQuality true | Realistic, false | `mech::TECHNOLOGY_SOFT`, `TECHNOLOGY_QUALITY` |
 | See-through parts | back faces aren't drawn; from inside a translucent part nothing of it shows (Place B's camera sits inside a Transparency 0.55 Neon union); a translucent file-mesh sheet (MeshPart, SpecialMesh) shows its front from inside its box too, its back only when DoubleSided (Studio 0.747, checks/translucent-inside) | both faces drawn: a pale wash over the whole view → built-in shapes and file meshes cull back faces (per part: a DoubleSided part sharing a mesh gets its own slot); only two-sided unions are skipped while the camera is inside their box | `render.rs` transparent_culled, `mesh_cull_slot`, `camera_inside` |
-| See-through blend (parts, Decals / Textures, SurfaceAppearances) | each layer mixes into what's behind it by its alpha in Studio's scene encoding (≈ the square root of linear light; fitted e = (L × 0.25 × exposure)^0.525), not in linear light: white at Transparency 0.5 over black 135, black at 0.6 opacity over white 162, two white 0.5 layers 193. A Decal / Texture draws on a host at any Transparency (1 included) at (1 − its Transparency) × texel alpha, never scaled by the host's. SurfaceAppearance AlphaMode Transparency on a part at Transparency 0 is alpha-to-coverage (a 4-sample checkerboard dither between quarter steps; the mean ≈ the blend), blended above 0 (Studio 0.747, checks/alpha-hosts) | blended in linear light: 182 / 195 / 208, so dark see-through layers (a black blob shadow, a black decal) nearly vanished over dark floors → decals and see-through parts draw into a copy of the MSAA scene in that encoding (per sample), decoded back where they covered; RUSTUDIO_LINEAR_BLEND=1 for the old blend. Not done: Studio's alpha-to-coverage dither (drawn as a blend), and Studio resolves MSAA edges in the encoding too (rustudio in linear light) | `render.rs` SeeThrough, `see_out` / `fs_see_encode` / `fs_see_decode` in shader.wgsl |
+| See-through blend (parts, Decals / Textures, SurfaceAppearances) | each layer mixes into what's behind it by its alpha in Studio's scene encoding (≈ the square root of linear light; fitted e = (L × 0.25 × exposure)^0.525), not in linear light: white at Transparency 0.5 over black 135, black at 0.6 opacity over white 162, two white 0.5 layers 193. A Decal / Texture draws on a host at any Transparency (1 included) at (1 − its Transparency) × texel alpha, never scaled by the host's. SurfaceAppearance AlphaMode Transparency on a part at Transparency 0 is alpha-to-coverage (a 4-sample checkerboard dither between quarter steps; the mean ≈ the blend), blended above 0 (Studio 0.747, checks/alpha-hosts) | blended in linear light: 182 / 195 / 208, so dark see-through layers (a black blob shadow, a black decal) nearly vanished over dark floors → decals and see-through parts draw into a copy of the MSAA scene in that encoding (per sample), decoded back where they covered; ROSTUDIO_LINEAR_BLEND=1 for the old blend. Not done: Studio's alpha-to-coverage dither (drawn as a blend), and Studio resolves MSAA edges in the encoding too (rostudio in linear light) | `render.rs` SeeThrough, `see_out` / `fs_see_encode` / `fs_see_decode` in shader.wgsl |
 | A character held by movers (Place C's ship: PlatformStand, a Vector-mode LinearVelocity with MaxForce 1e7, AlignOrientation Responsiveness 40) | stays on the plane Y = 400 and turns toward the align | fell and played `fall` → a Vector-mode LinearVelocity (the default mode, World) with MaxForce ≥ `MOVER_HOLDS_CHARACTER_FORCE` sets the whole velocity; a non-rigid AlignOrientation eases the yaw at its Responsiveness | `play.rs` client_root_movers |
 | Parts welded to a character (Place C's ship, welded to the HumanoidRootPart) | move with it as one assembly | simulated loose: fell and were destroyed → carried at their weld offset (`Rig::refresh_attached`), left out of the simulation | `rig.rs`, `play.rs` |
 | Humanoid.PlatformStanding on the client | fires on the client when the server sets PlatformStand (the client's state enters PlatformStanding) | only in the VM that set it → also fired on the client from the state | `play.rs` fire_humanoid |
-| Place C's leftover idle track | at 1 s Studio's character has no Animate yet (offline appearance loading), so its Animate misses PlatformStanding and keeps an idle track that never loaded (WeightCurrent 0, Length 0) | rustudio's Animate is in the character before CharacterAdded, as online, and stops its tracks as Animate does on the event: Place C's `animation` area reads 0 from this offline artifact | `tools/fidelity/probe_states.luau` (corpus `place-c-probe`) |
+| Place C's leftover idle track | at 1 s Studio's character has no Animate yet (offline appearance loading), so its Animate misses PlatformStanding and keeps an idle track that never loaded (WeightCurrent 0, Length 0) | rostudio's Animate is in the character before CharacterAdded, as online, and stops its tracks as Animate does on the event: Place C's `animation` area reads 0 from this offline artifact | `tools/fidelity/probe_states.luau` (corpus `place-c-probe`) |
 | Terrain editing | Terrain:FillBlock / FillBall / FillCylinder / FillWedge / FillRegion / Clear / ReplaceMaterial, SetMaterialColor / GetMaterialColor (Place C builds every planet surface with FillBlock, Place B its water) | warned and did nothing → voxels edited (share inside = 0.5 − signed distance / 4 studs; a material takes a voxel at the larger occupancy, Air carves), written back to SmoothGrid once a step (SmoothGrid encoder, unit test `fill_encode_round_trip`) and replicated: drawn and collided (a character dropped on a filled slab rests at its top + 3.19) | `terrain.rs` encode / fill, `runtime_ext::terrain_call` |
 | Rays and terrain | WorldRoot:Raycast and FindPartOnRay… hit terrain, with its material and the surface normal | never saw terrain → where the voxels' occupancy, blended between centres, crosses 0.5 (the mesher's surface): half-stud steps refined by bisection; water isn't hit yet | `runtime_ext::terrain_hit` |
 | Humanoid.FloorMaterial on terrain | the voxel's material | Plastic → the first solid voxel under the root | `physics::terrain_material_under` |
@@ -992,11 +992,11 @@ in corpus.json, run only when named: `fidelity.py run --places bloom`):
 
 | What | Studio does | Where |
 |---|---|---|
-| Humanoid.RootPart and Torso | both registered under "Data"; **one getter for both**. RootPart has no setter (ReadOnly), Torso has one. The slots are 16-byte part references in the order of the rig's name tables: R6, R15. So RootPart / Torso = HumanoidRootPart, else UpperTorso (R15) / Torso (R6). rustudio returned nil without a HumanoidRootPart and had no Torso at all before this round; both now follow this (`ROOT_PART_FALLBACK_R15` / `_R6`, crates/rustudio-engine/src/runtime_ext.rs) | registration; getter (this − 0xc0) →; Torso (begins with permission checks; its body wasn't read, so a written Torso is stored as an ordinary value in rustudio) |
-| FindFirstChild | a straight scan of the child list comparing the name's length, then its bytes; the **first** match in child order is the result, and it then passes an access check or the call returns nil (it does not go on to a later child of the same name). No index. rustudio's journal-kept name index (round 20) returns the same child: first in child order among same-named children; rustudio has no locked instances, so the check never applies | registration ("findFirstChild", arguments "name", "recursive") →; non-recursive → scan; recursive |
-| SelectionSurfaceGuiCullAngle | FInt **20**, by its name a limit on selecting (gamepad / GuiService selection) SurfaceGui objects seen at an angle; no reader references it directly, so what the 20 measures wasn't confirmed and rustudio doesn't use it. rustudio's own SurfaceGui cull is the face's side: drawn only when the camera is in front of the face (unchanged) | name set, value (FInt values sit 8 bytes before their name slot), |
+| Humanoid.RootPart and Torso | both registered under "Data"; **one getter for both**. RootPart has no setter (ReadOnly), Torso has one. The slots are 16-byte part references in the order of the rig's name tables: R6, R15. So RootPart / Torso = HumanoidRootPart, else UpperTorso (R15) / Torso (R6). rostudio returned nil without a HumanoidRootPart and had no Torso at all before this round; both now follow this (`ROOT_PART_FALLBACK_R15` / `_R6`, crates/rostudio-engine/src/runtime_ext.rs) | registration; getter (this − 0xc0) →; Torso (begins with permission checks; its body wasn't read, so a written Torso is stored as an ordinary value in rostudio) |
+| FindFirstChild | a straight scan of the child list comparing the name's length, then its bytes; the **first** match in child order is the result, and it then passes an access check or the call returns nil (it does not go on to a later child of the same name). No index. rostudio's journal-kept name index (round 20) returns the same child: first in child order among same-named children; rostudio has no locked instances, so the check never applies | registration ("findFirstChild", arguments "name", "recursive") →; non-recursive → scan; recursive |
+| SelectionSurfaceGuiCullAngle | FInt **20**, by its name a limit on selecting (gamepad / GuiService selection) SurfaceGui objects seen at an angle; no reader references it directly, so what the 20 measures wasn't confirmed and rostudio doesn't use it. rostudio's own SurfaceGui cull is the face's side: drawn only when the camera is in front of the face (unchanged) | name set, value (FInt values sit 8 bytes before their name slot), |
 
-Not from Studio (rustudio's own, round 20): the SurfaceGui split bound
+Not from Studio (rostudio's own, round 20): the SurfaceGui split bound
 (0.5 px of perspective error, `GUI_SURFACE_AFFINE_ERR_PX`), drawing only
 GUI items that can cover a pixel centre, skipping the walk of unseen
 clipped SurfaceGuis, the interrupt's clock check one call in 256, and the
@@ -1006,7 +1006,7 @@ is the one from its last walk.
 
 ## Round 21: terrain, measured in an offline Studio and read from its shaders
 
-The last column says where rustudio builds it.
+The last column says where rostudio builds it.
 
 **Superseded (2026-11-10, "Terrain against textured Studio" below): the
 offline Studio now draws textured terrain.** Earlier: Studio asks for terrain
@@ -1015,12 +1015,12 @@ with FStringTextureTranscodeRollout off it asks for the baseline pack but
 never fetches the maps inside it (SSL "certificate unknown" in
 the local backend.err). So an offline Studio shows each material's `avgAlbedo`
 (FStringTerrainColorTable) recoloured by MaterialColors. The terrain corpus
-runs rustudio with `RUSTUDIO_MATPACKS=0` so both draw the same fallback;
-with packs rustudio draws the real textures (same shader, layer ≥ 0).
+runs rostudio with `ROSTUDIO_MATPACKS=0` so both draw the same fallback;
+with packs rostudio draws the real textures (same shader, layer ≥ 0).
 
 ### Voxels
 
-| What | Studio | Source / rustudio |
+| What | Studio | Source / rostudio |
 |---|---|---|
 | Occupancy byte | round(share × 255); read back as (byte + 1) / 256; a share that rounds to 0 leaves Air | ReadVoxels after FillBlock / FillBall (terrain-probe: docc 0.0 on all five fills); `occupancy_to_byte`, `mech::TERRAIN_OCCUPANCY_SCALE` |
 | FillBlock share | 0.5 − d / 4 with d = max over axes of (\|p\| − half size) (a box distance, not Euclidean at corners) | probe Fill tests; `runtime_ext::box_distance` |
@@ -1033,11 +1033,11 @@ with packs rustudio draws the real textures (same shader, layer ≥ 0).
 
 ### Shading (SmoothCluster)
 
-| What | Studio | rustudio |
+| What | Studio | rostudio |
 |---|---|---|
 | Corners | every triangle carries its three corners' materials; each corner picks one of 18 projection axes (6 faces, 12 edges; cube-mapped materials only the 6) and a random rotation and offset (`fract(k·0.618034, floor(k·2.6651442)·0.381966)`) to break tiling | `TerrainVertex`, `AXES`, `terrain_uv` |
 | Blend | height blend: w = clamp((h − max(others) + s/2) / s), h = remapped height × barycentric, s = Σ bary × blend scale; faded back to plain barycentrics as the texture gets small (UV derivative × 7) | `fs_terrain` |
-| Recolour | albedo to YCoCg; luma × scale, chroma turned and scaled by (cos, sin) (CB4); out R = Y − Cg + Co, G = Y + Cg, B = Y − Cg − Co. rustudio solves scale / cos / sin so the default MaterialColor shows the texture as it is, and another colour moves luma and chroma from the default's to it | `terrain_mat::recolor` (solving from avgAlbedo blew chroma up ×15) |
+| Recolour | albedo to YCoCg; luma × scale, chroma turned and scaled by (cos, sin) (CB4); out R = Y − Cg + Co, G = Y + Cg, B = Y − Cg − Co. rostudio solves scale / cos / sin so the default MaterialColor shows the texture as it is, and another colour moves luma and chroma from the default's to it | `terrain_mat::recolor` (solving from avgAlbedo blew chroma up ×15) |
 | Light | GGX sun term with F0 0.04, roughness 0.089 + 0.911 × map; ambient + OutdoorAmbient × sky + sun × N·L × shadow; the light grid is sampled at pos + 6 × normal (VS VARYING4) | GGX and ambient as parts; light grid since round 25 (`lightgrid.rs`) |
 | Output | `sqrt(clamp(c × Exposure))`: no tone curve in this shader | see "Tone curve by Technology" |
 | Faces | a corner shows its top texture from normal Y ≥ 0.5, bottom from ≤ −0.5, else side | `mech::TERRAIN_TOP_NORMAL_Y` (estimated) |
@@ -1047,7 +1047,7 @@ with packs rustudio draws the real textures (same shader, layer ≥ 0).
 Legacy / Voxel / Compatibility (and a place that saves no Technology, as
 Voxel is the default) draw with **no tone curve**: sqrt(c × Exposure)
 straight to the screen, as SmoothCluster FS HQ ends. ShadowMap / Future keep
-the measured rational curve. A/B on the same Studio shots (rustudio only):
+the measured rational curve. A/B on the same Studio shots (rostudio only):
 
 | Place (Technology) | curve | none |
 |---|---|---|
@@ -1063,7 +1063,7 @@ the measured rational curve. A/B on the same Studio shots (rustudio only):
 
 ### Water
 
-| What | Studio | rustudio |
+| What | Studio | rostudio |
 |---|---|---|
 | Surface (LQ) | WaterColor lit by ambient + shadowed sun (no N·L), mixed with the sky's reflection by (clamp(0.78 − 2.5 \|N·V\|) + 0.3) × WaterReflectance; WaterTransparency | `fs_part` kind 5; `mech::WATER_*_DEFAULT` (12, 84, 92), 0.3, 1 |
 | From below | the surface is drawn (terrain place Place A) | alpha 0.9, lit colour |
@@ -1073,7 +1073,7 @@ the measured rational curve. A/B on the same Studio shots (rustudio only):
 ### Grass (Terrain.Decoration)
 
 Prebuilt blades on Grass tops whose tips sink into the ground with distance
-(Grass VS). rustudio: 4 blades / stud², height 2.5 × GrassLength (default
+(Grass VS). rostudio: 4 blades / stud², height 2.5 × GrassLength (default
 0.7), half-width 0.1, sinking from 150 to 250 studs, within 260 studs of the
 camera, one chunk per frame (`terrain::grass_blades`, `GRASS_*`; the counts
 and sizes are estimated from the grass hill shot).
@@ -1088,7 +1088,7 @@ and sizes are estimated from the grass hill shot).
 | NextInteger(a, b) | one 32-bit draw: min + (u32 × span) >> 32 | matched to Studio's sequences (seeds 0, 1, 1001, 1005, 123456789); wrapper not read |
 | math.noise | already identical (Luau's own) | FIDRNG line in place_c_terrain.luau |
 
-rustudio's Random (`ltypes::LRandom`, `mech::RANDOM_PCG_INC`) was a guessed
+rostudio's Random (`ltypes::LRandom`, `mech::RANDOM_PCG_INC`) was a guessed
 PCG with another increment and word order, so seeded generation (Place C's
 surface patches) came out different. The unit test
 `ltypes_random_matches_studio` pins Studio's numbers.
@@ -1101,7 +1101,7 @@ surface patches) came out different. The unit test
   both images now lose those rows before comparing (render method 2: demo
   22.5 → 13.5 MAE, place_a 32.4 → 18.7, with no engine change). An "empty view"
   only fails the gate when Studio's shot isn't near-empty too.
-- Not from Studio (rustudio's own): the Terrain Editor's brush maths (share
+- Not from Studio (rostudio's own): the Terrain Editor's brush maths (share
   0.5 − d / 4 like Fill*, Sculpt 0.35 × strength × falloff, Smooth over the
   six neighbours, one application per 1/30 s), and Generate's noise
   (value-noise fBm, not Studio's generator).
@@ -1112,11 +1112,11 @@ Measured with tools/fidelity's movement set: `movement-r15` / `movement-r6` (mov
 
 ### What collides
 
-| Rig | Studio | Source / rustudio |
+| Rig | Studio | Source / rostudio |
 |---|---|---|
-| R15 | HumanoidRootPart (2 × 2 × 1), UpperTorso, LowerTorso, Head have CanCollide true; arms, legs, hands, feet false. The body spans the root's bottom (HipHeight above the floor) to the head's top | movement_probe FIDMOVEDONE parts; rustudio set every character part false before (scripts read it): `studio_collides` at spawn |
+| R15 | HumanoidRootPart (2 × 2 × 1), UpperTorso, LowerTorso, Head have CanCollide true; arms, legs, hands, feet false. The body spans the root's bottom (HipHeight above the floor) to the head's top | movement_probe FIDMOVEDONE parts; rostudio set every character part false before (scripts read it): `studio_collides` at spawn |
 | R6 | Torso and Head collide; HumanoidRootPart and the limbs don't | same |
-| Body | the colliding parts are boxes: rustudio moves one box (their union in the root's frame, from the root's bottom up), turned with the root's yaw | `play::hum_shape`, `physics::move_humanoid` (rapier's controller with no autostep and no snapping: the floor rays do both) |
+| Body | the colliding parts are boxes: rostudio moves one box (their union in the root's frame, from the root's bottom up), turned with the root's yaw | `play::hum_shape`, `physics::move_humanoid` (rapier's controller with no autostep and no snapping: the floor rays do both) |
 
 ### Finding the floor
 
@@ -1127,7 +1127,7 @@ Measured with tools/fidelity's movement set: `movement-r15` / `movement-r6` (mov
 
 ### States
 
-| What | Studio | rustudio before |
+| What | Studio | rostudio before |
 |---|---|---|
 | Jumping | one physics step, then Freefall (0.01–0.02 s) | until the apex (0.27 s) |
 | Landed → Running | 0.05 s | 0.12 s |
@@ -1139,7 +1139,7 @@ Measured with tools/fidelity's movement set: `movement-r15` / `movement-r6` (mov
 ### Open
 
 - (Round 23: done) A part a LocalScript moves on the client (a tweened
-  platform) wasn't seen by rustudio's physics; see "Client-moved parts".
+  platform) wasn't seen by rostudio's physics; see "Client-moved parts".
 - (2026-11-11: done) Truss climbing kept the body further from the truss
   than Studio; climbing now moves the body box (see Climbing). R6 on
   Friction 0 falls over in Studio (not modelled).
@@ -1158,20 +1158,20 @@ place), `gui-depth` (make_gui_depth_place.py), `movement-wall-r15` / `-r6`
 
 ### Assets (bug 1)
 
-| What | Studio / Roblox | rustudio |
+| What | Studio / Roblox | rostudio |
 |---|---|---|
-| Download | Roblox's asset delivery answers "Authentication required" for most assets without a signed-in session (Place B: 478 ids); an offline Studio gets none of them | the AssetStore says once in Output that signing in shows them; `RUSTUDIO_ASSET_REPORT` lists every id with loaded / failed (why) / downloading / not requested |
+| Download | Roblox's asset delivery answers "Authentication required" for most assets without a signed-in session (Place B: 478 ids); an offline Studio gets none of them | the AssetStore says once in Output that signing in shows them; `ROSTUDIO_ASSET_REPORT` lists every id with loaded / failed (why) / downloading / not requested |
 | Content ids | trimmed (`…?id=125882923   ` loads) | `scene::content_string` trims |
 | A mesh that hasn't loaded | drawn as nothing | was a striped placeholder box; now hidden until it arrives (failed: hidden for good) |
 | SpecialMesh under a MeshPart | the MeshPart keeps its own mesh | an empty SpecialMesh used to replace it |
 | CharacterMesh | swaps the BodyPart's limb (1–5) for MeshId, unscaled | `scene.rs` CharacterMesh block |
-| Not drawn by rustudio yet | ParticleEmitter, Beam and Trail textures (30 / 8 / 1 in Place B) | listed as "not requested" in the report |
+| Not drawn by rostudio yet | ParticleEmitter, Beam and Trail textures (30 / 8 / 1 in Place B) | listed as "not requested" in the report |
 
 ### Walls in the air (bug 2)
 
 Studio: a character jumping into a wall while holding toward it slides down
 and lands (movement-wall wall_jump: the root is back at 3.09 by 1.2 s).
-rustudio hung on it: rapier's character controller had
+rostudio hung on it: rapier's character controller had
 `min_slope_slide_angle` 90°, so the wall counted as a slope too steep to
 slide down and the vertical move was cancelled. Now 1°
 (`physics::hum_controller`). wall_jump 33.8 → 83.6 (R15). The 45° lane
@@ -1183,7 +1183,7 @@ fit as round 22's wall_slide.
 Studio's client simulates its character against the client's own copy: a
 platform a LocalScript tweens away slides out from under the character,
 which drops to the ground (tween_platform ends at 3.19, the ground).
-rustudio's physics is the server's copy; `Physics::follow_client` now moves
+rostudio's physics is the server's copy; `Physics::follow_client` now moves
 the collider of every anchored part whose CFrame the client DataModel
 changed (marks read with `Reader::ClientPhysics`), so the character meets
 the client's world. tween_platform 57 → 94 (R15 and R6). Parts with an
@@ -1192,14 +1192,14 @@ assembly (simulated) stay the server's.
 ### Gates
 
 - `terrain`'s cave shot (24 s) is dark in both engines (MAE 4.8, the lowest
-  of the set); the empty-view check flagged it because rustudio's is one
+  of the set); the empty-view check flagged it because rostudio's is one
   colour where Studio shows its light-grid creases. A near-empty view now
   fails only if its MAE is ≥ 8 (`EMPTY_MAE_MIN`); the crease shading is
   still missing (no light grid) and the shot is marked `flat_close`.
 - `place_a_match` and `place_b` have `"pixel_gate": false` (reasons in
   corpus.json): Place A spawns enemies at random windows and the view follows
   the nearest (render spread 21 over three runs); the reference Studio
-  can't download Place B's assets while rustudio draws the ones in its
+  can't download Place B's assets while rostudio draws the ones in its
   cache. Both keep the error, empty-view, asset and score-drop gates.
 - `place_c` has `volatile_parts` for `Workspace.Scenery.Part` (position,
   transparency): World.luau sets those ring parts from os.clock every
@@ -1214,7 +1214,7 @@ Fixed directly after the person's Place B play (not a rebuild round).
 
 | What | Was | Now |
 |---|---|---|
-| A new cookie in `~/.config/rustudio/roblox-cookie` | ignored while the login keyring held the old (expired) one: 401 | a file that differs from the keyring wins and replaces it (`session::load_cookie`) |
+| A new cookie in `~/.config/rostudio/roblox-cookie` | ignored while the login keyring held the old (expired) one: 401 | a file that differs from the keyring wins and replaces it (`session::load_cookie`) |
 | Downloads made before the session check ends | background loads (`public_cached`) failed anonymously for good; the mesh / texture caches never asked again | they wait for the check (30 s at most); `AssetStore::fetch` defers while it runs and uses the session as soon as the worker sets it; failures from before a sign-in are handed back for retry |
 | Parallel downloads | every session download held the account's lock: one at a time | each takes a copy of the session (`Session::downloader`) and runs side by side |
 
@@ -1223,7 +1223,7 @@ Place B from an empty cache: images 83 → 354 loaded, meshes 187 → 386; 7 + 7
 
 ### Legacy GUI properties and UICorner
 
-| What | Studio | rustudio |
+| What | Studio | rostudio |
 |---|---|---|
 | `TextLabel/Button/Box.FontSize` ("Size28", Enum.FontSize.Size28) | sets TextSize (they are one property) | `runtime::newindex` sets TextSize |
 | `Frame.Style` RobloxSquare (2) / RobloxRound (3) | blackBkg_square/_round.png: black at 179/255, an 8 px corner on Round; the frame's own colour and border are not drawn | `gui_walk` |
@@ -1234,7 +1234,7 @@ Place B from an empty cache: images 83 → 354 loaded, meshes 187 → 386; 7 + 7
 As Studio's water shaders (SmoothWaterFS with GBufferColor /
 GBufferDepth; SmoothWaterVS). `water.rs`, `fs_water`.
 
-| What | Studio | rustudio |
+| What | Studio | rostudio |
 |---|---|---|
 | Ripples | NormalMap1 / NormalMap2 (PlatformContent textures/water/normal_01..25.dds, DXT5, X in .w, Y in .y) blended by CB3[0].w, projected on the cell's axes × 0.05 (20 studs a tile) | the 25 frames as one mipmapped array, the face's main axis; frame rate 0.8 / s per WaterWaveSpeed (estimated) |
 | Reflection normal | mix(geometric, mapped, 0.25) | same |
@@ -1259,7 +1259,7 @@ blends the four nearest cells (Studio's light grid is smooth).
 
 ### Checks after this round
 
-The `place_b` render score fell 36.9 → 22.7: rustudio now downloads the place's
+The `place_b` render score fell 36.9 → 22.7: rostudio now downloads the place's
 meshes and textures (pumpkins, trees), which the reference Studio still can't,
 so the two differ more. Place B Play measured 56.6 fps with the machine under
 load 16–30 (OCR and OBS running), with the water pass on or off alike; it needs
@@ -1271,7 +1271,7 @@ Measured on the saved Studio captures of `movement-r15` / `-r6` (lanes
 `wall_slide`, `corner`) and `movement-wall-r15` / `-r6` (`wall_jump`,
 `wall_jump_diag`), frame by frame.
 
-| What | Studio (measured) | rustudio |
+| What | Studio (measured) | rostudio |
 |---|---|---|
 | Sliding along a wall on a floor | `wall_slide` (45° into it): the body bounces off the wall about 12 times a second; vz swings 7.1–9.8 and averages **8.62** studs/s in both rigs (round 22's 9.93 was a peak). Held exactly flush it slides at Plastic's Coulomb 0.3: `corner` a steady 7.92 = 11.31 × 0.7, R6 `wall_jump_diag` after landing 2.87 = 7.16 − 0.3 × 14.31. R15's slides at ~5 there | `HUMANOID_WALL_FRICTION` 0.24: the slide loses 0.24 × the speed pushed into the wall (fitted to the mean; 0.3 scored R15's `wall_jump_diag` 58 and `wall_slide` 78, 0.22 dropped R6's `wall_jump_diag` to 52) |
 | Sliding along a wall in the air | `wall_jump_diag` (jump at 0.35 s, walking 26.6° off the wall's normal): along the wall the body speeds up from ~3.3 to **11.44** (R15) / **10.83** (R6) studs/s within ~0.2 s, faster than the walk's 7.16 along it. The push into the wall (14.31) turns into slide: 0.30 / 0.26 of it | `HUMANOID_WALL_AIR_PUSH` 0.28, reached at `HUMANOID_WALL_AIR_ACCEL` 50 studs/s² (fitted). It was 5.41 (the floor's friction) before |
@@ -1283,7 +1283,7 @@ The wall-float fix stays: `min_slope_slide_angle` is still 1° and
 `humanoid_falls_down_walls` passes. `humanoid_slides_along_walls` now
 expects 8.62.
 
-Scores (rustudio-only runs on the saved captures, two runs after, one
+Scores (rostudio-only runs on the saved captures, two runs after, one
 before):
 
 | Place | before | after |
@@ -1317,7 +1317,7 @@ Open:
 
 ### What Studio's plugin does
 
-| What | Studio | rustudio |
+| What | Studio | rostudio |
 |---|---|---|
 | Tools | Region tools Select, Transform (move / resize / rotate handles), Fill; Copy, Cut, Paste, Duplicate, Delete are Select's actions (Ctrl+C / X / V / D, Delete) | Region row: Select, Move, Resize, Rotate, Fill (the old Region tab's split of Transform); the five actions as buttons, and the same keys while a Region tool is picked (`app::run_action`) |
 | Grid snap | getVoxelAlignedRegion: each side floor((pos ± size / 2) / 4) × 4; ConvertTransformToRegion: cells floor(min / 4) to ceil(max / 4) | `RegionBox` (first voxel + size in voxels); `RegionBox::from_studs`; handle drags move in whole voxels |
@@ -1356,9 +1356,9 @@ and the self-test step `terrain-region` (a Select drag on the ground, Copy,
 Delete, a Move drag on the +X arrow, a quarter turn, Fill, Paste, each one
 undo step that undoes to the same grid byte for byte).
 
-Not measured: whether Studio's Region3int16 Max is inclusive (rustudio:
+Not measured: whether Studio's Region3int16 Max is inclusive (rostudio:
 exclusive, as the plugin's ceil suggests), and whether a saved
-TerrainRegion's SmoothGrid holds region or world cells (rustudio writes
+TerrainRegion's SmoothGrid holds region or world cells (rostudio writes
 region cells and reads either). Not built: Studio's Live Edit preview
 while dragging (the terrain follows on release), Import, the plugin-only
 TerrainRegion methods (ApplyTransform, SetMaterialInTransform…), and
@@ -1393,7 +1393,7 @@ Studio draws none of them in F4, but does draw the surface over the camera
   by POSITION.w >> 8) by CB10[0].w, toward the camera's side, with a depth
   nudge of × 0.99998. Far terrain is drawn from coarser chunks whose borders
   are pulled onto the finer ones.
-- **rustudio.** It draws every 32³ chunk at full detail with a frustum test
+- **rostudio.** It draws every 32³ chunk at full detail with a frustum test
   per chunk. Place B has 465 236 triangles (2.78 M voxels).
 - **Measured.** The Place B Play bench's `viewport` section is 5.1–6.6 ms per
   frame with or without this round. The machine was at load 12–25, so the GPU
@@ -1408,7 +1408,7 @@ Studio draws none of them in F4, but does draw the surface over the camera
 ## Round 25: particles, beams, trails
 
 ParticleEmitter, Beam and Trail were not drawn at all before this round.
-`crates/rustudio-render/src/effects.rs` simulates them on the CPU each frame (Edit and Play, the
+`crates/rostudio-render/src/effects.rs` simulates them on the CPU each frame (Edit and Play, the
 document the viewport shows) and hands their triangles to the round 23
 world GUI pass (`world_gui.rs`). That pass tests them against the scene's
 depth, lights them, and applies the tone curve and fog. Measured in the new
@@ -1422,7 +1422,7 @@ The pack's index (see Round 23) names them: ParticleCustomVS (sources 2593 /
 FS, TrailVSQuad / FSQuad and their `Light` variants (18–25), all read by
 name, not by sampler.
 
-| What | Studio's shader | rustudio |
+| What | Studio's shader | rostudio |
 |---|---|---|
 | Particle colour | t = texture.rgb × texture.a (two flipbook frames mixed by the blend fraction), × vertex colour; lin = t² | egui's premultiplied texture × vertex colour, unpremultiplied, squared |
 | Particle light | mix(lin × Brightness, lin × LightingAtlas × 120, LightInfluence). The atlas is ParticleLightingFS: min(LightMap + Ambient + SkyAmbient × sky, cap) + Lamp0 × sky, × 1/120, sampled 6 studs toward the camera. There is no N·L and no shadow | `Look::light`: Brightness × (1 − LI) + LI × `gui::scene_light(d, None)` (Ambient + OutdoorAmbient + the whole sun). Pixels: LI 1 grey reads 111 (Studio 109), Brightness 3 reads 209 (208) |
@@ -1431,7 +1431,7 @@ name, not by sampler.
 | Out | rgb = sqrt(clamp(lin × exposure)) × alpha; a = alpha × CB1 (1 − LightEmission) | premultiplied, alpha × (1 − LightEmission) (`GuiVertex::alpha_mul`); LightEmission 1 = additive |
 | Tone | Studio blends before its tone curve | the tone curve of the premultiplied colour, tonemap(lin × a²). This is exact over black and when opaque. Red at Transparency 0.5 with LightEmission 1 reads 146 against Studio's 166; tone(c) × a read 126 |
 | Corners (VS) | c ∈ [−1, 1]²; squash factors A, B = (1 − s, 1/(1 − s)) for s ≤ 0, (1/(1 + s), 1 + s) above; offset = X × (c.x cos θ A − c.y sin θ B) × size + Y × (c.x sin θ A + c.y cos θ B) × size | same (`particles_draw`) |
-| Size | TEXCOORD5 is the half-extent | Size is the quad's half-width: a Size 4 SquareParticle is 71 px wide in Studio and in rustudio (35 px with Size as the full width). `FX_PARTICLE_HALF_SIZE` |
+| Size | TEXCOORD5 is the half-extent | Size is the quad's half-width: a Size 4 SquareParticle is 71 px wide in Studio and in rostudio (35 px with Size as the full width). `FX_PARTICLE_HALF_SIZE` |
 | Orientation | FacingCamera: ViewRight / ViewUp. FacingCameraWorldUp: ViewRight / world Y. VelocityParallel: (v̂, normalize(v̂ × ViewDir)). VelocityPerpendicular: from the emitter's rotation (CB1[4] quaternion): B = normalize(Rx × v̂), or Ry with its v̂ part removed when that is short; A = v̂ × B | same |
 | UV / flipbook | uv = (c01.x, 1 − c01.y) / layout + (frame mod cols, floor(frame / cols)) / layout, row-major from the top left | same; Grid2x2 / 4x4 / 8x8, Custom = FlipbookSizeX × Y. Modes: Loop, OneShot (over the lifetime), PingPong, Random (a new frame each tick) |
 | ZOffset | particles: only the depth moves (clip z of the point ZOffset studs toward the camera, × its own w). Beams: the whole position moves (POSITION + view dir × ZOffset) | same |
@@ -1507,7 +1507,7 @@ name, not by sampler.
   near among themselves, after the world GUIs.
 - The properties are cached per instance and read again from the
   journal's marks (`Reader::Effects`); transforms are read live.
-- `RUSTUDIO_NO_FX=1` leaves effects out, to measure their cost.
+- `ROSTUDIO_NO_FX=1` leaves effects out, to measure their cost.
 
 ### Numbers
 
@@ -1517,24 +1517,24 @@ before is the build without effects, after is this round's.
 | Place | Render before | Render after | Notes |
 |---|---|---|---|
 | effects | 75.6 | 86.6 | worst MAE 15.6 → 8.6 |
-| place-b-fx | 56.9 | 56.4 | MAE per shot: waterfall 27.2 → 24.5, stage lights 20.3 → 20.1; conveyor 18.5 → 22.8 (rustudio lights the beam with the open sky, where Studio's light grid darkens it); clouds 39.5 → 40.4 (Studio shows no clouds there) |
+| place-b-fx | 56.9 | 56.4 | MAE per shot: waterfall 27.2 → 24.5, stage lights 20.3 → 20.1; conveyor 18.5 → 22.8 (rostudio lights the beam with the open sky, where Studio's light grid darkens it); clouds 39.5 → 40.4 (Studio shows no clouds there) |
 | gui-depth | 87.0 | 87.0 | the world GUI pass changes leave GUIs alone |
 | place_b | 43.0 | 42.7 | within its spread (3.2) |
 
-Place B Play bench, one binary, `RUSTUDIO_NO_FX=1` against effects on,
+Place B Play bench, one binary, `ROSTUDIO_NO_FX=1` against effects on,
 interleaved, at load 12–19: `fx` costs 0.34–0.41 ms a frame and
 `gui_world_pass` 0.1 ms more.
 
 ### Open
 
 - Flipbook frame blending (FlipbookBlendFrames). Studio mixes two frames;
-  rustudio shows one.
+  rostudio shows one.
 - Soft particles (the `_Soft` vertex shaders).
 - Local lights, the light grid and shadows on effects.
 - Server-side `:Emit` doesn't reach the client's view (the queue is per
   DataModel).
 - Trail colour: Studio's white → green trail turns green sooner than
-  rustudio's.
+  rostudio's.
 - Particles behind glass are drawn over it, not tinted by it: the pass
   runs after the transparent parts.
 - Beam:SetTextureOffset.
@@ -1563,7 +1563,7 @@ The pack's 64-byte source records hold the blob of the *next* record's
 name: the source listed as ParticleLightingFS is a generic VS, and
 ParticleLightingVS's is the lighting FS. Read by contents.
 
-| What | Studio's shader | rustudio |
+| What | Studio's shader | rostudio |
 |---|---|---|
 | Flipbook blend | ParticleCustomFS: mix(t0.rgb × t0.a, t1.rgb × t1.a, f) and mix(t0.a, t1.a, f); ParticleCustomVS: TEXCOORD7 = (frame, next frame, f), both frames' UVs from the same corner | `GuiVertex::uv2` / `blend`: both frames sampled, egui's premultiplied texels mixed. FlipbookBlendFrames on: Loop / PingPong blend toward the next frame, OneShot toward the next until the last; Random doesn't |
 | Soft particles | Only in Studio's D3D11 and Vulkan shaders (the offline Studio's Studio runs D3D11: FFlagDebugGraphicsPreferD3D11). ParticleCustomVS_Soft: VARYING3 = (screen uv, min(w − ZOffset, 500 − fade), 1 / fade), fade = TEXCOORD5.x, the particle's half size. ParticleCustomFS_Soft: only when Orientation is 0 (FacingCamera), alpha × clamp(|depth × 500 − z| / fade); the depth texture holds view depth / 500 | `GuiVertex::soft` (1 / half size, ZOffset) for FacingCamera particles; world_gui.rs reads the scene's depth as view depth (near / reverse-Z depth), capped at 500 |
@@ -1572,7 +1572,7 @@ ParticleLightingVS's is the lighting FS. Read by contents.
 
 ### What changed
 
-| Item | Measured / read | rustudio now |
+| Item | Measured / read | rostudio now |
 |---|---|---|
 | Flipbook blend | the shader (above) | blended |
 | Soft particles | the shader (above) | faded where they meet the scene |
@@ -1581,13 +1581,13 @@ ParticleLightingVS's is the lighting FS. Read by contents.
 | Server `:Emit` | Roblox replicates it | `FrameIn::server`: on the client in Play, the server's requests are mapped to the client's copies (`RepMap::s2c`) |
 | Trail colour | colour lane: Studio's white → green ramp reads to ±2 levels as Color at (age + 0.12 s) / Lifetime; the trail is 0.7 studs short (5.3 of 6). Fade lane: Transparency fits ±2 levels over the first two thirds at (age + 0.06 s) | `FX_TRAIL_AGE_LEAD` 0.12 (Color, WidthScale, Stretch, and points expire that much early), `FX_TRAIL_FADE_LEAD` 0.06 (Transparency). Colour lane now matches to ±2 levels head to tail (was 10–15 bright mid-trail) |
 | Beam Static | Static draws exactly as Wrap: one copy every TextureLength studs from Attachment0, the cut copy at Attachment1, the same at Width 2 and 4 | Static = Wrap (was anchored at Attachment1) |
-| Conveyor chevrons | Place B F6, from the rows of the chevrons and the camera's height above the beam: one every 5.0–5.4 studs in Studio, 5.0 in rustudio (TextureLength 5). The "1.5×" doesn't reproduce: the chevrons scroll (TextureSpeed 3) and their phase differs | spacing unchanged |
+| Conveyor chevrons | Place B F6, from the rows of the chevrons and the camera's height above the beam: one every 5.0–5.4 studs in Studio, 5.0 in rostudio (TextureLength 5). The "1.5×" doesn't reproduce: the chevrons scroll (TextureSpeed 3) and their phase differs | spacing unchanged |
 | Asset report | effect textures load through `Gui::texture` | `Gui::image_state` is consulted: place-b-fx's 20 effect textures read "loaded" (230 → 206 "not requested" lines) |
 | Particle limit | Rate 1000 screen: coverage 40.7 % at 6 s, 66.9 % at 12 s; Rate 100: 10.5 % / 21.8 %. Calibrated on the Rate 100 screen (coverage = 1 − exp(−N k)), Rate 1000 holds ~2700 particles at 6 s and ~5700 at 12 s: ~470 / s, still rising, no live cap. The light over each screen (mean above the wall) now matches: 46.6 / 83.7 against Studio's 44.7 / 80.3, and 10.1 / 19.8 against 10.5 / 21.6 | `FX_MAX_RATE` 500 a second; `FX_PARTICLES_PER_EMITTER` raised 2000 → 10 000 (a guard). Place B's Snowfall (Rate 5000, 3–5 s) holds ~2000 either way; why Studio shows none of it near F7's camera is still open |
 | Cylinder | Top and Front both draw an upright 6 × 4 block from a 6 × 4 × 2 part; Surface fills the caps too; the moving Surface lane spreads ±4 studs in Y (off the caps) and out from the axis | axis = the part's Y whatever EmissionDirection, radii X / Z; Surface picks side or caps by area and moves along their normal; Volume moves out from the axis (estimated) |
 | Disc | Front draws a filled 6 × 4 ellipse; Right draws the same ellipse drifting +X (mean +1.1–1.5 studs at Speed 2, 1.2 s); ShapePartial 0.5 leaves a hole of half the radius, 1 none | the part's XY plane, radii X / Y, moving along EmissionDirection; filled from the rim in over ShapePartial of the radius |
 
-Not changed: Studio's particles look larger and softer than rustudio's at
+Not changed: Studio's particles look larger and softer than rostudio's at
 2–4 px (its textures are mipmapped, egui's aren't): the same light spread
 over ~2× the area.
 
@@ -1598,7 +1598,7 @@ not comparable between runs; load 11–23): two runs each, round 25's
 build against this one, `fx` 0.43 / 0.67 → 1.02 / 1.16 ms a frame, plus
 `fx_glass` (collecting the see-through parts) 0.27 / 0.32 ms and
 `gui_world_pass` (the soft particles' depth) +0.04–0.11 ms; with
-`RUSTUDIO_NO_FX=1` all three are gone. Frame time moved with the load, not
+`ROSTUDIO_NO_FX=1` all three are gone. Frame time moved with the load, not
 the build (19.5 → 18.5 ms on the quieter pair). The glass is
 capped (`FX_GLASS_MAX_DIST` 256 studs, the nearest `FX_GLASS_MAX` 512) and
 binned into 16 × 16 screen tiles per effect when more than 8 lie in front
@@ -1622,7 +1622,7 @@ Place B's Snowfall, read in Play: `Resize Me`, an anchored invisible box
 386 × 103 × 358 studs around F7's camera, Box Volume, Rate 5000, Lifetime
 3–5 s, Size 0 → 0.94 → 0, Transparency 1 → 0 by 5 % of the life,
 LightEmission 1, LightInfluence 0. ~2000 flakes over 14 M studs³ is one per
-~7000 studs³: rustudio shows a handful of 1–3 px flakes at F7, Studio
+~7000 studs³: rostudio shows a handful of 1–3 px flakes at F7, Studio
 none.
 
 ### Open
@@ -1631,7 +1631,7 @@ none.
   leaves ~2000 alive in both).
 - Place B F6's covered conveyor: Studio lights its chevrons at ~0.2 of the
   open sky (green 117); the roof map puts it under a part 140 studs up, so
-  rustudio lights it with the skybox's diffuse light alone (green 185).
+  rostudio lights it with the skybox's diffuse light alone (green 185).
   Studio's skylight voxels see past distant roofs; the roof map doesn't.
 - Mipmapped effect textures.
 - Beam:SetTextureOffset; the Cylinder's Volume motion and the Disc's
@@ -1650,7 +1650,7 @@ Studio no longer ships `content/fonts/*.mesh` and most old `content/textures/*.p
 | fonts/rocketlauncher.mesh, clonewand.mesh | 12221651, 12221344 |
 | textures/SwordTexture.png, rocketlaunchertex.png | 12224218, 12224070 |
 
-rustudio: the table is `assets/legacy-content.tsv`; `assets::asset_ref`
+rostudio: the table is `assets/legacy-content.tsv`; `assets::asset_ref`
 turns a table path that isn't on disk into its asset id (matched without
 case, as on Windows), and `assets::resolve` hands such a path back to the
 cloud path, so meshes, textures and sounds all download it. Place B Newer:
@@ -1670,19 +1670,19 @@ another admin script failed with `Shared.Util.Suggest:4: Attempted to call requi
 | `@game/S/X` | game.S.X (estimated: the string `@game/` is in the binary, but beside Studio's OpenScript paths) |
 | `..` inside | the parent |
 
-A child is found, not waited for. rustudio: `require_path` in the runtime's
+A child is found, not waited for. rostudio: `require_path` in the runtime's
 prelude, with the requiring script read from the calling function's
 environment (`getfenv(2).script`).
 
 The next error was `Flux.State:5: Module code did not return exactly one
 value`. Flux.Type is types only and ends `return nil`. Roblox's rule is a
 value count, as the message says: one value, nil or not, passes; no
-`return` (or two values) fails. rustudio rejected any nil. It counts now,
+`return` (or two values) fails. rostudio rejected any nil. It counts now,
 and caches a nil result like any other.
 
 another admin script then ran into three engine gaps:
 
-| Call | Studio (API dump / docs) | rustudio before | now |
+| Call | Studio (API dump / docs) | rostudio before | now |
 |---|---|---|---|
 | `InsertService:CreateMeshPartAsync(id, CollisionFidelity, RenderFidelity)` | the two enums as arguments (AssetService's takes an options table) | a stub returning nil: `attempt to index nil with 'AddTag'` (AlphaWings, Crown, Fun's sphere) | the AssetService version, either argument form |
 | `GroupService:GetRolesInGroupAsync(userId, groupId)` | a Variant; another admin script reads `info.Roles[1].Rank` | nil: `attempt to index nil with 'Roles'` | `{ Roles = {} }`, not in the group (as `GetRankInGroup` gives 0) |
@@ -1694,22 +1694,22 @@ _KData...` in both, no errors; the ADMIN button shows. Test:
 
 ### World GUI LightInfluence 0 (round 23's open item)
 
-The "199 in rustudio, 151 in Studio" probe was pixel (500, 355) of
+The "199 in rostudio, 151 in Studio" probe was pixel (500, 355) of
 gui-depth's 6 s shot, on the anti-aliased right edge of the "I" in HIDDEN,
-where Studio's glyph sits about 1 px from rustudio's. The label's fill reads
-(31, 199, 31) in Studio and (31, 200, 31) in rustudio on every row and in
+where Studio's glyph sits about 1 px from rostudio's. The label's fill reads
+(31, 199, 31) in Studio and (31, 200, 31) in rostudio on every row and in
 every shot, which is what Studio's `UILitFogFSRRectClip` gives at
 LightInfluence 0 (lin × Brightness, then the tone curve). There was no light
 model error; `world_gui_light` is unchanged. Still different there: the label's 1 px
-border. Studio's top row is a blend (G 124), rustudio's a full dark
+border. Studio's top row is a blend (G 124), rostudio's a full dark
 border (G 22).
 
 ### Fidelity corpus: place_d, place-b-newer
 
-- Both are place files in `projects/rustudio/places`, read where they lie;
+- Both are place files in `projects/rostudio/places`, read where they lie;
   Studio gets a /tmp copy.
 - Fixed cameras: `place_d_cams.luau` and `place_b_newer_cams.luau`.
-- Material packs are off (`RUSTUDIO_MATPACKS=0`), as in the terrain set.
+- Material packs are off (`ROSTUDIO_MATPACKS=0`), as in the terrain set.
 - Place D's vote ends about 23 s in and its next map is random, with a cutscene
   camera, so its shots fall at 6–19 s.
 - `fidelity.py` run from a worktree (`app/.worktrees/NAME`) now
@@ -1717,7 +1717,7 @@ border (G 22).
   `app/.worktrees/checks`.
 - Script timing on a big place: the harness sends Place B Newer's camera
   script to Studio 2 s after Play. Studio ran it 8–14 s late, and Studio's
-  `time()` starts late as well (its spots trailed rustudio's by 8 s on
+  `time()` starts late as well (its spots trailed rostudio's by 8 s on
   os.clock and by 4–16 s on time()). `place_b_newer_cams.luau` therefore
   holds each spot for 16 s from the script's own start, and the shots fall
   15 s into each window (17, 33, 49, 65, 81 s), so any lag up to 15 s sees
@@ -1725,7 +1725,7 @@ border (G 22).
 
 Place B Newer also showed two small gaps:
 
-| What | Studio | rustudio before | now |
+| What | Studio | rostudio before | now |
 |---|---|---|---|
 | `http://www.roblox.com/asset/?ID=94746105` (upper-case query) | loads (sword model's texture) | "not a local or cloud asset id": the only asset regression | `asset_ref` matches the query without case |
 | `IntValue.Value = "042917"` (FrenchBinary's code) | takes the numeric string | `number expected, got string` | number properties take numeric strings, as `tonumber` |
@@ -1772,7 +1772,7 @@ blue band over the horizon and the ground reads blue. Fitted on `atmos`
 Not a lighting difference: Studio's 10 s shot came 1 s after the camera
 jumped there from the Mall, before Studio's lights caught up (held at the
 lobby from the start, `place_d-lobby`, Studio's lobby is lit at every shot from
-6 s, as rustudio's). `place_d_cams.luau` now holds each spot from 3 s before
+6 s, as rostudio's). `place_d_cams.luau` now holds each spot from 3 s before
 its shot, and the shots moved to 6, 9, 12, 15, 18, 21 s (the vote still
 ends ~23 s in).
 
@@ -1787,11 +1787,11 @@ HallowsVille.HallowsvilleSky (Color (213, 115, 61), N5) and
 HallowsVille.WitchSky (Color (185, 196, 177), N4), plus JohnDoeSky and two
 more. Studio draws them in their plain Color (N5 orange, N4 pale), even with
 the SurfaceAppearance's Color white or the SurfaceAppearance removed;
-rustudio drew the clouds. The same mesh and SurfaceAppearance do show their
+rostudio drew the clouds. The same mesh and SurfaceAppearance do show their
 clouds in Studio on small copies (`sa-mesh`) and at 100–1200 studs and from
 inside a 300-stud copy (`sa-far`). With two Skys in Lighting, Studio draws
 the first (`sa-mesh`: SkyA empty, then SkyB clouds: the default sky shows),
-as rustudio does.
+as rostudio does.
 
 **Cause: the TexturePack.** These SurfaceAppearances were saved with a
 TexturePack (newer Studio packs the maps into one asset), and Studio's log
@@ -1801,8 +1801,8 @@ offline Studio reads the pack instead of ColorMap, can't fetch it, and draws
 the part as if it had no SurfaceAppearance. Size has nothing to do with it
 (`place-b-dome`: shrunk to 300 studs and 500 studs ahead, then 1200 and 2048,
 the dome stays plain orange at every step), and the copies in `sa-mesh` /
-`sa-far` show clouds because they carry no TexturePack. rustudio now does
-the same while material packs are off (`RUSTUDIO_MATPACKS=0`, as every
+`sa-far` show clouds because they carry no TexturePack. rostudio now does
+the same while material packs are off (`ROSTUDIO_MATPACKS=0`, as every
 corpus run against the offline Studio): a SurfaceAppearance with a
 TexturePack draws nothing (`scene::sa_unloaded`). With packs on it keeps the
 ColorMap, the look online.
@@ -1821,7 +1821,7 @@ opaque part, with roughness r = 0.089 + 0.911 × a per-material value:
   EnvironmentSpecularScale; the diffuse sun and sky light lose that Fresnel
   share times the scale.
 
-rustudio draws both with r = 0.5 for every material
+rostudio draws both with r = 0.5 for every material
 (`mech::ENV_SPEC_ROUGHNESS`, estimated; the per-material table isn't read
 yet), the env BRDF from the analytic fit (Karis), and the reflection from
 the skybox's own mip chain (mip coarsest − 5 × (1 − r)). Place B Newer's N1
@@ -1880,7 +1880,7 @@ the new capture: that Studio session had no character yet at the capture
   out.
 - Place B Newer N1: the "Realistic Tree" by the left road draws dark blue
   where Studio's is lit yellow-green (a materials question).
-- N4's conservatory front still has rustudio's glowing spots (point lights
+- N4's conservatory front still has rostudio's glowing spots (point lights
   behind glass) that Studio blurs to almost nothing.
 - Atmosphere Offset, Decay and Glare aren't modelled.
 
@@ -1900,14 +1900,14 @@ Shadows on and 1 stud with it off; a SpotLight at a wall; a room lit by a
 SurfaceLight; cyan (60, 220, 255) Neon panels at Transparency 0, 0.5, 0.86
 and three stacked at 0.86.
 
-| What | Studio (measured) | rustudio before → now | Where |
+| What | Studio (measured) | rostudio before → now | Where |
 |---|---|---|---|
-| N3: the Dome (two shells, 1.7 studs apart) | outer: 352 Bright red SmoothPlastic panes, Transparency 0, **Reflectance 0.2**, on Bright red Marble frames; inner: Lily white SmoothPlastic panes T 0.3, R 0.2 on grey Marble frames (the same in Studio's client and rustudio's, probe_dome.luau). Studio's part shaders: light × mix(albedo, the sky map in the mirror direction (blurred by roughness, tinted by the sky gradient), Reflectance) (Studio's part shaders, e.g. the studs variant: `mix(albedo, PrefilteredEnvTexture(reflect) × mix(CB0[31], CB0[30], …), VARYING7.w)`): the sky in the red reads pink | Reflectance was ignored: opaque red → the same mix, the tint taken as 1 (N3 MAE 14.45 → 10.2). The map is the skybox indoors as well (a first try that went white under a roof lit Place A's chapel: render 81.7 → 77.3) | `fs_part` (Reflectance in the instance's extra.z, + 2 when hovered); `scene.rs` |
+| N3: the Dome (two shells, 1.7 studs apart) | outer: 352 Bright red SmoothPlastic panes, Transparency 0, **Reflectance 0.2**, on Bright red Marble frames; inner: Lily white SmoothPlastic panes T 0.3, R 0.2 on grey Marble frames (the same in Studio's client and rostudio's, probe_dome.luau). Studio's part shaders: light × mix(albedo, the sky map in the mirror direction (blurred by roughness, tinted by the sky gradient), Reflectance) (Studio's part shaders, e.g. the studs variant: `mix(albedo, PrefilteredEnvTexture(reflect) × mix(CB0[31], CB0[30], …), VARYING7.w)`): the sky in the red reads pink | Reflectance was ignored: opaque red → the same mix, the tint taken as 1 (N3 MAE 14.45 → 10.2). The map is the skybox indoors as well (a first try that went white under a roof lit Place A's chapel: render 81.7 → 77.3) | `fs_part` (Reflectance in the instance's extra.z, + 2 when hovered); `scene.rs` |
 | N4: lights through walls | **Shadows on**: Realistic blocks hard (lightwall-real: every wall leaves the floor behind it at the ambient 31, RoomS 31 around, a 0.2-stud wall 30); Soft blocks through its 4-stud voxels: a closed room keeps the light in (floor 3 studs out 49 vs RoomN's 175, its wall 59 vs 186) but light gets round an open wall (floor in front of the 1 / 0.2 / 4-stud walls 180 / 184 / 135 vs 183 with Shadows off). Shadows off goes through everything in both | lights went through everything → a grid of how much of each voxel the built-in parts fill (`lightocc.rs`: 128 × 48 × 128 voxels, 4 studs Soft / 2 Realistic, centred 0.6 half-widths ahead of the camera, snapped to 8 voxels, filled on a worker, rebuilt at most every 0.5 s while parts change); the part and terrain shaders march each Shadows light from a voxel out along the normal to half a voxel short of the light (≤ 24 nearest samples, exp(−20 × studs of solid)); Soft also takes the way 8 studs over the light and the surface. lightwall-soft MAE 10.65 → 9.21, lightwall-real 5.22 → 2.99; N4's blobs are gone (Studio keeps faint ones, +6 levels on its 52). Left out: parts more than half see-through, the lights' own parts, and MeshParts / unions (their box is no guide to their shape: as boxes Place A's chapel went dark, 81.7 → 77.3). Place B Play: `lightocc` 0.01 ms/frame | `lightocc.rs`, `light_occlusion` / `local_lights` in shader.wgsl, `sync_lightocc` in viewport.rs, `mech::LIGHTOCC_*` |
-| Soft lights and Camera.Focus | lightfocus-soft: with the Focus 400 studs away the lights still shine, 1500 away every local light is out; a Scriptable camera whose CFrame is set without a Focus gets Focus = CFrame × 20 studs ahead (place_d-probe and lightfocus' last phase print it each second) | not modelled: rustudio lights all lights in range wherever the Focus is, and keeps an untouched Focus where it was (Place D's spawn). The harness views always have the Focus near the camera in Studio, so nothing in the corpus depends on it yet | probe_focus.luau |
+| Soft lights and Camera.Focus | lightfocus-soft: with the Focus 400 studs away the lights still shine, 1500 away every local light is out; a Scriptable camera whose CFrame is set without a Focus gets Focus = CFrame × 20 studs ahead (place_d-probe and lightfocus' last phase print it each second) | not modelled: rostudio lights all lights in range wherever the Focus is, and keeps an untouched Focus where it was (Place D's spawn). The harness views always have the Focus near the camera in Studio, so nothing in the corpus depends on it yet | probe_focus.luau |
 | See-through Neon | adds a glow over what's behind without hiding it: red stays the floor's 31, green = blue 231 / 114 / 175 at T 0.5 / 0.86 / three stacked 0.86 (Soft and Realistic alike) | alpha-blended (hid the floor, added red) → glow max(4 × colour² − 1, 0), at most 1.2 per channel, × (1 − Transparency), premultiplied blending with cover 0: 200 / 121 / 164; with fog the glow fades instead of turning fog-coloured (Studio's DefaultUnifiedNeonFS covers by 1 − visibility × alpha) | `fs_part`, `mech::NEON_SEE_THROUGH_*`; the see-through pipelines blend premultiplied |
-| D5: the Hospital's glow blobs | not Bloom or Neon: the blobs are the Hospital's own local lights (77 in view: `Lights.Tube*` PointLights, Shadows off, Brightness 0.1–0.55, Range 20–24) on its roof; with the board hidden Studio shows them too (place_d-probe 16 s: pinker, fainter blobs in the same places). In rustudio disabling the game's bloom (0.7, 26, 1.6) changes nothing, disabling the lights removes them | unchanged (Shadows off: nothing to block). What still differs is the night around them: Studio's Atmosphere (Density 0.3, Haze 1.2, Color (92, 102, 138)) hazes the roof and turns the sky (19, 57, 130); rustudio has no Atmosphere yet (black sky) | the sky / lighting work |
-| D6: the Lodge's cyan band | the same band is in Studio (Lodge.Skyline.Aurora1–5: Neon, 170 × 26 × 0.5, ~200 studs out, Transparency 0.74–0.94 breathing on os.clock in LodgeFX.luau, random phases): (48, 128, 190) and (88, 198, 224) in the round 25 capture, unhidden by the board, rustudio (0, 89, 110) / (86, 188, 202). It reads as an extra band in rustudio because the sky behind it is black instead of Studio's Atmosphere blue (20, 59, 131) | see-through Neon as above; the sky is the Atmosphere's | — |
+| D5: the Hospital's glow blobs | not Bloom or Neon: the blobs are the Hospital's own local lights (77 in view: `Lights.Tube*` PointLights, Shadows off, Brightness 0.1–0.55, Range 20–24) on its roof; with the board hidden Studio shows them too (place_d-probe 16 s: pinker, fainter blobs in the same places). In rostudio disabling the game's bloom (0.7, 26, 1.6) changes nothing, disabling the lights removes them | unchanged (Shadows off: nothing to block). What still differs is the night around them: Studio's Atmosphere (Density 0.3, Haze 1.2, Color (92, 102, 138)) hazes the roof and turns the sky (19, 57, 130); rostudio has no Atmosphere yet (black sky) | the sky / lighting work |
+| D6: the Lodge's cyan band | the same band is in Studio (Lodge.Skyline.Aurora1–5: Neon, 170 × 26 × 0.5, ~200 studs out, Transparency 0.74–0.94 breathing on os.clock in LodgeFX.luau, random phases): (48, 128, 190) and (88, 198, 224) in the round 25 capture, unhidden by the board, rostudio (0, 89, 110) / (86, 188, 202). It reads as an extra band in rostudio because the sky behind it is black instead of Studio's Atmosphere blue (20, 59, 131) | see-through Neon as above; the sky is the Atmosphere's | — |
 | Opaque Neon (open) | cyan (60, 220, 255) reads (62, 255, 255) in both styles, its halo adds ~5 levels of red | (211, 255, 255): colour² × 4 = 0.22 red plus the glow's red share √(0.055) of its strong channels; the halo's green / blue match (54 / 83 / 135 / 187 / 220 vs 59 / 89 / 133 / 179 / 214 at 25…5 px). Round 19's orange balls fit the hue rule (green / red 0.651), cyan's weak channel doesn't: needs a scene with a few colours to refit | `fs_bloom_bright`, `NEON_GLOW` |
 
 Scores after this round (`fidelity.py run --skip-studio`, against the
@@ -1916,19 +1916,19 @@ the same day):
 
 | Place | render before → now | worst shot MAE before → now |
 |---|---|---|
-| place-b-newer | 55.7 → 57.4 | N3 14.45 → 10.23, N4 30.96 → 31.17 (Studio's walls are lit 52, rustudio's 20: sky / ambient) |
+| place-b-newer | 55.7 → 57.4 | N3 14.45 → 10.23, N4 30.96 → 31.17 (Studio's walls are lit 52, rostudio's 20: sky / ambient) |
 | place_d | 46.3 → 48.3 (the board's random maps move it ±3) | D5 31.95 → 35.26, D6 31.49 → 26.92 |
 | control / demo / place_a / place_c / place_b / gui-depth | 79.9 / 77.7 / 81.7 / 96.3 / 43.0 / 87.0 → 79.9 / 77.7 / 81.7 / 96.5 / 43.0 / 87.0 | — |
 | lightreach-soft / lightfocus-soft | 83.3 / 77.1 → 86.3 / 81.3 | lightfocus at 19 s (the Focus 1500 away) 24.2 → 19.2 |
 
 ## Round 26: scripts
 
-Studio's and rustudio's Output for place_d, place-b-newer, place_b and place_a
-(`checks/compare/<place>/{studio,rustudio}/output.log`), line by line.
+Studio's and rostudio's Output for place_d, place-b-newer, place_b and place_a
+(`checks/compare/<place>/{studio,rostudio}/output.log`), line by line.
 
 ### The Place B Newer errors are the game's
 
-All four are in Studio's Output too, word for word; rustudio matches:
+All four are in Studio's Output too, word for word; rostudio matches:
 
 | Error | Cause (same in Studio) |
 |---|---|
@@ -1944,14 +1944,14 @@ children first-to-last, so every parent on the client got its children in
 reverse. The Fast Travel buttons all have LayoutOrder 0 under a
 UIListLayout (SortOrder LayoutOrder), so ties keep child order: Studio
 reads Desert, Forest, Snow, Water Cave, City, Spawn, Jungle, Mushroom (the
-file's order), rustudio read it bottom up. Children are pushed last-first
+file's order), rostudio read it bottom up. Children are pushed last-first
 now, so each parent's list is the server's, and the copy is pre-order like
 GetDescendants. Test: `client_keeps_child_order`.
 
 Place D's preview builder then hit a second gap: it loops over
 `copy:GetDescendants()` destroying lights, parts and scripts, so a child of
 something already destroyed is destroyed again. Roblox ignores that;
-rustudio raised `The Parent property of PointLight is locked`. Destroy on a
+rostudio raised `The Parent property of PointLight is locked`. Destroy on a
 destroyed instance is a no-op now.
 
 ### "Now playing" (Place B Newer's music GUI)
@@ -1961,7 +1961,7 @@ Two gaps:
 - **A script enabled at run time never started.** MusicSystemInitializer
   parents ModernMusicGui into PlayerGui, then sets its Handler's
   `Enabled = true`; the place saves the Handler as `Disabled = true`.
-  rustudio kept `Script.Enabled` in a stub, apart from Disabled, and only
+  rostudio kept `Script.Enabled` in a stub, apart from Disabled, and only
   started scripts when they were parented, so the Handler never ran and
   the GUI kept its saved "Artist: / Title:" layout. Enabled is now
   Disabled turned round (read and write), and enabling a Script or
@@ -1979,7 +1979,7 @@ Two gaps:
 
 Studio's capture shows `Now Playing: [getting song name]`: the offline
 offline Studio's lookup fails, so the script keeps its placeholder.
-rustudio, online, now shows the same legacy layout with the song's real
+rostudio, online, now shows the same legacy layout with the song's real
 title ("Fun on the Holidays (instrumental)"), which is what a networked
 Studio shows.
 
@@ -1987,7 +1987,7 @@ Studio shows.
 
 Studio's Output for a pcall'd DataStore call: `[PortalState] DataStore
 unavailable, progress won't be saved: You must publish this place to the
-web to access DataStore.` rustudio's had `ServerStorage.PortalState:53:` in
+web to access DataStore.` rostudio's had `ServerStorage.PortalState:53:` in
 front. Errors Roblox's C++ raises (reflection, services) are the message
 alone; the script and line are the Stack Begin / Script 'X', Line N /
 Stack End lines after an uncaught one. VM errors (`attempt to index nil`)
@@ -2003,11 +2003,11 @@ anti-kick check expects `Kick is not a valid member of Workspace
 - The unpublished-DataStore error (library.luau) is level 0 too.
 - A method called with an instance of a class that doesn't have it
   (`Player.Kick(workspace, …)`) fails `Expected ':' not '.' calling member
-  function Kick`, as in Roblox; rustudio ran Kick on the Workspace.
+  function Kick`, as in Roblox; rostudio ran Kick on the Workspace.
 
 ### Smaller Output gaps
 
-| What | Studio | rustudio before | now |
+| What | Studio | rostudio before | now |
 |---|---|---|---|
 | `Player:Move` with no character (Place A's menu) | warns `Player:Move called, but player currently has no character.` | silent | warns, once per player |
 | `debug.profileend()` after a yield (Place B's RbxCharacterSounds AtomicBinding) | `debug.profileEnd() - No active profile annotation. At: Stack Begin` … | no-ops | the markers count per thread for one resumption (resume clears them), and an end with nothing open warns |
@@ -2018,7 +2018,7 @@ anti-kick check expects `Kick is not a valid member of Workspace
 
 Tests: `profile_markers_and_move_warnings`, `ltypes_enum_items_are_unique`.
 
-With that script running, Place B and Place B Newer now load an admin script (rustudio
+With that script running, Place B and Place B Newer now load an admin script (rostudio
 downloads MainModule 7510592873; the offline Studio can't: `Downloading
 asset failed for asset id 7510592873`). an admin script's client checks find what
 is still different.
@@ -2029,7 +2029,7 @@ Starting a script when it's enabled at run time also started Place D's second ad
 Admin client (its loader enables it), and an admin script now gets further. That
 brought up these gaps:
 
-| What | Studio / Roblox | rustudio before | now |
+| What | Studio / Roblox | rostudio before | now |
 |---|---|---|---|
 | A signal's type | a userdata: `type` "userdata", `typeof` "RBXScriptSignal" | a Luau table (`__type` only counts on userdata): another admin script Flux picks events by `typeof(inst[k]) == "RBXScriptSignal"` and assigned instead (`FocusLost is not a valid member of TextBox`). an admin script's Wrap copied the table's fields and lost Connect (`attempt to call missing method 'Connect' of table`) | a userdata (ltypes `LSignal`) over the prelude's signal table, with its methods from the prelude's Signal; library.luau's LuaSignal too |
 | `FloatCurveKey.new(t, v, mode)` (another admin script haptics) | a datatype | missing (`attempt to index nil with 'new'`) | Time, Value, Interpolation (Cubic by default) read-only; LeftTangent / RightTangent nil until set |
@@ -2043,14 +2043,14 @@ brought up these gaps:
 Tests: `signal_typeof`, `script_library_gaps`, `player_gui_scripts_run`,
 `ltypes_float_curve_key`.
 
-### Still only in rustudio's Output
+### Still only in rostudio's Output
 
 | Line | Why |
 |---|---|
 | `:: an admin script :: Using MockDataStoreService instead of DataStoreService` | an admin script runs at all |
-| `Sound rbxassetid://… isn't available: …User is not authorized…` | rustudio's own asset report; Studio prints `Failed to load sound …: Request asset was not found` as an error |
-| `Infinite yield possible on 'Workspace.Player:WaitForChild("Torso")'` (Place B) | Studio fires CharacterAdded before the character is parented to the Workspace (Roblox docs), so the name there is `Player`; rustudio parents first. Reordering spawn_character (physics, replication) is left for a movement round |
-| `[Place A] gun skin primitives failed to load: Asset … isn't available: …` (Place A) | the same failure; rustudio words why differently |
+| `Sound rbxassetid://… isn't available: …User is not authorized…` | rostudio's own asset report; Studio prints `Failed to load sound …: Request asset was not found` as an error |
+| `Infinite yield possible on 'Workspace.Player:WaitForChild("Torso")'` (Place B) | Studio fires CharacterAdded before the character is parented to the Workspace (Roblox docs), so the name there is `Player`; rostudio parents first. Reordering spawn_character (physics, replication) is left for a movement round |
+| `[Place A] gun skin primitives failed to load: Asset … isn't available: …` (Place A) | the same failure; rostudio words why differently |
 
 Gaps scripts reach now that an admin script and another admin script run (gaps.json;
 scripting_api counts calls, so these hold Place B at 99.9 and Place D and Place B
@@ -2120,14 +2120,14 @@ footprint width), the occupancy averaged over the cone's square footprint
 (a summed-area table). Cubing the footprint's occupancy is what darkens a
 shaft (footprints walled all round) while one wall barely darkens its foot.
 The grid is now 64 × 160 × 64 voxels (640 studs tall): H96 … H320 then
-match. H448 and H640 still don't (rustudio's grid ends above the ground).
+match. H448 and H640 still don't (rostudio's grid ends above the ground).
 
 | Place | round 25 (17 rays, range 8, 32 tall) | round 26 |
 |---|---|---|
 | lightgrid (render) | 79.1 | 88.2 |
 | lightgrid2 (render) | 64.8 | 90.6 |
 
-Misfits left: the 64-stud roof (lightgrid2 78 s, MAE 22.9, rustudio leaves
+Misfits left: the 64-stud roof (lightgrid2 78 s, MAE 22.9, rostudio leaves
 the ground lit: its column and cone end at 48 studs) and the tunnel mouth
 (83 s, 24.0). A second, narrow cone (tan 0.2–0.35, 80–96 studs, density
 8–20, power 1–6; 6 variants) fixed the roof (to 10.6) only by darkening
@@ -2145,7 +2145,7 @@ against 56–81 fps, sections the same within noise.
 
 Under Technology Voxel Studio's sun shadows are soft, coarse and leaky
 (`lightgrid-sun`: the ground beside 24 / 48-stud walls is half lit where
-rustudio's shadow map draws black; render 75.9). None of the user's places
+rostudio's shadow map draws black; render 75.9). None of the user's places
 that use Voxel (place-c-terrain, Place A by default) shows it: Place C is lit from
 above with no relief to shade, Place A is indoors. Revisit when a Voxel place
 with sunlit relief scores low.
@@ -2154,14 +2154,14 @@ with sunlit relief scores low.
 
 `place_b_voxels.luau` read cells x −2105…−2093, y 14…30, z 304…322 (the
 F4 neighbourhood) with ReadVoxelChannels: 1758 of 4199 are air (no solid,
-no liquid), the rest water. rustudio's decode of og.rbxl holds the same
+no liquid), the rest water. rostudio's decode of og.rbxl holds the same
 1758 air cells, and the same liquid byte in every water cell. So the
 pockets are real, and round 25's rule (under water, draw only the surface
 over the camera) stays.
 
 ### T9: the skybox's bottom face
 
-Studio's sky cube is rustudio's mirrored left to right. Looking down, its
+Studio's sky cube is rostudio's mirrored left to right. Looking down, its
 SkyboxDn shows flipped; SkyboxFt does too; at 45° between faces it matches
 with Lf and Rt swapped as well. `viewport.rs` now flips each face
 horizontally and puts Rt at −X, Lf at +X (the only sky change; nothing
@@ -2177,20 +2177,20 @@ Terrain T9 11.73 → 9.38.
 
 ### Skybox orientation and the skydiag sky (2026-11-08)
 
-Map 2's sky through the hut roof read nearly white in rustudio (linear
+Map 2's sky through the hut roof read nearly white in rostudio (linear
 0.84, 0.93, 0.95) where Studio shows dark storm clouds (0.13, 0.20, 0.22).
 The face mapping was not at fault. Its Sky saves **SkyboxOrientation
-(0, 90, 0)**, and rustudio ignored the property, so the view through the
+(0, 90, 0)**, and rostudio ignored the property, so the view through the
 hole fell on the bright band of the wrong side face.
 
-Test sky (`~/.cache/rustudio/skydiag/`, `make_faces.py`): six 512² faces,
+Test sky (`~/.cache/rostudio/skydiag/`, `make_faces.py`): six 512² faces,
 each its own colour, with its name in large letters, a black corner at the
 image's top left and a white one at the top right, a black→white ramp
 along the bottom, a ▶ on the left, and grey 64 / 128 / 192 patches. Local
 offline Studio ids `skydiag:<sha>:<face>` (8000000000064779…84). The place has
 ShadowMap, ClockTime 12, no Atmosphere, no post effects,
 CelestialBodiesShown off and 0 stars. Captures: an offline Studio edit mode
-(`studio_cap.py` / `studio_cap2.py`) and rustudio `--window 1146x1072`
+(`studio_cap.py` / `studio_cap2.py`) and rostudio `--window 1146x1072`
 (`rs_cap.py`); both give an 862×675 view at FOV 70. Views: the 6 axes,
 straight up and down at two yaws, five diagonals, and the hut's sky
 direction. `cmp.py` gives the per-view mean absolute error. MASK=24 skips
@@ -2217,7 +2217,7 @@ Studio's "Current device" toolbar, which some sessions draw.
 | mean MAE before (14 views) | 48.8 | 69.4 | 60.5 | 59.9 | 53.5 |
 | after | 3.47 | 3.28 | 3.31 | 3.63 | 3.71 |
 
-Map 2 hut sky (`sumpf_ref`, nopost + noatmos, same camera, 862×675): sky_hole linear (0.84, 0.93, 0.95) → (0.153, 0.213, 0.248). Studio reads (0.127, 0.203, 0.218), and the MAE fell from 121.1 to 10.1. thatch_sky is unchanged (17.3 / 17.7). Not done: the sky gradient c0/c1 uses the turned height in Studio. It is white by day, so these tests can't see it, and rustudio doesn't apply c0/c1 to custom skies.
+Map 2 hut sky (`sumpf_ref`, nopost + noatmos, same camera, 862×675): sky_hole linear (0.84, 0.93, 0.95) → (0.153, 0.213, 0.248). Studio reads (0.127, 0.203, 0.218), and the MAE fell from 121.1 to 10.1. thatch_sky is unchanged (17.3 / 17.7). Not done: the sky gradient c0/c1 uses the turned height in Studio. It is white by day, so these tests can't see it, and rostudio doesn't apply c0/c1 to custom skies.
 
 ### Terrain colours without packs
 
@@ -2225,7 +2225,7 @@ Map 2 hut sky (`sumpf_ref`, nopost + noatmos, same camera, 862×675): sky_hole l
 alone, the sun alone, then all three. Studio's grey materials come out
 greener and less blue than their avgAlbedo, while Snow and Sand nearly
 match it. Rock's avgAlbedo is (80, 84, 90). Studio's linear colour over
-rustudio's gives (72, 91, 79), the same at Ambient and OutdoorAmbient. No
+rostudio's gives (72, 91, 79), the same at Ambient and OutdoorAmbient. No
 recolour formula tried reproduces the shift: avgAlbedo solved to the
 MaterialColor in sRGB or linear, or the 2022 table's average. So
 `mech::TERRAIN_FALLBACK_ALBEDO` holds the measured colour of the 10
@@ -2234,17 +2234,17 @@ Pavement, Ground). It is used only at the default MaterialColors: with
 the table also applied under place-c-terrain's custom colours, Place C's blue
 terrain turned teal (render 85.6 → 85.4). The other materials keep
 avgAlbedo. This only matters for the packless fallback, which is what the
-offline Studio draws. With packs, rustudio draws the textures.
+offline Studio draws. With packs, rostudio draws the textures.
 
 ### Region tools vs Studio
 
 `region_probe.luau`, in a hidden Studio's edit DataModel:
 
-| What | Studio | rustudio now |
+| What | Studio | rostudio now |
 |---|---|---|
 | Region3int16 Max in CopyRegion | inclusive: (10, 1, 20) … (13, 2, 23) holds 4 × 2 × 4 cells; (10, 1, 20) … (10, 1, 20) one cell | the same (`runtime_ext` CopyRegion: size = Max − Min + 1; SizeInCells = ExtentsMax − ExtentsMin + 1) |
 | PasteRegion | the cells from the corner cell: pasting r1 at (100, 1, 100) puts Snow at (100, 1, 100), Grass at (103, 2, 103); with pasteEmptyCells only the region's own box changes | the same |
-| Saved TerrainRegion | ExtentsMin (10, 1, 20), ExtentsMax (13, 2, 23) (inclusive), SmoothGrid holding the cells at their **world** cells (SerializationService, the LZ4 chunks decoded: the blob is byte for byte what rustudio now writes) | `Region::to_smooth_grid(min)` writes world cells; `from_smooth_grid` reads them, and still reads round 25's region-cell blobs |
+| Saved TerrainRegion | ExtentsMin (10, 1, 20), ExtentsMax (13, 2, 23) (inclusive), SmoothGrid holding the cells at their **world** cells (SerializationService, the LZ4 chunks decoded: the blob is byte for byte what rostudio now writes) | `Region::to_smooth_grid(min)` writes world cells; `from_smooth_grid` reads them, and still reads round 25's region-cell blobs |
 | ExtentsMin / ExtentsMax from a script | "ExtentsMin is not a valid member of TerrainRegion" | the same error |
 | WriteVoxels occupancy | truncated to a byte: 0.1 / 0.25 / 0.3 / 0.5 / 0.7 / 0.9 read back as 26 / 64 / 77 / 128 / 179 / 230 ÷ 256 (FillBlock rounds) | floor(share × 255) |
 | LiquidOccupancy | (byte + 1) / 255 where ReadVoxels reads (byte + 1) / 256 (0.101961 against 0.101562) | the same |
@@ -2285,7 +2285,7 @@ File > Open from Roblox (Ctrl+Shift+O) opens places stored on Roblox the
 way Studio does, and the open document knows which server-side place it is
 (`Document::cloud`, a `CloudOrigin`: universe, place, version, place and
 experience names, creator id / type / name, Team Create, local copy).
-Code: `crates/rustudio-account/src/cloud.rs` (calls, cache, link parsing),
+Code: `crates/rostudio-account/src/cloud.rs` (calls, cache, link parsing),
 `src/cloud_ui.rs` (picker, open / save flow, Experience Settings),
 `src/selftest/cloud.rs` (step "cloud-place"). Endpoints and their verified
 status codes are in AUTH.md, "Places on Roblox".
@@ -2299,7 +2299,7 @@ Experiences, Shared with Me, plus "Open by place ID or URL" (a bare id,
 StartPage plugin (BuiltInStandalonePlugins StartPage.rbxm, `Src.Network.Urls`,
 `Src.Foundation.Components.ExperiencesPage`, `Src.Util.getQueryString`):
 
-- Owned: `creatorType=User&creatorTargetId=<me>`; rustudio keeps develop
+- Owned: `creatorType=User&creatorTargetId=<me>`; rostudio keeps develop
   `v1/user/universes` (same rows).
 - Shared: the same search with `creatorType=Team&creatorTargetId=<me>`
   (`apis.roblox.com/universes/v1/search`, `surface=StudioStartPage`). The
@@ -2311,7 +2311,7 @@ StartPage plugin (BuiltInStandalonePlugins StartPage.rbxm, `Src.Network.Urls`,
   it is listed with "can't edit" and a line saying so; develop
   `v1/groups/{id}/universes` answers it 403 "You are not authorized for
   access." (Place B, role Member).
-- Recent: `~/.cache/rustudio/places/recent.json`, the last 20 places opened.
+- Recent: `~/.cache/rostudio/places/recent.json`, the last 20 places opened.
 - Places: develop `v1/universes/{id}/places`; icons: thumbnails
   `v1/games/icons` (150x150 PNG, shrunk to 64 px textures).
 
@@ -2324,7 +2324,7 @@ As Studio: first the universe's Team Create status (develop `v1/universes/multig
   `roblox-assetversionnumber` (a live Place A session: 757, the newest Saved version in
   the history, not the published one).
 - Team Create on: Studio joins the live session instead (gamejoin team
-  create, then the RCC server). rustudio asks: "Join Team Create session"
+  create, then the RCC server). rostudio asks: "Join Team Create session"
   (`Editor::open_team_create`, a hook: it says joining isn't supported yet;
   the live client is another agent's work), "Open a local copy (download
   the last saved version)", or Cancel. A copy is titled "… (local copy)",
@@ -2336,7 +2336,7 @@ As Studio: first the universe's Team Create status (develop `v1/universes/multig
   strings, `saveType` a number), else develop `v1/assets/{id}/saved-versions`
   (Studio's C++). Both are 403 for people who can't edit; the picker then
   says so and still opens a version by number.
-- Cache: `~/.cache/rustudio/places/<placeId>/v<N>.rbxl` (`.rbxlx` for XML)
+- Cache: `~/.cache/rostudio/places/<placeId>/v<N>.rbxl` (`.rbxlx` for XML)
   and `origin.json`, five versions kept. When Roblox can't be asked (or
   signed out) the newest cached copy opens with a warning; a cached Team
   Create place opens as a copy. A refusal (no access, no such place) is
@@ -2348,7 +2348,7 @@ As Studio: first the universe's Team Create status (develop `v1/universes/multig
   uncopylocked". Anonymous asset delivery refuses every place (401
   "Authentication required").
 - Shown: the tab and window title are the place's name (window
-  "<name> - rustudio"), the menu bar adds "@ experience (creator) vN · Team
+  "<name> - rostudio"), the menu bar adds "@ experience (creator) vN · Team
   Create on", and File > Experience Settings lists place, experience,
   creator, ids, start place, version, how it was opened, the cache folder
   and Team Create (`GetCanCollaborate`, develop `universes/{id}/permissions`
@@ -2361,7 +2361,7 @@ Before: `game.PlaceId`, `GameId`, `CreatorId`, `PlaceVersion` were 0 and
 origin, as Studio's for a cloud place: a live Place A session prints `100000000000004
 10000000003 100000002 Enum.CreatorType.User 758`. A file place still reads
 0. Not done: Studio refuses DataStores unless the experience allows Studio
-API access (games `v1/games` `studioAccessToApisAllowed`); rustudio's
+API access (games `v1/games` `studioAccessToApisAllowed`); rostudio's
 in-memory DataStores now just see a non-zero PlaceId.
 
 ### Saving
@@ -2370,11 +2370,11 @@ Ctrl+S and File > Save to Roblox save a Saved version, File > Publish a
 Published one; "Save to File" / "Save to File As" write a file and keep the
 origin. Before sending, the server's newest version (the asset delivery
 header) is compared with the one opened; if someone saved since, nothing is
-sent and rustudio asks: Overwrite, Download version N, or Cancel. Saving
+sent and rostudio asks: Overwrite, Download version N, or Cancel. Saving
 uses Open Cloud Place Publishing with the publishing key; without one it
 says what key to make and sends nothing (the session upload is refused by
 Roblox, AUTH.md). Tested only against a local mock of Roblox
-(`rustudio_account::mock`, `Endpoints::mock`): the unit test
+(`rostudio_account::mock`, `Endpoints::mock`): the unit test
 `save_checks_the_server_version_first` and the self-test's Ctrl+S /
 Overwrite / no-key checks. No save was made to Roblox.
 
@@ -2405,7 +2405,7 @@ in both.
 
 ### Fixed
 
-| Item | Studio (measured) | rustudio before | now |
+| Item | Studio (measured) | rostudio before | now |
 |---|---|---|---|
 | SpreadAngle axes | X turns the direction about the part's X (Z when the direction lies along X), Y about the third: Top spreads X into Z and Y into X, Front X into Y, Right X into Y and Y into Z (calibration d) | swapped for Top and Front | `spread_axes` |
 | RotSpeed sign | +10°/s turns clockwise on screen (−10.5 / −30.5 / −50.6° at 2 / 4 / 6 s) while Rotation +30 is counter-clockwise (calibration f) | counter-clockwise | `p.rot -= spin × dt` |
@@ -2428,7 +2428,7 @@ in both.
 Over a bright panel (calibration b, row 5: Transparency 0.5, the same with
 LightEmission 1, grey, LightEmission 1 Brightness 0.1, Transparency 0.88,
 the same with LightEmission 1) blending in that space also fixed
-translucent particles: Studio 219 / 245 / 129 / 239 / 216 / 226, rustudio
+translucent particles: Studio 219 / 245 / 129 / 239 / 216 / 226, rostudio
 before 244 / 255 / 133 / 255 / 209 / 236, now 223 / 253 / 132 / 244 / 224
 / 233.
 
@@ -2438,16 +2438,16 @@ before 244 / 255 / 133 / 255 / 209 / 236, now 223 / 253 / 132 / 244 / 224
   against 51 / 16).
 - TimeScale and RotSpeed: Studio's spin angle is RotSpeed × (TimeScale ×
   age) plus an offset of RotSpeed × (1 − TimeScale) × the particle's birth
-  time since Play, and setting TimeScale to 0 drops the spin term; rustudio
+  time since Play, and setting TimeScale to 0 drops the spin term; rostudio
   integrates the spin.
 - Local light comes from Studio's voxel grid: parts in the voxels darken
   it, the Range 30 tail falls faster than the line, and the same light read
-  0.52 or 0.95 at 6 studs in two layouts. rustudio has no occlusion here.
+  0.52 or 0.95 at 6 studs in two layouts. rostudio has no occlusion here.
 - Place B's paths: Studio's SpawnWater part (Granite, light blue) draws bright
-  where rustudio's is dark (materials / lighting, not effects), so the
-  same mist reads as a large change over rustudio's river and a small one
+  where rostudio's is dark (materials / lighting, not effects), so the
+  same mist reads as a large change over rostudio's river and a small one
   over Studio's.
-- Studio's Size 0.08 sparkles read brighter than rustudio's (r: 0.11 of
+- Studio's Size 0.08 sparkles read brighter than rostudio's (r: 0.11 of
   the light).
 - Not measured: FlipbookStartRandom / Random / PingPong rates beyond one
   frame, sorting between emitters, SpotLight / SurfaceLight cones on
@@ -2465,10 +2465,10 @@ Client [read rt0001]`, then `Adonis_0x273A`, with `Anti_Cheat:723: attempt
 to call a nil value`, `Invalid Remote Data (r10004)` and the detector
 warnings around them. Studio shows none of it.
 
-| Check (an admin script 285 client) | Roblox | rustudio before | now |
+| Check (an admin script 285 client) | Roblox | rostudio before | now |
 |---|---|---|---|
-| ReadOnly table `__index` (Shared.Service): `pcall(settings)` must fail | fails (Plugin capability) | succeeded: settings() only refused yieldable threads, and a metamethod never is. So every read of `client.X` ran the rt0001 handler, which kicks and returns nil (`Anti.AddDetector` nil → Anti_Cheat:723; client.Core etc. nil → 0x273A; the remote key nil → r10004) | refused unless the nearest non-C, non-rustudio caller is the harness |
-| indexInstance / newindexInstance / namecallInstance / indexEnum / namecallEnum: the raiser of `game.____________` (`debug.info(2, "f")` in the xpcall handler) | a C function: `[C]`, line -1, name "", arity 0; calling it with bad arguments fails with the same string each time | the prelude's `error` (name "error"), and for Enum an mlua callback whose error is a new userdata each call | unnamed C closures over the real implementation (crates/rustudio-engine/src/cmeta.rs), which raise every failure as a string |
+| ReadOnly table `__index` (Shared.Service): `pcall(settings)` must fail | fails (Plugin capability) | succeeded: settings() only refused yieldable threads, and a metamethod never is. So every read of `client.X` ran the rt0001 handler, which kicks and returns nil (`Anti.AddDetector` nil → Anti_Cheat:723; client.Core etc. nil → 0x273A; the remote key nil → r10004) | refused unless the nearest non-C, non-rostudio caller is the harness |
+| indexInstance / newindexInstance / namecallInstance / indexEnum / namecallEnum: the raiser of `game.____________` (`debug.info(2, "f")` in the xpcall handler) | a C function: `[C]`, line -1, name "", arity 0; calling it with bad arguments fails with the same string each time | the prelude's `error` (name "error"), and for Enum an mlua callback whose error is a new userdata each call | unnamed C closures over the real implementation (crates/rostudio-engine/src/cmeta.rs), which raise every failure as a string |
 | `RemoteFunction.InvokeServer(workspace)` | `Expected ':' not '.' calling member function InvokeServer` | sent an invoke for the Workspace | Lua-written methods (Invoke, InvokeServer, InvokeClient) check their self's class first (`__rs_member_check`) |
 
 The C closure costs one more nested C call per metamethod level, so the
@@ -2483,7 +2483,7 @@ with no an admin script line beyond its loading messages. Test:
 - **Environment.** A script's environment holds exactly `_G`, `shared`,
   `script`; its metatable is locked (`getmetatable(getfenv())` is "The
   metatable is locked") and reads through to the public globals: the host
-  globals minus rustudio's own (`__rs_*`, `__ac_*`, `__ws_*`, `__geo_*`,
+  globals minus rostudio's own (`__rs_*`, `__ac_*`, `__ws_*`, `__geo_*`,
   `LoadLibrary`, `integer`, the Dialog CoreScript's functions, which now
   run in their own environment). The engine Lua (prelude, library.luau,
   domains) keeps using the real globals. `_G` is its own per-VM table, not
@@ -2491,7 +2491,7 @@ with no an admin script line beyond its loading messages. Test:
   script comes from the caller's function environment read in C
   (`__rs_caller_script`), so the caller keeps safeenv. The test harness
   (`=harness`) shares `_G`/`shared` with scripts and still sees internals.
-- **Engine Lua reads as C.** Vendored Luau: a closure from a `=rustudio.*`
+- **Engine Lua reads as C.** Vendored Luau: a closure from a `=rostudio.*`
   chunk is `[C]`, line -1, arity 0 vararg to `debug.info`, is skipped by
   `debug.traceback`, gets no position in `error`/runtime-error messages, and
   getfenv/setfenv treat it as a C function. Only the script-facing entry
@@ -2538,7 +2538,7 @@ probe keys against studio-complete.log, addresses/player names/timings
 normalized; raw host pointers still count as mismatches): **before** 581
 mismatches, 28 missing, 117 internal names visible (captured logs; a
 same-day build without these changes: 551 / 26 / 116); **after** 7 / 2 / 0
-(`rustudio-parity-{server,client}.log`, `run_probes.sh OUTDIR`). Left:
+(`rostudio-parity-{server,client}.log`, `run_probes.sh OUTDIR`). Left:
 DebuggerManager (absent), stats()/UserSettings() as tables rather than
 Instances (security agent's area), and `misc.time` (Studio sampled at Play
 start, the harness at 3 s).
@@ -2564,14 +2564,14 @@ Place A `--bench --seconds 20` ×2 each, 0 Output errors both, script/UI cost
 ratio unchanged (p6b_lua/dock_panels 0.49–0.51 both; absolute frame times
 tracked load average 12–17); a safeenv microbenchmark (fastcall builtins,
 pairs, imports) equal within noise. Engine-internal errors in Output lose
-their `rustudio.*:line` prefixes (Studio's native functions have none
+their `rostudio.*:line` prefixes (Studio's native functions have none
 either). Tests: `globals_parity::tests` (5).
 
 ## Bridge parity (2026-11-08)
 
 Probe rows matching Studio: **394 / 1250 before, 1230 / 1250 now.** The 20 left: Destroy (6 rows × 2 sides, only in Studio's earlier pass, not in the final corpus), and not bridge behaviour: `UserInputService.IsWindowFocused` exists here, `Player.Move` lacks Studio's WritePlayer capability refusal, RealtimeMedia is missing from the reflection database (GetService errors instead of nil), and GetEnums counts 656 enums (Studio 652: our database is a slightly different version).
 
-**Follow-up (reflection version).** `app/api-dump.json` is now Studio 0.744.0.7441077's own dump: the offline Studio copy (`Studio`, SHA256 81be5bc2…, the build every probe ran on) writes it with `OFFLINE_STUDIO_HIDDEN=1 offline-studio -API 'Z:\…\api.json'` and exits. Against the old dump: 942 classes (−FeatureMatchingService, FeatureMatchingSession, IntegrityService; +BulkImportService), 652 enums (−PlayerDeviceTrustDecision, PlayerDeviceTrustLevel; PartType loses Capsule), 11 members added, 50 gone, 10 changed. `tools/gen_stubs.py` regenerated crates/rustudio-core/src/api_stubs.rs (4646 → 4618 members). What scripts see now follows the dump:
+**Follow-up (reflection version).** `app/api-dump.json` is now Studio 0.744.0.7441077's own dump: the offline Studio copy (`Studio`, SHA256 81be5bc2…, the build every probe ran on) writes it with `OFFLINE_STUDIO_HIDDEN=1 offline-studio -API 'Z:\…\api.json'` and exits. Against the old dump: 942 classes (−FeatureMatchingService, FeatureMatchingSession, IntegrityService; +BulkImportService), 652 enums (−PlayerDeviceTrustDecision, PlayerDeviceTrustLevel; PartType loses Capsule), 11 members added, 50 gone, 10 changed. `tools/gen_stubs.py` regenerated crates/rostudio-core/src/api_stubs.rs (4646 → 4618 members). What scripts see now follows the dump:
 
 - `Enum:GetEnums()` and `Enum.X` are the dump's enums (api.rs keeps enums
   with no items, AudioCaptureMode / IntentReplicability); the rbx-dom
@@ -2597,17 +2597,17 @@ the new dump. Not matched, and why: the database-backed paths (property
 defaults, serialization) remain rbx-dom's version; no 0.744 rbx-dom
 database was built here.
 
-| Check | Roblox | rustudio before | now |
+| Check | Roblox | rostudio before | now |
 |---|---|---|---|
 | `getmetatable` of Instance, signal, connection, Enum, Enums, EnumItem | "The metatable is locked" | the metatable / false | locked (set raw: mlua refuses a `__metatable` field) |
-| Metamethod called with bad arguments (`f()`, `f(o)`, `f(o, {})`, `f(o, nil)`) | Luau's `missing argument #1 (Instance expected)` / `invalid argument #2 (string expected, got table)` with the caller's position; order per type (Instance, connection, EnumItem, Enum reads: self first; signals, Enums and every write: key first) | mlua's `bad argument #2: error converting Lua nil to string` | as Studio (crates/rustudio-engine/src/cmeta.rs `Spec`, `luaL_typeerror`) |
+| Metamethod called with bad arguments (`f()`, `f(o)`, `f(o, {})`, `f(o, nil)`) | Luau's `missing argument #1 (Instance expected)` / `invalid argument #2 (string expected, got table)` with the caller's position; order per type (Instance, connection, EnumItem, Enum reads: self first; signals, Enums and every write: key first) | mlua's `bad argument #2: error converting Lua nil to string` | as Studio (crates/rostudio-engine/src/cmeta.rs `Spec`, `luaL_typeerror`) |
 | `o[1]` | `1 is not a valid member of Part "Part"` | — | number keys convert |
 | `game.XYZ` | `… of DataModel "Game"` | `"…"` empty | the DataModel by its name |
 | `inst:Method()` | a C `__namecall`, unnamed, different from `__index` | none: `__index` then a Lua closure | C `__namecall` reading `lua_namecallatom` on entry; one Rust call per namecall |
 | `workspace:Name()`, `p:Changed()`, `folder:Child()` | `X is not a valid member of …` | `attempt to call a string value` | as Studio |
-| `debug.info(game.GetService, "slna")` | `[C] -1 GetService 0 true` | `rustudio.prelude 15` | named vararg C function |
+| `debug.info(game.GetService, "slna")` | `[C] -1 GetService 0 true` | `rostudio.prelude 15` | named vararg C function |
 | Method identity | one per descriptor (`Part.IsA == game.IsA`); Enum / signal / connection methods new each read | per name; signal methods shared | as Studio |
-| Bad self (`game.GetService({})`, `f.WaitForChild(nil)`) | `Expected ':' not '.' calling member function X` | WaitForChild: `rustudio.prelude:173: attempt to index nil` | checked before anything, Lua-written methods included |
+| Bad self (`game.GetService({})`, `f.WaitForChild(nil)`) | `Expected ':' not '.' calling member function X` | WaitForChild: `rostudio.prelude:173: attempt to index nil` | checked before anything, Lua-written methods included |
 | `sig.Connect()`, `Enum.Material.FromName({})` | `missing argument #1 to 'Connect' (RBXScriptSignal expected)` at the caller | mlua conversion errors | as Studio |
 | `GetService({})`, `(true)`, `(3)`, `()` | `'{}' / 'true' / '3' is not a valid Service name`; `Argument 1 missing or nil` | `Argument 1 missing or nil (expected string, got table)` | as Studio; a non-creatable class (WorldRoot, AnimationTrack) answers nil |
 | `p.Parent = 3` | `…:30: invalid argument #3 (Instance expected, got number)` | `Unable to assign property Parent. Instance expected, got integer` | as Studio (all Instance-typed properties) |
@@ -2638,7 +2638,7 @@ binaries), index Anchored 866 → 860, newindex 808 → 790, namecall IsA 1057
 average 10–17: work 3.78–4.01 ms before, 3.19–4.20 after (client Lua
 1.18–1.23 → 1.00–1.29); no regression beyond noise. Place B Newer plays 60 s
 with an admin script loaded and no exploit / kick / tamper line, the same Output
-errors as before. Tests: `runtime::bridge_tests` (8, crates/rustudio-engine/src/selftest/bridge.rs).
+errors as before. Tests: `runtime::bridge_tests` (8, crates/rostudio-engine/src/selftest/bridge.rs).
 
 ## Datatype parity (2026-11-08)
 
@@ -2650,7 +2650,7 @@ errors as before. Tests: `runtime::bridge_tests` (8, crates/rustudio-engine/src/
   arguments tripped `api_checknelems` → `LUAU_DEBUGBREAK` → `ud2`. Asserts
   now follow the target profile and release defines `NDEBUG`. Regression
   test: `ltypes::direct_call_tests`.
-- **Metatables (crates/rustudio-engine/src/dtmeta.rs).** Each datatype's mlua metatable is rebuilt
+- **Metatables (crates/rostudio-engine/src/dtmeta.rs).** Each datatype's mlua metatable is rebuilt
   in place from mlua's own getter/setter/method tables (the generated
   closures' upvalues): `__index`/`__newindex`/`__namecall` are unnamed C
   closures shared by every value of the type, `__metatable` is locked.
@@ -2701,7 +2701,7 @@ The 107 left (client + server rows): RaycastResult (56) and SharedTable (47) are
   `RaycastResult{Part @ x, y, z; normal = …; material = Plastic}` (`%.9g`,
   the hit's name when cast), `==` by content (Studio: two casts are equal,
   not rawequal). Its metatable is rebuilt from a sample in `install_all`.
-- **SharedTable** (crates/rustudio-engine/src/sharedtable.rs): userdata whose elements live in a
+- **SharedTable** (crates/rostudio-engine/src/sharedtable.rs): userdata whose elements live in a
   Rust-only Lua table; unnamed C `__index`/`__newindex` (cmeta `wrap`),
   `__iter` over a snapshot, no `__namecall` (`st:f()` is the VM's "attempt to
   call missing method 'f' of SharedTable"), no `__tostring` (Luau's default
@@ -2710,7 +2710,7 @@ The 107 left (client + server rows): RaycastResult (56) and SharedTable (47) are
   (new, clone, cloneAndFreeze, isFrozen, size, clear, increment, update)
   are dtmeta-wrapped constructors (named, `invalid argument #1 to 'new'
   (table expected, got string)`). Frozen = the inner table is read-only.
-  rustudio runs every script and Actor of a side in one Luau state, so a
+  rostudio runs every script and Actor of a side in one Luau state, so a
   SharedTable is shared across Actors by reference and
   SharedTableRegistry:GetSharedTable hands out one object per name.
   Estimated (no Studio row): string/number keys only, functions and threads
@@ -2763,7 +2763,7 @@ builds landed between those runs); native vectors cut Lua time again
 
 ### Editor model pivot probe (2026-11-10)
 
-Owned hidden Studio PID 1880 (slot 4), `/tmp/rustudio-drag-reference.rbxlx`:
+Owned hidden Studio PID 1880 (slot 4), `/tmp/rostudio-drag-reference.rbxlx`:
 `Model.WorldPivot = CFrame.new(23,5,1)` with a descendant Part at (20,2,0).
 `PivotTo(GetPivot() + Vector3.new(2,0,0))` yielded pivot (25,5,1),
 part (22,2,0), identity rotation. Setting PrimaryPart and its PivotOffset to
@@ -2778,7 +2778,7 @@ Additional Studio mouse observations (862x675 viewport, camera at (0,20,20)
 looking at (0,2,0), 4x4x4 Probe initially (0,2,0)):
 viewport drag (430,380) -> (580,420), grid enabled: (12,2,0), identity;
 onto a 12x4x12 target at (9,2,0), endpoint (580,330): (9,6,-4), identity.
-These two mouse observations have not yet been reproduced in rustudio and
+These two mouse observations have not yet been reproduced in rostudio and
 must not be counted as parity tests. Studio screenshot before dragging:
 (a Studio screenshot, not kept).
 
@@ -2815,7 +2815,7 @@ TransformHandlesImplementation, ExtrudeHandlesImplementation;
 DraggerContext_PluginImpl). `Camera:ViewportPointToRay(431, 337.5)` returned the
 LookVector exactly: the mouse ray uses no half-pixel offset (as `camera.rs`).
 
-| Plugin function | What it does | rustudio |
+| Plugin function | What it does | rostudio |
 |---|---|---|
 | DraggerContext_PluginImpl.getGridSize / shouldGridSnap | `DraggerService.LinearSnapIncrement`; snapping is off while Shift is held (getGridSnapEnabled, used for the grab point, ignores Shift) | `drag_grid`, `PartDrag::shift` |
 | areCollisionsEnabled / shouldJoinSurfaces | `plugin.CollisionEnabled`; `plugin:GetJoinMode() ~= None` (both off in a fresh Studio; the ribbon actions toggleCollisionCheckAction / toggleJointCreationAction flip them) | `Editor::collisions` / `join_surfaces`, menu on the Geometric button; `mech::*_ON_BY_DEFAULT` = false |
@@ -2835,7 +2835,7 @@ unit-tested in `part_drag::studio_parity_tests::studio_freeform_drags` (Studio
 values as expected, ≤ 0.001 studs, rotation to Studio's 5 printed decimals) and
 replayed through the editor in `selftest/drag_parity.rs` (tests/drag_parity.rs).
 
-| Case (press → release px, snap) | Studio | rustudio |
+| Case (press → release px, snap) | Studio | rostudio |
 |---|---|---|
 | 2x4x6 on baseplate, (441,319)→(538,298), snap 1 | (6, 2, −7) | (6, 2, −7) |
 | same, snap 0.5 | (7, 2, −7.5) | (7, 2, −7.5) |
@@ -2861,8 +2861,8 @@ replayed through the editor in `selftest/drag_parity.rs` (tests/drag_parity.rs).
 | Join, against the wall's +Z face | C0 (0,0,−3) rows (1,0,0)(0,−1,0)(0,0,−1), C1 (0,−1,2) | same |
 | Collisions, Move arrow +X into a 2x8x8 wall at (8,4,0) | x = 5.00074 (off: 7.98286) | 5.0007 ± 0.001 over the same 16 mouse steps (`studio_move_handle_collision`) |
 
-Visual parity (screenshot pairs, Studio left, rustudio right, both 862x675
-with the same camera; rustudio headless under gamescope): selection is drawn
+Visual parity (screenshot pairs, Studio left, rostudio right, both 862x675
+with the same camera; rostudio headless under gamescope): selection is drawn
 as Studio's Outlines mode, a ~2.5 px band of Select Color (0.1, 0.6, 1) around
 the silhouette (convex hull of the projected shape) instead of a box
 wireframe; hover is a 4 px band of Hover Over Color (0.7, 0.9, 1)
@@ -2887,7 +2887,7 @@ the shared Studio, which runs the legacy part mover (Studio …
 Studio) and sets the waypoint named by vtable +8 of the
 sub-object at.
 
-| Piece | Studio | rustudio |
+| Piece | Studio | rostudio |
 |---|---|---|
 | Rotate matrix | constant at Studio, rows (0,0,1)(0,1,0)(−1,0,0): 90° about **world +Y** (`CFrame.Angles(0, π/2, 0)`), regardless of camera or part orientation | `ROTATE_MATRIX` |
 | Tilt matrix | camera CFrame (): θ = atan2(R02, R22) = heading of the camera's back vector; `q = floor((θ + 2.25π)·4/2π) & 3`; q 0 → Rx(+90°), 1 → Rz(−90°), 2 → Rx(−90°), 3 → Rz(+90°) (q 1 and 3 are the constants at Studio, q 0 and 2 are written inline). That is a forward quarter turn about the world horizontal axis nearest the camera's right; pitch is ignored; quarter 0 is θ ∈ [−45°, 45°), so exactly 45° already counts as quarter 1 | `tilt_matrix` |
@@ -2916,7 +2916,7 @@ baseplate and stayed at (0.5,1.5,0.25). Tilt from cameras at (0,20,20),
 Rx(−90), Rz(+90). Ctrl+R pressed in the middle of a mouse drag was not
 measured (the hidden window can't hold a drag and a chord at once); from the
 code it turns the parts and the drag's next mouse move puts them back on its
-own transform, which is what rustudio does too.
+own transform, which is what rostudio does too.
 
 All of these cases are `part_drag::quarter_turn_cases::CASES`, run through
 `quarter_turn_selection` (CFrames, Model pivot, then undo) in
@@ -2939,15 +2939,15 @@ the local backend: per-launch env or bind mounts don't apply. Studio's log then 
 
 **Rig.** `tools/fidelity/terrain_closeup.py` (`--reuse-studio DIR`, `--only`):
 Studio's 3D view runs under its 38 px device bar (the vertical FOV spans all
-675 px), so rustudio renders the full viewport and both lose the bar's rows;
-the old 637 px rustudio view was 5.7 % zoomed and shifted 19 px (per-patch
+675 px), so rostudio renders the full viewport and both lose the bar's rows;
+the old 637 px rostudio view was 5.7 % zoomed and shifted 19 px (per-patch
 shift fields, `shiftmap`). The overlay chip and gizmo are masked.
 25 close-ups: mean MAE 20.6 → 5.5, 20 under 8
-(`~/.cache/rustudio/terrain-cmp/report.md`).
+(`~/.cache/rostudio/terrain-cmp/report.md`).
 
-| What | Studio (Studio 0.744) | rustudio |
+| What | Studio (Studio 0.744) | rostudio |
 |---|---|---|
-| Terrain textures | the KTX2 representations: BC1 / BC3, zstd, 512² pre-2022 / 1024² 2022, full mips. AkA= albedo (pre-2022 YCoCg: R = Co + ½, G = Y, B = Cg + ½; 2022 RGB + tint mask in A), IkA= normal (X in A, Y in G), QkA= specular (G roughness, B emissive mask, A height). Pre-2022 albedo is ~7 levels darker than the pack's colour PNG | `matpack::build_acr` (fetched like Studio, cached `<id>_acr_ktx2-7rdo-<fid>.ktx2`; `RUSTUDIO_TERRAIN_ACR=0` or offline falls back to the pack maps) |
+| Terrain textures | the KTX2 representations: BC1 / BC3, zstd, 512² pre-2022 / 1024² 2022, full mips. AkA= albedo (pre-2022 YCoCg: R = Co + ½, G = Y, B = Cg + ½; 2022 RGB + tint mask in A), IkA= normal (X in A, Y in G), QkA= specular (G roughness, B emissive mask, A height). Pre-2022 albedo is ~7 levels darker than the pack's colour PNG | `matpack::build_acr` (fetched like Studio, cached `<id>_acr_ktx2-7rdo-<fid>.ktx2`; `ROSTUDIO_TERRAIN_ACR=0` or offline falls back to the pack maps) |
 | Array size | 512²: a 1024² layer's level 1 | shader: LOD never below 1 |
 | Tiling | CB2.x = table tiling × 0.25 (per 4-stud voxel); Brick 0.8 → a tile every 5 studs | `terrain_mat::VOXEL_STUDS` |
 | Detiling | CB2.y = 1 / table detiling; offset (r, ⌊2.6651442 r⌋) × CB2.y | `Tex::detiling` |
@@ -2964,7 +2964,7 @@ shift fields, `shiftmap`). The overlay chip and gizmo are masked.
 | Water cover | CB3[2] = (T / (1990 T + 10), 1 − T, WaterReflectance): cover = clamp(depth × .x + .y); WaterColor squared | `water.rs` (Water 41.5 → 12.6) |
 
 Measured on the rig: live Concrete 127,102,63 → 220,40,70 comes out pale
-pink in both (rustudio Play vs Studio command bar, MAE 1.98); the
+pink in both (rostudio Play vs Studio command bar, MAE 1.98); the
 MaterialVariant override (Brick maps, 8 studs per tile) MAE 5.54.
 
 Open: 2022 materials are unverified (this Studio draws the pre-2022 table even
@@ -2974,7 +2974,7 @@ bumps a little stronger than Studio's (sun vs ambient balance).
 
 ## Round 27: the Humanoid as a dynamic assembly (the only character path)
 
-The kinematic capsule of rounds 22 to 26 is gone (its code, `RUSTUDIO_HUMANOID`, `mech::CAPSULE_*`, the climb /
+The kinematic capsule of rounds 22 to 26 is gone (its code, `ROSTUDIO_HUMANOID`, `mech::CAPSULE_*`, the climb /
 turn / ragdoll timers fitted for it). A character is one rapier body driven by a port of Studio's `HUMAN::` state
 machine. The specification with every address is `checks/humanoid-physics/SPEC.md`; what is measured against
 Studio is `checks/humanoid-physics/RESULTS.md` (probes T1 to T19 from in a hidden Studio) and
@@ -2983,7 +2983,7 @@ Studio is `checks/humanoid-physics/RESULTS.md` (probes T1 to T19 from in a hidde
 | What | How | Source |
 |---|---|---|
 | World step | 240 Hz for every body (`mech::PHYSICS_HZ`), at most 16 a frame | Studio's world step |
-| State machine, forces | `crates/rustudio-physics/src/humanoid.rs`: Running (hip-height spring on the floor rays, horizontal PD with the friction limit, yaw servo, balance torque P 5000 / D 100), Jumping, Freefall, Landed, Climbing, Swimming, Seated, PlatformStanding, FallingDown, GettingUp, Ragdoll, Dead | Studio and the state classes' force functions (SPEC §2) |
+| State machine, forces | `crates/rostudio-physics/src/humanoid.rs`: Running (hip-height spring on the floor rays, horizontal PD with the friction limit, yaw servo, balance torque P 5000 / D 100), Jumping, Freefall, Landed, Climbing, Swimming, Seated, PlatformStanding, FallingDown, GettingUp, Ragdoll, Dead | Studio and the state classes' force functions (SPEC §2) |
 | Timestep level | a Running character at WalkSpeed 8 to 16 is solved on every 2nd tick over 2h and is out of the solver in between; a drop of level is immediate, a rise waits 60 ticks | Studio; probes T1, T3, T10 |
 | Jump | the take-off speed 1.06 × JumpPower in one step; the push repeats while the root part's own velocity is short of it (a spinning assembly: until the floor rays lose the floor) and never starts under a ceiling (rays 1.5 × root height + Head height up from the root) | Studio; probes T4, T19; tools/fidelity movement-Place B jump_run |
 | Mass | parts weigh their physics geometry (the Head its mesh hull); the assembly's centre and inertia are those of the joints' own pose, whatever the animation does | Studio; measured (AssemblyCenterOfMass constant under animation) |
@@ -2998,7 +2998,7 @@ Gates (tools/fidelity, `tools/fidelity/movement_gates.md`): movement-r15 95.3, m
 R6 77.4 (80.9).
 
 Known differences (open, `checks/humanoid-physics/PROGRESS.md`): a pressed character's bouncing against a wall
-(rustudio's rule for a bounce is not Studio's rows: those bounce on every closing contact, and a port of them
+(rostudio's rule for a bounce is not Studio's rows: those bounce on every closing contact, and a port of them
 follows Studio tick for tick in the joints' own pose but bounces far more than Studio once the animation moves
 the head, `ticks/own-contact-solve.patch`); pushing a server-owned character (T11); Studio's contact rules for
 bodies that are not characters and their 60 Hz stepping (T14); a pushed block lagging its pusher by a tick of

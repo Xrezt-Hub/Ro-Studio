@@ -73,7 +73,7 @@
 //!
 //! With no text field focused the first 0 reading takes the room away:
 //! the keyboard has been hidden. Each change is logged (`adb logcat -s
-//! rustudio`: "soft keyboard ...").
+//! rostudio`: "soft keyboard ...").
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -194,8 +194,8 @@ pub fn wanted(ctx: &egui::Context, textbox: bool) -> Option<Want> {
 /// FocusLost (`focus_events`), the GUI stops typing into it (`focus_req`).
 fn release_textbox() {
     for ch in 0..3u8 {
-        let _c = rustudio_engine::gui::share_channel(ch);
-        let mut sh = rustudio_engine::gui::share();
+        let _c = rostudio_engine::gui::share_channel(ch);
+        let mut sh = rostudio_engine::gui::share();
         if let Some(f) = sh.focus.take() {
             sh.focus_events.push((f, false, false, None));
         }
@@ -208,7 +208,7 @@ fn release_textbox() {
 fn soft_input(show: bool) {
     match super::app() {
         Some(app) if show => {
-            if !rustudio_engine::touch_input::has_hardware_keyboard() {
+            if !rostudio_engine::touch_input::has_hardware_keyboard() {
                 if !super::ime_bridge::set_ime_open(true) {
                     app.show_soft_input(true);
                 }
@@ -351,7 +351,7 @@ impl Keyboard {
             self.focus_since = None;
         }
         let resizing = self.is_resizing();
-        rustudio_engine::touch_input::set_ime_resizing(resizing);
+        rostudio_engine::touch_input::set_ime_resizing(resizing);
         if resizing {
             ctx.request_repaint_after(Duration::from_millis(50));
         }

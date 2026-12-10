@@ -2,14 +2,14 @@
 //!
 //! Desktops: rfd's blocking `FileDialog` stalls the event loop for as long
 //! as the dialog is open, so the window stops answering the compositor's
-//! pings and the desktop offers to kill rustudio ("rustudio is not
+//! pings and the desktop offers to kill rostudio ("rostudio is not
 //! responding: Terminate / Wait"). Here the dialog is rfd's
 //! `AsyncFileDialog`, created on the UI thread (macOS needs that) and
 //! awaited on a worker thread; the app keeps drawing and picks the answer
 //! up with [`Dialogs::poll`].
 //!
 //! Android: rfd has no backend there, and `NativeActivity` can't receive the
-//! system picker's `onActivityResult`. The dialog is rustudio's own
+//! system picker's `onActivityResult`. The dialog is rostudio's own
 //! ([`crate::android::storage::Picker`]), drawn by [`Dialogs::poll`] over the
 //! app's files folder (`Android/data/<package>/files`, which file managers
 //! can see); files from elsewhere arrive through "Open with" (the VIEW
@@ -281,13 +281,13 @@ impl Dialogs {
         self.pending_multi.take().map(|(purpose, _)| (purpose, paths))
     }
 
-    /// Opens rustudio's own picker; false while another is open.
+    /// Opens rostudio's own picker; false while another is open.
     #[cfg(target_os = "android")]
     pub fn start(&mut self, purpose: Purpose, request: Request, kind: Kind) -> bool {
         self.start_picker(purpose, request, kind, false)
     }
 
-    /// Opens rustudio's own multi-select picker for `poll_multi`; false while
+    /// Opens rostudio's own multi-select picker for `poll_multi`; false while
     /// another dialog is open.
     #[cfg(target_os = "android")]
     pub fn start_multi(&mut self, purpose: Purpose, request: Request) -> bool {

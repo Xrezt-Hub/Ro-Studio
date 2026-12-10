@@ -276,7 +276,7 @@ impl<S: Source> Iterator for Process<S> {
         self.energy += x.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
         self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
         if self.frames % RATE == RATE - 1 {
-            if let (Some(key), Some(path)) = (self.key, std::env::var_os("RUSTUDIO_AUDIO_RMS")) {
+            if let (Some(key), Some(path)) = (self.key, std::env::var_os("ROSTUDIO_AUDIO_RMS")) {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)

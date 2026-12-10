@@ -445,7 +445,7 @@ assert(not insertOk and string.find(insertErr,'instance must be non-nil',1,true)
 local c = game:GetService('ContentProvider')
 assert(c.BaseUrl == 'https://www.roblox.com/')
 assert(c:GetAssetFetchStatus('') == Enum.AssetFetchStatus.Failure)
-local id = 'rbxtemp://rustudio/parity-preload'
+local id = 'rbxtemp://rostudio/parity-preload'
 local changes = 0
 c:GetAssetFetchStatusChangedSignal(id):Connect(function() changes += 1 end)
 c:PreloadAsync({id}, function(content, status)
@@ -541,7 +541,7 @@ __ac_test_done()
                 .to_string(),
             ),
         );
-        crate::assets::register_generated("rbxtemp://rustudio/parity-preload", vec![1]);
+        crate::assets::register_generated("rbxtemp://rostudio/parity-preload", vec![1]);
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(d, RunMode::Run));
         rt.bind_globals().unwrap();

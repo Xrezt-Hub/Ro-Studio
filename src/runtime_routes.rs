@@ -8,7 +8,7 @@
 //! security, and call the descriptor's getter. Nothing is looked up by
 //! string and nothing is allocated on that path.
 //!
-//! rustudio's members are answered by a chain of handlers (the engine
+//! rostudio's members are answered by a chain of handlers (the engine
 //! domains in src/domains, runtime_ext, then the generic reflected
 //! property read) that each test the class and key. A `Route` records, per
 //! (class, member), which of them can answer at all (their code names the
@@ -389,7 +389,7 @@ thread_local! {
 /// LInst / LObj metatables and a registry slot for handing results back.
 /// None (the full path only) when the userdata layout didn't match.
 pub(super) fn fast_index_fn(lua: &Lua) -> Option<(crate::cmeta::Fast, [Value; 4])> {
-    if std::env::var_os("RUSTUDIO_NO_FAST_INDEX").is_some() {
+    if std::env::var_os("ROSTUDIO_NO_FAST_INDEX").is_some() {
         return None;
     }
     let [a, b] = probe_layout(lua)?;

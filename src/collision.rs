@@ -7,13 +7,13 @@
 //!   own HACD, tuned by fast-ints read from Studio:
 //!   HACDConcavityMillionth 10 000 000 against HACDNormalizationDistanceMillionth
 //!   1 000 000 000, i.e. pieces may be at most 1% of the mesh's size concave;
-//!   rustudio decomposes at that concavity (docs/MECHANICS.md, "Collision").
+//!   rostudio decomposes at that concavity (docs/MECHANICS.md, "Collision").
 //!
 //! Hulls are kept in the mesh's unit box (−0.5..0.5, the same space as
 //! assets::mesh_triangles), so one decomposition serves every part using the
 //! mesh: each part stretches the hull points to its Size (a stretched convex
 //! set stays convex). Decompositions run on background threads; results are
-//! kept in memory and in ~/.cache/rustudio/collision (asset ids never change,
+//! kept in memory and in ~/.cache/rostudio/collision (asset ids never change,
 //! so a second run doesn't decompose again).
 
 use std::collections::{HashMap, VecDeque};
@@ -336,7 +336,7 @@ pub fn wait_ready(id: &str, fidelity: u32, timeout: std::time::Duration) -> Look
             }
             // The mesh's bytes are not here yet (still downloading): fetch them now rather
             // than taking the box and asking again 500 ms of wall clock later — that made a
-            // part change shape on a load-dependent tick (RUSTUDIO_DETERMINISTIC runs,
+            // part change shape on a load-dependent tick (ROSTUDIO_DETERMINISTIC runs,
             // CHAR-NOTES round CHAR-5 §4).
             Lookup::Unavailable if !fetched && crate::assets::mesh_triangles(id).is_none() => {
                 fetched = true;
@@ -495,11 +495,11 @@ mod tests {
 
     #[test]
     fn hull_and_decomposition_of_an_l_shape() {
-        let id = "rbxtemp://rustudio/test/l-shape.obj";
+        let id = "rbxtemp://rostudio/test/l-shape.obj";
         crate::assets::register_generated(id, l_prism_obj().into_bytes());
         std::env::set_var(
-            "RUSTUDIO_CACHE_DIR",
-            std::env::temp_dir().join("rustudio-collision-test"),
+            "ROSTUDIO_CACHE_DIR",
+            std::env::temp_dir().join("rostudio-collision-test"),
         );
         let Lookup::Ready(hull) = hulls(id, FIDELITY_HULL) else {
             panic!("hull")
@@ -555,11 +555,11 @@ mod tests {
         for t in f {
             obj += &format!("f {} {} {}\n", t[0] + 1, t[1] + 1, t[2] + 1);
         }
-        let id = "rbxtemp://rustudio/test/open-ramp.obj";
+        let id = "rbxtemp://rostudio/test/open-ramp.obj";
         crate::assets::register_generated(id, obj.into_bytes());
         std::env::set_var(
-            "RUSTUDIO_CACHE_DIR",
-            std::env::temp_dir().join("rustudio-collision-test"),
+            "ROSTUDIO_CACHE_DIR",
+            std::env::temp_dir().join("rostudio-collision-test"),
         );
         let Lookup::Ready(dec) = wait_ready(id, FIDELITY_DEFAULT, std::time::Duration::from_secs(60)) else {
             panic!("decomposition")

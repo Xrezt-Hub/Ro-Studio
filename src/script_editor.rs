@@ -12,7 +12,7 @@ use rbx_dom_weak::types::{Ref, Variant};
 
 use crate::app::Editor;
 use crate::icons;
-use rustudio_engine::runtime;
+use rostudio_engine::runtime;
 
 const KEYWORDS: &[&str] = &[
     "and", "break", "const", "continue", "do", "else", "elseif", "end", "false", "for",
@@ -239,7 +239,7 @@ fn scrape_dynamic_identifiers(src: &str) -> Vec<String> {
 fn build_completions_with_doc(
     src: &str,
     cursor: usize,
-    doc: Option<&rustudio_core::doc::Document>,
+    doc: Option<&rostudio_core::doc::Document>,
     script_ref: Option<Ref>,
     plugin_items: &[(String, String)],
 ) -> Option<(AcContext, Vec<AcItem>)> {
@@ -1844,7 +1844,7 @@ impl Editor {
                 }
                 None if err_count == 0 && warn_count == 0 => {
                     let color = pal.success;
-                    ui.label(rustudio_engine::ti::text("check", 12.0).color(color));
+                    ui.label(rostudio_engine::ti::text("check", 12.0).color(color));
                     ui.label(RichText::new("no syntax errors").small().color(color));
                 }
                 None => {}
@@ -2972,14 +2972,14 @@ impl Editor {
         }
 
         let script_path = crate::mcp::tree::path(&self.game.doc, r);
-        let script_bps = rustudio_engine::debugger::breakpoints_with_state_for(&script_path);
-        let pause_snap = rustudio_engine::debugger::pause_snapshot();
+        let script_bps = rostudio_engine::debugger::breakpoints_with_state_for(&script_path);
+        let pause_snap = rostudio_engine::debugger::pause_snapshot();
         let paused_line_here = pause_snap
             .as_ref()
-            .filter(|snap| rustudio_engine::debugger::source_matches(&snap.source, &script_path))
+            .filter(|snap| rostudio_engine::debugger::source_matches(&snap.source, &script_path))
             .map(|snap| snap.line);
         let is_playing_now = self.game.is_playing();
-        if pause_snap.is_some() || (is_playing_now && rustudio_engine::debugger::has_any_breakpoints()) {
+        if pause_snap.is_some() || (is_playing_now && rostudio_engine::debugger::has_any_breakpoints()) {
             ui.horizontal_wrapped(|ui| {
                 if let Some(ref snap) = pause_snap {
                     ui.label(
@@ -2989,16 +2989,16 @@ impl Editor {
                             .color(pal.warning),
                     );
                     if ui.small_button("▶ Continue").clicked() {
-                        rustudio_engine::debugger::resume(rustudio_engine::debugger::StepAction::Continue);
+                        rostudio_engine::debugger::resume(rostudio_engine::debugger::StepAction::Continue);
                     }
                     if ui.small_button("⤵ Step Over").clicked() {
-                        rustudio_engine::debugger::resume(rustudio_engine::debugger::StepAction::StepOver);
+                        rostudio_engine::debugger::resume(rostudio_engine::debugger::StepAction::StepOver);
                     }
                     if ui.small_button("↓ Step Into").clicked() {
-                        rustudio_engine::debugger::resume(rustudio_engine::debugger::StepAction::StepInto);
+                        rostudio_engine::debugger::resume(rostudio_engine::debugger::StepAction::StepInto);
                     }
                     if ui.small_button("↑ Step Out").clicked() {
-                        rustudio_engine::debugger::resume(rustudio_engine::debugger::StepAction::StepOut);
+                        rostudio_engine::debugger::resume(rostudio_engine::debugger::StepAction::StepOut);
                     }
                     if !snap.locals.is_empty() {
                         let summary: String = snap
@@ -3018,7 +3018,7 @@ impl Editor {
                             .color(pal.danger),
                     );
                     if ui.small_button("⏸ Pause").clicked() {
-                        rustudio_engine::debugger::request_pause_next();
+                        rostudio_engine::debugger::request_pause_next();
                     }
                 }
             });
@@ -3120,7 +3120,7 @@ impl Editor {
                         if let Some(pos) = gutter_resp.interact_pointer_pos() {
                             let clicked_line = (((pos.y - rect.min.y - 2.0) / line_h).floor() as isize + 1)
                                 .clamp(1, lines as isize) as usize;
-                            rustudio_engine::debugger::toggle_breakpoint(&script_path, clicked_line);
+                            rostudio_engine::debugger::toggle_breakpoint(&script_path, clicked_line);
                         }
                     }
                     for (&bp_line, &bp_enabled) in &script_bps {
@@ -3755,7 +3755,7 @@ impl Editor {
     /// Opens the script matching a debugger source path (handling StarterPlayer /
     /// StarterGui / StarterPack runtime clone aliases) and scrolls to `line` (1-based).
     pub fn open_debugger_source(&mut self, source: &str, line: Option<usize>) -> bool {
-        let norm = rustudio_engine::debugger::normalize_source(source);
+        let norm = rostudio_engine::debugger::normalize_source(source);
         if norm.is_empty() {
             return false;
         }
@@ -3768,15 +3768,15 @@ impl Editor {
             let r = inst.referent();
             let mcp_path = crate::mcp::tree::path(&self.game.doc, r);
             let full = self.full_name(r);
-            if rustudio_engine::debugger::normalize_source(&mcp_path) == norm
-                || rustudio_engine::debugger::normalize_source(&full) == norm
+            if rostudio_engine::debugger::normalize_source(&mcp_path) == norm
+                || rostudio_engine::debugger::normalize_source(&full) == norm
             {
                 exact = Some(r);
                 break;
             }
             if alias.is_none()
-                && (rustudio_engine::debugger::source_matches(source, &mcp_path)
-                    || rustudio_engine::debugger::source_matches(source, &full))
+                && (rostudio_engine::debugger::source_matches(source, &mcp_path)
+                    || rostudio_engine::debugger::source_matches(source, &full))
             {
                 alias = Some(r);
             }
@@ -3813,7 +3813,7 @@ pub(crate) fn is_script_class(class: &str) -> bool {
 }
 
 /// Returns the dot-separated DataModel path of `r` (e.g. `ServerScriptService.MyScript`).
-pub(crate) fn instance_path_in_doc(doc: &rustudio_core::doc::Document, r: Ref) -> Option<String> {
+pub(crate) fn instance_path_in_doc(doc: &rostudio_core::doc::Document, r: Ref) -> Option<String> {
     doc.dom.get_by_ref(r)?;
     let root = doc.dom.root_ref();
     let mut parts = Vec::new();
@@ -3858,7 +3858,7 @@ struct ScriptLookupInfo {
 }
 
 impl ScriptLookupInfo {
-    fn from_doc(doc: &rustudio_core::doc::Document, r: Ref) -> Self {
+    fn from_doc(doc: &rostudio_core::doc::Document, r: Ref) -> Self {
         let inst = doc.dom.get_by_ref(r);
         Self {
             r,
@@ -3870,7 +3870,7 @@ impl ScriptLookupInfo {
 }
 
 fn find_matching_script_by_lookup(
-    edit_doc: &rustudio_core::doc::Document,
+    edit_doc: &rostudio_core::doc::Document,
     lookup: &ScriptLookupInfo,
 ) -> Option<Ref> {
     // 1. Direct Ref match (preserved Refs or Edit-mode tab Refs).
@@ -3910,8 +3910,8 @@ fn find_matching_script_by_lookup(
 
 /// Finds the script in `edit_doc` corresponding to `play_ref` in `play_doc`.
 pub(crate) fn find_matching_script_in_edit_doc(
-    play_doc: &rustudio_core::doc::Document,
-    edit_doc: &rustudio_core::doc::Document,
+    play_doc: &rostudio_core::doc::Document,
+    edit_doc: &rostudio_core::doc::Document,
     play_ref: Ref,
 ) -> Option<Ref> {
     let lookup = ScriptLookupInfo::from_doc(play_doc, play_ref);
@@ -3919,7 +3919,7 @@ pub(crate) fn find_matching_script_in_edit_doc(
 }
 
 fn save_script_source_with_lookup(
-    edit_doc: &mut rustudio_core::doc::Document,
+    edit_doc: &mut rostudio_core::doc::Document,
     lookup: &ScriptLookupInfo,
     source: &str,
 ) -> Result<(Ref, String), String> {
@@ -3948,8 +3948,8 @@ fn save_script_source_with_lookup(
 /// returning `(edit_ref, script_name)` on success.
 #[cfg(test)]
 pub(crate) fn save_script_source_to_edit_doc(
-    play_doc: &rustudio_core::doc::Document,
-    edit_doc: &mut rustudio_core::doc::Document,
+    play_doc: &rostudio_core::doc::Document,
+    edit_doc: &mut rostudio_core::doc::Document,
     play_ref: Ref,
     source: &str,
 ) -> Result<(Ref, String), String> {
@@ -4329,7 +4329,7 @@ end";
     #[test]
     fn playtest_script_save_matches_by_path_and_marks_edit_doc_dirty() {
         use rbx_dom_weak::InstanceBuilder;
-        use rustudio_core::doc::Document;
+        use rostudio_core::doc::Document;
 
         let service_or_insert = |doc: &mut Document, name: &str| -> Ref {
             let root = doc.dom.root_ref();

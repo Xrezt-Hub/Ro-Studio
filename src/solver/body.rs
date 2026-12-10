@@ -271,7 +271,7 @@ impl BodySet {
     /// Copies every enabled dynamic and kinematic body out of rapier.
     pub fn gather(&mut self, bodies: &rp::RigidBodySet) {
         // STEP §5 / §5a: mass, centre and inertia are the assembly's;
-        // rustudio's come from part_mass per part (physics.rs), summed by rapier.
+        // rostudio's come from part_mass per part (physics.rs), summed by rapier.
         // The composition and per-shape inertia are STEP Open 4.
         self.clear();
         for (h, b) in bodies.iter() {
@@ -299,7 +299,7 @@ impl BodySet {
             let pose = b.position();
             let rot = q(pose.rotation);
             let frame = q(mp.principal_inertia_local_frame);
-            // Locked rotations (rustudio's upright characters): no angular response.
+            // Locked rotations (rostudio's upright characters): no angular response.
             let inv_i = if b.locked_axes().contains(rp::LockedAxes::ROTATION_LOCKED) { Vec3::ZERO } else { v(mp.inv_principal_inertia) };
             let mut f = if b.is_dynamic() { flag::DYNAMIC } else { flag::KINEMATIC };
             // STEP §4.2 [L2]: Studio's body keeps its own R / x between solves; rapier's
@@ -405,13 +405,13 @@ impl BodySet {
     }
 }
 
-/// `RUSTUDIO_SOLVER_CODEC=1`: part poses written through Studio's pose codec (codec.rs).
+/// `ROSTUDIO_SOLVER_CODEC=1`: part poses written through Studio's pose codec (codec.rs).
 /// Off by default: write-back Studio applies it only when cfg is set (Studio:
 /// solver, written by the solver vtbl[31] Studio, a server-authority switch),
 /// and 8 of 2285 rows of wedge_drop / hinge_free / stack3 are codec fixed points (tick 0).
 pub fn codec_on() -> bool {
     static K: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *K.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_CODEC").is_ok_and(|v| v == "1"))
+    *K.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_CODEC").is_ok_and(|v| v == "1"))
 }
 
 /// F · diag(inv_i) · Fᵀ for a frame matrix F.

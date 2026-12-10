@@ -15,7 +15,7 @@ pub struct Build {
     enable_codegen: bool,
     // Vector size, must be 3 (default) or 4
     vector_size: usize,
-    // rustudio: where the luau/ tree is (default: this crate's directory as
+    // rostudio: where the luau/ tree is (default: this crate's directory as
     // it was when the crate compiled, which goes stale when a target dir is
     // copied between checkouts).
     source_dir: Option<PathBuf>,
@@ -92,7 +92,7 @@ impl Build {
     /// Sets whether to enable the code generator (JIT).
     ///
     /// Default is false.
-    /// rustudio: build the luau/ tree in `dir` (this crate's checkout).
+    /// rostudio: build the luau/ tree in `dir` (this crate's checkout).
     pub fn source_dir(&mut self, dir: PathBuf) -> &mut Build {
         self.source_dir = Some(dir);
         self
@@ -171,7 +171,7 @@ impl Build {
         config.define("LUAI_MAXCSTACK", &*self.max_cstack_size.to_string());
         config.define("LUA_VECTOR_SIZE", &*self.vector_size.to_string());
         config.define("LUA_API", "extern \"C\"");
-        // rustudio: Instance/Enum metamethods are C closures over the real
+        // rostudio: Instance/Enum metamethods are C closures over the real
         // implementation (app/src/cmeta.rs), one more nested C call per
         // level; Studio's Immediate signal re-entrancy reaches depth 80
         // (runtime_signals.rs), which needs ~240 of the default 200.
@@ -181,7 +181,7 @@ impl Build {
             config.define("LUA_USE_LONGJMP", "1");
         }
 
-        // rustudio: the *target* profile, not this build script's own
+        // rostudio: the *target* profile, not this build script's own
         // (`cfg!(debug_assertions)` here is the build script's, which is on
         // for `--release` too). With asserts on, a script that calls a C
         // function it captured (debug.info(2, "f")) with no arguments, e.g.
@@ -246,13 +246,13 @@ impl Build {
                     .compile(codegen_lib_name);
             } else {
             if target.contains("android") {
-                // rustudio: CodeBlockUnwind.cpp declares __register_frame /
+                // rostudio: CodeBlockUnwind.cpp declares __register_frame /
                 // __deregister_frame weak, so that a platform without them
                 // runs without native code. On Android they live in the
                 // libunwind.a every library links statically (Rust's std
                 // brings it in), and a weak reference pulls nothing out of
                 // an archive: strong references, so the link takes them (or
-                // says so: crates/rustudio-android/build.rs --no-undefined),
+                // says so: crates/rostudio-android/build.rs --no-undefined),
                 // instead of native code silently staying off.
                 codegen.define("LUAU_ENABLE_REGISTER_FRAME", None);
             }
@@ -399,7 +399,7 @@ impl Build {
     fn get_cpp_link_stdlib(target: &str, host: &str) -> Option<String> {
         // Try to get value from the `CXXSTDLIB` env variable
         let kind = if host == target { "HOST" } else { "TARGET" };
-        // rustudio: the Android build sets these (.cargo/config.toml [env],
+        // rostudio: the Android build sets these (.cargo/config.toml [env],
         // c++_static); a change must rerun this script, or a cached build
         // keeps linking the other library.
         for name in [
@@ -448,7 +448,7 @@ impl Artifacts {
         }
         if let Some(ref cpp_stdlib) = self.cpp_stdlib {
             println!("cargo:rustc-link-lib={cpp_stdlib}");
-            // rustudio: the NDK's static libc++ is two archives; libc++abi
+            // rostudio: the NDK's static libc++ is two archives; libc++abi
             // (__cxa_throw, the personality routine, typeinfo) is the part
             // that makes a Luau error unwind inside this library, with the
             // libunwind.a the library carries (docs/ANDROID.md "Luau native

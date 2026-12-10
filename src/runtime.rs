@@ -220,7 +220,7 @@ pub struct World {
     /// Unparented instances the collector (`Runtime::collect`) looks at:
     /// freed with their subtree once no Lua value of any of them is left.
     pub orphans: HashSet<Ref>,
-    /// Instances freed so far (`collect`), for RUSTUDIO_MEMSTATS.
+    /// Instances freed so far (`collect`), for ROSTUDIO_MEMSTATS.
     pub freed: u64,
     /// Scripts parented (or enabled) where Roblox runs them, started at the next dispatch.
     pub to_start: Vec<Ref>,
@@ -547,7 +547,7 @@ mod interrupt_watchdog {
 
 // ------------------------------------------------------------- utilities
 
-/// Fixed-step runs (a World that is not `realtime`, i.e. RUSTUDIO_FIXED_DT Play):
+/// Fixed-step runs (a World that is not `realtime`, i.e. ROSTUDIO_FIXED_DT Play):
 /// a wall-clock epoch time (tick(), GetServerTimeNow) as a fixed epoch plus game
 /// time, so scripts that read it behave the same on every run. None otherwise.
 pub(crate) fn fixed_epoch_time(lua: &Lua) -> Option<f64> {
@@ -556,10 +556,10 @@ pub(crate) fn fixed_epoch_time(lua: &Lua) -> Option<f64> {
     (!w.realtime && fixed_dt_env()).then(|| EPOCH + w.time)
 }
 
-/// RUSTUDIO_FIXED_DT is set (test runs).
+/// ROSTUDIO_FIXED_DT is set (test runs).
 fn fixed_dt_env() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_FIXED_DT").is_some_and(|v| !v.is_empty()))
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FIXED_DT").is_some_and(|v| !v.is_empty()))
 }
 
 pub(crate) fn world(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, World>> {
@@ -740,11 +740,11 @@ impl World {
     }
 }
 
-/// RUSTUDIO_MEMSTATS=1: a line of memory / instance / frame counters every
+/// ROSTUDIO_MEMSTATS=1: a line of memory / instance / frame counters every
 /// 5 s of Play on stderr (src/play.rs collect_garbage).
 pub fn memstats_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_MEMSTATS").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_MEMSTATS").is_some())
 }
 
 /// The Lua value for an instance (one userdata per instance, so `==` and
@@ -2007,7 +2007,7 @@ fn index_routed(
     if let Some(cap) = capitalized(key).filter(|c| real_member(&class, c) && api_alias(&class)) {
         return index(lua, r, &cap);
     }
-    // A member rustudio has no behaviour for yet still exists (src/stubs.rs);
+    // A member rostudio has no behaviour for yet still exists (src/stubs.rs);
     // members come before children, as in Roblox.
     if let Some(v) = stubs::index(lua, r, &class, key)? {
         return Ok(v);
@@ -2025,7 +2025,7 @@ fn index_routed(
     Err(not_member(lua, r, &class, key))
 }
 
-/// Whether rustudio itself implements `name` on `class` (a method, an event
+/// Whether rostudio itself implements `name` on `class` (a method, an event
 /// or a reflected property), as opposed to answering it with a stub.
 fn real_member(class: &str, name: &str) -> bool {
     LUA_METHODS
@@ -2954,7 +2954,7 @@ fn newindex_routed(
         // Script.Enabled is Disabled turned round: places save Disabled, and
         // that is what decides whether it runs. Place B Newer's
         // MusicSystemInitializer parents ModernMusicGui and then sets its
-        // Handler's Enabled (saved Disabled); rustudio kept that in a stub
+        // Handler's Enabled (saved Disabled); rostudio kept that in a stub
         // and the Handler never ran.
         "Enabled" if matches!(class, "Script" | "LocalScript") => {
             let on = !matches!(value, Value::Nil | Value::Boolean(false));
@@ -3570,12 +3570,12 @@ fn get_service(lua: &Lua, class: &str, create: bool) -> mlua::Result<Option<Ref>
 
 /// A model's pivot: its PrimaryPart, else the centre of its parts.
 /// When this process started (os.clock's origin, as in Studio).
-/// RUSTUDIO_GAME_CLOCK: virtual script time spent this frame (os.clock calls), and what
+/// ROSTUDIO_GAME_CLOCK: virtual script time spent this frame (os.clock calls), and what
 /// one call costs (10 µs).
 static GAME_CLOCK_SPENT: std::sync::Mutex<f64> = std::sync::Mutex::new(0.0);
 const GAME_CLOCK_CALL: f64 = 1e-5;
 
-/// RUSTUDIO_GAME_CLOCK: the script time spent since the last call, in whole periods of a
+/// ROSTUDIO_GAME_CLOCK: the script time spent since the last call, in whole periods of a
 /// `hz` display (a frame's time is whole display periods), and starts the next frame's
 /// count. A frame whose scripts spun on os.clock for 0.083 s steps 5 periods more.
 pub fn take_game_clock_spent(hz: f32) -> f32 {
@@ -4703,7 +4703,7 @@ function __rs_lua_methods.WaitForChild(self, name, timeout)
     repeat
         src, line = debug.info(lvl, "sl")
         lvl += 1
-    until src == nil or (src ~= "[C]" and not string.find(src, "rustudio.", 1, true))
+    until src == nil or (src ~= "[C]" and not string.find(src, "rostudio.", 1, true))
     while true do
         task.wait()
         c = self:FindFirstChild(name)
@@ -4802,7 +4802,7 @@ fn callback_origin(e: &mlua::Error) -> Option<(String, u32)> {
         }
         if let Some((src, ln)) = tok.trim_end_matches(':').rsplit_once(':') {
             if let Ok(ln) = ln.parse::<u32>() {
-                if !src.starts_with("rustudio.") {
+                if !src.starts_with("rostudio.") {
                     return Some((src.to_string(), ln));
                 }
             }
@@ -4828,7 +4828,7 @@ pub fn luau_flags() {
     ONCE.call_once(|| {
         for f in ["LuauCompileReuseLocalRegs", "LuauCompileReuseLowersLimit"] {
             if Lua::set_fflag(f, true).is_err() {
-                eprintln!("rustudio: Luau flag {f} missing");
+                eprintln!("rostudio: Luau flag {f} missing");
             }
         }
     });
@@ -4839,7 +4839,7 @@ impl Runtime {
         luau_flags();
         let lua = Lua::new();
         crate::load_trace::mark("runtime: Lua made");
-        // RUSTUDIO_DETERMINISTIC (test runs): Luau seeds math.random from the time and the
+        // ROSTUDIO_DETERMINISTIC (test runs): Luau seeds math.random from the time and the
         // state's address; the default Animate script rolls its weighted variants with it,
         // and the chosen pose shapes the character. Seeded by creation order instead.
         if rbx_dom_weak::deterministic() {
@@ -4908,7 +4908,7 @@ impl Runtime {
                                 })
                             })
                             .find(|(s, _)| {
-                                !s.is_empty() && !s.starts_with("rustudio.") && s != "[C]"
+                                !s.is_empty() && !s.starts_with("rostudio.") && s != "[C]"
                             });
                         return Err(rt_err(match at {
                             Some((s, Some(l))) => {
@@ -5077,7 +5077,7 @@ impl Runtime {
         g.set(
             "tick",
             lua.create_function(|lua, ()| {
-                // RUSTUDIO_FIXED_DT runs: game time from a fixed epoch; else
+                // ROSTUDIO_FIXED_DT runs: game time from a fixed epoch; else
                 // --fixed-dt's simulated clock or the wall clock (sim_clock).
                 if let Some(t) = fixed_epoch_time(lua) {
                     return Ok(t);
@@ -5166,7 +5166,7 @@ impl Runtime {
             },
         )?;
         let rs_load_module = lua.create_function(|lua, m: LInst| {
-            let shared: Table = lua.named_registry_value("rustudio_shared")?;
+            let shared: Table = lua.named_registry_value("rostudio_shared")?;
             compile_script(lua, m.0, &shared)
         })?;
         let rs_index = lua.create_function(|lua, (this, key, atom): (LInst, mlua::LuaString, Option<i32>)| {
@@ -5188,11 +5188,11 @@ impl Runtime {
                 })
                 .inspect(|_| signal_timing::flush_immediate(lua))
             })?;
-        lua.set_named_registry_value("rustudio_shared", self.shared.clone())?;
+        lua.set_named_registry_value("rostudio_shared", self.shared.clone())?;
         let (rs_index_raw, rs_newindex_raw) = (rs_index.clone(), rs_newindex.clone());
         security::install_globals(lua)?;
         let (inst_index, inst_newindex, wrap): (Function, Function, Function) =
-            lua.load(PRELUDE).set_name("=rustudio.prelude").call((
+            lua.load(PRELUDE).set_name("=rostudio.prelude").call((
                 rs_wait,
                 rs_wait_signal,
                 rs_output,
@@ -5582,7 +5582,7 @@ impl Runtime {
             })?,
         )?;
         lua.load(include_str!("library.luau"))
-            .set_name("=rustudio.library")
+            .set_name("=rostudio.library")
             .call::<()>((rs_create, rs_fire))?;
         // UserGameSettings' values, for its property hooks (domains/services).
         lua.set_named_registry_value("rs_user_game_settings", g.get::<Table>("__rs_user_game_settings")?)?;
@@ -5592,7 +5592,7 @@ impl Runtime {
         security::seal(lua)?;
 
         // Script environments read the public globals through `shared`
-        // (src/globals_parity.rs: rustudio's own stay out of reach).
+        // (src/globals_parity.rs: rostudio's own stay out of reach).
         let _ = g;
         crate::globals_parity::install(lua, &self.shared)?;
         Ok(())
@@ -5631,9 +5631,9 @@ impl Runtime {
         // os.clock: Studio's counts from its own process start (2633 s into a
         // long session, measured; Studio clock, not the
         // machine's uptime that Luau's built-in gives on Linux). The fidelity
-        // harness sets RUSTUDIO_CLOCK_BASE to Studio's reading at Play start
+        // harness sets ROSTUDIO_CLOCK_BASE to Studio's reading at Play start
         // so time-driven game code (Place A's menu camera sway) runs in phase.
-        let base = std::env::var("RUSTUDIO_CLOCK_BASE")
+        let base = std::env::var("ROSTUDIO_CLOCK_BASE")
             .ok()
             .and_then(|v| v.parse::<f64>().ok());
         let since = process_start();
@@ -5642,17 +5642,17 @@ impl Runtime {
         // it advances inside a frame. Frozen at the frame's time(), Place A's
         // time-sliced map loader never yielded and hit the script timeout.)
         let offset: std::cell::Cell<Option<f64>> = std::cell::Cell::new(None);
-        // RUSTUDIO_CPU_CLOCK=1 (benchmarks only): the calling thread's CPU
+        // ROSTUDIO_CPU_CLOCK=1 (benchmarks only): the calling thread's CPU
         // time instead, so per-call costs can be timed on a loaded machine.
-        let cpu_clock = std::env::var_os("RUSTUDIO_CPU_CLOCK").is_some();
-        // RUSTUDIO_INSTR_CLOCK=1 (benchmarks only): the calling thread's
+        let cpu_clock = std::env::var_os("ROSTUDIO_CPU_CLOCK").is_some();
+        // ROSTUDIO_INSTR_CLOCK=1 (benchmarks only): the calling thread's
         // user-space instructions retired, in billions (a loop's time per
         // call in ns reads as instructions per call): stable under load
         // (checks/call-costs).
-        let instr_clock = std::env::var_os("RUSTUDIO_INSTR_CLOCK").is_some();
-        // RUSTUDIO_GAME_CLOCK=1 (tests only, with RUSTUDIO_FIXED_DT): the
+        let instr_clock = std::env::var_os("ROSTUDIO_INSTR_CLOCK").is_some();
+        // ROSTUDIO_GAME_CLOCK=1 (tests only, with ROSTUDIO_FIXED_DT): the
         // game's time, so wall-clock probes are deterministic on a loaded machine.
-        let game_clock = std::env::var_os("RUSTUDIO_GAME_CLOCK").is_some() || crate::sim_clock::on();
+        let game_clock = std::env::var_os("ROSTUDIO_GAME_CLOCK").is_some() || crate::sim_clock::on();
         let clock = lua.create_function(move |lua, ()| {
             if game_clock {
                 // Each call costs GAME_CLOCK_CALL of virtual script time, so a script that
@@ -5820,7 +5820,7 @@ impl Runtime {
             w.time += dt;
             (w.time, w.realtime)
         };
-        // RUSTUDIO_FIXED_DT Play (test runs): no wall clock in what resumes when.
+        // ROSTUDIO_FIXED_DT Play (test runs): no wall clock in what resumes when.
         let fixed_step = !realtime && fixed_dt_env();
         {
             let _s = crate::bench::scope("rt_domains_step");
@@ -5853,13 +5853,13 @@ impl Runtime {
             let args = t
                 .args
                 .unwrap_or_else(|| {
-                    // (RUSTUDIO_FIXED_DT runs: game time only; the wall clock would make
+                    // (ROSTUDIO_FIXED_DT runs: game time only; the wall clock would make
                     // the result depend on the machine's load. --fixed-dt: its simulated clock.)
                     let real = if fixed_step { 0.0 } else { crate::sim_clock::since(t.wall).as_secs_f64() };
                     vec![Value::Number((now - t.started).max(real))]
                 });
             resume_thread_timed(lua, &t.thread, args);
-            // The frame budget is wall time: fixed-step runs (RUSTUDIO_FIXED_DT or
+            // The frame budget is wall time: fixed-step runs (ROSTUDIO_FIXED_DT or
             // --fixed-dt) resume every due thread, so what runs in a frame doesn't
             // depend on how fast the machine is.
             if !fixed_step && !crate::sim_clock::on() && started.elapsed().as_secs_f64() * 1000.0 > mech::SCRIPT_FRAME_BUDGET_MS {
@@ -6065,7 +6065,7 @@ impl Runtime {
         }
     }
 
-    /// Lua-side counts for RUSTUDIO_MEMSTATS: (DOM instances reachable from
+    /// Lua-side counts for ROSTUDIO_MEMSTATS: (DOM instances reachable from
     /// the root, unparented instances being watched, instances freed so far,
     /// Lua values cached, connections, waiters, timers, Lua heap KB).
     pub fn mem_stats(&self) -> String {
@@ -6153,7 +6153,7 @@ impl Runtime {
 /// The Luau frames of a thread stopped by an error, innermost first:
 /// (chunk name, line, function name), read with Luau's own
 /// `debug.traceback(thread)` ("Name:3 function f" / "Name:6" / "[C] function
-/// error"). C frames and rustudio's own chunks are left out, as Studio's
+/// error"). C frames and rostudio's own chunks are left out, as Studio's
 /// stack printer skips frames without a line.
 fn thread_frames(lua: &Lua, th: &Thread) -> Vec<(String, u32, Option<String>)> {
     let tb = lua
@@ -6172,7 +6172,7 @@ fn parse_frame(l: &str) -> Option<(String, u32, Option<String>)> {
     };
     let (path, line) = loc.rsplit_once(':')?;
     let line = line.trim().parse().ok()?;
-    (!path.starts_with('[') && !path.starts_with("rustudio.")).then(|| (path.to_string(), line, func))
+    (!path.starts_with('[') && !path.starts_with("rostudio.")).then(|| (path.to_string(), line, func))
 }
 
 fn report(lua: &Lua, e: &mlua::Error) {
@@ -6276,7 +6276,7 @@ fn function_label(f: &Function) -> String {
 }
 
 /// "Chunk:line" where a suspended thread is waiting (bench labels): the
-/// first frame outside rustudio's own chunks (wait / task.wait).
+/// first frame outside rostudio's own chunks (wait / task.wait).
 fn thread_label(lua: &Lua, th: &Thread) -> String {
     let Ok(info) = lua
         .globals()
@@ -6288,7 +6288,7 @@ fn thread_label(lua: &Lua, th: &Thread) -> String {
     for level in 1..6 {
         match info.call::<(Option<String>, Option<i64>)>((th.clone(), level, "sl")) {
             Ok((Some(src), line))
-                if !src.trim_start_matches('=').starts_with("rustudio.") && !src.starts_with('[') =>
+                if !src.trim_start_matches('=').starts_with("rostudio.") && !src.starts_with('[') =>
             {
                 return format!("(resume) {}:{}", src.trim_start_matches('='), line.unwrap_or(0));
             }
@@ -6357,8 +6357,8 @@ fn resume(lua: &Lua, th: &Thread, args: Vec<Value>) {
 
 /// A place script's chunk name: `@` + its full name. Instance names are
 /// place-controlled, so they must never land in the `=` namespace that
-/// security::internal_chunk trusts as rustudio's own (a ModuleScript named
-/// `rustudio.x` parented to nil). Luau shows `@` and `=` names alike
+/// security::internal_chunk trusts as rostudio's own (a ModuleScript named
+/// `rostudio.x` parented to nil). Luau shows `@` and `=` names alike
 /// (short_src: errors, tracebacks, debug.info "s") up to LUA_IDSIZE; past it
 /// `@` would keep the tail, so cut to the 255 bytes `=` shows.
 pub(crate) fn place_chunk_name(full_name: &str) -> String {
@@ -6612,7 +6612,7 @@ impl Runtime {
                 Ok(())
             })?,
         )?;
-        lua.load(INVOKE_PRELUDE).set_name("=rustudio.invoke").exec()
+        lua.load(INVOKE_PRELUDE).set_name("=rostudio.invoke").exec()
     }
 
     /// Fires `event` on a remote here, with arguments from the other side.
@@ -6737,7 +6737,7 @@ impl Runtime {
         match domains::assets_cloud::scene::create_thread(&self.lua,f) {
             Ok(th) if crate::bench::lua_prof_on() => crate::bench::lua_timed(
                 name_key(name),
-                || format!("(rustudio) {name}"),
+                || format!("(rostudio) {name}"),
                 || resume(&self.lua, &th, args),
             ),
             Ok(th) => resume(&self.lua, &th, args),

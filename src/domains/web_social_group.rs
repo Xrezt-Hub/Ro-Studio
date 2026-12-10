@@ -8,7 +8,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "begin",
         lua.create_function(|lua, (kind, group): (String, u64)| {
             http::background(lua, move |session, scope| {
-                use rustudio_account::web_social::{Read, join_community};
+                use rostudio_account::web_social::{Read, join_community};
                 match kind.as_str() {
                     "details" => Read::GroupProfile {
                         group,
@@ -32,7 +32,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     ctx.set("poll", lua.globals().get::<mlua::Function>("__ws_poll")?)?;
     let module: Table = lua
         .load(SOURCE)
-        .set_name("=rustudio.web_social.group")
+        .set_name("=rostudio.web_social.group")
         .call(ctx)?;
     lua.globals()
         .get::<Table>("__rs_lua_methods")?

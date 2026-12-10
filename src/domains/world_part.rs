@@ -636,7 +636,7 @@ impl Graph {
         }
     }
 
-    /// RUSTUDIO_GRAPH_CHECK: differences from a full build (empty = same).
+    /// ROSTUDIO_GRAPH_CHECK: differences from a full build (empty = same).
     fn diff(&self, other: &Graph) -> Vec<String> {
         let mut out = Vec::new();
         let norm = |g: &Graph| {
@@ -725,10 +725,10 @@ pub fn with_graph<R>(d: &Document, f: impl FnOnce(&Graph) -> R) -> R {
     })
 }
 
-/// RUSTUDIO_GRAPH_CHECK=1: compare every incremental update with a full build.
+/// ROSTUDIO_GRAPH_CHECK=1: compare every incremental update with a full build.
 fn graph_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_GRAPH_CHECK").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_GRAPH_CHECK").is_some())
 }
 
 impl Graph {
@@ -854,7 +854,7 @@ thread_local! {
 /// player winning; the radius grows from 0 after joining to
 /// MaximumSimulationRadius (1000). Studio's growth adapts to the client's
 /// connection (50 studs reached 16.7 s and 27.5 s after joining in two
-/// runs, 100 at 30.8 s, 1000 by 152 s): rustudio grows it 4 studs/s.
+/// runs, 100 at 30.8 s, 1000 by 152 s): rostudio grows it 4 studs/s.
 fn auto_owner(w: &World, d: &Document, root: Ref) -> Option<Ref> {
     let at = xf(d, root, "CFrame")?.pos;
     let players = d.find_child(d.dom.root_ref(), "Players")?;

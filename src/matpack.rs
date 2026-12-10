@@ -14,7 +14,7 @@
 //! A pack is fetched from public asset delivery (docs/MATERIALS.md: no login,
 //! gzip, two hops), its maps decoded, resized to one layer size and turned
 //! into mip chains on background threads; results are cached by asset id
-//! in ~/.cache/rustudio/assets. Studio's part shaders sample every map at
+//! in ~/.cache/rostudio/assets. Studio's part shaders sample every map at
 //! TEXCOORD0 × uvScale + uvOffset (DefaultUnified*VS, per-instance CB1 rows
 //! 5 and 6): a box face repeats every `consts(..)[5]` studs (8 with the 2022
 //! tables, 4–14.8 per material with the pre-2022 one; measured, mech.rs
@@ -605,10 +605,10 @@ fn lookup(pack: u64, color: u32, keep: bool) -> Lookup {
 
 static PACKS_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// RUSTUDIO_MATPACKS=0 turns material packs (parts and terrain) off for the
+/// ROSTUDIO_MATPACKS=0 turns material packs (parts and terrain) off for the
 /// run: test runs compared with the offline Studio, which can't load them.
 pub fn init_from_env() {
-    if std::env::var("RUSTUDIO_MATPACKS").is_ok_and(|v| v == "0") {
+    if std::env::var("ROSTUDIO_MATPACKS").is_ok_and(|v| v == "0") {
         set_enabled(false);
     }
 }
@@ -622,7 +622,7 @@ pub fn set_enabled(on: bool) {
     }
 }
 
-/// Material packs are on (RUSTUDIO_MATPACKS isn't 0).
+/// Material packs are on (ROSTUDIO_MATPACKS isn't 0).
 pub fn enabled() -> bool {
     !PACKS_OFF.load(Ordering::Relaxed)
 }
@@ -1020,7 +1020,7 @@ fn top_level_mean(albedo: &[u8]) -> [f32; 3] {
 // - fidelity QkA= (42 40): G roughness, B emissive mask, A height.
 // Their albedo is not the pack's colour map: ~7 levels darker on Brick.
 // The raw maps stay the fallback (offline without a cache, or
-// RUSTUDIO_TERRAIN_ACR=0).
+// ROSTUDIO_TERRAIN_ACR=0).
 
 /// Key bit: the pack's maps built from its KTX2 representations.
 const ACR_BIT: u64 = 1 << 61;
@@ -1035,7 +1035,7 @@ const ACR_REPS: [(&str, &str); 3] = [
 
 fn acr_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("RUSTUDIO_TERRAIN_ACR").is_ok_and(|v| v == "0"))
+    *ON.get_or_init(|| !std::env::var("ROSTUDIO_TERRAIN_ACR").is_ok_and(|v| v == "0"))
 }
 
 /// One KTX2 representation of a pack: the disk cache, else assetdelivery
@@ -1047,7 +1047,7 @@ fn acr_bytes(pack: u64, rep: usize) -> Result<Vec<u8>, String> {
         return Ok(b);
     }
     use std::io::Read;
-    let agent = rustudio_account::api::agent();
+    let agent = rostudio_account::api::agent();
     let body = format!(
         "[{{\"assetId\":{pack},\"contentRepresentationPriorityList\":\"{list}\",\
          \"doNotFallbackToBaselineRepresentation\":\"true\",\"assetType\":\"TexturePack\",\"requestId\":\"0\"}}]"
@@ -1070,7 +1070,7 @@ fn acr_bytes(pack: u64, rep: usize) -> Result<Vec<u8>, String> {
         let session = crate::assets::session_client()
             .and_then(|c| Some(c.lock().ok()?.as_ref()?.session.downloader()));
         if let Some(session) = session {
-            let place = rustudio_account::session::PLACE_CONTEXT.load(Ordering::Relaxed).to_string();
+            let place = rostudio_account::session::PLACE_CONTEXT.load(Ordering::Relaxed).to_string();
             let extra: Vec<(&str, &str)> = if place != "0" { vec![("Roblox-Place-Id", place.as_str())] } else { Vec::new() };
             match session.post_csrf_with("https://assetdelivery.roblox.com/v1/assets/batch", "application/json", body.as_bytes(), &extra) {
                 Ok((_, t)) => { loc = location(&t); text = t; }

@@ -1,14 +1,14 @@
 //! Roblox account window (docs/AUTH.md): one sign-in, the session cookie from the
-//! login keyring (imported once from ~/.config/rustudio/roblox-cookie).
+//! login keyring (imported once from ~/.config/rostudio/roblox-cookie).
 //! Network and keyring work runs on background threads; results come back
 //! over a channel and are polled each frame. The cookie never reaches this
-//! module: it stays inside rustudio_account's Session.
+//! module: it stays inside rostudio_account's Session.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
 
 use egui::RichText;
-use rustudio_account::{CookieSource, SavedAccount};
+use rostudio_account::{CookieSource, SavedAccount};
 use crate::studio_ui::theme;
 
 struct AvatarHeadshotCache {
@@ -318,7 +318,7 @@ impl Editor {
                         copy_login_code(ui.ctx(), c);
                         q.copied = true;
                         q.opened = true;
-                        crate::browser::open_url(ui.ctx(), rustudio_account::quick_login::CONFIRM_URL);
+                        crate::browser::open_url(ui.ctx(), rostudio_account::quick_login::CONFIRM_URL);
                     }
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(300));
                 } else {
@@ -405,7 +405,7 @@ impl Editor {
                         if xh.hovered() {
                             ui.painter().rect_filled(xr, 6.0, pal.pill_hover);
                         }
-                        rustudio_engine::ti::paint(ui.painter(), xr.shrink(4.0), "x", if xh.hovered() { pal.text } else { pal.text_muted });
+                        rostudio_engine::ti::paint(ui.painter(), xr.shrink(4.0), "x", if xh.hovered() { pal.text } else { pal.text_muted });
                         if xh.clicked() {
                             a.confirm_remove = Some(x.id);
                         }
@@ -492,7 +492,7 @@ impl Editor {
             }
         }
         let icon_col = if signed { pal.text_on_accent } else { pal.text };
-        rustudio_engine::ti::paint(ui.painter(), r.shrink(5.0), "user", icon_col);
+        rostudio_engine::ti::paint(ui.painter(), r.shrink(5.0), "user", icon_col);
     }
 
 }
@@ -522,7 +522,7 @@ fn icon_plate(ui: &mut egui::Ui, icon: &str, size: f32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), size * 0.5, pal.card);
     ui.painter().circle_stroke(r.center(), size * 0.5, egui::Stroke::new(1.0, pal.border));
-    rustudio_engine::ti::paint(ui.painter(), r.shrink(size * 0.25), icon, pal.text_muted);
+    rostudio_engine::ti::paint(ui.painter(), r.shrink(size * 0.25), icon, pal.text_muted);
 }
 
 /// A full-width menu row: icon and label, hover highlight.
@@ -535,7 +535,7 @@ fn pop_row(ui: &mut egui::Ui, icon: &str, label: &str, enabled: bool) -> egui::R
     }
     let c = if enabled { pal.text } else { pal.text_dim };
     let ir = egui::Rect::from_center_size(egui::pos2(r.min.x + 30.0, r.center().y), egui::vec2(17.0, 17.0));
-    rustudio_engine::ti::paint(ui.painter(), ir, icon, if enabled { pal.text_muted } else { pal.divider });
+    rostudio_engine::ti::paint(ui.painter(), ir, icon, if enabled { pal.text_muted } else { pal.divider });
     ui.painter().text(egui::pos2(r.min.x + 52.0, r.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(13.0), c);
     resp.on_hover_cursor(if enabled { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Default })
 }

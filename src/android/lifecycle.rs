@@ -18,7 +18,7 @@
 //! `AndroidApp` doesn't give out (`activity_as_ptr` is the Java `Activity`
 //! reference, a JNI handle: reading it as the struct was the first APK's
 //! crash at start). The library's entry point has it: manifest.yaml names
-//! `rustudio_on_create` (crates/rustudio-android) as the activity's
+//! `rostudio_on_create` (crates/rostudio-android) as the activity's
 //! `android.app.func_name`, and that calls the glue's
 //! `ANativeActivity_onCreate` and then [`hook`].
 
@@ -170,7 +170,7 @@ pub fn is_backgrounded() -> bool {
     BACKGROUNDED.load(Ordering::Relaxed)
 }
 
-/// Called from RustudioActivity.onPause(1) / onStop(2) / onResume(3).
+/// Called from RoStudioActivity.onPause(1) / onStop(2) / onResume(3).
 pub fn on_java_lifecycle(state: i32) {
     match state {
         1 | 2 => {
@@ -178,7 +178,7 @@ pub fn on_java_lifecycle(state: i32) {
             super::sensors::set_backgrounded(true);
             if state == 2 || !was {
                 super::perf_hint::stop();
-                rustudio_core::heap::trim();
+                rostudio_core::heap::trim();
             }
         }
         3 => {
@@ -195,18 +195,18 @@ pub fn take_trim_level() -> Option<i32> {
     (level >= 10).then_some(level)
 }
 
-/// Called from RustudioActivity.onTrimMemory / onLowMemory.
+/// Called from RoStudioActivity.onTrimMemory / onLowMemory.
 pub fn on_trim_memory(level: i32) {
     if level >= 40 {
-        rustudio_engine::runtime::domains::media::clear_pcm_cache();
-        rustudio_engine::bytecode_cache::clear_memory();
-        rustudio_render::hsr::clear_caches();
-        rustudio_render::wrap::clear_caches();
-        rustudio_render::skin::clear_cpu_caches();
+        rostudio_engine::runtime::domains::media::clear_pcm_cache();
+        rostudio_engine::bytecode_cache::clear_memory();
+        rostudio_render::hsr::clear_caches();
+        rostudio_render::wrap::clear_caches();
+        rostudio_render::skin::clear_cpu_caches();
     }
     if level >= 10 {
         TRIM_LEVEL.fetch_max(level, Ordering::SeqCst);
-        rustudio_core::heap::trim();
+        rostudio_core::heap::trim();
     }
     if level >= 20 {
         LOW_MEMORY.store(true, Ordering::SeqCst);
@@ -238,7 +238,7 @@ unsafe extern "C" fn on_destroy(activity: *mut ndk_sys::ANativeActivity) {
     // (App::save) and a fresh process serves the next launch.
     log::warn!("the editor's loop didn't end in {GRACE:?}: leaving the process cleanly");
     crate::crash::begin_shutdown();
-    rustudio_core::crash::begin_shutdown();
+    rostudio_core::crash::begin_shutdown();
     unsafe { libc::_exit(0) };
 }
 

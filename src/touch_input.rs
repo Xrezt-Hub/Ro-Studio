@@ -26,7 +26,7 @@
 //!   bottom-right the jump button: they hold the W / A / S / D and Space
 //!   keys down, which the character and UserInputService already follow.
 //!   That is the fallback for a game run without touch identity
-//!   (`RUSTUDIO_TOUCH=0`). With it ([`Zones::game`], the default on
+//!   (`ROSTUDIO_TOUCH=0`). With it ([`Zones::game`], the default on
 //!   Android), the fingers that land on the game view are the game's:
 //!   they go out as they came through [`Touch::take_game_events`] — one
 //!   `UserInputType.Touch` InputObject each, for the game's GUIs, its
@@ -785,8 +785,8 @@ impl Touch {
 }
 
 /// Whether the game gets the fingers (touch identity: the module doc,
-/// src/play_game.rs "Fingers in Play"): on Android unless `RUSTUDIO_TOUCH=0`,
-/// elsewhere with `RUSTUDIO_TOUCH=1` (a touch-screen laptop; the game then
+/// src/play_game.rs "Fingers in Play"): on Android unless `ROSTUDIO_TOUCH=0`,
+/// elsewhere with `ROSTUDIO_TOUCH=1` (a touch-screen laptop; the game then
 /// reports UserInputService.TouchEnabled and PreferredInput Touch too).
 pub fn game_touch() -> bool {
     #[cfg(test)]
@@ -794,7 +794,7 @@ pub fn game_touch() -> bool {
         return v;
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("RUSTUDIO_TOUCH").as_deref() {
+    *ON.get_or_init(|| match std::env::var("ROSTUDIO_TOUCH").as_deref() {
         Ok("0") | Ok("off") | Ok("false") => false,
         Ok("1") | Ok("on") | Ok("true") => true,
         _ => cfg!(target_os = "android"),

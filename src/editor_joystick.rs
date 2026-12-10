@@ -5,7 +5,7 @@ use egui::{
     Sense, Shape, Stroke, StrokeKind, TouchId, TouchPhase, Vec2 as EguiVec2,
 };
 use glam::{Vec2, Vec3};
-use rustudio_render::camera::Camera;
+use rostudio_render::camera::Camera;
 use serde::{Deserialize, Serialize};
 
 pub const HOLD_HIDE_SHOW_DELAY: Duration = Duration::from_millis(600);

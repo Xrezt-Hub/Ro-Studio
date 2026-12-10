@@ -42,7 +42,7 @@ pub fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, e
     }
     let icon_color = ribbon_icon_color(icon, &pal);
     let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-    rustudio_engine::ti::paint(p, icon_r, icon, icon_color);
+    rostudio_engine::ti::paint(p, icon_r, icon, icon_color);
     p.galley(egui::pos2(r.center().x - gsz.x * 0.5, r.max.y - 7.0 - gsz.y * 0.5), galley, col);
     resp
 }
@@ -83,7 +83,7 @@ fn top_icon(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool) -> egu
         ui.painter().rect_filled(r, 6.0, pal.hover);
     }
     let col = if enabled { color } else { color.gamma_multiply(0.35) };
-    rustudio_engine::ti::paint(ui.painter(), r.shrink2(Vec2::new(6.0, 4.0)), icon, col);
+    rostudio_engine::ti::paint(ui.painter(), r.shrink2(Vec2::new(6.0, 4.0)), icon, col);
     resp
 }
 
@@ -291,7 +291,7 @@ impl Editor {
                 if mode.is_none() && resp.clicked() {
                     self.start_run(self.ui.run_type);
                 }
-                let resp = top_icon(ui, "player-pause-filled", pal.text, false).on_hover_text("Pause: not in rustudio yet");
+                let resp = top_icon(ui, "player-pause-filled", pal.text, false).on_hover_text("Pause: not in rostudio yet");
                 self.ui_rects.insert("test.pause", resp.rect);
                 let resp = top_icon(ui, "player-stop-filled", pal.danger, mode.is_some())
                     .on_hover_text("Stop (Shift+F5)");
@@ -299,8 +299,8 @@ impl Editor {
                 if mode.is_some() && resp.clicked() {
                     self.stop_play();
                 }
-                if mode == Some(rustudio_engine::runtime::RunMode::Play) {
-                    use rustudio_player::PlayViewTarget;
+                if mode == Some(rostudio_engine::runtime::RunMode::Play) {
+                    use rostudio_player::PlayViewTarget;
                     let current_target = self
                         .game
                         .pending_play_view_target()
@@ -423,7 +423,7 @@ impl Editor {
                         self.show_play_target(target);
                     }
                 }
-                let dev_emul = rustudio_engine::gui::Gui::device_emulator_enabled();
+                let dev_emul = rostudio_engine::gui::Gui::device_emulator_enabled();
                 let dev_enabled = true;
                 let dev_color = if dev_emul && dev_enabled { pal.accent } else { pal.text };
                 let dev_resp = top_icon(ui, "device-mobile", dev_color, dev_enabled).on_hover_text(
@@ -443,7 +443,7 @@ impl Editor {
                 }
                 self.ui_rects.insert("test.device_simulator", dev_resp.rect);
                 if dev_enabled && dev_resp.clicked() {
-                    rustudio_engine::gui::Gui::toggle_device_emulator();
+                    rostudio_engine::gui::Gui::toggle_device_emulator();
                 }
                 let pm_enabled = mode.is_none();
                 let pm_color = if self.plugin_mode && pm_enabled { pal.accent } else { pal.text };
@@ -698,20 +698,20 @@ impl Editor {
                             }
                         }
                         let (plus, plus_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
-                        rustudio_engine::ti::paint(
+                        rostudio_engine::ti::paint(
                             ui.painter(),
                             plus.shrink(5.0),
                             "plus",
                             pal.text_muted,
                         );
-                        plus_resp.on_hover_text("Custom tabs: not in rustudio yet");
+                        plus_resp.on_hover_text("Custom tabs: not in rostudio yet");
 
                         // Collapse ribbon toolbar toggle.
                         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
                         if cresp.hovered() {
                             ui.painter().rect_filled(cr, 6.0, pal.hover);
                         }
-                        rustudio_engine::ti::paint(
+                        rostudio_engine::ti::paint(
                             ui.painter(),
                             cr.shrink(4.0),
                             "chevron-up",
@@ -771,7 +771,7 @@ impl Editor {
                     self.game.account.adding = false;
                 }
                 if !compact_right {
-                    top_icon(ui, "bell", pal.text, false).on_hover_text("Notifications: not in rustudio yet");
+                    top_icon(ui, "bell", pal.text, false).on_hover_text("Notifications: not in rostudio yet");
                 }
                 let tc_live = matches!(
                     (&self.game.doc.cloud, &self.cloud.status),
@@ -810,7 +810,7 @@ impl Editor {
     fn ribbon_tools(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
         let roblox_draggers = self
             .builtin_tools
-            .use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers);
+            .use_roblox(rostudio_core::rostudio_settings::BuiltinTool::Draggers);
         for (icon, label, a, tool) in [
             ("pointer", "Select", "tool_select", Tool::Select),
             ("arrows-move", "Move", "tool_move", Tool::Move),
@@ -1029,7 +1029,7 @@ impl Editor {
     /// built-in plugin (so Home/Model/Avatar/UI draw Studio's real PNG icon
     /// with the Tabler icon as fallback, never a diamond placeholder).
     fn action_plugin_icon(&self, action: &str) -> Option<String> {
-        use rustudio_core::rustudio_settings::BuiltinTool;
+        use rostudio_core::rostudio_settings::BuiltinTool;
         if !self.builtin_tools.plugins_enabled {
             return None;
         }
@@ -1110,7 +1110,7 @@ impl Editor {
         if !painted {
             let icon_color = ribbon_icon_color(fallback_icon, &pal);
             let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-            rustudio_engine::ti::paint(&p, icon_r, fallback_icon, icon_color);
+            rostudio_engine::ti::paint(&p, icon_r, fallback_icon, icon_color);
         }
         p.text(egui::pos2(r.center().x, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, col);
         resp
@@ -1133,7 +1133,7 @@ impl Editor {
                 {
                     format!("{label}: Roblox's built-in plugin is unavailable")
                 }
-                _ => format!("{label}: not in rustudio yet"),
+                _ => format!("{label}: not in rostudio yet"),
             };
             resp.on_hover_text(tip);
         }
@@ -1152,7 +1152,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "file-import", icon_uri.as_deref(), "Import", active, true);
         self.ui_rects.insert("home.import", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("import_arrow"), Sense::click());
         if resp.clicked() && !ar.hovered() {
             *act = Some("import_3d".into());
@@ -1207,7 +1207,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "circle-dot", icon_uri.as_deref(), "Attachment", active, enabled);
         self.ui_rects.insert("model.attachment", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("attachment_arrow"), Sense::click());
         if enabled && resp.clicked() && !ar.hovered() {
             *act = Some("attachment".into());
@@ -1224,7 +1224,7 @@ impl Editor {
                     let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                     let p = ui.painter().clone();
                     if !self.paint_builtin_icon(&ctx, &p, ir, &icon, Color32::WHITE) {
-                        rustudio_engine::ti::paint(&p, ir, "circle-dot", ribbon_icon_color("circle-dot", &theme::current()));
+                        rostudio_engine::ti::paint(&p, ir, "circle-dot", ribbon_icon_color("circle-dot", &theme::current()));
                     }
                     if ui.selectable_label(item_on, label).clicked() {
                         *act = Some(format!("constraint:{tb}"));
@@ -1245,7 +1245,7 @@ impl Editor {
             let resp = self.rb_icon(ui, "link", None, "Constraint", false, enabled);
             self.ui_rects.insert("model.constraint", resp.rect);
             let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-            rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+            rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
             if !enabled {
                 resp.on_hover_text("Constraint: select one or more parts first");
                 return;
@@ -1295,7 +1295,7 @@ impl Editor {
         let resp = self.rb_icon(ui, "link", active_icon.as_deref(), "Constraint", active == Some(true), true);
         self.ui_rects.insert("model.constraint", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ctx = ui.ctx().clone();
         egui::Popup::menu(&resp)
             .id(egui::Id::new(CONSTRAINT_MENU_ID))
@@ -1314,7 +1314,7 @@ impl Editor {
                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                         let p = ui.painter().clone();
                         if !self.paint_builtin_icon(&ctx, &p, ir, &btn.icon, Color32::WHITE) {
-                            rustudio_engine::ti::paint(&p, ir, "link", ribbon_icon_color("link", &theme::current()));
+                            rostudio_engine::ti::paint(&p, ir, "link", ribbon_icon_color("link", &theme::current()));
                         }
                         if ui.selectable_label(btn.active, label).clicked() {
                             *act = Some(format!("constraint:{tb}"));
@@ -1364,7 +1364,7 @@ impl Editor {
 
         let resp = ribbon_button(ui, "layout-grid", "Anchor", false, edit);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let resp = resp.on_hover_text(if has_gui {
             "AnchorPoint & Alignment presets for selected GuiObjects"
         } else {
@@ -1509,7 +1509,7 @@ impl Editor {
         } else {
             pal.text_dim
         };
-        rustudio_engine::ti::paint(ui.painter(), chevron_r, "chevron-down", chevron_col);
+        rostudio_engine::ti::paint(ui.painter(), chevron_r, "chevron-down", chevron_col);
         ui.add_space(2.0);
 
         if !enabled {
@@ -1580,12 +1580,12 @@ impl Editor {
         let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
         let icon_color = ribbon_icon_color(icon, &pal);
         let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
-        rustudio_engine::ti::paint(p, icon_r, icon, icon_color);
+        rostudio_engine::ti::paint(p, icon_r, icon, icon_color);
         let text_col = if enabled { pal.text } else { pal.text_dim };
         p.text(egui::pos2(content_cx, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, text_col);
         let chev_col = if enabled { pal.text_muted } else { pal.text_dim };
         let chev = Rect::from_center_size(egui::pos2(r.right() - chev_w * 0.5, r.center().y - 4.0), Vec2::splat(11.0));
-        rustudio_engine::ti::paint(p, chev, "chevron-down", chev_col);
+        rostudio_engine::ti::paint(p, chev, "chevron-down", chev_col);
         if !enabled {
             resp.on_hover_text(format!("{label}: select where it goes first"));
             return;
@@ -1631,7 +1631,7 @@ impl Editor {
         self.ui_rects.insert("insert.part", resp.rect);
         self.hud.toolbar_buttons += 1;
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let ar = ui.interact(arrow, egui::Id::new("part_arrow"), Sense::click());
         if enabled && resp.clicked() && !ar.hovered() {
             *act = Some("part".into());
@@ -1662,7 +1662,7 @@ impl Editor {
         let resp = ribbon_button(ui, if self.physical_drag { "atom-2" } else { "geometry" }, mode, false, true);
         self.ui_rects.insert("model.geometric", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
+        rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let resp = resp.on_hover_text("Dragger settings: movement mode, collisions, joins and snapping");
         egui::Popup::menu(&resp)
             .id(egui::Id::new(DRAGGER_MENU_ID))
@@ -1728,7 +1728,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.game.snap_move, "").on_hover_text("Snap moves to the grid");
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rustudio_engine::ti::paint(ui.painter(), r, "arrows-move", theme::current().text_muted);
+                rostudio_engine::ti::paint(ui.painter(), r, "arrows-move", theme::current().text_muted);
                 let dv = egui::DragValue::new(&mut self.game.move_inc).range(0.01..=512.0).speed(0.1).suffix(" studs");
                 if ui.add(dv).changed() && self.game.move_inc > 0.0 {
                     self.game.snap_move = true;
@@ -1737,7 +1737,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.checkbox(&mut self.game.snap_rotate, "").on_hover_text("Snap rotation");
                 let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rustudio_engine::ti::paint(ui.painter(), r, "rotate", theme::current().text_muted);
+                rostudio_engine::ti::paint(ui.painter(), r, "rotate", theme::current().text_muted);
                 let dv = egui::DragValue::new(&mut self.game.rotate_inc).range(0.1..=180.0).speed(0.5).suffix("°");
                 if ui.add(dv).changed() && self.game.rotate_inc > 0.0 {
                     self.game.snap_rotate = true;
@@ -1797,7 +1797,7 @@ impl Editor {
         if !painted {
             let base_col = tint_override.unwrap_or_else(|| ribbon_icon_color(fallback_icon, &pal));
             let col = if enabled { base_col } else { base_col.gamma_multiply(0.45) };
-            rustudio_engine::ti::paint(&p, icon_r, fallback_icon, col);
+            rostudio_engine::ti::paint(&p, icon_r, fallback_icon, col);
         }
         if enabled {
             resp.on_hover_text(label)
@@ -1837,7 +1837,7 @@ impl Editor {
         let (enabled, _) = self.action_state(action);
         let resp = self.rail_icon_btn(ui, icon, None, label, false, enabled, None);
         let dot = Rect::from_min_size(resp.rect.right_bottom() - Vec2::new(8.0, 8.0), Vec2::splat(7.0));
-        rustudio_engine::ti::paint(
+        rostudio_engine::ti::paint(
             ui.painter(),
             dot,
             "chevron-down",
@@ -1884,7 +1884,7 @@ impl Editor {
     fn rail_transform_tools(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
         let roblox_draggers = self
             .builtin_tools
-            .use_roblox(rustudio_core::rustudio_settings::BuiltinTool::Draggers);
+            .use_roblox(rostudio_core::rostudio_settings::BuiltinTool::Draggers);
         for (icon, label, a, tool) in [
             ("pointer", "Select", "tool_select", Tool::Select),
             ("arrows-move", "Move", "tool_move", Tool::Move),
@@ -2158,7 +2158,7 @@ impl Editor {
                                 egui::pos2(dd_r.left() + 15.0, dd_r.center().y),
                                 Vec2::splat(16.0),
                             );
-                            rustudio_engine::ti::paint(
+                            rostudio_engine::ti::paint(
                                 ui.painter(),
                                 icon_r,
                                 cur_tab.icon(),
@@ -2175,7 +2175,7 @@ impl Editor {
                                 egui::pos2(dd_r.right() - 12.0, dd_r.center().y),
                                 Vec2::splat(12.0),
                             );
-                            rustudio_engine::ti::paint(ui.painter(), chev_r, "chevron-down", pal.text_muted);
+                            rostudio_engine::ti::paint(ui.painter(), chev_r, "chevron-down", pal.text_muted);
 
                             egui::Popup::menu(&dd_resp)
                                 .id(egui::Id::new("collapsed_vp_tab_menu"))
@@ -2203,7 +2203,7 @@ impl Editor {
                                             egui::pos2(row_r.left() + 15.0, row_r.center().y),
                                             Vec2::splat(16.0),
                                         );
-                                        rustudio_engine::ti::paint(
+                                        rostudio_engine::ti::paint(
                                             ui.painter(),
                                             ir,
                                             t.icon(),
@@ -2519,12 +2519,12 @@ mod tests {
         let mut missing = Vec::new();
         for w in quoted.windows(2) {
             let calls = ["rb(ui, ", "top_icon(ui, ", "class_menu_button(ui, ", "class_split_button(ui, ", "rb_class(ui, ", "ribbon_button(ui, ", "rail_action(ui, ", "rail_class_menu(ui, ", "rail_icon_btn(ui, "];
-            if calls.iter().any(|p| w[0].ends_with(p)) && !rustudio_engine::ti::has(w[1]) {
+            if calls.iter().any(|p| w[0].ends_with(p)) && !rostudio_engine::ti::has(w[1]) {
                 missing.push(w[1]);
             }
         }
         for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check"] {
-            if !rustudio_engine::ti::has(i) {
+            if !rostudio_engine::ti::has(i) {
                 missing.push(i);
             }
         }
@@ -2536,7 +2536,7 @@ mod tests {
         assert_eq!(super::RibbonTab::ALL.len(), 6);
         for tab in super::RibbonTab::ALL {
             assert!(
-                rustudio_engine::ti::has(tab.icon()),
+                rostudio_engine::ti::has(tab.icon()),
                 "RibbonTab::{tab:?} icon {:?} missing from Tabler",
                 tab.icon()
             );
@@ -2619,7 +2619,7 @@ mod tests {
 
 /// Applies Roblox Studio visible defaults to newly inserted GUI objects
 /// (200x50 for text objects, 100x100 for frames/images/containers).
-fn apply_gui_visible_defaults(doc: &mut rustudio_core::doc::Document, r: rbx_dom_weak::types::Ref, class: &str) {
+fn apply_gui_visible_defaults(doc: &mut rostudio_core::doc::Document, r: rbx_dom_weak::types::Ref, class: &str) {
     use rbx_dom_weak::types::{Color3, UDim, UDim2, Variant};
     use rbx_dom_weak::ustr;
     let size = match class {

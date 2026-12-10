@@ -52,7 +52,7 @@ def parse_abi_specs(raw_specs: List[str]) -> Dict[str, Path]:
 
 
 def inject_abi_libs(input_apk: Path, output_apk: Path, abi_libs: Dict[str, Path]) -> None:
-    replaced_entries = {f"lib/{abi}/librustudio_android.so" for abi in abi_libs}
+    replaced_entries = {f"lib/{abi}/librostudio_android.so" for abi in abi_libs}
     output_apk.parent.mkdir(parents=True, exist_ok=True)
 
     with zipfile.ZipFile(input_apk, "r") as zin, zipfile.ZipFile(output_apk, "w") as zout:
@@ -66,7 +66,7 @@ def inject_abi_libs(input_apk: Path, output_apk: Path, abi_libs: Dict[str, Path]
             zout.writestr(out_info, zin.read(name))
 
         for abi in sorted(abi_libs):
-            entry_name = f"lib/{abi}/librustudio_android.so"
+            entry_name = f"lib/{abi}/librostudio_android.so"
             out_info = zipfile.ZipInfo(entry_name, date_time=DETERMINISTIC_DATE_TIME)
             out_info.compress_type = zipfile.ZIP_STORED
             out_info.external_attr = 0o100644 << 16

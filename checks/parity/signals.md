@@ -24,7 +24,7 @@ newindex / `__rs_fire` wrappers).
 - Also present: "Maximum re-entrancy depth (%i) exceeded calling task.defer"
 .
 
-## How rustudio does it
+## How rostudio does it
 
 - `World::fire` can't run Lua (it holds the World borrow). Immediate fires
   go to `World::now`; `flush_immediate` runs them at the script API boundary
@@ -44,5 +44,5 @@ newindex / `__rs_fire` wrappers).
 
 - Exact Immediate depth limit (assumed 80).
 - task.defer re-entrancy limit.
-- Deferred: Studio flushes after each script resumption; rustudio flushes
+- Deferred: Studio flushes after each script resumption; rostudio flushes
   per dispatch round.

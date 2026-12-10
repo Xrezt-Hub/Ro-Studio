@@ -77,11 +77,11 @@ pub struct TextureAtlas {
     /// Controls how to convert glyph coverage to alpha.
     options: TextOptions,
 
-    /// rustudio: lay text out without rasterizing glyphs (see
+    /// rostudio: lay text out without rasterizing glyphs (see
     /// [`crate::text::Fonts::set_measure_only`]).
     pub(crate) measure_only: bool,
 
-    /// rustudio: the height last uploaded, when the image has grown taller
+    /// rostudio: the height last uploaded, when the image has grown taller
     /// since (`take_delta` then sends a full image marked
     /// [`crate::ImageDelta::grown`], with `dirty` the texels that changed).
     grown_from: Option<usize>,
@@ -188,7 +188,7 @@ impl TextureAtlas {
         self.image.height().max(self.image.width())
     }
 
-    /// rustudio: drops the rows below what is allocated (down to a
+    /// rostudio: drops the rows below what is allocated (down to a
     /// power-of-two height of at least 32).
     pub(crate) fn shrink_to_used(&mut self) {
         let used = self.cursor.1 + self.row_height;
@@ -287,7 +287,7 @@ impl TextureAtlas {
         } else {
             let old_height = self.image.height();
             if resize_to_min_height(&mut self.image, required_height) {
-                // (rustudio: the rows above stay as they were; see `grown_from`)
+                // (rostudio: the rows above stay as they were; see `grown_from`)
                 if self.dirty != Rectu::EVERYTHING {
                     self.grown_from.get_or_insert(old_height);
                 }

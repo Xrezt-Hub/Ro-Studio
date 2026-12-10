@@ -1,4 +1,4 @@
--- rustudio --luau client probe (checks/parity/players_chat.md)
+-- rostudio --luau client probe (checks/parity/players_chat.md)
 -- (--luau runs on the main thread: the probe runs in a task so it can yield.)
 task.spawn(function()
 local P = game:GetService("Players") local p = P.LocalPlayer

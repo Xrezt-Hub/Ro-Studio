@@ -4,7 +4,7 @@
     python3 checks/call-costs/check.py [--bin PATH] [--out DIR] [--cpu] [--record]
 
 Builds the place (make_place.py) in OUT (default /tmp/call-costs-<pid>), runs it headless with no rendering
-(`--play-only --no-render`) under RUSTUDIO_INSTR_CLOCK=1 (os.clock = the main thread's instructions retired, so
+(`--play-only --no-render`) under ROSTUDIO_INSTR_CLOCK=1 (os.clock = the main thread's instructions retired, so
 "ns" per call read as instructions per call; stable on a loaded machine), then:
   - compares the Q / S / V record lines with expected-records.txt (exact),
   - compares each MB cost with thresholds.json (instructions per call; a generous ceiling each),
@@ -19,7 +19,7 @@ HERE = Path(__file__).resolve().parent
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--bin', default=shutil.which('rustudio') or 'rustudio')
+    ap.add_argument('--bin', default=shutil.which('rostudio') or 'rostudio')
     ap.add_argument('--out', type=Path, default=Path(f'/tmp/call-costs-{os.getpid()}'))
     ap.add_argument('--cpu', action='store_true')
     ap.add_argument('--record', action='store_true')
@@ -27,8 +27,8 @@ def main():
     a = ap.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     subprocess.run([sys.executable, str(HERE / 'make_place.py'), str(a.out)], check=True, stdout=subprocess.DEVNULL)
-    env = dict(os.environ, RUSTUDIO_NO_AUDIO='1')
-    env['RUSTUDIO_CPU_CLOCK' if a.cpu else 'RUSTUDIO_INSTR_CLOCK'] = '1'
+    env = dict(os.environ, ROSTUDIO_NO_AUDIO='1')
+    env['ROSTUDIO_CPU_CLOCK' if a.cpu else 'ROSTUDIO_INSTR_CLOCK'] = '1'
     log = a.out / 'run.log'
     subprocess.run([a.bin, str(a.out / 'callcosts.rbxlx'), '--play-only', '--no-render', '--seconds', str(a.seconds),
                     '--log', str(log)], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=a.seconds + 120)

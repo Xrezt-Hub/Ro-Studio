@@ -138,7 +138,7 @@ unsafe fn fail(l: *mut ffi::lua_State, errtext: c_int) -> ! {
 }
 
 /// Upvalues: 1 the implementation, 2 the error-to-string function,
-/// 3 whether the implementation answers `(ok, ...)` (rustudio's
+/// 3 whether the implementation answers `(ok, ...)` (rostudio's
 /// `checked`) instead of raising, 4 the `Spec` (light userdata) or nil,
 /// 5 whether to pass the key's atom after the arguments, 6 a `Fast`
 /// (light userdata) or nil.
@@ -395,7 +395,7 @@ unsafe extern "C-unwind" fn namecall_fn(l: *mut ffi::lua_State) -> c_int {
 }
 
 unsafe extern "C-unwind" {
-    /// vendor/luau0-src (rustudio): enter (1) / leave (-1) a stretch of
+    /// vendor/luau0-src (rostudio): enter (1) / leave (-1) a stretch of
     /// host code in which Lua calls are never yieldable.
     fn lua_hostcall(l: *mut ffi::lua_State, delta: c_int);
 }

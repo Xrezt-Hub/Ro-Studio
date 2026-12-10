@@ -7,7 +7,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "begin",
         lua.create_function(|lua, (universe, id, key): (u64, String, String)| {
             http::background(lua, move |session, _| {
-                rustudio_account::web_social::request_content_review(&session, universe, &id, &key)
+                rostudio_account::web_social::request_content_review(&session, universe, &id, &key)
                     .map_err(|e| e.to_string())
             })
         })?,
@@ -15,7 +15,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     ctx.set("poll", lua.globals().get::<mlua::Function>("__ws_poll")?)?;
     let method: mlua::Function = lua
         .load(REVIEW)
-        .set_name("=rustudio.web_social.moderation")
+        .set_name("=rostudio.web_social.moderation")
         .call(ctx)?;
     lua.globals()
         .get::<Table>("__rs_lua_methods")?

@@ -61,11 +61,11 @@ pub fn take_end_request() -> Option<String> {
     END_REQUEST.lock().ok().and_then(|mut e| e.take())
 }
 
-/// After an EndTest stop: with RUSTUDIO_TEST_RESULT=FILE (a headless test
+/// After an EndTest stop: with ROSTUDIO_TEST_RESULT=FILE (a headless test
 /// run driven by an agent), writes {"value": EndTest's value, "output":
 /// [[level, text]…]} there and exits.
 pub fn report_test_run(value: &str, log: &[crate::app::LogLine]) {
-    let Some(path) = std::env::var_os("RUSTUDIO_TEST_RESULT") else {
+    let Some(path) = std::env::var_os("ROSTUDIO_TEST_RESULT") else {
         return;
     };
     let value: serde_json::Value =
@@ -532,9 +532,9 @@ fn studio_test_service(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> O
     let side = world(lua).map(|w| w.side).unwrap_or(Side::Server);
     let r = match name {
         // A test run's arguments (ExecutePlayModeAsync / ExecuteRunModeAsync
-        // in Studio; RUSTUDIO_TEST_ARGS, JSON, for a headless rustudio run);
+        // in Studio; ROSTUDIO_TEST_ARGS, JSON, for a headless rostudio run);
         // nil in a plain Play, as Studio's.
-        "GetTestArgs" => match std::env::var("RUSTUDIO_TEST_ARGS") {
+        "GetTestArgs" => match std::env::var("ROSTUDIO_TEST_ARGS") {
             Ok(s) if !s.trim().is_empty() => json_fn(lua, "decode")
                 .and_then(|f| f.call::<Value>(s))
                 .and_then(ret1),
@@ -555,7 +555,7 @@ fn studio_test_service(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> O
                 })()
             }
         }
-        // Only in a server + clients test session, which rustudio doesn't run.
+        // Only in a server + clients test session, which rostudio doesn't run.
         "AddPlayers" => Err(rt_err(
             "AddPlayers: can only be called from the server DataModel of a running Studio test session",
         )),
@@ -644,7 +644,7 @@ fn begin_run(lua: &Lua) -> mlua::Result<()> {
             rendering_done: false,
         });
     }
-    let shared: Table = lua.named_registry_value("rustudio_shared")?;
+    let shared: Table = lua.named_registry_value("rostudio_shared")?;
     for r in scripts {
         out(lua, Level::Warn, "TestService macro parser is not supported anymore.")?;
         if !world(lua)?.started.insert(r) {

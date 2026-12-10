@@ -20,7 +20,7 @@
 //!   mouse. RotateAxis: the signed angle about the Axis line through the
 //!   pivot from the hit to the ray's point on the plane through the hit;
 //!   RotateTrackball: the shortest arc on the sphere about the pivot
-//!   through the hit (where the ray misses the sphere rustudio uses the
+//!   through the hit (where the ray misses the sphere rostudio uses the
 //!   hyperbolic sheet — Studio's own rule there isn't known; within ~15°).
 //!   Scriptable: SetDragStyleFunction's function (cursor ray → world pivot
 //!   or nil); without one Studio's server fires no DragContinue.

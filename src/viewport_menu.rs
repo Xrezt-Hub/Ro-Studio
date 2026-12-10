@@ -21,7 +21,7 @@ fn viewport_menu_item(
     let c = if enabled { pal.text } else { pal.text_dim };
     if checked == Some(true) {
         let cr = Rect::from_center_size(egui::pos2(r.min.x + 11.0, r.center().y), Vec2::splat(14.0));
-        rustudio_engine::ti::paint(p, cr, "check", if enabled { pal.accent } else { pal.text_dim });
+        rostudio_engine::ti::paint(p, cr, "check", if enabled { pal.accent } else { pal.text_dim });
     }
     let font = egui::FontId::proportional(13.0);
     p.text(egui::pos2(r.min.x + 24.0, r.center().y), egui::Align2::LEFT_CENTER, label, font.clone(), c);

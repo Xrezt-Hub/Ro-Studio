@@ -47,7 +47,7 @@ pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
     }
     *guard = Some(std::time::Instant::now());
     let mut out = HashMap::new();
-    if let Some(dir) = rustudio_core::default_scripts::studio_dir() {
+    if let Some(dir) = rostudio_core::default_scripts::studio_dir() {
         if let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) {
             let field = |chunk: &str, name: &str| -> Option<String> {
                 let key = format!("<string name=\"{name}\">");
@@ -113,7 +113,7 @@ pub fn member_meta() -> &'static HashMap<(String, String), (Option<i32>, bool)> 
     }
     *guard = Some(std::time::Instant::now());
     let mut out = HashMap::new();
-    if let Some(dir) = rustudio_core::default_scripts::studio_dir() {
+    if let Some(dir) = rostudio_core::default_scripts::studio_dir() {
         if let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) {
             let field = |chunk: &str, tag: &str, name: &str| -> Option<String> {
                 let key = format!("<{tag} name=\"{name}\">");
@@ -204,7 +204,7 @@ struct InsertClassCache {
 const AVATAR_TYPES: [(&str, u32, &str); 3] = [
     ("R15", 1, "Characters use the R15 body (15 parts)."),
     ("R6", 0, "Characters use the classic R6 body (6 parts)."),
-    ("Player Choice", 2, "Each player's own avatar decides (rustudio: your avatar when signed in, else R15)."),
+    ("Player Choice", 2, "Each player's own avatar decides (rostudio: your avatar when signed in, else R15)."),
 ];
 
 impl Editor {
@@ -220,10 +220,10 @@ impl Editor {
 
     pub fn avatar_type(&self) -> u32 {
         self.starter_player()
-            .and_then(|sp| rustudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")))
+            .and_then(|sp| rostudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")))
             .or_else(|| {
                 self.avatar_body_rules()
-                    .and_then(|b| rustudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")))
+                    .and_then(|b| rostudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")))
             })
             .unwrap_or(1)
     }
@@ -240,7 +240,7 @@ impl Editor {
         let root = self.game.doc.dom.root_ref();
         let sp = self.starter_player();
         let sp_matches = sp.is_none_or(|sp| {
-            rustudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")) == Some(v)
+            rostudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")) == Some(v)
         });
         let settings_existing = self.game.doc.find_child(root, "AvatarSettings");
         let stray_direct = settings_existing.and_then(|s| self.game.doc.find_child(s, "AvatarBodyRules"));
@@ -249,7 +249,7 @@ impl Editor {
             .and_then(|r| self.game.doc.find_child(r, "AvatarBodyRules"));
         let rules_matches = stray_direct.is_none()
             && nested_rules.is_some_and(|b| {
-                rustudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")) == Some(v)
+                rostudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")) == Some(v)
             });
         if sp_matches && rules_matches {
             return;
@@ -360,7 +360,7 @@ impl Editor {
 
                 // Section card: Active Play Rig
                 let (rig, source) = self.game.rig_choice();
-                let name = if rig == rustudio_engine::rig::RigType::R15 { "R15" } else { "R6" };
+                let name = if rig == rostudio_engine::rig::RigType::R15 { "R15" } else { "R6" };
                 egui::Frame::new()
                     .fill(pal.card)
                     .stroke(egui::Stroke::new(1.0, pal.border))
@@ -455,7 +455,7 @@ impl Editor {
                         r.request_focus();
                     }
                     let meta = class_meta();
-                    let api = rustudio_core::api::get();
+                    let api = rostudio_core::api::get();
                     let q_empty = pop.query.is_empty();
                     let suggested: &[&str] = if q_empty {
                         match self.game.doc.class_of(pop.parent).as_deref() {
@@ -470,7 +470,7 @@ impl Editor {
                                 "BillboardGui", "Sound", "ProximityPrompt", "Beam", "Trail",
                                 "Fire", "Smoke", "Sparkles",
                             ],
-                            Some(pc) if rustudio_core::doc::is_a(pc, "BasePart") => &[
+                            Some(pc) if rostudio_core::doc::is_a(pc, "BasePart") => &[
                                 "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
                                 "Attachment", "Decal", "Texture", "SurfaceGui",
                                 "BillboardGui", "Sound", "ClickDetector", "ProximityPrompt",
@@ -507,8 +507,8 @@ impl Editor {
                             };
                             let mut seen: std::collections::HashSet<&'static str> =
                                 std::collections::HashSet::with_capacity(256);
-                            for &c in rustudio_core::doc::db().classes.keys() {
-                                if rustudio_core::doc::is_creatable(c)
+                            for &c in rostudio_core::doc::db().classes.keys() {
+                                if rostudio_core::doc::is_creatable(c)
                                     && contains_ignore_ascii_case(c, &pop.query)
                                     && seen.insert(c)
                                 {
@@ -518,7 +518,7 @@ impl Editor {
                             if let Some(api) = api {
                                 for c in api.classes.keys() {
                                     let s: &'static str = c.as_str();
-                                    if rustudio_core::doc::is_creatable(s)
+                                    if rostudio_core::doc::is_creatable(s)
                                         && contains_ignore_ascii_case(s, &pop.query)
                                         && seen.insert(s)
                                     {

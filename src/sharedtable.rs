@@ -7,7 +7,7 @@
 //! table of named C functions (new, clone, cloneAndFreeze, isFrozen, size,
 //! clear, increment, update).
 //!
-//! rustudio runs every script (and every Actor) of a side in one Luau
+//! rostudio runs every script (and every Actor) of a side in one Luau
 //! state, so a SharedTable is shared across Actors by reference; the
 //! SharedTableRegistry (library.luau) hands out the same object by name.
 //!

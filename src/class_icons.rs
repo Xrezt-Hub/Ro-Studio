@@ -1,5 +1,5 @@
 //! One icon per class for the Explorer, Insert Object and Properties: a
-//! Tabler glyph (crates/rustudio-engine/src/ti.rs) chosen for what the class is, coloured by its
+//! Tabler glyph (crates/rostudio-engine/src/ti.rs) chosen for what the class is, coloured by its
 //! family (parts grey-blue, scripts by kind, GUI pink, values violet, lights
 //! amber, sound blue, physics teal...). Classes without their own entry take
 //! their family's glyph through the class hierarchy (`doc::is_a`).
@@ -262,7 +262,7 @@ const TABLE: &[(&str, &str, Color32)] = &[
 
 /// The icon and colour for `class`: its own entry, else its family's.
 fn style_icon_color(c: Color32) -> Color32 {
-    match rustudio_core::rustudio_settings::icon_style() {
+    match rostudio_core::rostudio_settings::icon_style() {
         "classic" => {
             let r = (c.r() as f32 * 0.85 + 28.0).min(255.0) as u8;
             let g = (c.g() as f32 * 0.88 + 20.0).min(255.0) as u8;
@@ -298,7 +298,7 @@ fn icon_for_base(class: &str) -> (&'static str, Color32) {
     if let Some((_, i, c)) = TABLE.iter().find(|(k, _, _)| *k == class) {
         return (i, *c);
     }
-    let is = |b: &str| rustudio_core::doc::is_a(class, b);
+    let is = |b: &str| rostudio_core::doc::is_a(class, b);
     let family: &[(&str, &str, Color32)] = &[
         ("BasePart", "cube", PART),
         ("LuaSourceContainer", "file-code", SCRIPT),
@@ -327,7 +327,7 @@ fn icon_for_base(class: &str) -> (&'static str, Color32) {
             return (i, *c);
         }
     }
-    if rustudio_core::api::get().is_some_and(|a| a.classes.get(class).is_some_and(|k| k.service)) {
+    if rostudio_core::api::get().is_some_and(|a| a.classes.get(class).is_some_and(|k| k.service)) {
         return ("settings-2", SERVICE);
     }
     ("point", MISC)
@@ -344,7 +344,7 @@ mod tests {
             .chain(["cube", "file-code", "variable", "click", "square", "app-window", "adjustments",
                 "bulb", "color-filter", "link", "arrow-big-right", "adjustments-alt", "cylinder",
                 "photo", "shirt", "hanger", "box-margin", "box", "server", "settings-2", "point"])
-            .filter(|i| !rustudio_engine::ti::has(i))
+            .filter(|i| !rostudio_engine::ti::has(i))
             .collect();
         assert!(missing.is_empty(), "not in Tabler: {missing:?}");
     }

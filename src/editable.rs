@@ -6,13 +6,13 @@
 //!
 //! - an EditableImage is RGBA8 pixels plus a generation that every write
 //!   bumps. A `Content` pointing at it resolves (doc.rs `prop`, scene.rs
-//!   `content_string`) to `rbxtemp://rustudio/editable/img/<n>@<gen>`; the
+//!   `content_string`) to `rbxtemp://rostudio/editable/img/<n>@<gen>`; the
 //!   texture caches (assets.rs, gui.rs) read the pixels straight from here
 //!   and re-upload in place when the generation moves on.
 //! - an EditableMesh keeps vertices, normals, UVs, colours and faces under
 //!   typed ids (`index * 8 + kind`, so the Batch API can tell them apart).
 //!   AssetService:CreateMeshPartAsync snapshots it as a binary 2.00 mesh
-//!   registered under `rbxtemp://rustudio/editable/mesh/<n>@<gen>`, so the
+//!   registered under `rbxtemp://rostudio/editable/mesh/<n>@<gen>`, so the
 //!   MeshPart goes through the ordinary mesh path (drawing, ray tests,
 //!   collision).
 //!
@@ -67,10 +67,10 @@ fn with<R>(f: impl FnOnce(&mut Store) -> R) -> R {
     f(g.get_or_insert_with(Store::default))
 }
 
-const IMG_PREFIX: &str = "rbxtemp://rustudio/editable/img/";
-const MESH_PREFIX: &str = "rbxtemp://rustudio/editable/";
+const IMG_PREFIX: &str = "rbxtemp://rostudio/editable/img/";
+const MESH_PREFIX: &str = "rbxtemp://rostudio/editable/";
 /// Content ids of engine-made images Roblox shows as ContentSourceType.Opaque.
-pub const OPAQUE_PREFIX: &str = "rbxtemp://rustudio/opaque/";
+pub const OPAQUE_PREFIX: &str = "rbxtemp://rostudio/opaque/";
 
 /// The id a Content pointing at `obj` shows as (an EditableImage's current
 /// pixels, an EditableMesh's last MeshPart snapshot); `user` (instance,
@@ -88,7 +88,7 @@ pub fn content_uri(obj: Ref, user: Option<(Ref, &str)>) -> Option<String> {
     })
 }
 
-/// For a texture cache: `rbxtemp://rustudio/editable/img/<n>@<gen>` → the
+/// For a texture cache: `rbxtemp://rostudio/editable/img/<n>@<gen>` → the
 /// key without the generation and the generation.
 pub fn image_key(id: &str) -> Option<(&str, u64)> {
     let rest = id.strip_prefix(IMG_PREFIX)?;

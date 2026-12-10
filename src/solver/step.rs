@@ -1,4 +1,4 @@
-//! The world tick under `RUSTUDIO_SOLVER=studio` (see mod.rs for the stages; the
+//! The world tick under `ROSTUDIO_SOLVER=studio` (see mod.rs for the stages; the
 //! order is STEP.md §1.2 / §1.4, the legacy batch §1.4 step 5 [STEP2]).
 
 use glam::{Mat3, Quat, Vec3};
@@ -63,7 +63,7 @@ pub struct StudioSolver {
     /// Collider index → (generation, narrow.rs class or 0): the `external_contacts` hook's test.
     shape_class: Vec<(u32, u8)>,
     /// Cost of each stage of the last ticks (bench::measure units: ms, or M
-    /// instructions under RUSTUDIO_BENCH_INSTR), taken by `take_costs` on the
+    /// instructions under ROSTUDIO_BENCH_INSTR), taken by `take_costs` on the
     /// calling thread (bench sections are per thread). Order: STAGES.
     pub costs: [f64; 5],
 }
@@ -106,20 +106,20 @@ struct Harness {
 fn harness() -> &'static Harness {
     static H: std::sync::OnceLock<Harness> = std::sync::OnceLock::new();
     H.get_or_init(|| {
-        let mut skip: Vec<u64> = std::env::var("RUSTUDIO_SOLVER_SKIP").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
+        let mut skip: Vec<u64> = std::env::var("ROSTUDIO_SOLVER_SKIP").unwrap_or_default().split(',').filter_map(|x| x.trim().parse().ok()).collect();
         skip.sort_unstable();
-        let phase = std::env::var("RUSTUDIO_SOLVER_PHASE").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+        let phase = std::env::var("ROSTUDIO_SOLVER_PHASE").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
         Harness { skip, phase }
     })
 }
 
-/// RUSTUDIO_SOLVER_HASH=1 (determinism check): after every tick, one line per solver
+/// ROSTUDIO_SOLVER_HASH=1 (determinism check): after every tick, one line per solver
 /// instance: `SVH <instance> <tick> <bodies> <hash in slot order> <hash of the sorted
-/// states>`; RUSTUDIO_SOLVER_HASH=T (or T1-T2) also lists every body at those ticks.
+/// states>`; ROSTUDIO_SOLVER_HASH=T (or T1-T2) also lists every body at those ticks.
 fn state_hash(s: &StudioSolver) {
     static H: std::sync::OnceLock<Option<(u64, u64)>> = std::sync::OnceLock::new();
     let Some((at, to)) = *H.get_or_init(|| {
-        std::env::var("RUSTUDIO_SOLVER_HASH").ok().map(|v| match v.split_once('-') {
+        std::env::var("ROSTUDIO_SOLVER_HASH").ok().map(|v| match v.split_once('-') {
             Some((a, b)) => (a.parse().unwrap_or(u64::MAX), b.parse().unwrap_or(0)),
             None => {
                 let a = v.parse().unwrap_or(u64::MAX);
@@ -155,12 +155,12 @@ fn state_hash(s: &StudioSolver) {
     }
 }
 
-/// RUSTUDIO_SOLVER_HASH (lane DEATH): before each tick, one `SVI <instance> <tick> <colliders>
+/// ROSTUDIO_SOLVER_HASH (lane DEATH): before each tick, one `SVI <instance> <tick> <colliders>
 /// <hash of every collider's pose and enabled flag> <hash of every body's pose, velocities
 /// and external force / torque>` line: the tick's inputs, so a run-to-run split can be told
 /// from the inputs (a collider an Animator moved, a Humanoid's force) or from the step.
 fn input_hash(s: &StudioSolver, world: &rp::PhysicsWorld) {
-    if std::env::var_os("RUSTUDIO_SOLVER_HASH").is_none() {
+    if std::env::var_os("ROSTUDIO_SOLVER_HASH").is_none() {
         return;
     }
     use std::hash::{Hash, Hasher};
@@ -168,7 +168,7 @@ fn input_hash(s: &StudioSolver, world: &rp::PhysicsWorld) {
     let mut n = 0usize;
     let list = {
         static R: std::sync::OnceLock<(u64, u64)> = std::sync::OnceLock::new();
-        let (a, b) = *R.get_or_init(|| match std::env::var("RUSTUDIO_SOLVER_HASH").ok().as_deref().and_then(|v| v.split_once('-')) {
+        let (a, b) = *R.get_or_init(|| match std::env::var("ROSTUDIO_SOLVER_HASH").ok().as_deref().and_then(|v| v.split_once('-')) {
             Some((a, b)) => (a.parse().unwrap_or(u64::MAX), b.parse().unwrap_or(0)),
             None => (u64::MAX, 0),
         });
@@ -200,21 +200,21 @@ fn input_hash(s: &StudioSolver, world: &rp::PhysicsWorld) {
     eprintln!("SVI {id} {} {n} {:016x} {:016x}", s.ticks, hc.finish(), hb.finish());
 }
 
-/// rapier's contact recycling (RUSTUDIO_SOLVER_RECYCLE=1). Off by default: Studio
+/// rapier's contact recycling (ROSTUDIO_SOLVER_RECYCLE=1). Off by default: Studio
 /// refreshes every pair's manifold every tick (STEP §1.2a), and a recycled
 /// manifold keeps its local points — a rolling ball's point on the ball turns away
 /// with it (lab C3: spin 0.5…4 rad/s drift from tick 3 with recycling, match Studio
 /// to float noise without).
 fn recycle() -> bool {
     static R: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *R.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_RECYCLE").is_ok_and(|v| v == "1"))
+    *R.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_RECYCLE").is_ok_and(|v| v == "1"))
 }
 
 /// rapier's hooks plus `external_contacts`: a pair of part shapes narrow.rs knows (blocks,
 /// balls, wedges, corner wedges) gets no parry manifolds. Characters (rotation-locked
 /// bodies) keep theirs: the Humanoid still reads parry's points (lane CHAR-2;
 /// `StudioSolver::external_points` is the accessor for when it moves).
-/// RUSTUDIO_SOLVER_PARRY_MANIFOLDS=1 keeps parry's manifolds for every pair.
+/// ROSTUDIO_SOLVER_PARRY_MANIFOLDS=1 keeps parry's manifolds for every pair.
 struct ExternalHooks<'a> {
     inner: &'a dyn rp::PhysicsHooks,
     /// `StudioSolver::shape_class` (collider index → (generation, class)).
@@ -223,7 +223,7 @@ struct ExternalHooks<'a> {
 
 fn parry_manifolds() -> bool {
     static P: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *P.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_PARRY_MANIFOLDS").is_ok_and(|v| v == "1"))
+    *P.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_PARRY_MANIFOLDS").is_ok_and(|v| v == "1"))
 }
 
 impl rp::PhysicsHooks for ExternalHooks<'_> {
@@ -265,9 +265,9 @@ impl StudioSolver {
     /// One 240 Hz tick: collision detection by rapier, everything else here.
     pub fn step(&mut self, world: &mut rp::PhysicsWorld, gravity: Vec3, hooks: &dyn rp::PhysicsHooks, events: &dyn rp::EventHandler) {
         let h = world.integration_parameters.dt;
-        // Harness: RUSTUDIO_SOLVER_SKIP lists calls (1-based) on which the world does
+        // Harness: ROSTUDIO_SOLVER_SKIP lists calls (1-based) on which the world does
         // not step at all (Studio's lab runs show such 4-tick holes), and
-        // RUSTUDIO_SOLVER_PHASE the world tick count before the first step (Studio's
+        // ROSTUDIO_SOLVER_PHASE the world tick count before the first step (Studio's
         // phase at a lab's start is whatever the session's tick count was).
         self.calls += 1;
         DIAG_CALL.store(self.calls, std::sync::atomic::Ordering::Relaxed);
@@ -344,7 +344,7 @@ impl StudioSolver {
     /// handler (physics.rs's collector), as rapier's own pairs report them.
     fn touch_events(&mut self, world: &rp::PhysicsWorld, events: &dyn rp::EventHandler) {
         static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let dbg = *DBG.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_TOUCH_DEBUG").is_some());
+        let dbg = *DBG.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_TOUCH_DEBUG").is_some());
         for (c1, c2, started) in self.contacts.events.drain(..) {
             if dbg {
                 eprintln!("TOUCH call {} {:?} {:?} {}", self.calls, c1.into_raw_parts(), c2.into_raw_parts(), started);
@@ -751,33 +751,33 @@ impl Worker {
     }
 }
 
-/// RUSTUDIO_SOLVER_POSE_TRACE=1 (diagnostic, lane STACK): each integration's Δθ / Δω / R and
+/// ROSTUDIO_SOLVER_POSE_TRACE=1 (diagnostic, lane STACK): each integration's Δθ / Δω / R and
 /// the solve's position lane after warm start, sweeps and the LDL correction (dual.rs).
 fn spin_debug() -> bool {
     static S: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_SPIN_DEBUG").is_some())
+    *S.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_SPIN_DEBUG").is_some())
 }
 
 pub fn pose_trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_POSE_TRACE").is_some())
+    *T.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_POSE_TRACE").is_some())
 }
 
-/// RUSTUDIO_SOLVER_ROW_TRACE=1 (diagnostic): every committed row of the batch (dual.rs).
+/// ROSTUDIO_SOLVER_ROW_TRACE=1 (diagnostic): every committed row of the batch (dual.rs).
 pub fn row_trace() -> bool {
     static T: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *T.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_ROW_TRACE").is_some())
+    *T.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_ROW_TRACE").is_some())
 }
 
 /// Diagnostics (lane STACK): the harness call number of the running step.
 pub static DIAG_CALL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// RUSTUDIO_SOLVER_DIAG=T:what[,..] (diagnostic) changes the batch config of call T: nowarm,
+/// ROSTUDIO_SOLVER_DIAG=T:what[,..] (diagnostic) changes the batch config of call T: nowarm,
 /// sweeps=N, level=L (the config only; dt stays).
 fn diag_cfg(cfg: &mut LevelCfg, h: f32, gravity: Vec3) {
     static D: std::sync::OnceLock<Option<(u64, String)>> = std::sync::OnceLock::new();
     let Some((t, what)) = D.get_or_init(|| {
-        let v = std::env::var("RUSTUDIO_SOLVER_DIAG").ok()?;
+        let v = std::env::var("ROSTUDIO_SOLVER_DIAG").ok()?;
         let (t, w) = v.split_once(':')?;
         Some((t.parse().ok()?, w.to_string()))
     }) else {
@@ -1051,7 +1051,7 @@ fn free_velocity(b: &BodySet, s: usize, cfg: &LevelCfg, gravity: Vec3) -> (BodyR
     let r = b.mat[s];
     let (v0, w0) = (b.linvel[s], b.angvel[s]);
     // Gravity is the force (0, −m·g, 0) seeded into body after every solve
-    // (STEP §4.0, Studio); rustudio's GravityScale (the Humanoid's) scales it.
+    // (STEP §4.0, Studio); rostudio's GravityScale (the Humanoid's) scales it.
     // The Humanoid / movers' forces (rapier user force) stand for (STEP §1.4
     // "Apply forces"); no impulse accumulator () is fed yet.
     let m = if im > 0.0 { 1.0 / im } else { 0.0 };
@@ -1159,8 +1159,8 @@ fn integrate(bodies: &BodySet, s: usize, rec: &BodyRec, u: &[f32; 12], cfg: &Lev
     out
 }
 
-/// The rotation update Studio (pose.rs `gyro_step`), with rustudio's guard (not Studio's;
-/// `RUSTUDIO_SOLVER_GYRO_GUARD=off` turns it off). The update carries the world angular momentum
+/// The rotation update Studio (pose.rs `gyro_step`), with rostudio's guard (not Studio's;
+/// `ROSTUDIO_SOLVER_GYRO_GUARD=off` turns it off). The update carries the world angular momentum
 /// over exactly but not the kinetic energy: for a long thin body (inertia ratio in the hundreds)
 /// turning more than ~1 rad in one step (a 1/60 s step at 60+ rad/s) its few Newton iterations
 /// leave R' off and ω' = Iw'⁻¹·L gains up to ~100× in a step, the spin moving into the thin axis.
@@ -1174,8 +1174,8 @@ fn integrate(bodies: &BodySet, s: usize, rec: &BodyRec, u: &[f32; 12], cfg: &Lev
 fn gyro_guarded(r0: &super::pose::M3, w0: Vec3, ib: &super::pose::M3, dt: f32) -> (super::pose::M3, Vec3) {
     use super::pose::{gyro_step, tol_of};
     let (r1, w1) = gyro_step(r0, w0, ib, dt, tol_of(dt));
-    // RUSTUDIO_SOLVER_GYRO_GUARD=off|0 or the rustudio option (src/rustudio_settings.rs).
-    if !crate::rustudio_settings::spin_guard() {
+    // ROSTUDIO_SOLVER_GYRO_GUARD=off|0 or the rostudio option (src/rostudio_settings.rs).
+    if !crate::rostudio_settings::spin_guard() {
         return (r1, w1);
     }
     // ½ ωᵀ R I Rᵀ ω = ½ ω_bᵀ I ω_b with ω_b = Rᵀω (row-major R).
@@ -1214,7 +1214,7 @@ fn gyro_guarded(r0: &super::pose::M3, w0: Vec3, ib: &super::pose::M3, dt: f32) -
 
 /// body, the body-frame inertia Studio reads (row-major): Studio's mass record when
 /// the body has one, else rapier's principal inertia turned into the body frame. A body with a
-/// locked or zero axis (rustudio's upright characters) takes I (its ω is not integrated by them).
+/// locked or zero axis (rostudio's upright characters) takes I (its ω is not integrated by them).
 fn body_inertia(b: &BodySet, s: usize) -> super::pose::M3 {
     let m = match b.inertia_body[s] {
         Some(i) => i,
@@ -1277,16 +1277,16 @@ fn arbiter(p: &mut super::body::Persist, slot0: u8, phase: u8, sc: &Config) -> O
     Some(to)
 }
 
-/// RUSTUDIO_SOLVER_ARB_DEBUG=1: every arbitration printed (ARB lines).
+/// ROSTUDIO_SOLVER_ARB_DEBUG=1: every arbitration printed (ARB lines).
 fn arb_debug() -> bool {
     static D: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *D.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_ARB_DEBUG").is_some())
+    *D.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_ARB_DEBUG").is_some())
 }
 
-/// Margin of the slot-0 box around the body's bounding box (RUSTUDIO_SOLVER_BOX_MARGIN).
+/// Margin of the slot-0 box around the body's bounding box (ROSTUDIO_SOLVER_BOX_MARGIN).
 fn box_margin() -> f32 {
     static M: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *M.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_BOX_MARGIN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.3))
+    *M.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_BOX_MARGIN").ok().and_then(|x| x.parse().ok()).unwrap_or(0.3))
 }
 
 /// The slot-0 box of every body of a due island (STEP §3.4 [L3]: body..).

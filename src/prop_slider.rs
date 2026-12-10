@@ -87,7 +87,7 @@ pub fn ranges() -> &'static HashMap<(String, String), SliderSpec> {
     }
     *guard = Some(std::time::Instant::now());
     let mut out = HashMap::new();
-    if let Some(dir) = rustudio_core::default_scripts::studio_dir() {
+    if let Some(dir) = rostudio_core::default_scripts::studio_dir() {
         if let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) {
             parse(&text, &mut out);
         }
@@ -191,7 +191,7 @@ fn parse(text: &str, out: &mut HashMap<(String, String), SliderSpec>) {
 /// when ReflectionMetadata.xml is unavailable (such as on Android).
 pub fn spec_for(class: &str, prop: &str) -> Option<SliderSpec> {
     let map = ranges();
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     if let Some(desc) = db.classes.get(class) {
         if let Some(spec) = db
             .superclasses_iter(desc)

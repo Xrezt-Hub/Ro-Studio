@@ -23,7 +23,7 @@ command bar + Run/Play), 2026-11-07.
   character's Humanoid does carry a `Status` child.
 - `SetStateEnabled` fires `StateEnabledChanged(state, enabled)` on **every**
   call, including one that changes nothing (fired synchronously in Studio;
-  rustudio queues engine events).
+  rostudio queues engine events).
 - `GetAppliedDescription` → a fresh clone each call (`d1 ~= d2`, Parent nil)
   of the HumanoidDescription the Humanoid keeps as a child; a Humanoid without
   one gets one (class defaults, e.g. HeadColor 0,0,0) on first call.
@@ -34,7 +34,7 @@ command bar + Run/Play), 2026-11-07.
   OriginalSize); joints are rebuilt on the rig attachments. A part without
   the needed rig attachment → `false`, nothing changes. Non-R15 → `false`.
   `RootPart` destroyed the HumanoidRootPart and raised "Humanoid has no
-  HumanoidRootPart." (rustudio answers false instead of copying that).
+  HumanoidRootPart." (rostudio answers false instead of copying that).
 - **AvatarJointUpgrade** (implemented 2026-11-08, commit 2e5b46e):
   `StarterPlayer.AvatarJointUpgrade` (RobloxScript-only; saved as the token
   `AvatarJointUpgrade_SerializedRollout`, RolloutState Default 0 / Disabled 1
@@ -55,7 +55,7 @@ command bar + Run/Play), 2026-11-07.
   character keeps its Motor6Ds; Disabled keeps Motor6D R15s. On death
   (BreakJointsOnDeath) the AnimationConstraints go and the ball sockets are
   disabled. MaxFrictionTorque depends on the body's masses (44.99 vs 47.94 on
-  the shoulder of two bodies); rustudio uses Studio's values for its default
+  the shoulder of two bodies); rostudio uses Studio's values for its default
   spawned body — the friction only acts on a simulated ball socket, and
   these are kinematic while alive and disabled when dead.
 
@@ -113,7 +113,7 @@ command bar + Run/Play), 2026-11-07.
   `GetKeyframes` Keyframes. `KeyframeSequence.Length` = last Keyframe.Time;
   empty CurveAnimation 0.
 - `AnimationClipProvider:RegisterAnimationClip` → a content hash in Studio
-  (rustudio: `rbxtemp://clip/n`); `RegisterActiveAnimationClip` →
+  (rostudio: `rbxtemp://clip/n`); `RegisterActiveAnimationClip` →
   `active://N`; bad arg → "Invalid AnimationClip instance passed to
   registerAnimationClip". `GetAnimationClipAsync(registered)` → the clip;
   failing asset → "Animation failed to load, assetId: https://assetdelivery.
@@ -139,7 +139,7 @@ command bar + Run/Play), 2026-11-07.
 - `JointInstance.Active`: true only with both parts, Enabled, in Workspace.
 - `Motor6D.ChildName / ParentName`: NotScriptable — "ChildName is not a valid
   member of Motor6D …" in Studio, so the coverage probe keeps counting them
-  missing; rustudio raises the same error.
+  missing; rostudio raises the same error.
 
 ### IKControl (R15 right arm, see anim_ik.rs header)
 - GetChainCount 2, GetChainLength 1.6431, node frames as Part0·C0·Transform,
@@ -152,7 +152,7 @@ command bar + Run/Play), 2026-11-07.
 - The solve starts from the current Transforms (no track resetting them:
   disabling / weight 0 freezes the last pose).
 
-## rustudio-side changes worth knowing
+## rostudio-side changes worth knowing
 - **Server rigs on the client**: `client_joints.rs` now poses every
   server-owned Humanoid / AnimationController rig from its replicated
   Motor6D.Transform each client frame. Before, only the local character was
@@ -183,7 +183,7 @@ Humanoid can only be called on the server")
   touches/queries and the body parts don't; Default → collider removed, root
   + UpperTorso + LowerTorso collide, the rest don't; Legacy → the head too.
 - AvatarAnimationRules: no change to the Animate script or the description
-  in Studio (overrides set, StandardR15 mode) — rustudio does nothing either.
+  in Studio (overrides set, StandardR15 mode) — rostudio does nothing either.
 - AvatarAccessoryRules / AvatarClothingRules: not measured yet (they work on
   accessories / layered clothing, which offline Studio can't load).
 

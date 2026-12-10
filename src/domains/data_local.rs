@@ -66,7 +66,7 @@ end
 local function get_store(name, scope)
     if not warned_store then
         warned_store = true
-        warn("DataStores in rustudio keep data in memory for this play session only")
+        warn("DataStores in rostudio keep data in memory for this play session only")
     end
     local key = tostring(name) .. "/" .. tostring(scope or "global")
     stores[key] = stores[key] or setmetatable({ name = name, data = {} }, DataStore)
@@ -80,7 +80,7 @@ local function published()
     if (tonumber(game.PlaceId) or 0) == 0 then
         error("You must publish this place to the web to access DataStore.", 0)
     end
-    error("rustudio: session DataStore backend is not implemented", 0)
+    error("rostudio: session DataStore backend is not implemented", 0)
 end
 function M.GetDataStore(self, name, scope) published() return get_store(name, scope) end
 function M.GetGlobalDataStore(self) published() return get_store("__global") end

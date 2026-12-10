@@ -11,7 +11,7 @@ SendAsync bridge between the client and server runtimes: `src/play_game.rs`.
 Probes: `checks/parity/players_chat/{server,client}.luau` with
 `checks/parity/players_chat/tcs.rbxlx` (ChatVersion = TextChatService):
 
-    gamescope --backend headless -- env RUSTUDIO_NO_AUDIO=1 ./target/release/rustudio \
+    gamescope --backend headless -- env ROSTUDIO_NO_AUDIO=1 ./target/release/rostudio \
       checks/parity/players_chat/tcs.rbxlx --play --screenshot /tmp/pc.png --shot-after 14 \
       --luau server checks/parity/players_chat/server.luau@3 \
       --luau client checks/parity/players_chat/client.luau@4 --log /tmp/pc.log
@@ -57,14 +57,14 @@ Players
   prints `{}Async will succeed on production game servers. Skipping request
   in test environment...`. `GetBanHistoryAsync` prints `GetBanHistoryAsync
   will succeed on production game servers. Request will fail in test
-  environment.` and errors (the offline Studio's mock gave HTTP 503; rustudio gives
+  environment.` and errors (the offline Studio's mock gave HTTP 503; rostudio gives
   HTTP 403 (Forbidden) — the real code isn't known).
 - `GetNameFromUserIdAsync` failure text names the other function:
   `Players:GetUserIdFromNameAsync() failed: Unknown user` (Studio's bug, kept).
 - `GetUserThumbnailAsync(1, HeadShot, Size420x420)` →
   `rbxthumb://type=AvatarHeadShot&id=1&w=420&h=420`, false.
 - `CreateHumanoidModelFromDescriptionAsync` → a Model named after the
-  player... (rustudio: the existing CreateHumanoidModelFromDescription).
+  player... (rostudio: the existing CreateHumanoidModelFromDescription).
 
 Legacy Chat
 - `InvokeChatCallback` calls the registered callback and returns its result;
@@ -135,7 +135,7 @@ Localization (Studio)
 
 ## Web endpoints (login session only; reads)
 
-From Studio strings: `/v1/users/%s/friends/online?origin= getFriendsOnline`, `v1/users/%s/friends/statuses`, `/v1/users/%s/friends/find`, `/v1/usernames/users`, `v1/users/%lld`, groups roles. rustudio uses friends.roblox.com, users.roblox.com and groups.roblox.com (`/v2/users/{id}/groups/roles`). FriendPages: friends/find ids + POST users.roblox.com/v1/users for names + friends/online for IsOnline, 50 a page (through the data domain's register_pages).
+From Studio strings: `/v1/users/%s/friends/online?origin= getFriendsOnline`, `v1/users/%s/friends/statuses`, `/v1/users/%s/friends/find`, `/v1/usernames/users`, `v1/users/%lld`, groups roles. rostudio uses friends.roblox.com, users.roblox.com and groups.roblox.com (`/v2/users/{id}/groups/roles`). FriendPages: friends/find ids + POST users.roblox.com/v1/users for names + friends/online for IsOnline, 50 a page (through the data domain's register_pages).
 
 ## Local player identity (2026-11-08)
 
@@ -170,15 +170,15 @@ an offline Studio (offline, fake login): Name / DisplayName "Player", UserId and
 AccountAge from its mock account, MembershipType None, CharacterAppearanceId =
 UserId, a HumanoidDescription child, GetUserIdFromNameAsync(Name) = UserId.
 
-rustudio now: Play waits (≤ 20 s) for a session check still running and then
+rostudio now: Play waits (≤ 20 s) for a session check still running and then
 the avatar (`AccountUi::settle_for_play`), since Studio only plays signed in
 and its first character already wears the avatar. Signed in, the local
-Player gets the rustudio login session's UserId / Name / DisplayName and,
+Player gets the rostudio login session's UserId / Name / DisplayName and,
 through the session, AccountAge (users.roblox.com/v1/users/{id} `created`),
 HasVerifiedBadge (same) and MembershipType (premiumfeatures
 `/v1/users/{id}/validate-membership`), CharacterAppearanceId = UserId; the
 character's Humanoid gets the account's HumanoidDescription (players_chat.luau,
-before CharacterAppearanceLoaded). Signed out (RUSTUDIO_NO_SESSION=1 / no
+before CharacterAppearanceLoaded). Signed out (ROSTUDIO_NO_SESSION=1 / no
 session) keeps the offline identity: "Player" / "Player", UserId 1,
 AccountAge 0, None — the offline Studio's 100000002 / 3000 are its mock account's.
 Consumers that agree with it: GetUserIdFromNameAsync / GetNameFromUserIdAsync
@@ -189,4 +189,4 @@ session user; Play replaces it with this one).
 
 Kick, measured in an offline Studio: the server logs `Server Kick Message: {msg};
 Metadata:`, fires CharacterRemoving, then PlayerRemoving(player,
-Enum.PlayerExitReason.CreatorKick). rustudio does the same.
+Enum.PlayerExitReason.CreatorKick). rostudio does the same.

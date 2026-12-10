@@ -6,7 +6,7 @@ right: Slate, Rock, Cardboard, Leather) and pins a Scriptable camera
 running Play session and leaves MaterialService.Use2022Materials alone.
 
 ```sh
-RUSTUDIO_NO_GUI=1 RUSTUDIO_NO_AUDIO=1 target/release/rustudio PLACE.rbxl --play --from-play \
+ROSTUDIO_NO_GUI=1 ROSTUDIO_NO_AUDIO=1 target/release/rostudio PLACE.rbxl --play --from-play \
   --window 1600x1000 --luau client tools/parity_probe/materials/regression-camera.luau@3 \
   --screenshot /tmp/swatches.png --shot-after 12
 ```

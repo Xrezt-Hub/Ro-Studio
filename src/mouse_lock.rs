@@ -116,7 +116,7 @@ pub fn game_pointer(lock_center: bool, view: Rect, hover: Option<Pos2>) -> Optio
 /// The rectangle a cursor image of `size` pixels takes with its middle at
 /// `at` (Roblox draws mouse icons at their own size, centred on the mouse),
 /// snapped to whole screen pixels so it stays sharp. Sizes are in GUI units
-/// (rustudio lays a Roblox pixel out as one egui point, as its GUIs are).
+/// (rostudio lays a Roblox pixel out as one egui point, as its GUIs are).
 pub fn icon_rect(at: Pos2, size: Vec2, pixels_per_point: f32) -> Rect {
     let ppp = pixels_per_point.max(0.01);
     let min = at - size * 0.5;

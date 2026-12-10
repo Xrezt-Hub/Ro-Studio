@@ -29,7 +29,7 @@
 //! VoiceChatService / VRService once they have children.
 
 use rbx_dom_weak::types::{Ref, Variant};
-use rustudio_core::doc::Document;
+use rostudio_core::doc::Document;
 
 /// The Explorer settings that change the list (Studio > Explorer).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -179,7 +179,7 @@ pub fn studio_meta(class: &str) -> Option<Meta> {
 }
 
 pub fn studio_superclass(class: &str) -> Option<String> {
-    if let Some(api) = rustudio_core::api::get() {
+    if let Some(api) = rostudio_core::api::get() {
         if let Some(c) = api.classes.get(class) {
             return c.superclass.clone();
         }
@@ -368,14 +368,14 @@ mod tests {
         assert!(!check("Teams", false, &lists, hidden));
     }
 
-    /// RUSTUDIO_SVC_PLACES=a.rbxl:b.rbxl: each place lists Studio's 14
+    /// ROSTUDIO_SVC_PLACES=a.rbxl:b.rbxl: each place lists Studio's 14
     /// services (measured for two test places), and saving and
     /// reopening keeps every DataModel child and the ServiceVisibilityService
     /// bytes (hidden services still save).
     #[test]
     #[ignore]
     fn place_files_match_studio_and_round_trip() {
-        let Ok(paths) = std::env::var("RUSTUDIO_SVC_PLACES") else { return };
+        let Ok(paths) = std::env::var("ROSTUDIO_SVC_PLACES") else { return };
         for p in paths.split(':') {
             let doc = Document::open(std::path::Path::new(p)).expect("open");
             let names = |d: &Document, refs: Vec<Ref>| {
@@ -394,7 +394,7 @@ mod tests {
                     .children()
                     .iter()
                     .filter_map(|r| d.dom.get_by_ref(*r))
-                    .filter(|i| !rustudio_core::doc::UNSAVED_SERVICES.contains(&i.class.as_str()))
+                    .filter(|i| !rostudio_core::doc::UNSAVED_SERVICES.contains(&i.class.as_str()))
                     .map(|i| (i.class.to_string(), i.name.to_string()))
                     .collect();
                 v.sort();

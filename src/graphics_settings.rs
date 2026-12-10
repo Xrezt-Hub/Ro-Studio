@@ -32,7 +32,7 @@ impl Editor {
         match self.game.render_state.as_ref() {
             Some(rs) => {
                 let i = rs.adapter.get_info();
-                let caps = rustudio_render::gpu_caps::GpuCaps::of_adapter(&rs.adapter, &rs.device);
+                let caps = rostudio_render::gpu_caps::GpuCaps::of_adapter(&rs.adapter, &rs.device);
                 ui.label(RichText::new(&i.name).strong());
                 ui.small(
                     format!("{:?}, {:?}; driver {} {}", i.backend, i.device_type, i.driver, i.driver_info)
@@ -60,13 +60,13 @@ impl Editor {
         ui.separator();
         ui.small("Using the device's native graphics driver (Vulkan with GLES 3 fallback).");
         ui.add_space(4.0);
-        let mut overlay = rustudio_core::rustudio_settings::perf_overlay_enabled();
+        let mut overlay = rostudio_core::rostudio_settings::perf_overlay_enabled();
         if ui.checkbox(&mut overlay, "Show Performance Overlay").changed() {
-            rustudio_core::rustudio_settings::set_perf_overlay_enabled(overlay);
+            rostudio_core::rostudio_settings::set_perf_overlay_enabled(overlay);
         }
-        let mut float_win = rustudio_core::rustudio_settings::mobile_floating_windows();
+        let mut float_win = rostudio_core::rostudio_settings::mobile_floating_windows();
         if ui.checkbox(&mut float_win, "Floating Mobile Windows (drag / resize / tap title to collapse)").changed() {
-            rustudio_core::rustudio_settings::set_mobile_floating_windows(float_win);
+            rostudio_core::rostudio_settings::set_mobile_floating_windows(float_win);
         }
         ui.separator();
         ui.label(RichText::new("Editor UI Size").strong());
@@ -86,10 +86,10 @@ impl Editor {
                 let z = (pct / 100.0).clamp(0.50, 2.00);
                 self.ui.zoom = z;
                 self.auto_zoom = false;
-                rustudio_core::rustudio_settings::set_ui_scale(Some(z));
+                rostudio_core::rostudio_settings::set_ui_scale(Some(z));
             }
             if ui.button("Auto").clicked() {
-                rustudio_core::rustudio_settings::set_ui_scale(None);
+                rostudio_core::rostudio_settings::set_ui_scale(None);
                 self.auto_zoom = true;
             }
         });
@@ -98,9 +98,9 @@ impl Editor {
         }
         ui.separator();
         ui.label(RichText::new("Editor Virtual Joystick & Touch Look").strong());
-        let mut joy_on = rustudio_core::rustudio_settings::joystick_enabled();
+        let mut joy_on = rostudio_core::rostudio_settings::joystick_enabled();
         if ui.checkbox(&mut joy_on, "Enable Left-Side Editor Virtual Joystick").changed() {
-            rustudio_core::rustudio_settings::set_joystick_enabled(joy_on);
+            rostudio_core::rostudio_settings::set_joystick_enabled(joy_on);
             self.joystick_config.enabled = joy_on;
         }
         ui.add_enabled_ui(joy_on, |ui| {
@@ -120,11 +120,11 @@ impl Editor {
         });
         ui.add_space(4.0);
         if ui.button("Open Studio Settings (Graphics & Display)...").clicked() {
-            self.ui.studio_settings.open_at("rustudio", false);
+            self.ui.studio_settings.open_at("rostudio", false);
         }
         ui.small(
             RichText::new(
-                "Configure quality presets (Automatic, Low, Medium, High, Custom), 3D render resolution scale, shadows, AA, and virtual joystick in File > Studio Settings > rustudio.",
+                "Configure quality presets (Automatic, Low, Medium, High, Custom), 3D render resolution scale, shadows, AA, and virtual joystick in File > Studio Settings > rostudio.",
             )
             .weak(),
         );

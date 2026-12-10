@@ -397,7 +397,7 @@ fn manifold(a: &Shape, b: &Shape, fv: &FaceVertex, margin: f32, out: &mut Temps)
             // vertex on B, ctor arg 0 → slot 10 Studio: P = p + n·sep/2) puts it |sep|/2
             // inside A; Studio's wedge_drop first impact (tick 49) matches the midpoint
             // p − n·sep/2 (v to 3e-3, ω to 0.07, against 1.4 / 2.4 off with the literal one).
-            // RUSTUDIO_SOLVER_K4_ROW=literal keeps the reading.
+            // ROSTUDIO_SOLVER_K4_ROW=literal keeps the reading.
             if !k4_row_literal() {
                 tp.p = p - nw * (sep * 0.5);
                 tp.row_at_p = true;
@@ -452,7 +452,7 @@ fn manifold(a: &Shape, b: &Shape, fv: &FaceVertex, margin: f32, out: &mut Temps)
 
 fn k4_row_literal() -> bool {
     static L: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *L.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_K4_ROW").is_ok_and(|v| v == "literal"))
+    *L.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_K4_ROW").is_ok_and(|v| v == "literal"))
 }
 
 /// Studio: the sides k of P's face f the segment

@@ -230,14 +230,14 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     })?;
     let rules_fn: mlua::Function = lua
         .load(include_str!("avatar_rules.luau"))
-        .set_name("=rustudio.avatar.rules")
+        .set_name("=rostudio.avatar.rules")
         .call(())?;
     let warnf = lua.create_function(|lua, msg: String| {
         world(lua)?.output.push((crate::app::Level::Warn, msg));
         Ok(())
     })?;
     lua.load(include_str!("avatar_aes.luau"))
-        .set_name("=rustudio.avatar")
+        .set_name("=rostudio.avatar")
         .call::<()>((web_fn, poll_fn, httperr, uid, is_client, fire, create, rules_fn, warnf))?;
     let is_client = lua.create_function(|lua, ()| Ok(world(lua)?.side == Side::Client))?;
     let fire = lua.create_function(|lua, args: MultiValue| {
@@ -293,7 +293,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         crate::runtime::editable::show_mesh(lua, part, opt_inst(&em), c)
     })?;
     lua.load(include_str!("avatar_apply.luau"))
-        .set_name("=rustudio.avatar.apply")
+        .set_name("=rostudio.avatar.apply")
         .call::<()>((is_client, fire, load_start, load_poll, wrap_rbf, wrap_show))?;
     Ok(())
 }

@@ -22,7 +22,7 @@ fn main() {
     compile_error!("`vendored`, `external` and `module` features are mutually exclusive");
 
     println!("cargo:rerun-if-changed=build");
-    // rustudio: the vendored Luau carries engine patches (vendor/luau0-src);
+    // rostudio: the vendored Luau carries engine patches (vendor/luau0-src);
     // rebuild it when they change.
     println!("cargo:rerun-if-changed=../luau0-src/luau/VM");
 

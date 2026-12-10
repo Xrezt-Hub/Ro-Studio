@@ -174,7 +174,7 @@ export default async function handler(
       error: {
         code: -32001,
         message:
-          "Rustudio is offline. Open Rustudio on your Android device and toggle MCP ON to reconnect.",
+          "RoStudio is offline. Open RoStudio on your Android device and toggle MCP ON to reconnect.",
       },
     });
     return;
@@ -242,7 +242,7 @@ export default async function handler(
         id: rpcId,
         error: {
           code: -32002,
-          message: `Rustudio tunnel returned HTTP ${upstream.status}. Keep Rustudio open and toggle MCP OFF/ON if it does not recover automatically.`,
+          message: `RoStudio tunnel returned HTTP ${upstream.status}. Keep RoStudio open and toggle MCP OFF/ON if it does not recover automatically.`,
         },
       });
       return;
@@ -308,7 +308,7 @@ export default async function handler(
         id: rpcId,
         error: {
           code: -32002,
-          message: `Could not reach your Rustudio device (${detail}). Toggle MCP OFF and ON in Rustudio to refresh the tunnel.`,
+          message: `Could not reach your RoStudio device (${detail}). Toggle MCP OFF and ON in RoStudio to refresh the tunnel.`,
         },
       });
     } else {

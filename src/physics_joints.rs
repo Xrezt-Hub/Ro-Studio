@@ -134,7 +134,7 @@ impl Physics {
                 self.joint_cons.remove(&r);
                 continue;
             };
-            // RUSTUDIO_SOLVER=studio: only NoCollisionConstraints are read here; the other
+            // ROSTUDIO_SOLVER=studio: only NoCollisionConstraints are read here; the other
             // classes are the solver's connectors (studio_constraints, which checks them
             // itself), so they skip the ancestor walk every frame (CHAR-3, ph_joints).
             if self.studio.is_some() && class != "NoCollisionConstraint" && is_joint_constraint(&class) {
@@ -147,7 +147,7 @@ impl Physics {
             if matches!(class.as_str(), "SpringConstraint" | "TorsionSpringConstraint" | "LineForce") {
                 continue; // apply_springs
             }
-            // RUSTUDIO_SOLVER=studio: the constraints are the solver's connectors
+            // ROSTUDIO_SOLVER=studio: the constraints are the solver's connectors
             // (studio_constraints); rapier keeps only NoCollisionConstraint's joint, as
             // the narrow phase's contact filter.
             if self.studio.is_some() && class != "NoCollisionConstraint" {
@@ -427,7 +427,7 @@ impl Physics {
                 // A force over the step (cleared by the next apply_movers), so
                 // gravity and the spring integrate together.
                 let force = dir * f;
-                if std::env::var_os("RUSTUDIO_SPRING_DEBUG").is_some() {
+                if std::env::var_os("ROSTUDIO_SPRING_DEBUG").is_some() {
                     eprintln!("SPRING step={} len={len:.4} sep={sep:.4} f={f:.1} bodies {:?} {:?} m1={:?} v1={:?}", self.steps, e0.body.is_some(), e1.body.is_some(),
                         e1.body.and_then(|b| self.world.bodies.get(b)).map(|b| b.mass()), e1.body.and_then(|b| self.world.bodies.get(b)).map(|b| b.linvel().y));
                 }
@@ -468,7 +468,7 @@ impl Physics {
     }
 }
 
-/// Studio solver path (RUSTUDIO_SOLVER=studio): the constraint Instances as
+/// Studio solver path (ROSTUDIO_SOLVER=studio): the constraint Instances as
 /// Studio's connectors (src/solver/joints, JOINT I). Every frame each tracked
 /// constraint's properties and attachments are read into a `Desc`; the solver keeps
 /// one connector set per Instance (kept impulses survive property changes).
@@ -894,8 +894,8 @@ static UNCOVERED_LOOKAT: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 fn uncovered_once(flag: &std::sync::atomic::AtomicBool, what: &str) {
     if !flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!(
-            "rustudio: {what} is not simulated by the Studio solver yet (it exerts nothing); \
-             run with RUSTUDIO_SOLVER=rapier for the old physics, which does"
+            "rostudio: {what} is not simulated by the Studio solver yet (it exerts nothing); \
+             run with ROSTUDIO_SOLVER=rapier for the old physics, which does"
         );
     }
 }

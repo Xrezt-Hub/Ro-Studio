@@ -1,7 +1,7 @@
 //! Group icons (thumbnails `v1/groups/icons`, 150x150 PNG) for the Start
 //! Page, the publish destination menu and Open from Roblox, as Studio's
 //! Start Page shows them: one process-wide set. Kept on disk
-//! (`<cache>/rustudio/group-icons/<id>.png`, asked again after a week, the
+//! (`<cache>/rostudio/group-icons/<id>.png`, asked again after a week, the
 //! old one shown meanwhile) so later launches draw them at once. Disk reads,
 //! the batched thumbnail asks and decoding run on a worker thread; `get`
 //! only uploads what has arrived.
@@ -12,7 +12,7 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use egui::{CornerRadius, Rect};
-use rustudio_engine::theme;
+use rostudio_engine::theme;
 
 /// Pixels kept per icon: rows are ~28 px, twice that on HiDPI.
 const DECODE: u32 = 64;
@@ -31,7 +31,7 @@ struct State {
 static STATE: LazyLock<Mutex<State>> = LazyLock::new(Default::default);
 
 fn dir() -> PathBuf {
-    rustudio_core::paths::cache().join("rustudio").join("group-icons")
+    rostudio_core::paths::cache().join("rostudio").join("group-icons")
 }
 
 /// Starts loading these groups' icons (each once per run); `thumbnails`

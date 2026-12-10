@@ -410,7 +410,7 @@ impl RigidTr {
 /// parent-child bones in `rig_ref`, so animations imported onto a scaled `Bone`
 /// rig (e.g. cm→studs or custom Import 3D scale) automatically match translation units.
 pub(crate) fn compute_rig_scale_ratio(
-    doc: &rustudio_core::doc::Document,
+    doc: &rostudio_core::doc::Document,
     rig_ref: Ref,
     anim_child_bones: &[(&str, Vec3)],
 ) -> f32 {
@@ -1384,9 +1384,9 @@ impl Editor {
             .unwrap_or("ImportedAnimation")
             .to_string();
 
-        if ext == "fbx" || rustudio_core::fbx::is_fbx(&bytes) {
+        if ext == "fbx" || rostudio_core::fbx::is_fbx(&bytes) {
             if remap_rig.is_none() {
-                match rustudio_core::fbx_anim::read_skinned_bones(&bytes) {
+                match rostudio_core::fbx_anim::read_skinned_bones(&bytes) {
                     Ok(clip) => {
                         let scale_ratio = selected_rig.map_or(1.0, |rr| {
                             let child_bones: Vec<(&str, Vec3)> = clip
@@ -1424,7 +1424,7 @@ impl Editor {
                                         let rot = xf.rot.as_mat3();
                                         let safe_pos = if pos.is_finite() { pos } else { Vec3::ZERO };
                                         let safe_rot = if rot.is_finite() { rot } else { Mat3::IDENTITY };
-                                        rustudio_core::math::Xform {
+                                        rostudio_core::math::Xform {
                                             pos: safe_pos,
                                             rot: safe_rot,
                                         }
@@ -1455,9 +1455,9 @@ impl Editor {
                 }
                 return;
             }
-            let fbx_res = rustudio_core::fbx_anim::read(&bytes, r15).and_then(|clip| {
+            let fbx_res = rostudio_core::fbx_anim::read(&bytes, r15).and_then(|clip| {
                 if clip.bones.is_empty() && r15 {
-                    rustudio_core::fbx_anim::read(&bytes, false).or(Ok(clip))
+                    rostudio_core::fbx_anim::read(&bytes, false).or(Ok(clip))
                 } else {
                     Ok(clip)
                 }
@@ -1494,7 +1494,7 @@ impl Editor {
                                     let rot = xf.rot.as_mat3();
                                     let safe_pos = if pos.is_finite() { pos } else { Vec3::ZERO };
                                     let safe_rot = if rot.is_finite() { rot } else { Mat3::IDENTITY };
-                                    rustudio_core::math::Xform {
+                                    rostudio_core::math::Xform {
                                         pos: safe_pos,
                                         rot: safe_rot,
                                     }
@@ -1717,7 +1717,7 @@ impl Editor {
             return 0;
         }
         let mut anim_saves_ref: Option<Ref> = None;
-        let mut get_anim_saves = |doc: &mut rustudio_core::doc::Document| -> Ref {
+        let mut get_anim_saves = |doc: &mut rostudio_core::doc::Document| -> Ref {
             if let Some(r) = anim_saves_ref {
                 return r;
             }
@@ -1731,7 +1731,7 @@ impl Editor {
         };
         let mut created_kfs: Vec<Ref> = Vec::new();
         if fmt == "fbx" {
-            if let Ok(sc) = rustudio_core::fbx_anim::read_skinned_bones(bytes) {
+            if let Ok(sc) = rostudio_core::fbx_anim::read_skinned_bones(bytes) {
                 if !sc.times.is_empty() && !sc.bones.is_empty() {
                     let child_bones: Vec<(&str, Vec3)> = sc
                         .bones
@@ -1773,7 +1773,7 @@ impl Editor {
                                     let rot = xf.rot.as_mat3();
                                     let safe_pos = if pos.is_finite() { pos } else { Vec3::ZERO };
                                     let safe_rot = if rot.is_finite() { rot } else { Mat3::IDENTITY };
-                                    rustudio_core::math::Xform { pos: safe_pos, rot: safe_rot }.to_cframe()
+                                    rostudio_core::math::Xform { pos: safe_pos, rot: safe_rot }.to_cframe()
                                 },
                             );
                             let pose_ref = self.game.doc.insert(
@@ -1815,8 +1815,8 @@ impl Editor {
             }
         };
         let seq = next_seq();
-        let tex_id = format!("rbxtemp://rustudio/import/image/{seq}");
-        rustudio_core::assets::register_generated(&tex_id, normalized);
+        let tex_id = format!("rbxtemp://rostudio/import/image/{seq}");
+        rostudio_core::assets::register_generated(&tex_id, normalized);
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1852,7 +1852,7 @@ impl Editor {
             return;
         }
 
-        if let Some(part_ref) = sel.filter(|_| rustudio_core::doc::is_a(sel_class, "BasePart")) {
+        if let Some(part_ref) = sel.filter(|_| rostudio_core::doc::is_a(sel_class, "BasePart")) {
             let r = self.game.doc.insert(
                 part_ref,
                 InstanceBuilder::new("Decal")
@@ -1907,8 +1907,8 @@ impl Editor {
             return;
         }
         let seq = next_seq();
-        let sound_id = format!("rbxtemp://rustudio/import/audio/{seq}");
-        rustudio_core::assets::register_generated(&sound_id, bytes);
+        let sound_id = format!("rbxtemp://rostudio/import/audio/{seq}");
+        rostudio_core::assets::register_generated(&sound_id, bytes);
         let stem = path
             .file_stem()
             .and_then(|s| s.to_str())
@@ -2016,7 +2016,7 @@ impl Editor {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_else(|| path.display().to_string());
-                    ui.label(RichText::new(fname).color(rustudio_engine::theme::TEXT_DIM));
+                    ui.label(RichText::new(fname).color(rostudio_engine::theme::TEXT_DIM));
                     ui.add_space(8.0);
 
                     ui.horizontal(|ui| {
@@ -2248,7 +2248,7 @@ mod tests {
         // At t=0.0: anim == rest => delta pos == (0,0,0) and delta rot == identity!
         let p0 = clips[0].frames[0].poses[&0];
         assert!(Vec3::new(p0.position.x, p0.position.y, p0.position.z).length() < 1e-4);
-        let xf0 = rustudio_core::math::Xform::from_cframe(&p0);
+        let xf0 = rostudio_core::math::Xform::from_cframe(&p0);
         assert!(Quat::from_mat3(&xf0.rot).angle_between(Quat::IDENTITY) < 1e-3);
 
         // At t=0.5 (missing from translation channel, present in rotation channel):
@@ -2256,14 +2256,14 @@ mod tests {
         let p_mid = clips[0].frames[1].poses[&0];
         assert!((p_mid.position.y - 1.0).abs() < 1e-3, "expected delta_pos.y=1.0 at t=0.5, got {}", p_mid.position.y);
         assert!(p_mid.position.x.abs() < 1e-3 && p_mid.position.z.abs() < 1e-3);
-        let xf_mid = rustudio_core::math::Xform::from_cframe(&p_mid);
+        let xf_mid = rostudio_core::math::Xform::from_cframe(&p_mid);
         let expected_mid_q = Quat::from_rotation_y(std::f32::consts::FRAC_PI_4);
         assert!(Quat::from_mat3(&xf_mid.rot).angle_between(expected_mid_q) < 1e-2);
 
         // At t=1.0: delta pos == (0, 2, 0) and delta rot == +90° Y
         let p1 = clips[0].frames[2].poses[&0];
         assert!((p1.position.y - 2.0).abs() < 1e-3);
-        let xf1 = rustudio_core::math::Xform::from_cframe(&p1);
+        let xf1 = rostudio_core::math::Xform::from_cframe(&p1);
         let expected_end_q = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
         assert!(Quat::from_mat3(&xf1.rot).angle_between(expected_end_q) < 1e-2);
     }
@@ -2404,7 +2404,7 @@ mod tests {
 
         let f1 = &clip.frames[1];
         let xf_from_cf = |cf: CFrame| -> RigidTr {
-            let x = rustudio_core::math::Xform::from_cframe(&cf);
+            let x = rostudio_core::math::Xform::from_cframe(&cf);
             RigidTr { pos: x.pos, rot: Quat::from_mat3(&x.rot).normalize() }
         };
         let t_hips = xf_from_cf(f1.poses[&hips_idx]);
@@ -2478,7 +2478,7 @@ mod tests {
         let glb = build_test_glb(&json, &bin);
         let clips = parse_gltf_animations(&glb, None, None).expect("parse glb");
         let cf = clips[0].frames[0].poses[&0];
-        let xf = rustudio_core::math::Xform::from_cframe(&cf);
+        let xf = rostudio_core::math::Xform::from_cframe(&cf);
         assert!(xf.pos.length() < 1e-3, "IBM mesh-space offset leaked into Pose delta: {:?}", xf.pos);
         let expected = q_node_rest.conjugate() * q_anim;
         let q_out = Quat::from_mat3(&xf.rot).normalize();
@@ -2491,7 +2491,7 @@ mod tests {
 
     #[test]
     fn rig_scale_ratio_reconciles_scaled_bone_rig() {
-        let mut doc = rustudio_core::doc::Document::empty();
+        let mut doc = rostudio_core::doc::Document::empty();
         let root = doc.dom.root_ref();
         let ws = doc.insert(root, InstanceBuilder::new("Workspace"));
         let model = doc.insert(ws, InstanceBuilder::new("Model").with_name("GrannyMesh"));
@@ -2539,7 +2539,7 @@ mod tests {
         }
         let meshes = crate::export_3d::parse_gltf(p, &bytes).expect("parse granny_7.glb meshes");
         // Build a mock rig Document matching app.rs's Bone hierarchy for scale-ratio verification.
-        let mut doc = rustudio_core::doc::Document::empty();
+        let mut doc = rostudio_core::doc::Document::empty();
         let root = doc.dom.root_ref();
         let ws = doc.insert(root, InstanceBuilder::new("Workspace"));
         let model = doc.insert(ws, InstanceBuilder::new("Model").with_name("granny_7"));
@@ -2700,14 +2700,14 @@ Connections: {{\n\
     C: \"OO\", 50, 40\n\
 }}\n"
         );
-        let nodes = rustudio_core::fbx::import(ascii_fbx.as_bytes()).expect("import ASCII FBX");
+        let nodes = rostudio_core::fbx::import(ascii_fbx.as_bytes()).expect("import ASCII FBX");
         let (name, raw_tex) = nodes[0].texture.clone().expect("embedded ASCII FBX texture");
         let ((w, h), norm) = normalize_image_bytes(Path::new(&name), raw_tex).expect("normalize FBX PNG");
         assert_eq!((w, h), (1, 1));
         assert!(norm.starts_with(b"\x89PNG\r\n\x1a\n"));
 
         let obj = "\u{feff}mtllib missing.mtl\r\nv 0 0 0\r\nv 1 0 0\r\nv 0 1 0\r\nf -3 -2 -1\r\n";
-        let parts = rustudio_core::mesh::parse_obj_scene(obj.as_bytes(), None).expect("parse BOM OBJ");
+        let parts = rostudio_core::mesh::parse_obj_scene(obj.as_bytes(), None).expect("parse BOM OBJ");
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].mesh.positions.len(), 3);
     }
@@ -2796,12 +2796,12 @@ Connections: {{\n\
         assert_eq!(clips[0].bones.len(), 1);
         assert_eq!(clips[0].bones[0].name, "Arm");
         // Rest frame delta must be identity even under negative-scale Armature.
-        let xf0 = rustudio_core::math::Xform::from_cframe(&clips[0].frames[0].poses[&0]);
+        let xf0 = rostudio_core::math::Xform::from_cframe(&clips[0].frames[0].poses[&0]);
         assert!(xf0.pos.length() < 1e-4);
         assert!(xf0.rot.abs_diff_eq(Mat3::IDENTITY, 1e-4));
         // Partial clip child bone rest_local_pos is measured against skin parent Root (1.0m),
         // so compute_rig_scale_ratio resolves 100x on a Model.Scale = 100 rig.
-        let mut doc = rustudio_core::doc::Document::empty();
+        let mut doc = rostudio_core::doc::Document::empty();
         let root = doc.dom.root_ref();
         let ws = doc.insert(root, InstanceBuilder::new("Workspace"));
         let model = doc.insert(ws, InstanceBuilder::new("Model").with_property("Scale", Variant::Float32(100.0)));

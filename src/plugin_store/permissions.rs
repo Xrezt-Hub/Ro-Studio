@@ -5,7 +5,7 @@
 //! ScriptInjection) and shows each as a row under the plugin in Manage
 //! Plugins; the first time a plugin needs one, Studio asks with a prompt.
 //!
-//! rustudio keeps them per account in
+//! rostudio keeps them per account in
 //! `<root>/<userId>/InstalledPlugins/PluginPermissions.json`, seeded from
 //! the account's rows for installed plugins, and edited by the prompts and
 //! Manage Plugins. One store per process ([`global`]) so the host's
@@ -158,9 +158,9 @@ impl Permissions {
         self.prompts.retain(|p| p.plugin_id != plugin_id);
     }
 
-    /// Seeds from the account's rows (installed plugins): rows rustudio has
+    /// Seeds from the account's rows (installed plugins): rows rostudio has
     /// no answer for yet are taken.
-    pub fn merge_cloud(&mut self, rows: &[rustudio_account::plugins::CloudPermission]) {
+    pub fn merge_cloud(&mut self, rows: &[rostudio_account::plugins::CloudPermission]) {
         let mut changed = false;
         for r in rows {
             let e = self.plugins.entry(super::cloud_id(r.plugin_id)).or_default();
@@ -263,7 +263,7 @@ mod tests {
         let mut q = Permissions::load(f);
         assert_eq!(q.request_http("cloud_1", "One", "a.com"), Access::Allowed);
         assert_eq!(q.request_script_injection("user_x.lua", "x"), Access::Denied);
-        q.merge_cloud(&[rustudio_account::plugins::CloudPermission { plugin_id: 1, kind: "ScriptInjection".into(), allowed: true, domain: None }]);
+        q.merge_cloud(&[rostudio_account::plugins::CloudPermission { plugin_id: 1, kind: "ScriptInjection".into(), allowed: true, domain: None }]);
         assert_eq!(q.script_injection("cloud_1"), Some(true));
         q.forget("cloud_1");
         assert_eq!(q.http("cloud_1", "a.com"), None);

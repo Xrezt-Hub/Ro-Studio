@@ -9,10 +9,10 @@
 //! place file, downloaded like any other place. Both lists are public; the
 //! place download needs the login session.
 //!
-//! rustudio does the same: the list and icons come from Roblox when it can
+//! rostudio does the same: the list and icons come from Roblox when it can
 //! reach it (else the list measured on 2026-11-11, below); a template's
 //! place is downloaded with the session and kept in
-//! `~/.cache/rustudio/templates`, else read from that cache or the place
+//! `~/.cache/rostudio/templates`, else read from that cache or the place
 //! cache, else, for Baseplate, Classic Baseplate and Flat Terrain, built
 //! from `builtin.rs`: Studio's DataModel after opening each template,
 //! property for property.
@@ -27,7 +27,7 @@ use rbx_dom_weak::types::{
 };
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
-use rustudio_core::doc::Document;
+use rostudio_core::doc::Document;
 
 /// Studio's template tabs (TemplatesPage: All, Blank, Gameplay, Themed).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -147,14 +147,14 @@ fn get(agent: &ureq::Agent, url: &str) -> Result<Vec<u8>, String> {
 
 /// The template list from Roblox (public; no sign-in needed).
 pub fn fetch_list(develop: &str) -> Result<Vec<TemplateInfo>, String> {
-    let agent = rustudio_account::session::session_agent();
+    let agent = rostudio_account::session::session_agent();
     let bytes = get(&agent, &format!("{develop}/v1/gametemplates"))?;
     parse_list(&String::from_utf8_lossy(&bytes))
 }
 
 /// Each universe's game icon (PNG bytes), as Studio's tiles show them.
 pub fn fetch_icons(thumbnails: &str, universes: &[u64]) -> Vec<(u64, Vec<u8>)> {
-    let agent = rustudio_account::session::session_agent();
+    let agent = rostudio_account::session::session_agent();
     let mut out = Vec::new();
     for chunk in universes.chunks(50) {
         let ids: Vec<String> = chunk.iter().map(|i| i.to_string()).collect();
@@ -189,10 +189,10 @@ pub enum Source {
     BuiltIn,
 }
 
-/// `~/.cache/rustudio/templates/<placeId>/v<N>.rbxl` (RUSTUDIO_CACHE_DIR
+/// `~/.cache/rostudio/templates/<placeId>/v<N>.rbxl` (ROSTUDIO_CACHE_DIR
 /// moves it with the place cache).
 pub fn cache_dir() -> PathBuf {
-    let places = rustudio_account::cloud::PlaceCache::default().root;
+    let places = rostudio_account::cloud::PlaceCache::default().root;
     places.parent().map(|p| p.join("templates")).unwrap_or_else(|| PathBuf::from("templates"))
 }
 
@@ -209,12 +209,12 @@ fn newest(dir: &std::path::Path) -> Option<(u64, PathBuf)> {
         .max_by_key(|(v, _)| *v)
 }
 
-/// A cached copy of the template's place: rustudio's template cache, else
+/// A cached copy of the template's place: rostudio's template cache, else
 /// the place cache (a template opened by its place ID).
 pub fn cached(place_id: u64) -> Option<(u64, Vec<u8>)> {
     let dirs = [
         cache_dir().join(place_id.to_string()),
-        rustudio_account::cloud::PlaceCache::default().dir(place_id),
+        rostudio_account::cloud::PlaceCache::default().dir(place_id),
     ];
     dirs.iter().find_map(|d| {
         let (v, p) = newest(d)?;
@@ -242,7 +242,7 @@ fn store(place_id: u64, version: u64, bytes: &[u8]) {
 /// The template's place file: the newest version from Roblox (unless the
 /// cache holds it already), else a cached copy. Err says why neither was
 /// possible.
-pub fn fetch_place(api: Option<&rustudio_account::CloudApi>, place_id: u64) -> Result<(Vec<u8>, Source), String> {
+pub fn fetch_place(api: Option<&rostudio_account::CloudApi>, place_id: u64) -> Result<(Vec<u8>, Source), String> {
     let cache = cached(place_id);
     let why = match api {
         None => "not signed in to Roblox".to_string(),
@@ -444,8 +444,8 @@ pub fn build_dom(base: &[Inst], patch: Option<&Patch>) -> WeakDom {
 pub const FLAT_TERRAIN_VOXELS: ([i32; 3], [i32; 3]) = ([-256, -14, -256], [255, 1, 255]);
 
 fn flat_terrain_grid() -> Vec<u8> {
-    let mut v = rustudio_core::terrain::Voxels::empty();
-    let grass = rustudio_core::terrain::material_index("Grass").unwrap_or(2);
+    let mut v = rostudio_core::terrain::Voxels::empty();
+    let grass = rostudio_core::terrain::material_index("Grass").unwrap_or(2);
     let (lo, hi) = FLAT_TERRAIN_VOXELS;
     let cells = (lo[0]..=hi[0]).flat_map(move |x| {
         (lo[1]..=hi[1]).flat_map(move |y| (lo[2]..=hi[2]).map(move |z| ([x, y, z], (grass, 255u8, 0u16))))
@@ -487,7 +487,7 @@ const ORIGINAL_TECHNOLOGY: &str = "RBX_OriginalTechnologyOnFileLoad";
 /// Technology it was opened with.
 pub fn migrate_lighting(doc: &mut Document) {
     let Some(l) = doc.find_child(doc.dom.root_ref(), "Lighting") else { return };
-    let tech = rustudio_render::scene::enum_u32(doc.prop(l, "Technology")).unwrap_or(rustudio_core::mech::TECHNOLOGY_SOFT[1]);
+    let tech = rostudio_render::scene::enum_u32(doc.prop(l, "Technology")).unwrap_or(rostudio_core::mech::TECHNOLOGY_SOFT[1]);
     let Some(i) = doc.dom.get_by_ref_mut(l) else { return };
     let key = rbx_dom_weak::ustr("Attributes");
     let mut attrs = match i.properties.get(&key) {
@@ -495,7 +495,7 @@ pub fn migrate_lighting(doc: &mut Document) {
         _ => Attributes::default(),
     };
     if attrs.get(MIGRATED).is_none() {
-        let soft = rustudio_core::mech::TECHNOLOGY_SOFT.contains(&tech);
+        let soft = rostudio_core::mech::TECHNOLOGY_SOFT.contains(&tech);
         i.properties.insert(rbx_dom_weak::ustr("LightingStyle"), Variant::Enum(Enum::from_u32(u32::from(soft))));
         attrs.insert(MIGRATED.into(), Variant::Bool(true));
     }

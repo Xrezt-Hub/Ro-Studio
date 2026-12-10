@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use egui::{Context, Event, Id, Rect, Style, Ui, UiSnapshot, Vec2};
 use rbx_dom_weak::types::Ref;
-use rustudio_core::doc::Mark;
-use rustudio_engine::runtime::{RunMode, Side};
+use rostudio_core::doc::Mark;
+use rostudio_engine::runtime::{RunMode, Side};
 
 use crate::app::{Editor, Tab};
 
@@ -112,7 +112,7 @@ impl Editor {
                     && (Arc::ptr_eq(&panel.style, ui.style()) || panel.style == *ui.style())
                     && self.panel_unchanged(&mut panel.state)
                 {
-                    let _p = rustudio_core::bench::scope("panel_replay");
+                    let _p = rostudio_core::bench::scope("panel_replay");
                     ctx.replay_ui_snapshot(&panel.paint);
                     ui.expand_to_include_rect(panel.content);
                     *self.panel_rows(tab) = panel.rows;

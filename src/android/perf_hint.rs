@@ -20,7 +20,7 @@
 //! on a thread of android-activity's at the default priority, level with
 //! the editor's own workers (texture decoding, downloads, the content
 //! install), and a frame should not wait its turn behind them.
-//! `RUSTUDIO_NO_PERF_HINT=1` leaves both off. Nothing here fails loudly:
+//! `ROSTUDIO_NO_PERF_HINT=1` leaves both off. Nothing here fails loudly:
 //! a device without the service (API 30 and below, or a vendor that
 //! returns no session) is logged once and that's that.
 
@@ -94,9 +94,9 @@ enum State {
 
 static STATE: Mutex<State> = Mutex::new(State::Untried);
 
-/// Whether hints are wanted (`RUSTUDIO_NO_PERF_HINT` turns them off).
+/// Whether hints are wanted (`ROSTUDIO_NO_PERF_HINT` turns them off).
 pub fn wanted() -> bool {
-    std::env::var_os("RUSTUDIO_NO_PERF_HINT").is_none()
+    std::env::var_os("ROSTUDIO_NO_PERF_HINT").is_none()
 }
 
 /// This thread's kernel id, what the hint session is keyed by.

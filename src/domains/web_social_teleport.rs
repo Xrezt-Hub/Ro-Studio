@@ -26,12 +26,12 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         world(lua)?.output.push((Level::Error,"raiseTeleportInitFailedEvent: Teleport failed because Cannot Teleport in the Roblox Studio. (Failure)".into()));Ok(())
     })?)?;
     ctx.set("reserve_begin",lua.create_function(|lua,place:i64| {
-        http::background(lua,move |session,_scope| rustudio_account::web_social::reserve_server(&session,place).map_err(|e|e.to_string()))
+        http::background(lua,move |session,_scope| rostudio_account::web_social::reserve_server(&session,place).map_err(|e|e.to_string()))
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
     let module: Table = lua
         .load(SOURCE)
-        .set_name("=rustudio.web_social.teleport")
+        .set_name("=rostudio.web_social.teleport")
         .call(ctx)?;
     let target: Table = lua.globals().get("__rs_lua_methods")?;
     for pair in module

@@ -20,7 +20,7 @@ fallback and callback-registration probes. Do not manipulate other slots.
 
 ## Login-session routes
 
-All requests in crates/rustudio-account/src/web_social.rs use Session, never
+All requests in crates/rostudio-account/src/web_social.rs use Session, never
 Open Cloud. Explicit read-route enum; no arbitrary authenticated URL input.
 POST batch reads use the existing session CSRF handling.
 
@@ -171,7 +171,7 @@ Play GUI state. Prompt cancellation/event order is still source-derived, not a
 native firing observation. No completion hook invoked or purchase accepted.
 
 Latest release coverage retry failed during unrelated data-domain initialization:
-`rustudio.data.memory:106: Expected <eof>, got 'end'`. No coverage file was emitted.
+`rostudio.data.memory:106: Expected <eof>, got 'end'`. No coverage file was emitted.
 The focused domain tests pass; retry coverage after a later shared release build.
 
 ## Native batch reads, pages, and teleport failure (continued)
@@ -235,7 +235,7 @@ Notifications`, body `Receive updates on activity while you're away`, buttons
 Cancel/Yes. Clicked ONLY Cancel through Studio mouse input. OptInPromptClosed
 fired once with zero arguments, matching NotificationsUpsell setup bytecode's
 InvokeOptInPromptClosed(). No opt-in accepted; Play stopped without save.
-This is a native firing observation, not a completed rustudio implementation.
+This is a native firing observation, not a completed rostudio implementation.
 
 GetRobloxSubscriptionDetailsAsync traced entry -> product-list builder
  -> first productKeys[1].id -> details request with RBP-prefix
@@ -433,7 +433,7 @@ Online PartyAsyncThrottleCountPerMinute=120; uses that
 base budget, no per-player increment, default60-second window.
 Online Place1 Server invalid UUID gives Received invalid party id.; all-zero
 UUID reaches read request and returns exact Request failed: %s (literal percent
-placeholder). Rustudio scratch login read returns403. Mock success tests cover
+placeholder). RoStudio scratch login read returns403. Mock success tests cover
 records, optional keys, stale local members, order, copy isolation and quota.
 Domain24/account3 tests pass; live_party_read passes. Headless actual Server
 WS_PARTY_READ_PASS matches native failure. Place1 stopped after probes.
@@ -494,7 +494,7 @@ PromptOptIn investigation (not implemented yet): checks local script, directly r
 
 Notification prompt implemented in web_social_prompts.rs. Online Place1
 Client3 requests kept closed=0; explicit mouse Cancel produced closed=1 with
-zero arguments. Play stopped. Rustudio headless actual Client UI rendered the
+zero arguments. Play stopped. RoStudio headless actual Client UI rendered the
 source English strings; physical harness click on Cancel emitted exactly one
 WS_OPT_IN_CANCEL_PASS. ScreenGui survives respawn, duplicate UENUpsell requests
 replace without false close, background dismissal and explicit Cancel/Yes close
@@ -567,7 +567,7 @@ Network.createPaymentSession POSTs apis/payments-gateway/v1/payment-sessions
 {entryPoint:"PromptSubscriptionPurchase"} concurrently with metadata; it catches
 all failures and resolves an empty session ID. This initialization POST is
 implemented and tested only against localhost (503 ignored with successful
-product metadata); no live POST was executed by rustudio/tool HTTP. Native
+product metadata); no live POST was executed by rostudio/tool HTTP. Native
 Studio itself opened the explicitly authorized prompt. Mock confirmation does
 not use any real payment/purchase endpoint. Source-derived mock tests cover
 Premium routing, Plus false/true event shapes, no receipt, empty-product error,
@@ -693,7 +693,7 @@ POST only through localhost mocks. No invitation was sent to live Roblox.
 30 focused domain tests and11 account tests pass; cargo check/release pass.
 Headless actual API/physical CloseButton test passes WS_INVITE_DUPLICATE_PASS,
 WS_INVITE_CANCEL_PASS, WS_INVITE_SERVER_REPLICATION_PASS. Visual shell uses a
-simpler native rustudio layout; user-facing friend data comes from FriendPages.
+simpler native rostudio layout; user-facing friend data comes from FriendPages.
 Initial headless clicks used pre-layout bounds and missed; final viewport click
 264,90 hit only Close. Current native desktop PromptPhoneBook empty tag returns
 nil/no close signal. LinkSharing variants both reject Client with
@@ -742,7 +742,7 @@ without HTTP. Native Edit settings confirmed EnableLinkSharing=true and
 LaunchDataLength=200. Malformed/empty link yields exact network-error text;
 non2xx preserves HTTP status. This engine path prepares a link; it does not
 open a platform share sheet or emit ShareSheetClosed. No link-preparation POST
-was executed live from rustudio/tools. Localhost tests cover body, response
+was executed live from rostudio/tools. Localhost tests cover body, response
 schema/status; source controller tests cover both aliases, guards and size
 result.32 domain/13 account tests and cargo check pass. Headless actual client
 recommendation guards also passed WS_RECOMMENDATION_CLIENT_GUARDS_PASS.
@@ -1262,7 +1262,7 @@ The final safety state check confirmed unpublished Place1 is stopped in Edit.
 
 Final requested verification: cargo check passed once; cargo build --release
 passed; the release binary ran --api-coverage exactly once under
-RUSTUDIO_NO_AUDIO=1 gamescope --backend headless. Logs:
+ROSTUDIO_NO_AUDIO=1 gamescope --backend headless. Logs:
 /tmp/web-social-wrap-check.log, /tmp/web-social-wrap-release.log,
 /tmp/web-social-final-coverage.log; result /tmp/web-social-final-coverage.json.
 Other agents' dirty files were left untouched. No new live write was performed.

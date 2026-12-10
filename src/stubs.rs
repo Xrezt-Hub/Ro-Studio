@@ -1,5 +1,5 @@
 //! Stubs: every member a game script may reach (src/api_stubs.rs, generated
-//! by tools/gen_stubs.py from api-dump.json) exists even before rustudio
+//! by tools/gen_stubs.py from api-dump.json) exists even before rostudio
 //! implements it, so no game dies on "is not a valid member" or indexing nil.
 //! The runtime consults this only after its own lookups fail, so real
 //! implementations always win:
@@ -54,7 +54,7 @@ pub fn typed_default(class: &str, member: &str) -> bool {
     lookup(class, member).is_some_and(|s| !matches!(s.default, "" | "nil"))
 }
 
-/// The typed default of a property rustudio does store (known to the
+/// The typed default of a property rostudio does store (known to the
 /// reflection database, which has no default for it): not a stub use.
 pub fn default_value(lua: &Lua, r: Ref, class: &str, member: &str) -> mlua::Result<Option<Value>> {
     match lookup(class, member).filter(|s| s.kind == Kind::Property) {
@@ -98,7 +98,7 @@ fn value(lua: &Lua, r: Ref, s: &Stub) -> mlua::Result<Value> {
                     v => v,
                 });
             }
-            // A constructor rustudio lacks gives nil (remembered as such).
+            // A constructor rostudio lacks gives nil (remembered as such).
             let v = lua
                 .load(format!("return {expr}"))
                 .set_name("stub-default")
@@ -124,7 +124,7 @@ fn warn_stub_once(lua: &Lua, s: &'static Stub) {
         if let Ok(mut w) = world(lua) {
             w.output.push((
                 Level::Warn,
-                format!("rustudio: {}.{} is a stub (it does nothing here)", s.class, s.member),
+                format!("rostudio: {}.{} is a stub (it does nothing here)", s.class, s.member),
             ));
         }
     }
@@ -236,5 +236,5 @@ pub fn unimplemented_call(lua: &Lua, this: Ref, class: &str, name: &str) -> mlua
         });
     }
     crate::telemetry::gap(lua, "call-unimplemented", class, name);
-    Err(rt_err(format!("{name} is not implemented in rustudio yet")))
+    Err(rt_err(format!("{name} is not implemented in rostudio yet")))
 }

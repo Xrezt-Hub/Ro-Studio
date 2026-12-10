@@ -5,7 +5,7 @@ query, signal and value-type results that must not change. Made for a port's rep
 `Workspace:Raycast`, property writes, CFrame construction and idle engine steps.
 
 ```
-python3 checks/call-costs/check.py [--bin target/release/rustudio] [--cpu] [--record]
+python3 checks/call-costs/check.py [--bin target/release/rostudio] [--cpu] [--record]
 ```
 
 - `make_place.py OUT` writes the place: a level of 3000 anchored Parts (70 % render pieces with SpecialMesh
@@ -17,13 +17,13 @@ python3 checks/call-costs/check.py [--bin target/release/rustudio] [--cpu] [--re
   / InRadius / GetPartsInPart over 6 OverlapParams; the legacy FindPartOnRay family), `S` lines (Changed,
   GetPropertyChangedSignal, game.ItemChanged connect / disconnect / Wait, a moved part found by rays), `V` lines
   (CFrame tostring, arithmetic, methods, typeof, equality, table keys, error texts), then `MB name value` costs.
-- `check.py` runs it with `--play-only --no-render` under `RUSTUDIO_INSTR_CLOCK=1` (os.clock = instructions
+- `check.py` runs it with `--play-only --no-render` under `ROSTUDIO_INSTR_CLOCK=1` (os.clock = instructions
   retired, so the costs are instructions per call and don't move with machine load), compares the records with
   `expected-records.txt` exactly and each cost with `thresholds.json` (about 1.6x the 2026-11-14 build).
   `--cpu`: CPU-time clock (ns per call), no ceilings. `--record`: rewrite `expected-records.txt` (only after
   checking that a change in the records is meant).
 
-## 2026-11-14 (CPU ns per call in this place, before -> after; Studio's figure from rustudio's round-2 notes)
+## 2026-11-14 (CPU ns per call in this place, before -> after; Studio's figure from rostudio's round-2 notes)
 
 | call | before | after | Studio |
 |---|---|---|---|

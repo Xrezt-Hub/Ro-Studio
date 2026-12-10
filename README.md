@@ -1,56 +1,56 @@
 <div align="center">
 
-# 🛑 THIS FORK IS DISCONTINUED — GO TO OFFICIAL RUSTUDIO 🛑
+# 🛑 THIS FORK IS DISCONTINUED — GO TO OFFICIAL ROSTUDIO 🛑
 
-### **Development on `Rustudio-Android` has officially stopped.**
+### **Development on `RoStudio-Android` has officially stopped.**
 
 👉 **Go to the official upstream repository here:**
 
-# **[https://github.com/rustudio-org/rustudio](https://github.com/rustudio-org/rustudio)**
+# **[https://github.com/rostudio-org/rostudio](https://github.com/rostudio-org/rostudio)**
 
-<a href="https://github.com/rustudio-org/rustudio"><img src="https://img.shields.io/badge/Official%20Repo-github.com%2Frustudio--org%2Frustudio-2ea44f?style=for-the-badge&logo=github" alt="Go to official rustudio-org/rustudio repository"></a>
+<a href="https://github.com/rostudio-org/rostudio"><img src="https://img.shields.io/badge/Official%20Repo-github.com%2Frostudio--org%2Frostudio-2ea44f?style=for-the-badge&logo=github" alt="Go to official rostudio-org/rostudio repository"></a>
 
 </div>
 
 > [!CAUTION]
 > **This fork is no longer actively maintained.**
 >
-> All of our Android work (4-ABI packaging, mobile controls, pointer capture, Mali/GLES3 optimizations, SAF storage, MCP Studio Bridge, and RuANIMATOR tools — with the proprietary Discord SDK removed and aligned strictly to `GPL-3.0-only`) has been submitted directly to the official upstream repository in **[rustudio-org/rustudio#132](https://github.com/rustudio-org/rustudio/pull/132)**.
+> All of our Android work (4-ABI packaging, mobile controls, pointer capture, Mali/GLES3 optimizations, SAF storage, MCP Studio Bridge, and RuANIMATOR tools — with the proprietary Discord SDK removed and aligned strictly to `GPL-3.0-only`) has been submitted directly to the official upstream repository in **[rostudio-org/rostudio#132](https://github.com/rostudio-org/rostudio/pull/132)**.
 >
-> Please head over to **[https://github.com/rustudio-org/rustudio](https://github.com/rustudio-org/rustudio)** (and [web.rustudio.org](https://web.rustudio.org)) for all official updates going forward.
+> Please head over to **[https://github.com/rostudio-org/rostudio](https://github.com/rostudio-org/rostudio)** (and [web.rostudio.org](https://web.rostudio.org)) for all official updates going forward.
 >
 > *Note for anyone still running older APKs:* the hosted MCP cloud relay hit its free Vercel usage limit (HTTP 402), so use the **Direct Tunnel URL** fallback in the MCP panel.
 
 ---
 
 <p align="center">
-  <img src="assets/icons/rustudio-256.png" width="128" alt="rustudio icon">
+  <img src="assets/icons/rostudio-256.png" width="128" alt="rostudio icon">
 </p>
 
-<h1 align="center">rustudio (Android)</h1>
+<h1 align="center">rostudio (Android)</h1>
 
 <p align="center">
-  <a href="https://discord.gg/8EX6cpgsRx"><img src="https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Join the rustudio Discord"></a>
+  <a href="https://discord.gg/8EX6cpgsRx"><img src="https://img.shields.io/badge/Discord-join%20the%20server-5865F2?logo=discord&logoColor=white" alt="Join the rostudio Discord"></a>
 </p>
 
-> Thanks to https://github.com/rippelz/ for his awesome re work in Pc. please check out his repo and support him too, He is bringing it to iOS https://github.com/rustudio-org/rustudio/
+> Thanks to https://github.com/rippelz/ for his awesome re work in Pc. please check out his repo and support him too, He is bringing it to iOS https://github.com/rostudio-org/rostudio/
 
 **A native Android Roblox Studio, written in Rust.** Open, edit and save
 Roblox places, press Play and run them with real Luau, physics, characters,
 touch controls, and GUIs, directly on your Android device.
 
 
-Rustudio is very much a beta/prototype on Android, but provides a portable Roblox Studio experience in your pocket.
+RoStudio is very much a beta/prototype on Android, but provides a portable Roblox Studio experience in your pocket.
 
-![Editing a place in rustudio on Android](docs/images/android-editor.jpg)
+![Editing a place in rostudio on Android](docs/images/android-editor.jpg)
 
-![Playing a test place in rustudio](docs/images/play.png)
+![Playing a test place in rostudio](docs/images/play.png)
 
 > Contributions are super welcome — **please read [CONTRIBUTING.md](CONTRIBUTING.md) before contributing** so your PR follows our architecture, mobile rules, and test checklist. Come hang out, ask for help or report bugs on the [Discord](https://discord.gg/8EX6cpgsRx).
 
 ## Features
 
-- **Android Mobile UI (`com.logosforgestudios.rustudio`):** Native Vulkan/GLES3 mobile build with touch-friendly floating collapsible panels for Explorer, Properties, Output, and Toolbox.
+- **Android Mobile UI (`com.logosforge.studios.rostudio`):** Native Vulkan/GLES3 mobile build with touch-friendly floating collapsible panels for Explorer, Properties, Output, and Toolbox.
 - **Touch Controls:** Edit-mode virtual joystick, touch-look camera controls, and pinch-to-zoom gestures with clean multi-touch isolation so UI panels never leak into 3D navigation.
 - **Graphics & Performance:** Full user-controlled graphics settings with native Vulkan 1.1+ and OpenGL ES 3.0+ backends, tile-memory optimized render passes, SSAO, shadows, and a live performance overlay (see [docs/ANDROID.md](docs/ANDROID.md)).
 - **Editor:** Explorer, Properties, Output, script tabs, move/scale/rotate tools with drag duplication and selection rotation, pop-out panels, terrain brushes, threaded generation, and undo/redo.
@@ -63,16 +63,16 @@ Rustudio is very much a beta/prototype on Android, but provides a portable Roblo
 
 ## Download & Install
 
-Prebuilt APKs are available on the [Releases page](https://github.com/GoyDevv/Rustudio-Android/releases). The universal APK carries `arm64-v8a` (64-bit phones and tablets), `armeabi-v7a` (32-bit ARM devices), `x86_64` (emulators and Chromebooks) and `x86` (32-bit x86 emulators and devices); Android installs the best match for the device.
+Prebuilt APKs are available on the [Releases page](https://github.com/GoyDevv/RoStudio-Android/releases). The universal APK carries `arm64-v8a` (64-bit phones and tablets), `armeabi-v7a` (32-bit ARM devices), `x86_64` (emulators and Chromebooks) and `x86` (32-bit x86 emulators and devices); Android installs the best match for the device.
 
 ### Installing the APK
 
-- **On Device:** Download `rustudio-android-arm64-v8a.apk` to your phone or tablet and open it to install.
+- **On Device:** Download `rostudio-android-arm64-v8a.apk` to your phone or tablet and open it to install.
 - **Via ADB:**
   ```bash
-  adb install rustudio-android-arm64-v8a.apk
+  adb install rostudio-android-arm64-v8a.apk
   ```
-- For Android emulators on PC, install `rustudio-android-x86_64.apk` (or the universal APK, which also covers 32-bit `x86` images).
+- For Android emulators on PC, install `rostudio-android-x86_64.apk` (or the universal APK, which also covers 32-bit `x86` images).
 
 
 ### Building from Source
@@ -87,17 +87,17 @@ rustup target add aarch64-linux-android
 cargo install xbuild
 
 # Build release APK
-CARGO_PROFILE_RELEASE_LTO=thin x build -p rustudio-android --platform android --arch arm64 --format apk --release
+CARGO_PROFILE_RELEASE_LTO=thin x build -p rostudio-android --platform android --arch arm64 --format apk --release
 ```
 
 xbuild builds `arm64` and `x64` only. The 32-bit libraries (`armeabi-v7a`, `x86`) are built with the NDK directly and added to that APK:
 
 ```bash
 export ANDROID_NDK_HOME=/path/to/android-ndk
-APK=target/x/release/android/rustudio-android.apk tools/android/build-32bit.sh armeabi-v7a x86
+APK=target/x/release/android/rostudio-android.apk tools/android/build-32bit.sh armeabi-v7a x86
 ```
 
-The script writes `librustudio_android.so` for each ABI under `target/android-32bit/<abi>/` and, with `APK` set, a `*-multiabi-unsigned.apk` that still has to be zip-aligned and signed ([docs/ANDROID.md](docs/ANDROID.md)).
+The script writes `librostudio_android.so` for each ABI under `target/android-32bit/<abi>/` and, with `APK` set, a `*-multiabi-unsigned.apk` that still has to be zip-aligned and signed ([docs/ANDROID.md](docs/ANDROID.md)).
 
 Detailed instructions for Android NDK/SDK setup, touch input architecture, and device debugging can be found in [docs/ANDROID.md](docs/ANDROID.md).
 
@@ -112,7 +112,7 @@ Detailed instructions for Android NDK/SDK setup, touch input architecture, and d
 
 ## Signing in
 
-Everything works signed out. To open your cloud places or load private assets, sign in with your Roblox session: tap the account button at the top right and choose **Sign in with your browser** (rustudio displays a code that you confirm on roblox.com in your mobile browser) or supply a `.ROBLOSECURITY` cookie. Details are in [docs/AUTH.md](docs/AUTH.md).
+Everything works signed out. To open your cloud places or load private assets, sign in with your Roblox session: tap the account button at the top right and choose **Sign in with your browser** (rostudio displays a code that you confirm on roblox.com in your mobile browser) or supply a `.ROBLOSECURITY` cookie. Details are in [docs/AUTH.md](docs/AUTH.md).
 
 ## Credits & Acknowledgements
 
@@ -137,10 +137,10 @@ We strictly respect Roblox's Terms of Use and **do not tolerate** rule-breaking,
 
 ## Not affiliated with Roblox
 
-rustudio is an independent project. It is not made, endorsed or supported by Roblox Corporation. "Roblox" and "Roblox Studio" are trademarks of Roblox Corporation.
+rostudio is an independent project. It is not made, endorsed or supported by Roblox Corporation. "Roblox" and "Roblox Studio" are trademarks of Roblox Corporation.
 
 This repository doesn't redistribute Roblox Studio or its content. Studio's built-in content (fonts, textures, avatar parts, `ReflectionMetadata.xml`) is downloaded from Roblox's CDN on first launch and is never redistributed here.
 
 ## License
 
-GNU General Public License v3.0 (`GPL-3.0-only`, see [LICENSE](LICENSE)), matching upstream [rustudio-org/rustudio](https://github.com/rustudio-org/rustudio). **Rustudio-Android is not dual-licensed under MIT**: all Rustudio-Android modifications, Android port code, and distributed builds are governed strictly by `GPL-3.0-only`. [LICENSE-MIT](LICENSE-MIT) is retained solely to satisfy the original upstream MIT copyright and permission notice requirement for the pre-fork baseline; vendored crates in `vendor/` keep their own licenses.
+GNU General Public License v3.0 (`GPL-3.0-only`, see [LICENSE](LICENSE)), matching upstream [rostudio-org/rostudio](https://github.com/rostudio-org/rostudio). **RoStudio-Android is not dual-licensed under MIT**: all RoStudio-Android modifications, Android port code, and distributed builds are governed strictly by `GPL-3.0-only`. [LICENSE-MIT](LICENSE-MIT) is retained solely to satisfy the original upstream MIT copyright and permission notice requirement for the pre-fork baseline; vendored crates in `vendor/` keep their own licenses.

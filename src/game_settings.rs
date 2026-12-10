@@ -3,7 +3,7 @@
 //! Sensitivity (MouseSensitivity) and Camera Inverted (CameraYInverted).
 //! Without this every Play started at full volume again.
 //!
-//! `$XDG_CONFIG_HOME/rustudio/game-settings.json`. Only runs a person
+//! `$XDG_CONFIG_HOME/rostudio/game-settings.json`. Only runs a person
 //! drives read or write it (`Harness::plain`): tests and harness runs keep
 //! the defaults and never touch the user's file.
 
@@ -20,7 +20,7 @@ pub struct GameSettings {
 }
 
 fn path() -> std::path::PathBuf {
-    crate::paths::config().join("rustudio").join("game-settings.json")
+    crate::paths::config().join("rostudio").join("game-settings.json")
 }
 
 pub fn load() -> GameSettings {

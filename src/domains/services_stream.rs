@@ -23,7 +23,7 @@
 //!   measured for this API): the option and URL errors, the Roblox-domain
 //!   error, "HttpError: ConnectFail" / "DnsResolve", plugins skipping
 //!   HttpEnabled, the request headers Studio adds.
-//! - rustudio's own choices, each waiting on a Studio measurement (listed in
+//! - rostudio's own choices, each waiting on a Studio measurement (listed in
 //!   ROAM-TASK-3.md): the headers string's format; Error codes and messages
 //!   for transport failures, a refused upgrade, a failed Send ("HttpError:
 //!   ConnectionClosed"), a handshake timeout; no Closed after Error; a TCP
@@ -229,7 +229,7 @@ pub fn start(req: Request, repaint: Option<egui::Context>) -> u64 {
     let cancel = Arc::new(Cancel::default());
     table().lock().unwrap().insert(id, Entry { events: VecDeque::new(), repaint, tx, cancel: cancel.clone(), done: false, closing: false });
     workers().lock().unwrap().insert(id, req.url.clone());
-    let spawned = std::thread::Builder::new().name("rustudio-webstream".into()).spawn(move || {
+    let spawned = std::thread::Builder::new().name("rostudio-webstream".into()).spawn(move || {
         let _guard = WorkerGuard(id);
         match req.kind {
             Kind::WebSocket => ws_run(id, req, rx, &cancel),

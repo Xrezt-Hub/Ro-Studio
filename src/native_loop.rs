@@ -12,10 +12,10 @@ use winit::event::{DeviceEvent, DeviceId, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::WindowId;
 
-use crate::app::RustudioApp;
+use crate::app::RoStudioApp;
 
 // Both eframe and the deadline callback access the app on the event-loop thread.
-struct SharedApp(Rc<RefCell<RustudioApp>>);
+struct SharedApp(Rc<RefCell<RoStudioApp>>);
 
 impl App for SharedApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
@@ -40,7 +40,7 @@ pub fn run(
     mut options: NativeOptions,
     create: impl FnOnce(
         &CreationContext<'_>,
-    ) -> Result<Box<RustudioApp>, Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Result<Box<RoStudioApp>, Box<dyn std::error::Error + Send + Sync>>,
 ) -> eframe::Result {
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     if let Some(hook) = options.event_loop_builder.take() {
@@ -92,7 +92,7 @@ pub fn run(
 
 struct NativeLoop<'a> {
     eframe: EframeWinitApplication<'a>,
-    app_handle: &'a RefCell<Option<Weak<RefCell<RustudioApp>>>>,
+    app_handle: &'a RefCell<Option<Weak<RefCell<RoStudioApp>>>>,
     root_window: Option<WindowId>,
     wheel_received: Option<Instant>,
     last_wheel: Option<Instant>,
@@ -131,7 +131,7 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         self.wheel_received = None;
         self.last_wheel = None;
         self.redraw_wanted = None;
-        rustudio_core::rustudio_settings::flush();
+        rostudio_core::rostudio_settings::flush();
         #[cfg(target_os = "android")]
         {
             if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
@@ -139,9 +139,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
                     app.ed.game.trim_memory(None, false);
                 }
             }
-            rustudio_core::mesh_bvh::clear_cache();
-            rustudio_physics::collision::clear_cache();
-            rustudio_core::heap::trim();
+            rostudio_core::mesh_bvh::clear_cache();
+            rostudio_physics::collision::clear_cache();
+            rostudio_core::heap::trim();
         }
         self.eframe.suspended(event_loop);
     }
@@ -155,7 +155,7 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         // deadline it set itself (the frame limit) rather than events.
         if let Some(at) = self.idle_since.take() {
             let ms = at.elapsed().as_secs_f64() * 1000.0;
-            rustudio_core::bench::add(
+            rostudio_core::bench::add(
                 if matches!(cause, StartCause::ResumeTimeReached { .. }) { "loop_sleep_deadline" } else { "loop_sleep_events" },
                 ms,
                 1,
@@ -192,9 +192,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
             // The display frame starts with the redraw (UI, paint, present);
             // app.rs leaves the boundary to this loop when it runs.
             NATIVE_FRAMES.store(true, std::sync::atomic::Ordering::Relaxed);
-            rustudio_core::profiler::frame(rustudio_core::profiler::FrameKind::Render);
+            rostudio_core::profiler::frame(rostudio_core::profiler::FrameKind::Render);
         }
-        let _redraw = rustudio_core::bench::scope(if redraw { "native_redraw" } else { "loop_window_event" });
+        let _redraw = rostudio_core::bench::scope(if redraw { "native_redraw" } else { "loop_window_event" });
         self.eframe.window_event(event_loop, id, event);
         if idle_wheel && !event_loop.exiting() {
             self.eframe.window_event(event_loop, id, WindowEvent::RedrawRequested);
@@ -208,12 +208,12 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
     }
 
     fn device_event(&mut self, event_loop: &ActiveEventLoop, id: DeviceId, event: DeviceEvent) {
-        let _s = rustudio_core::bench::scope("loop_device_event");
+        let _s = rostudio_core::bench::scope("loop_device_event");
         self.eframe.device_event(event_loop, id, event);
     }
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, mut event: UserEvent) {
-        let _s = rustudio_core::bench::scope("loop_user_event");
+        let _s = rostudio_core::bench::scope("loop_user_event");
         // On mobile platforms, drop repaint requests while suspended so eframe
         // does not try to draw onto a torn-down GPU surface; receiving the user
         // event still wakes the loop into `about_to_wait` to service MCP work.
@@ -259,14 +259,14 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
             self.tick_suspended_mobile(event_loop);
             return;
         }
-        let s = rustudio_core::bench::scope("loop_about_to_wait");
+        let s = rostudio_core::bench::scope("loop_about_to_wait");
         self.eframe.about_to_wait(event_loop);
         if event_loop.exiting() {
             return;
         }
         drop(s);
         self.idle_since = Some(Instant::now());
-        let _s = rustudio_core::bench::scope("loop_plugins_idle");
+        let _s = rostudio_core::bench::scope("loop_plugins_idle");
         // A redraw dispatched in this iteration has already ticked plugins.
         // If the compositor paused redraws, work from the deadline directly.
         let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) else {
@@ -294,7 +294,7 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 
 impl NativeLoop<'_> {
     fn pace_period(&mut self, event_loop: &ActiveEventLoop) -> Option<Duration> {
-        let cap_mhz = rustudio_core::rustudio_settings::fps_limit().map_or(0, |f| (f * 1000.0).round() as u32);
+        let cap_mhz = rostudio_core::rostudio_settings::fps_limit().map_or(0, |f| (f * 1000.0).round() as u32);
         let mhz = if cap_mhz > 0 {
             cap_mhz
         } else if self.pace_refresh && eframe::egui_wgpu::winit::root_surface_uses_mailbox() {
@@ -382,7 +382,7 @@ fn next_paced_deadline(prev: Option<Instant>, now: Instant, period: Duration) ->
 
 fn wheel_trace_enabled() -> bool {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ENABLED.get_or_init(|| std::env::var_os("RUSTUDIO_INPUT_TRACE").is_some())
+    *ENABLED.get_or_init(|| std::env::var_os("ROSTUDIO_INPUT_TRACE").is_some())
 }
 
 fn with_plugin_deadline(flow: ControlFlow, deadline: Instant) -> ControlFlow {

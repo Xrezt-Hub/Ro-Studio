@@ -55,7 +55,7 @@ pub struct FxVertex {
     pub color: [u8; 4],
     pub uv: [f32; 2],
     pub look: FxLook,
-    /// RUSTUDIO_FX_LIGHT_CHECK: the CPU's light (SceneLight), compared.
+    /// ROSTUDIO_FX_LIGHT_CHECK: the CPU's light (SceneLight), compared.
     pub check: [f32; 3],
     /// The glass in front (first, count in FxFrame::glass_idx).
     pub glass: [u32; 2],
@@ -125,7 +125,7 @@ pub struct FxDraw {
 pub struct FxFrame {
     /// Reverse-Z view-projection the effects were laid out for.
     pub vp: [[f32; 4]; 4],
-    /// Camera position; w 1 = RUSTUDIO_FX_LIGHT_CHECK.
+    /// Camera position; w 1 = ROSTUDIO_FX_LIGHT_CHECK.
     pub cam: [f32; 4],
     /// The camera's right (FaceCamera's fallback side).
     pub right: [f32; 4],
@@ -362,7 +362,7 @@ fn fx_look(look: vec4<f32>, lit: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(look.x) + lit * look.y;
 }
 
-// RUSTUDIO_FX_LIGHT_CHECK: the CPU's light against the GPU's.
+// ROSTUDIO_FX_LIGHT_CHECK: the CPU's light against the GPU's.
 fn fx_checked(o: ptr<function, VOut>, gpu: vec3<f32>, cpu: vec3<f32>) {
     if (tone.cam.w > 0.5 && any(abs(gpu - cpu) > vec3<f32>(2e-3) + abs(cpu) * 2e-3)) {
         (*o).color = vec4<f32>(1.0, 0.0, 1.0, 1.0);

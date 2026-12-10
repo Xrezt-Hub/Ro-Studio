@@ -59,7 +59,7 @@ pub fn load_average() -> String {
     "?".into()
 }
 
-/// Moves `path` to the desktop's own trash where rustudio uses it (macOS:
+/// Moves `path` to the desktop's own trash where rostudio uses it (macOS:
 /// the Finder Trash, so Put Back works; Windows: the Recycle Bin, so Restore
 /// works). None where the caller keeps the XDG trash itself
 /// (project_write.rs).
@@ -123,7 +123,7 @@ fn trash_item(path: &Path) -> Result<Option<std::path::PathBuf>, String> {
     Ok(out.and_then(|u| u.path()).map(|p| p.to_string().into()))
 }
 
-/// System fonts for the symbols and scripts rustudio's own fonts lack, in
+/// System fonts for the symbols and scripts rostudio's own fonts lack, in
 /// the order to try them.
 pub fn fallback_font_files() -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
@@ -192,7 +192,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn trash_goes_to_recycle_bin() {
-        let dir = std::env::temp_dir().join(format!("rustudio-recycle-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-recycle-test-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("folder")).unwrap();
         let f = dir.join("gone.txt");
         std::fs::write(&f, "x").unwrap();
@@ -209,7 +209,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn trash_goes_to_finder_trash() {
-        let dir = std::env::temp_dir().join(format!("rustudio-trash-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-trash-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let f = dir.join("gone.txt");
         std::fs::write(&f, "x").unwrap();

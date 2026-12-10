@@ -7,7 +7,7 @@ frame is cheap. This check opens a large place, leaves it idle with the
 camera still, and fails if any frame's main-thread instruction count is
 more than 2.5x the median.
 
-    python3 checks/idle-frames/check.py [--bin target/release/rustudio]
+    python3 checks/idle-frames/check.py [--bin target/release/rostudio]
         [--place PLACE] [--instances 300000] [--seconds 20] [--warmup 15]
         [--ratio 2.5] [--keep DIR] [--no-ui-only]
 
@@ -16,9 +16,9 @@ more than 2.5x the median.
   Highlights, a ScreenGui, and nested Folders of StringValues for bulk).
 - `check.py`: two runs, the editor with its full UI inside
   `gamescope --backend headless` (nothing on screen) and `--no-ui
-  --headless`, each a `--bench` with `RUSTUDIO_BENCH_INSTR=1` (sections and
+  --headless`, each a `--bench` with `ROSTUDIO_BENCH_INSTR=1` (sections and
   frames in instructions, steady on a loaded machine) and
-  `RUSTUDIO_BENCH_STILL=1` (the bench doesn't turn the camera). The bench
+  `ROSTUDIO_BENCH_STILL=1` (the bench doesn't turn the camera). The bench
   writes `OUT.frames.json`: per measured frame, the main thread's
   instructions (millions), its wall time (ms) and its largest sections. On a
   failure the check prints the spikes' spacing (steady in ms: a timer;

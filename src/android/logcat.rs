@@ -1,10 +1,10 @@
-//! Logging on Android: `log` records go to logcat under the tag `rustudio`
+//! Logging on Android: `log` records go to logcat under the tag `rostudio`
 //! (eframe's, wgpu's and winit's lines included), and a panic's message is
 //! logged before the crash report is written. stdout and stderr are already
 //! forwarded to logcat by android-activity (tag `RustStdoutStderr`), so
 //! `println!` / `eprintln!` in the desktop code show up too.
 //!
-//! `adb logcat -s rustudio RustStdoutStderr` follows the app.
+//! `adb logcat -s rostudio RustStdoutStderr` follows the app.
 
 use std::sync::Once;
 
@@ -19,7 +19,7 @@ pub fn install() {
         // Info; a place with a few sounds fills logcat with them: Warn.
         // (a module prefix: every symphonia_* crate)
         let filter = android_logger::FilterBuilder::new().filter_level(level).filter_module("symphonia", log::LevelFilter::Warn).build();
-        android_logger::init_once(android_logger::Config::default().with_max_level(level).with_filter(filter).with_tag("rustudio"));
+        android_logger::init_once(android_logger::Config::default().with_max_level(level).with_filter(filter).with_tag("rostudio"));
         // crash::install() chains its own hook after this one (it takes the
         // hook that is current when it runs), so the message is in logcat
         // before the report is written, even if writing it fails.

@@ -805,7 +805,7 @@ fn palette_for_id(id: &str, imported: &[CustomTheme]) -> Option<(String, ThemePa
         Some(("light".to_string(), light_palette()))
     } else if norm.eq_ignore_ascii_case("christmas") {
         Some(("christmas".to_string(), christmas_palette()))
-    } else if norm.eq_ignore_ascii_case("midnight-forge") || norm.eq_ignore_ascii_case("rustudio.midnight-forge") {
+    } else if norm.eq_ignore_ascii_case("midnight-forge") || norm.eq_ignore_ascii_case("rostudio.midnight-forge") {
         Some(("midnight-forge".to_string(), midnight_forge_palette()))
     } else {
         imported
@@ -815,7 +815,7 @@ fn palette_for_id(id: &str, imported: &[CustomTheme]) -> Option<(String, ThemePa
     }
 }
 
-/// Activates a theme by ID (built-in or imported) and persists it to `rustudio_settings`.
+/// Activates a theme by ID (built-in or imported) and persists it to `rostudio_settings`.
 /// Returns `true` if the theme was found and activated.
 pub fn set_active(id: &str) -> bool {
     let ok = set_active_internal(id, true);
@@ -837,7 +837,7 @@ fn set_active_internal(id: &str, persist: bool) -> bool {
     drop(s);
     sync_engine_palette(&palette);
     if persist {
-        rustudio_core::rustudio_settings::set_active_theme(&canonical_id);
+        rostudio_core::rostudio_settings::set_active_theme(&canonical_id);
     }
     if changed {
         GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -845,14 +845,14 @@ fn set_active_internal(id: &str, persist: bool) -> bool {
     true
 }
 
-/// Loads imported XML themes from disk and applies the saved `active_theme` from `rustudio_settings`.
+/// Loads imported XML themes from disk and applies the saved `active_theme` from `rostudio_settings`.
 pub fn init_from_settings() {
     {
         let mut s = state().write().unwrap();
         s.imported = load_themes_from_dir(&themes_dir());
         s.loaded_dir = true;
     }
-    let saved = rustudio_core::rustudio_settings::active_theme();
+    let saved = rostudio_core::rostudio_settings::active_theme();
     if !set_active_internal(&saved, false) {
         let _ = set_active_internal("dark", false);
     }
@@ -861,7 +861,7 @@ pub fn init_from_settings() {
 // ------------------------------------------------------------------ egui & egui_dock Styling
 
 fn sync_engine_palette(p: &ThemePalette) {
-    rustudio_engine::theme::set_current(rustudio_engine::theme::EnginePalette {
+    rostudio_engine::theme::set_current(rostudio_engine::theme::EnginePalette {
         is_light: p.is_light,
         bg: p.canvas,
         panel: p.panel,
@@ -1329,7 +1329,7 @@ fn slugify_theme_id(name: &str) -> String {
     }
 }
 
-/// Parses and validates a Rustudio XML theme document.
+/// Parses and validates a RoStudio XML theme document.
 /// Any omitted `<Color>` tokens cleanly inherit from `base="dark"` or `base="light"`.
 pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
     let cleaned = strip_xml_comments(xml.trim_start_matches('\u{FEFF}'))?;
@@ -1350,7 +1350,7 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
     while let Some(lt) = rest.find('<') {
         let before = rest[..lt].trim();
         if !before.is_empty() && !in_root {
-            return Err(format!("Unexpected text outside <RustudioTheme>: '{before}'"));
+            return Err(format!("Unexpected text outside <RoStudioTheme>: '{before}'"));
         }
         let after_lt = &rest[lt + 1..];
         let Some(gt) = after_lt.find('>') else {
@@ -1372,9 +1372,9 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
         // Closing tag
         if let Some(closing) = raw_tag.strip_prefix('/') {
             let tag_name = closing.trim();
-            if tag_name.eq_ignore_ascii_case("RustudioTheme") {
+            if tag_name.eq_ignore_ascii_case("RoStudioTheme") {
                 if !in_root {
-                    return Err("Unexpected </RustudioTheme> without opening tag".to_string());
+                    return Err("Unexpected </RoStudioTheme> without opening tag".to_string());
                 }
                 in_root = false;
                 saw_close_root = true;
@@ -1399,9 +1399,9 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
         };
         let attrs = parse_xml_attributes(attr_part)?;
 
-        if tag_name.eq_ignore_ascii_case("RustudioTheme") {
+        if tag_name.eq_ignore_ascii_case("RoStudioTheme") {
             if saw_root {
-                return Err("Multiple <RustudioTheme> root elements found".to_string());
+                return Err("Multiple <RoStudioTheme> root elements found".to_string());
             }
             saw_root = true;
             in_root = !self_closing;
@@ -1411,7 +1411,7 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
             name = attr_get(&attrs, "name")
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .ok_or_else(|| "<RustudioTheme> requires a non-empty 'name' attribute".to_string())?
+                .ok_or_else(|| "<RoStudioTheme> requires a non-empty 'name' attribute".to_string())?
                 .to_string();
             base = attr_get(&attrs, "base")
                 .map(|s| s.trim().to_ascii_lowercase())
@@ -1422,7 +1422,7 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
                 "light" => light_palette(),
                 other => {
                     return Err(format!(
-                        "Invalid base='{other}' on <RustudioTheme> (expected 'dark' or 'light')"
+                        "Invalid base='{other}' on <RoStudioTheme> (expected 'dark' or 'light')"
                     ));
                 }
             };
@@ -1434,14 +1434,14 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
                 .to_string();
         } else if tag_name.eq_ignore_ascii_case("Colors") {
             if !in_root {
-                return Err("<Colors> must appear inside <RustudioTheme>".to_string());
+                return Err("<Colors> must appear inside <RoStudioTheme>".to_string());
             }
             if !self_closing {
                 in_colors = true;
             }
         } else if tag_name.eq_ignore_ascii_case("Color") {
             if !in_root {
-                return Err("<Color> must appear inside <RustudioTheme>".to_string());
+                return Err("<Color> must appear inside <RoStudioTheme>".to_string());
             }
             let token_name = attr_get(&attrs, "name")
                 .map(str::trim)
@@ -1459,10 +1459,10 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
     }
 
     if !saw_root {
-        return Err("Missing <RustudioTheme> root element".to_string());
+        return Err("Missing <RoStudioTheme> root element".to_string());
     }
     if !saw_close_root || in_root {
-        return Err("Missing closing </RustudioTheme> tag".to_string());
+        return Err("Missing closing </RoStudioTheme> tag".to_string());
     }
     if in_colors {
         return Err("Missing closing </Colors> tag".to_string());
@@ -1489,7 +1489,7 @@ pub fn parse_xml_theme(xml: &str) -> Result<CustomTheme, String> {
     })
 }
 
-/// Generates a richly commented, complete, valid & immediately importable `rustudio-theme-guide.xml`
+/// Generates a richly commented, complete, valid & immediately importable `rostudio-theme-guide.xml`
 /// documenting every single UI color token with Dark & Light defaults.
 pub fn generate_xml_documentation() -> String {
     let dark = dark_palette();
@@ -1499,7 +1499,7 @@ pub fn generate_xml_documentation() -> String {
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!--
   ============================================================================
-  RUSTUDIO CUSTOM XML THEME GUIDE & REFERENCE TEMPLATE
+  ROSTUDIO CUSTOM XML THEME GUIDE & REFERENCE TEMPLATE
   ============================================================================
 
   HOW TO CREATE & IMPORT YOUR OWN THEME:
@@ -1516,12 +1516,12 @@ pub fn generate_xml_documentation() -> String {
      - #RRGGBBAA  (e.g. #1D63FF33 for translucent overlays/highlights)
   5. Contrast tip: keep at least 4.5:1 contrast between `text` and `panel`/`card`,
      and keep `text_on_accent` readable over `accent`.
-  6. Import via Studio Settings -> RUSTUDIO -> Themes -> "Import XML Theme File".
+  6. Import via Studio Settings -> ROSTUDIO -> Themes -> "Import XML Theme File".
 
   NOTE: This file is itself a valid, immediately importable XML theme!
   ============================================================================
 -->
-<RustudioTheme name="Rustudio Custom Template" base="dark" author="Rustudio" version="1">
+<RoStudioTheme name="RoStudio Custom Template" base="dark" author="RoStudio" version="1">
   <Colors>
 "#,
     );
@@ -1547,15 +1547,15 @@ pub fn generate_xml_documentation() -> String {
         ));
     }
 
-    out.push_str("  </Colors>\n</RustudioTheme>\n");
+    out.push_str("  </Colors>\n</RoStudioTheme>\n");
     out
 }
 
 // ------------------------------------------------------------------ Persistence & Disk Management
 
-/// Directory where imported user XML themes are stored (`<config_dir>/rustudio/themes`).
+/// Directory where imported user XML themes are stored (`<config_dir>/rostudio/themes`).
 pub fn themes_dir() -> PathBuf {
-    rustudio_core::paths::config().join("rustudio").join("themes")
+    rostudio_core::paths::config().join("rostudio").join("themes")
 }
 
 fn load_themes_from_dir(dir: &Path) -> Vec<CustomTheme> {
@@ -1586,7 +1586,7 @@ fn load_themes_from_dir(dir: &Path) -> Vec<CustomTheme> {
     themes
 }
 
-/// Returns all user-imported XML themes from `<config_dir>/rustudio/themes/*.xml`.
+/// Returns all user-imported XML themes from `<config_dir>/rostudio/themes/*.xml`.
 pub fn list_imported_themes() -> Vec<CustomTheme> {
     let mut s = state().write().unwrap();
     if !s.loaded_dir {
@@ -1603,7 +1603,7 @@ pub fn reload_imported_themes() {
     s.loaded_dir = true;
 }
 
-/// Imports and validates an XML theme file, saves a copy into `<config_dir>/rustudio/themes/`,
+/// Imports and validates an XML theme file, saves a copy into `<config_dir>/rostudio/themes/`,
 /// and returns the imported `CustomTheme`.
 pub fn import_xml_theme_from_path(path: &Path) -> Result<CustomTheme, String> {
     let xml = std::fs::read_to_string(path)
@@ -1704,13 +1704,13 @@ mod tests {
         // #RGB, #RRGGBB, #RRGGBBAA + base="light" inheritance
         let xml = r##"<?xml version="1.0" encoding="UTF-8"?>
         <!-- Custom test theme -->
-        <RustudioTheme name="Solar Mint" base="light" author="Tester" version="2">
+        <RoStudioTheme name="Solar Mint" base="light" author="Tester" version="2">
           <Colors>
             <Color name="canvas" value="#abc" />
             <Color name="accent" value="#123456" />
             <Color name="overlay_scrim" value="#11223380" />
           </Colors>
-        </RustudioTheme>"##;
+        </RoStudioTheme>"##;
 
         let parsed = parse_xml_theme(xml).expect("valid XML theme should parse");
         assert_eq!(parsed.name, "Solar Mint");
@@ -1730,14 +1730,14 @@ mod tests {
         assert_eq!(parsed.palette.joystick_ring, light_palette().joystick_ring);
 
         // Explicit joystick token overrides in XML
-        let joy_xml = r##"<RustudioTheme name="Festive Joy" base="dark">
+        let joy_xml = r##"<RoStudioTheme name="Festive Joy" base="dark">
           <Colors>
             <Color name="joystick_bg" value="#10201C" />
             <Color name="joystick_ring" value="#E6BA5E" />
             <Color name="joystick_knob" value="#F5F9F7" />
             <Color name="joystick_accent" value="#C83746" />
           </Colors>
-        </RustudioTheme>"##;
+        </RoStudioTheme>"##;
         let parsed_joy = parse_xml_theme(joy_xml).expect("joystick XML overrides should parse");
         assert_eq!(parsed_joy.palette.joystick_bg, Color32::from_rgb(0x10, 0x20, 0x1C));
         assert_eq!(parsed_joy.palette.joystick_ring, Color32::from_rgb(0xE6, 0xBA, 0x5E));
@@ -1745,7 +1745,7 @@ mod tests {
         assert_eq!(parsed_joy.palette.joystick_accent, Color32::from_rgb(0xC8, 0x37, 0x46));
 
         // base="dark" inheritance
-        let dark_partial = r##"<RustudioTheme name="Midnight" base="dark"><Colors><Color name="accent" value="#FF00AA" /></Colors></RustudioTheme>"##;
+        let dark_partial = r##"<RoStudioTheme name="Midnight" base="dark"><Colors><Color name="accent" value="#FF00AA" /></Colors></RoStudioTheme>"##;
         let parsed_dark = parse_xml_theme(dark_partial).expect("dark partial should parse");
         assert!(!parsed_dark.palette.is_light);
         assert_eq!(parsed_dark.palette.accent, Color32::from_rgb(0xFF, 0x00, 0xAA));
@@ -1753,10 +1753,10 @@ mod tests {
 
         // Reject malformed XML and invalid hex cleanly
         assert!(parse_xml_theme("not xml at all").is_err());
-        assert!(parse_xml_theme(r#"<RustudioTheme name="Bad"><Colors><Color name="canvas" value="123456" /></Colors></RustudioTheme>"#).is_err());
-        assert!(parse_xml_theme(r##"<RustudioTheme name="Bad"><Colors><Color name="canvas" value="#ZZZZZZ" /></Colors></RustudioTheme>"##).is_err());
-        assert!(parse_xml_theme(r##"<RustudioTheme name="Bad" base="neon"><Colors/></RustudioTheme>"##).is_err());
-        assert!(parse_xml_theme(r#"<RustudioTheme name="Unclosed"><Colors>"#).is_err());
+        assert!(parse_xml_theme(r#"<RoStudioTheme name="Bad"><Colors><Color name="canvas" value="123456" /></Colors></RoStudioTheme>"#).is_err());
+        assert!(parse_xml_theme(r##"<RoStudioTheme name="Bad"><Colors><Color name="canvas" value="#ZZZZZZ" /></Colors></RoStudioTheme>"##).is_err());
+        assert!(parse_xml_theme(r##"<RoStudioTheme name="Bad" base="neon"><Colors/></RoStudioTheme>"##).is_err());
+        assert!(parse_xml_theme(r#"<RoStudioTheme name="Unclosed"><Colors>"#).is_err());
     }
 
     #[test]
@@ -1839,7 +1839,7 @@ mod tests {
         let light = light_palette();
         let xmas = christmas_palette();
         let custom_xml = r##"<?xml version="1.0" encoding="UTF-8"?>
-        <RustudioTheme name="Amber Slate" base="dark" author="Test" version="1">
+        <RoStudioTheme name="Amber Slate" base="dark" author="Test" version="1">
           <Colors>
             <Color name="panel" value="#1D1A18" />
             <Color name="popup_bg" value="#24201D" />
@@ -1850,7 +1850,7 @@ mod tests {
             <Color name="checkbox_bg" value="#2D2724" />
             <Color name="pill_bg" value="#322B27" />
           </Colors>
-        </RustudioTheme>"##;
+        </RoStudioTheme>"##;
         let custom = parse_xml_theme(custom_xml).expect("custom XML theme should parse");
 
         let v_dark = visuals_for(&dark);
@@ -1882,13 +1882,13 @@ mod tests {
         apply_to_egui(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Light);
         assert_visuals_match_palette(&ctx.global_style().visuals, &light_palette());
-        assert!(rustudio_engine::theme::current().is_light);
+        assert!(rostudio_engine::theme::current().is_light);
 
         assert!(set_active_internal("christmas", false));
         apply_to_egui(&ctx);
         assert_eq!(ctx.theme(), egui::Theme::Dark);
         assert_visuals_match_palette(&ctx.global_style().visuals, &christmas_palette());
-        assert!(!rustudio_engine::theme::current().is_light);
+        assert!(!rostudio_engine::theme::current().is_light);
 
         let _ = set_active_internal(&prev, false);
     }

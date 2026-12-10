@@ -1,13 +1,13 @@
 //! Yielding login-session web reads. Workers never access the Lua state.
 use super::*;
-use rustudio_account::web_social::Read;
+use rostudio_account::web_social::Read;
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-fn login_session() -> Result<Arc<rustudio_account::Session>, String> {
-    static CACHE: Mutex<Option<(String, Arc<rustudio_account::Session>)>> = Mutex::new(None);
-    let config = rustudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
-    let (cookie, _) = rustudio_account::session::load_cookie(!config.signed_out)
+fn login_session() -> Result<Arc<rostudio_account::Session>, String> {
+    static CACHE: Mutex<Option<(String, Arc<rostudio_account::Session>)>> = Mutex::new(None);
+    let config = rostudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
+    let (cookie, _) = rostudio_account::session::load_cookie(!config.signed_out)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "signed out".to_string())?;
     let key = cookie.cache_key();
@@ -19,13 +19,13 @@ fn login_session() -> Result<Arc<rustudio_account::Session>, String> {
             return Ok(session.clone());
         }
     }
-    let session = Arc::new(rustudio_account::Session::validate(cookie).map_err(|e| e.to_string())?);
+    let session = Arc::new(rostudio_account::Session::validate(cookie).map_err(|e| e.to_string())?);
     *cache = Some((key, session.clone()));
     Ok(session)
 }
 #[derive(Default)]
 struct Jobs {
-    scope: rustudio_account::web_social::CacheScope,
+    scope: rostudio_account::web_social::CacheScope,
     next: u64,
     pending: HashMap<u64, Receiver<Result<String, String>>>,
 }
@@ -211,7 +211,7 @@ fn read(name: &str, a: &mlua::Table) -> mlua::Result<Read> {
 }
 pub(super) fn background(
     lua: &Lua,
-    work: impl FnOnce(std::sync::Arc<rustudio_account::Session>, rustudio_account::web_social::CacheScope) -> Result<serde_json::Value,String> + Send + 'static,
+    work: impl FnOnce(std::sync::Arc<rostudio_account::Session>, rostudio_account::web_social::CacheScope) -> Result<serde_json::Value,String> + Send + 'static,
 ) -> mlua::Result<u64> {
     let (tx,rx)=mpsc::channel();
     let mut jobs=lua.app_data_mut::<Jobs>().ok_or_else(||rt_err("Web requests unavailable"))?;

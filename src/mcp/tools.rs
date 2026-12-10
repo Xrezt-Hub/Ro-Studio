@@ -32,7 +32,7 @@ macro_rules! tool {
 pub static TOOLS: &[ToolDef] = &[
     // ---- read
     tool!("session_info", Read, false, false,
-        "This rustudio window: pid, title, the open place (file, Roblox place, live Team Create session), mode (edit / play / run and the side shown), whether it has unsaved changes, instance count, which MCP tool groups are on, and the other rustudio windows with MCP on (their URLs).",
+        "This rostudio window: pid, title, the open place (file, Roblox place, live Team Create session), mode (edit / play / run and the side shown), whether it has unsaved changes, instance count, which MCP tool groups are on, and the other rostudio windows with MCP on (their URLs).",
         "{}", []),
     tool!("get_tree", Read, false, false,
         "Lists instances under a path, paged: path, class, id and child count each. Without filters it lists `depth` levels (default 1); with `class` / `name` it searches the whole subtree. Use `offset` with the returned `next_offset` for more.",

@@ -131,7 +131,7 @@ static bool isengineat(lua_State* L, int idx)
     return o && ttisfunction(o) && luaG_isengine(clvalue(o));
 }
 
-// rustudio: the host's own globals table is never handed to a script. Threads
+// rostudio: the host's own globals table is never handed to a script. Threads
 // keep it as their globals (the host reads it from whichever thread runs), so
 // where getfenv would answer it, it answers the environment of the nearest
 // script (non-engine Lua) frame, else registry "rs_public_env".
@@ -159,7 +159,7 @@ static void publicenv(lua_State* L)
         lua_pop(L, 1);
 }
 
-// rustudio: getfenv(0) is the thread's environment as Roblox gives it: the
+// rostudio: getfenv(0) is the thread's environment as Roblox gives it: the
 // script whose code the thread runs (a ModuleScript while it is being
 // required, even from a helper another script defined: Moon Animator's
 // loader writes `getfenv(0).super`; measured in Studio,

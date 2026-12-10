@@ -74,7 +74,7 @@ impl CrashDialogState {
         self.open && self.report.is_some()
     }
 
-    /// Renders the crash dialog modal if open. Call once per frame in `RustudioApp::update`.
+    /// Renders the crash dialog modal if open. Call once per frame in `RoStudioApp::update`.
     pub fn show(&mut self, ctx: &egui::Context) {
         self.poll_export_feedback();
 
@@ -107,7 +107,7 @@ impl CrashDialogState {
                 color: egui::Color32::from_black_alpha(if pal.is_light { 45 } else { 140 }),
             });
 
-        egui::Modal::new(egui::Id::new("rustudio_crash_dialog"))
+        egui::Modal::new(egui::Id::new("rostudio_crash_dialog"))
             .backdrop_color(pal.overlay_scrim)
             .frame(win_frame)
             .show(ctx, |ui| {
@@ -282,7 +282,7 @@ impl CrashDialogState {
             crash::CrashKind::Signal => "signal",
         };
         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S");
-        format!("rustudio-{kind_tag}-crash-{ts}.txt")
+        format!("rostudio-{kind_tag}-crash-{ts}.txt")
     }
 
     fn trigger_export(&mut self, ctx: &egui::Context, report: &CrashReport) {

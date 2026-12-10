@@ -116,7 +116,7 @@ pub fn parse(bytes: &[u8]) -> Result<MeshData, String> {
 
 /// Whether `bytes` are a mesh in one of Roblox's own formats (what Studio
 /// can load as a MeshId: .mesh 1.00-7.00, possibly gzip-wrapped, a
-/// PartOperationAsset, the CSG / solid-model formats), not one only rustudio
+/// PartOperationAsset, the CSG / solid-model formats), not one only rostudio
 /// reads for local files (Wavefront OBJ). The same dispatch as `parse`.
 pub fn studio_format(bytes: &[u8]) -> bool {
     if bytes.starts_with(&[0x1f, 0x8b]) {

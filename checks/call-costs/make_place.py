@@ -95,7 +95,7 @@ def main():
     a = ap.parse_args()
     out = a.out
     (out / 'meshes').mkdir(parents=True, exist_ok=True)
-    (out / '.rustudio-local-content').write_text('Files in this folder are place content for the .rbxlx here.\n')
+    (out / '.rostudio-local-content').write_text('Files in this folder are place content for the .rbxlx here.\n')
     for k in range(8):
         obj_rock(out / 'meshes' / ('rock%d.obj' % k), k)
     r = random.Random(1234)

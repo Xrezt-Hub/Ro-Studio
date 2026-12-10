@@ -23,17 +23,17 @@ LUAU_FASTFLAGVARIABLE(LuauPromoteProto)
 LUAU_FASTFLAG(LuauFastpcall)
 LUAU_FASTFLAG(LuauRuntimeFeedback)
 
-// rustudio (script profiler, exact mode): called on Lua function entry (0)
+// rostudio (script profiler, exact mode): called on Lua function entry (0)
 // and return (1) with the Proto, and around C function calls (2 call,
 // 3 return) with the C function and a name (the __namecall method, or the
 // function's debug name; may be NULL). Only the single-step interpreter
 // calls it: exact mode runs the profiled threads with lua_singlestep on,
 // so the normal and native paths pay nothing.
-static lua_RsCallHook rustudio_callhook = NULL;
+static lua_RsCallHook rostudio_callhook = NULL;
 
 void lua_rs_setcallhook(lua_RsCallHook hook)
 {
-    rustudio_callhook = hook;
+    rostudio_callhook = hook;
 }
 
 
@@ -47,8 +47,8 @@ static const char* rs_cname(lua_State* L, Closure* ccl)
 }
 
 #define RS_CALLHOOK(event, key, name) \
-    if (SingleStep && rustudio_callhook) \
-        rustudio_callhook(L, event, key, name);
+    if (SingleStep && rostudio_callhook) \
+        rostudio_callhook(L, event, key, name);
 
 // Disable c99-designator to avoid the warning in computed goto dispatch table
 #ifdef __clang__
@@ -4106,8 +4106,8 @@ int luau_precall(lua_State* L, StkId func, int nresults)
 
         ci->savedpc = p->code;
 
-        if (LUAU_UNLIKELY(L->singlestep) && rustudio_callhook)
-            rustudio_callhook(L, 0, p, NULL);
+        if (LUAU_UNLIKELY(L->singlestep) && rostudio_callhook)
+            rostudio_callhook(L, 0, p, NULL);
 
 #if VM_HAS_NATIVE
         if (p->exectarget != 0 && p->execdata)

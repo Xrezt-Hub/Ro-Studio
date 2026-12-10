@@ -22,8 +22,8 @@ use rbx_dom_weak::types::{
 use rbx_dom_weak::ustr;
 
 use crate::app::Editor;
-use rustudio_core::doc;
-use rustudio_core::math::Xform;
+use rostudio_core::doc;
+use rostudio_core::math::Xform;
 use crate::props_layout::{Category, Frame, Row};
 
 pub(crate) const ROW_H: f32 = 21.0;
@@ -102,7 +102,7 @@ pub struct PropertiesState {
     /// A slider being dragged: the property and the values before.
     pub slider_drag: Option<SliderDrag>,
     /// The ranged row last clicked: its editor stays shown (Studio shows it
-    /// on the selected row; rustudio also on hover).
+    /// on the selected row; rostudio also on hover).
     pub active_row: Option<String>,
     active_for: Vec<Ref>,
     /// Each drawn row's rect, by property name (the self-test reads them).
@@ -481,7 +481,7 @@ pub(crate) fn nearest_brick(rgb: [u8; 3]) -> BrickColor {
     (1..=1032u16)
         .filter_map(BrickColor::from_number)
         .min_by_key(|b| {
-            let c = rustudio_render::scene::brick_rgb(*b);
+            let c = rostudio_render::scene::brick_rgb(*b);
             (0..3).map(|i| (c[i] as i32 - rgb[i] as i32).pow(2)).sum::<i32>()
         })
         .unwrap_or(BrickColor::MediumStoneGrey)
@@ -495,7 +495,7 @@ fn brick_name(rgb: [u8; 3]) -> Option<String> {
         let mut m = std::collections::HashMap::with_capacity(256);
         for n in 1..=1032u16 {
             if let Some(b) = BrickColor::from_number(n) {
-                m.entry(rustudio_render::scene::brick_rgb(b))
+                m.entry(rostudio_render::scene::brick_rgb(b))
                     .or_insert_with(|| b.to_string());
             }
         }
@@ -524,7 +524,7 @@ fn value_text(doc: &doc::Document, v: &Variant) -> String {
         Variant::Int64(i) => i.to_string(),
         Variant::Float32(f) => fmt_num(*f as f64),
         Variant::Float64(f) => fmt_num(*f),
-        Variant::Vector3(v) => fmt_v3(rustudio_core::math::v3(*v)),
+        Variant::Vector3(v) => fmt_v3(rostudio_core::math::v3(*v)),
         Variant::Vector2(v) => format!("{}, {}", fmt_num(v.x as f64), fmt_num(v.y as f64)),
         Variant::Vector3int16(v) => format!("{}, {}, {}", v.x, v.y, v.z),
         Variant::Vector2int16(v) => format!("{}, {}", v.x, v.y),
@@ -599,8 +599,8 @@ fn value_text(doc: &doc::Document, v: &Variant) -> String {
         Variant::Axes(a) => fmt_axes(*a),
         Variant::UniqueId(u) => u.to_string(),
         Variant::PhysicalProperties(_) => String::new(),
-        Variant::CFrame(cf) => fmt_v3(rustudio_core::math::v3(cf.position)),
-        Variant::OptionalCFrame(Some(cf)) => fmt_v3(rustudio_core::math::v3(cf.position)),
+        Variant::CFrame(cf) => fmt_v3(rostudio_core::math::v3(cf.position)),
+        Variant::OptionalCFrame(Some(cf)) => fmt_v3(rostudio_core::math::v3(cf.position)),
         Variant::OptionalCFrame(None) => String::new(),
         Variant::Ray(r) => format!(
             "{{{}, {}, {}}}, {{{}, {}, {}}}",
@@ -685,7 +685,7 @@ impl Editor {
     }
 
     pub fn properties_ui(&mut self, ui: &mut egui::Ui) {
-        let _p = rustudio_core::bench::scope("properties_build");
+        let _p = rostudio_core::bench::scope("properties_build");
         // Studio: the filter field always, its shortcut in the hint; the
         // selection's class and name are in the panel's title.
         ui.horizontal(|ui| {
@@ -775,7 +775,7 @@ impl Editor {
         let can_collide = sel
             .iter()
             .all(|r| !matches!(self.game.doc.prop(*r, "CanCollide"), Some(Variant::Bool(false))));
-        let api_ready = rustudio_core::api::get().is_some();
+        let api_ready = rostudio_core::api::get().is_some();
         let first_cats: std::rc::Rc<Vec<Category>> = if api_ready {
             self.props
                 .cache
@@ -962,7 +962,7 @@ impl Editor {
         painter.rect_filled(r, 0.0, pal.panel_alt);
         painter.line_segment([Pos2::new(r.min.x, r.max.y - 0.5), Pos2::new(r.max.x, r.max.y - 0.5)], Stroke::new(1.0, pal.border));
         let tri = Rect::from_center_size(Pos2::new(r.min.x + 10.0, r.center().y), Vec2::splat(12.0));
-        rustudio_engine::ti::paint(painter, tri, if folded { "caret-right-filled" } else { "caret-down-filled" }, current_pal().text);
+        rostudio_engine::ti::paint(painter, tri, if folded { "caret-right-filled" } else { "caret-down-filled" }, current_pal().text);
         painter.text(
             Pos2::new(r.min.x + INDENT, r.center().y),
             egui::Align2::LEFT_CENTER,
@@ -973,7 +973,7 @@ impl Editor {
         let mut clicked = resp.clicked();
         if let Some(hit) = plus_hit {
             let pr = Rect::from_center_size(Pos2::new(r.max.x - 14.0, r.center().y), Vec2::splat(14.0));
-            rustudio_engine::ti::paint(p.ui.painter(), pr, "plus", current_pal().text);
+            rostudio_engine::ti::paint(p.ui.painter(), pr, "plus", current_pal().text);
             if clicked && resp.interact_pointer_pos().is_some_and(|q| pr.expand(3.0).contains(q)) {
                 *hit = true;
                 clicked = false;
@@ -1005,7 +1005,7 @@ impl Editor {
         let x = r.min.x + base_indent + depth * 14.0;
         if let Some(open) = arrow {
             let tri = Rect::from_center_size(Pos2::new(x - 15.0, r.center().y), Vec2::splat(11.0));
-            rustudio_engine::ti::paint(&painter, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, color);
+            rostudio_engine::ti::paint(&painter, tri, if open { "caret-down-filled" } else { "caret-right-filled" }, color);
         }
         painter.text(Pos2::new(x, r.center().y), egui::Align2::LEFT_CENTER, name, FontId::proportional(FONT), color);
     }
@@ -1364,7 +1364,7 @@ impl Editor {
                     painter.rect_filled(bar, 0.5, pal.text_on_accent);
                 } else if *b {
                     painter.rect_filled(br, 3.0, if ro { pal.text_dim } else { pal.accent });
-                    rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
+                    rostudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
                 } else {
                     let bg = if ro { pal.panel_alt } else { pal.checkbox_bg };
                     let stroke = if ro { pal.text_dim.gamma_multiply(0.55) } else { pal.border_strong };
@@ -1434,7 +1434,7 @@ impl Editor {
                         (rgb, None)
                     }
                     Variant::Color3uint8(c) => ([c.r, c.g, c.b], None),
-                    Variant::BrickColor(b) => (rustudio_render::scene::brick_rgb(*b), Some(b.to_string())),
+                    Variant::BrickColor(b) => (rostudio_render::scene::brick_rgb(*b), Some(b.to_string())),
                     _ => unreachable!(),
                 };
                 let sw = Rect::from_min_size(Pos2::new(v.min.x + 2.0, v.center().y - 6.0), Vec2::splat(12.0));
@@ -1478,7 +1478,7 @@ impl Editor {
                     // On Android/touch, tapping anywhere on the color value opens the
                     // color picker directly (no raw RGB typing); desktop keeps swatch -> picker, text -> edit.
                     let on_swatch = cfg!(target_os = "android")
-                        || rustudio_core::rustudio_settings::mobile_floating_windows()
+                        || rostudio_core::rostudio_settings::mobile_floating_windows()
                         || resp.interact_pointer_pos().is_some_and(|q| q.x < tv.min.x + 8.0);
                     if clicked_value && on_swatch {
                         self.open_color_dialog(name, rgb);
@@ -1520,7 +1520,7 @@ impl Editor {
                 }
                 p.ui.painter().rect_stroke(bar, 1.0, Stroke::new(1.0, current_pal().border), egui::StrokeKind::Inside);
                 if !ro {
-                    rustudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
+                    rostudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
                     if clicked_value {
                         self.open_color_seq_dialog(name, None, cs.clone());
                     }
@@ -1544,9 +1544,9 @@ impl Editor {
                 if ro {
                     Self::value_label(p, tv, &shown, label_color);
                 } else {
-                    rustudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
+                    rostudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
                     let open_modal = cfg!(target_os = "android")
-                        || rustudio_core::rustudio_settings::mobile_floating_windows()
+                        || rostudio_core::rostudio_settings::mobile_floating_windows()
                         || resp.interact_pointer_pos().is_some_and(|q| q.x < tv.min.x || q.x >= dots.min.x);
                     if clicked_value && open_modal {
                         self.open_number_seq_dialog(name, None, spec, ns.clone());
@@ -1580,7 +1580,7 @@ impl Editor {
                 let items: Vec<(String, u32)> = ty
                     .as_deref()
                     .and_then(|t| {
-                        if let Some(v) = rustudio_core::api::get().and_then(|a| a.enums.get(t).cloned()) {
+                        if let Some(v) = rostudio_core::api::get().and_then(|a| a.enums.get(t).cloned()) {
                             let mut v = v;
                             v.sort_by_key(|(_, n)| *n);
                             Some(v)
@@ -1653,13 +1653,13 @@ impl Editor {
                 }
             }
             Variant::Vector3(v3) => {
-                let g = rustudio_core::math::v3(*v3);
+                let g = rostudio_core::math::v3(*v3);
                 let shown = if mixed { MIXED_LABEL.to_string() } else { fmt_v3(g) };
                 let init = if mixed { "" } else { shown.as_str() };
                 let col = if ro { current_pal().text_dim } else if mixed { current_pal().text_muted } else { current_pal().text };
                 if let Some(t) = self.text_cell_ex(p, name, v, &shown, init, col, ro, clicked_value) {
                     if let Some(n) = parse_v3(&t) {
-                        edits.push(Edit::Prop(name.to_string(), Variant::Vector3(rustudio_core::math::rv3(n))));
+                        edits.push(Edit::Prop(name.to_string(), Variant::Vector3(rostudio_core::math::rv3(n))));
                     }
                 }
                 if open {
@@ -1673,7 +1673,7 @@ impl Editor {
                                     return false;
                                 };
                                 match self.read_prop_value(sr, c.as_str(), name) {
-                                    Some(Variant::Vector3(ov)) => (rustudio_core::math::v3(ov)[i] - g[i]).abs() > 1e-4,
+                                    Some(Variant::Vector3(ov)) => (rostudio_core::math::v3(ov)[i] - g[i]).abs() > 1e-4,
                                     _ => true,
                                 }
                             });
@@ -1688,7 +1688,7 @@ impl Editor {
                                 } else {
                                     let mut n = g;
                                     n[i] = x;
-                                    edits.push(Edit::Prop(name.to_string(), Variant::Vector3(rustudio_core::math::rv3(n))));
+                                    edits.push(Edit::Prop(name.to_string(), Variant::Vector3(rostudio_core::math::rv3(n))));
                                 }
                             }
                         }
@@ -1990,7 +1990,7 @@ impl Editor {
                 let col = if ro { current_pal().text_dim } else if mixed { current_pal().text_muted } else { current_pal().text };
                 Self::value_label(p, v, &shown, col);
                 if clicked_value && !ro {
-                    let expected_class = rustudio_core::api::get()
+                    let expected_class = rostudio_core::api::get()
                         .and_then(|a| a.lookup(class, name))
                         .filter(|(_, m)| m.value_type_category == "Class")
                         .map(|(_, m)| m.value_type_name.clone());
@@ -2027,7 +2027,7 @@ impl Editor {
                     if clr_resp.hovered() {
                         p.ui.painter().rect_filled(clr_rect, 2.0, current_pal().hover);
                     }
-                    rustudio_engine::ti::paint(
+                    rostudio_engine::ti::paint(
                         p.ui.painter(),
                         Rect::from_center_size(clr_rect.center(), Vec2::splat(10.0)),
                         "x",
@@ -2249,7 +2249,7 @@ impl Editor {
                         let pal = current_pal();
                         if checked {
                             painter.rect_filled(br, 3.0, if ro { pal.text_dim } else { pal.accent });
-                            rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
+                            rostudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
                         } else {
                             let bg = if ro { pal.panel_alt } else { pal.checkbox_bg };
                             let stroke = if ro { pal.text_dim.gamma_multiply(0.55) } else { pal.border_strong };
@@ -2278,7 +2278,7 @@ impl Editor {
                         let pal = current_pal();
                         if checked {
                             painter.rect_filled(br, 3.0, if ro { pal.text_dim } else { pal.accent });
-                            rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
+                            rostudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
                         } else {
                             let bg = if ro { pal.panel_alt } else { pal.checkbox_bg };
                             let stroke = if ro { pal.text_dim.gamma_multiply(0.55) } else { pal.border_strong };
@@ -2379,7 +2379,7 @@ impl Editor {
                     egui::Popup::open_id(p.ui.ctx(), popup_id);
                 }
                 let mut choices: Vec<String> = if name == "CollisionGroup" {
-                    let mut list = rustudio_core::collision_groups::CollisionGroups::load_from_doc(&self.game.doc)
+                    let mut list = rostudio_core::collision_groups::CollisionGroups::load_from_doc(&self.game.doc)
                         .names()
                         .to_vec();
                     if !list.iter().any(|g| g == "Default") {
@@ -2608,8 +2608,8 @@ impl Editor {
         let arrows = Rect::from_min_max(Pos2::new(spin.max.x - 12.0, spin.min.y), spin.max);
         let up = Rect::from_min_max(arrows.min, Pos2::new(arrows.max.x, arrows.center().y));
         let down = Rect::from_min_max(Pos2::new(arrows.min.x, arrows.center().y), arrows.max);
-        rustudio_engine::ti::paint(&painter, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", current_pal().text);
-        rustudio_engine::ti::paint(&painter, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", current_pal().text);
+        rostudio_engine::ti::paint(&painter, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", current_pal().text);
+        rostudio_engine::ti::paint(&painter, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", current_pal().text);
         let text_rect = Rect::from_min_max(spin.min + Vec2::new(4.0, 0.0), Pos2::new(arrows.min.x - 2.0, spin.max.y));
         let on_text = resp.interact_pointer_pos().is_some_and(|q| text_rect.contains(q));
         let num_str = fmt_num(cur);
@@ -2840,7 +2840,7 @@ impl Editor {
                     }
                 }
                 BrickPick::MoreColors => {
-                    let rgb = current.map(rustudio_render::scene::brick_rgb).unwrap_or([163, 162, 165]);
+                    let rgb = current.map(rostudio_render::scene::brick_rgb).unwrap_or([163, 162, 165]);
                     if let Some(attr_k) = self.props.brick_popup_attr.take() {
                         self.open_attr_color_dialog(&attr_k, rgb);
                     } else {
@@ -3306,7 +3306,7 @@ impl Editor {
             let (r, v, resp) = Self::cells(p, &format!("tag:{t}"));
             Self::name_text(p, r, 0.0, &t, current_pal().text, None);
             let x = Rect::from_center_size(Pos2::new(v.max.x - 8.0, v.center().y), Vec2::splat(12.0));
-            rustudio_engine::ti::paint(p.ui.painter(), x, "x", current_pal().text);
+            rostudio_engine::ti::paint(p.ui.painter(), x, "x", current_pal().text);
             if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| x.expand(3.0).contains(q)) {
                 edits.push(Edit::RemoveTag(t));
             }
@@ -3478,7 +3478,7 @@ impl Editor {
             if cancel_resp.hovered() {
                 p.ui.painter().rect_filled(cancel_rect, 2.0, current_pal().hover);
             }
-            rustudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(cancel_rect.center(), Vec2::splat(11.0)), "x", current_pal().text);
+            rostudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(cancel_rect.center(), Vec2::splat(11.0)), "x", current_pal().text);
 
             let (enter, esc) = p.ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
             if esc || cancel_resp.clicked() {
@@ -3501,7 +3501,7 @@ impl Editor {
             let x_rect = Rect::from_center_size(Pos2::new(vr.max.x - 8.0, vr.center().y), Vec2::splat(12.0));
             let val_rect = Rect::from_min_max(vr.min, Pos2::new((x_rect.min.x - 4.0).max(vr.min.x), vr.max.y));
             let x_hover = p.ui.ctx().pointer_latest_pos().is_some_and(|q| x_rect.expand(3.0).contains(q));
-            rustudio_engine::ti::paint(p.ui.painter(), x_rect, "x", if x_hover { current_pal().danger } else { current_pal().text_muted });
+            rostudio_engine::ti::paint(p.ui.painter(), x_rect, "x", if x_hover { current_pal().danger } else { current_pal().text_muted });
             if resp.clicked() && resp.interact_pointer_pos().is_some_and(|q| x_rect.expand(3.0).contains(q)) {
                 edits.push(Edit::RemoveAttr(k));
                 continue;
@@ -3518,7 +3518,7 @@ impl Editor {
                         painter.rect_filled(Rect::from_center_size(br.center(), Vec2::new(8.0, 2.0)), 0.5, pal.text_on_accent);
                     } else if *b {
                         painter.rect_filled(br, 3.0, pal.accent);
-                        rustudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
+                        rostudio_engine::ti::paint(painter, br.shrink(1.0), "check", pal.text_on_accent);
                     } else {
                         painter.rect_filled(br, 3.0, pal.checkbox_bg);
                         painter.rect_stroke(br, 3.0, Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
@@ -3534,7 +3534,7 @@ impl Editor {
                     p.ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, current_pal().border), egui::StrokeKind::Inside);
                     let tv = Rect::from_min_max(Pos2::new(sw.max.x + 6.0, val_rect.min.y), val_rect.max);
                     let on_swatch = cfg!(target_os = "android")
-                        || rustudio_core::rustudio_settings::mobile_floating_windows()
+                        || rostudio_core::rostudio_settings::mobile_floating_windows()
                         || resp.interact_pointer_pos().is_some_and(|q| q.x >= val_rect.min.x && q.x < tv.min.x + 8.0);
                     if clicked_val && on_swatch {
                         self.open_attr_color_dialog(&k, rgb);
@@ -3567,7 +3567,7 @@ impl Editor {
                     }
                 }
                 Variant::BrickColor(b) => {
-                    let rgb = rustudio_render::scene::brick_rgb(*b);
+                    let rgb = rostudio_render::scene::brick_rgb(*b);
                     let sw = Rect::from_min_size(Pos2::new(val_rect.min.x + 2.0, val_rect.center().y - 6.0), Vec2::splat(12.0));
                     p.ui.painter().rect_filled(sw, 1.0, if mixed { current_pal().input_bg } else { Color32::from_rgb(rgb[0], rgb[1], rgb[2]) });
                     p.ui.painter().rect_stroke(sw, 1.0, Stroke::new(1.0, current_pal().border), egui::StrokeKind::Inside);
@@ -3598,7 +3598,7 @@ impl Editor {
                         crate::sequence_editors::paint_color_gradient(p.ui.painter(), bar, &cs.keypoints);
                     }
                     p.ui.painter().rect_stroke(bar, 1.0, Stroke::new(1.0, current_pal().border), egui::StrokeKind::Inside);
-                    rustudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
+                    rostudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
                     if clicked_val {
                         self.open_color_seq_dialog("Attributes", Some(k.clone()), cs.clone());
                     }
@@ -3617,19 +3617,19 @@ impl Editor {
                     } else {
                         crate::sequence_editors::paint_number_sparkline(p.ui.painter(), bar, &ns.keypoints, spec);
                     }
-                    rustudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
+                    rostudio_engine::ti::paint(p.ui.painter(), Rect::from_center_size(dots.center(), Vec2::splat(13.0)), "dots", current_pal().text);
                     if clicked_val {
                         self.open_number_seq_dialog("Attributes", Some(k.clone()), spec, ns.clone());
                     }
                 }
                 Variant::Vector3(v3) => {
-                    let g = rustudio_core::math::v3(*v3);
+                    let g = rostudio_core::math::v3(*v3);
                     let shown = if mixed { MIXED_LABEL.to_string() } else { fmt_v3(g) };
                     let init = if mixed { "" } else { shown.as_str() };
                     let col = if mixed { current_pal().text_muted } else { current_pal().text };
                     if let Some(t) = self.text_cell_ex(p, &row_key, val_rect, &shown, init, col, false, clicked_val) {
                         if let Some(n) = parse_v3(&t) {
-                            edits.push(Edit::SetAttr(k, Variant::Vector3(rustudio_core::math::rv3(n))));
+                            edits.push(Edit::SetAttr(k, Variant::Vector3(rostudio_core::math::rv3(n))));
                         }
                     }
                 }
@@ -3850,7 +3850,7 @@ fn model_pivot_doc(doc: &doc::Document, r: Ref) -> Option<Xform> {
             if doc::is_a(desc.class.as_str(), "BasePart") {
                 if let Some(xf) = cf_of(doc.prop(cur, "CFrame")) {
                     let size = match doc.prop(cur, "Size") {
-                        Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                        Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                         _ => Vec3::ONE,
                     };
                     let half = Vec3::new(
@@ -3930,9 +3930,9 @@ fn attachment_cframe_from_axis(local: Xform, new_axis: Vec3, is_secondary: bool)
     }
 }
 
-fn material_physical_props(doc: &doc::Document, r: Ref) -> rustudio_core::mech::PhysicalProperties {
+fn material_physical_props(doc: &doc::Document, r: Ref) -> rostudio_core::mech::PhysicalProperties {
     if let Some(Variant::PhysicalProperties(PhysicalProperties::Custom(c))) = doc.prop(r, "CustomPhysicalProperties") {
-        return rustudio_core::mech::PhysicalProperties {
+        return rostudio_core::mech::PhysicalProperties {
             density: c.density(),
             friction: c.friction(),
             elasticity: c.elasticity(),
@@ -3945,7 +3945,7 @@ fn material_physical_props(doc: &doc::Document, r: Ref) -> rustudio_core::mech::
     let mat_name = match doc.prop(r, "Material") {
         Some(Variant::Enum(e)) => {
             let v = e.to_u32();
-            rustudio_core::api::get()
+            rostudio_core::api::get()
                 .and_then(|a| a.enums.get("Material"))
                 .and_then(|items| items.iter().find(|(_, n)| *n == v).map(|(k, _)| k.clone()))
                 .or_else(|| {
@@ -3966,7 +3966,7 @@ fn material_physical_props(doc: &doc::Document, r: Ref) -> rustudio_core::mech::
         }
         _ => "Plastic".into(),
     };
-    rustudio_core::mech::PhysicalProperties::for_material(&mat_name)
+    rostudio_core::mech::PhysicalProperties::for_material(&mat_name)
 }
 
 fn read_prop_value_doc(
@@ -3996,10 +3996,10 @@ fn read_prop_value_doc(
         }),
         "CenterOfMass" if doc::is_a(class, "BasePart") => {
             let pos = cf_of(doc.prop(r, "CFrame"))
-                .or_else(|| rustudio_render::scene::xform_of(doc, r))
+                .or_else(|| rostudio_render::scene::xform_of(doc, r))
                 .map(|x| x.pos)
                 .unwrap_or(Vec3::ZERO);
-            Some(Variant::Vector3(rustudio_core::math::rv3(pos)))
+            Some(Variant::Vector3(rostudio_core::math::rv3(pos)))
         }
         "Mass" | "AssemblyMass" | "AssemblyRootPart" | "AssemblyCenterOfMass" if doc::is_a(class, "BasePart") => {
             let size = match doc.prop(r, "Size") {
@@ -4014,9 +4014,9 @@ fn read_prop_value_doc(
                 "AssemblyMass" if anchored => Variant::String("inf".into()),
                 "AssemblyMass" => Variant::Float32(mass),
                 "AssemblyRootPart" => Variant::Ref(r),
-                _ => Variant::Vector3(rustudio_core::math::rv3(
+                _ => Variant::Vector3(rostudio_core::math::rv3(
                     cf_of(doc.prop(r, "CFrame"))
-                        .or_else(|| rustudio_render::scene::xform_of(doc, r))
+                        .or_else(|| rostudio_render::scene::xform_of(doc, r))
                         .map(|x| x.pos)
                         .unwrap_or_default(),
                 )),
@@ -4028,12 +4028,12 @@ fn read_prop_value_doc(
             let (_, local, world) = attachment_world_xform(doc, r);
             Some(match name {
                 "WorldCFrame" => Variant::CFrame(world.to_cframe()),
-                "WorldAxis" => Variant::Vector3(rustudio_core::math::rv3(world.rot.x_axis)),
-                "WorldSecondaryAxis" => Variant::Vector3(rustudio_core::math::rv3(world.rot.y_axis)),
-                "Axis" => Variant::Vector3(rustudio_core::math::rv3(local.rot.x_axis)),
-                "SecondaryAxis" => Variant::Vector3(rustudio_core::math::rv3(local.rot.y_axis)),
-                "WorldPosition" => Variant::Vector3(rustudio_core::math::rv3(world.pos)),
-                _ => Variant::Vector3(rustudio_core::math::rv3(world.orientation_deg())),
+                "WorldAxis" => Variant::Vector3(rostudio_core::math::rv3(world.rot.x_axis)),
+                "WorldSecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(world.rot.y_axis)),
+                "Axis" => Variant::Vector3(rostudio_core::math::rv3(local.rot.x_axis)),
+                "SecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(local.rot.y_axis)),
+                "WorldPosition" => Variant::Vector3(rostudio_core::math::rv3(world.pos)),
+                _ => Variant::Vector3(rostudio_core::math::rv3(world.orientation_deg())),
             })
         }
         "TransformedWorldCFrame" if class == "Bone" => {
@@ -4322,10 +4322,10 @@ fn scale_models_doc(doc: &mut doc::Document, sel: &[Ref], new_scale_val: &Varian
             let dc = desc.class.as_str();
             if doc::is_a(dc, "BasePart") {
                 let sz = match doc.prop(d, "Size") {
-                    Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                    Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                     _ => Vec3::new(4.0, 1.2, 2.0),
                 };
-                changes.push((d, ustr("Size"), Variant::Vector3(rustudio_core::math::rv3(clamp_part_size(sz * k)))));
+                changes.push((d, ustr("Size"), Variant::Vector3(rostudio_core::math::rv3(clamp_part_size(sz * k)))));
                 if let Some(x) = cf_of(doc.prop(d, "CFrame")) {
                     let npos = pivot.pos + (x.pos - pivot.pos) * k;
                     changes.push((d, ustr("CFrame"), Variant::CFrame(Xform { pos: npos, rot: x.rot }.to_cframe())));
@@ -4345,15 +4345,15 @@ fn scale_models_doc(doc: &mut doc::Document, sel: &[Ref], new_scale_val: &Varian
                 }
             } else if doc::is_a(dc, "DataModelMesh") {
                 let sc = match doc.prop(d, "Scale") {
-                    Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                    Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                     _ => Vec3::ONE,
                 };
-                changes.push((d, ustr("Scale"), Variant::Vector3(rustudio_core::math::rv3(sc * k))));
+                changes.push((d, ustr("Scale"), Variant::Vector3(rostudio_core::math::rv3(sc * k))));
                 let has_off = doc.dom.get_by_ref(d).is_some_and(|i| i.properties.contains_key(&ustr("Offset")));
                 if let Some(Variant::Vector3(off)) = doc.prop(d, "Offset") {
-                    let ov = rustudio_core::math::v3(off);
+                    let ov = rostudio_core::math::v3(off);
                     if has_off || ov != Vec3::ZERO {
-                        changes.push((d, ustr("Offset"), Variant::Vector3(rustudio_core::math::rv3(ov * k))));
+                        changes.push((d, ustr("Offset"), Variant::Vector3(rostudio_core::math::rv3(ov * k))));
                     }
                 }
             } else if doc::is_a(dc, "Model") {
@@ -4410,25 +4410,25 @@ fn set_attachment_world_prop_doc(doc: &mut doc::Document, sel: &[Ref], name: &st
                 mul(&parent_world.inverse(), &Xform::from_cframe(wcf)).orthonormalized()
             }
             ("WorldPosition", Variant::Vector3(wpos)) => {
-                let p = rustudio_core::math::v3(*wpos);
+                let p = rostudio_core::math::v3(*wpos);
                 if !p.is_finite() { continue; }
                 let new_world = Xform { pos: p, rot: cur_world.rot };
                 mul(&parent_world.inverse(), &new_world).orthonormalized()
             }
             ("WorldOrientation", Variant::Vector3(wori)) => {
-                let o = rustudio_core::math::v3(*wori);
+                let o = rostudio_core::math::v3(*wori);
                 if !o.is_finite() { continue; }
                 let new_world = Xform::from_orientation_deg(cur_world.pos, o);
                 mul(&parent_world.inverse(), &new_world).orthonormalized()
             }
-            ("Axis", Variant::Vector3(ax)) => attachment_cframe_from_axis(local, rustudio_core::math::v3(*ax), false),
-            ("SecondaryAxis", Variant::Vector3(sax)) => attachment_cframe_from_axis(local, rustudio_core::math::v3(*sax), true),
+            ("Axis", Variant::Vector3(ax)) => attachment_cframe_from_axis(local, rostudio_core::math::v3(*ax), false),
+            ("SecondaryAxis", Variant::Vector3(sax)) => attachment_cframe_from_axis(local, rostudio_core::math::v3(*sax), true),
             ("WorldAxis", Variant::Vector3(wax)) => {
-                let local_ax = parent_world.rot.transpose() * rustudio_core::math::v3(*wax);
+                let local_ax = parent_world.rot.transpose() * rostudio_core::math::v3(*wax);
                 attachment_cframe_from_axis(local, local_ax, false)
             }
             ("WorldSecondaryAxis", Variant::Vector3(wsax)) => {
-                let local_sax = parent_world.rot.transpose() * rustudio_core::math::v3(*wsax);
+                let local_sax = parent_world.rot.transpose() * rostudio_core::math::v3(*wsax);
                 attachment_cframe_from_axis(local, local_sax, true)
             }
             _ => continue,
@@ -4605,7 +4605,7 @@ fn commit_text_edit_doc(doc: &mut doc::Document, prev_sel: &[Ref], key: &str, te
         if let Some(val) = attr_val {
             let next = match &val {
                 Variant::String(_) => Some(Variant::String(text.to_string())),
-                Variant::Vector3(_) => parse_v3(text).map(|n| Variant::Vector3(rustudio_core::math::rv3(n))),
+                Variant::Vector3(_) => parse_v3(text).map(|n| Variant::Vector3(rostudio_core::math::rv3(n))),
                 Variant::Color3(_) => parse_nums(text, 3).map(|n| {
                     Variant::Color3(Color3::new(
                         n[0].clamp(0.0, 255.0) / 255.0,
@@ -4660,7 +4660,7 @@ fn commit_text_edit_doc(doc: &mut doc::Document, prev_sel: &[Ref], key: &str, te
     match parts.as_slice() {
         [_] => {
             let edit = match &value {
-                Variant::Vector3(_) => parse_v3(text).map(|n| Edit::Prop(prop.to_string(), Variant::Vector3(rustudio_core::math::rv3(n)))),
+                Variant::Vector3(_) => parse_v3(text).map(|n| Edit::Prop(prop.to_string(), Variant::Vector3(rostudio_core::math::rv3(n)))),
                 Variant::Color3(_) | Variant::Color3uint8(_) => parse_nums(text, 3).map(|n| {
                     let c = [n[0].clamp(0.0, 255.0) as u8, n[1].clamp(0.0, 255.0) as u8, n[2].clamp(0.0, 255.0) as u8];
                     Edit::Prop(prop.to_string(), color_variant(&value, c))
@@ -4679,9 +4679,9 @@ fn commit_text_edit_doc(doc: &mut doc::Document, prev_sel: &[Ref], key: &str, te
                         if valid.len() > 1 {
                             Edit::PropAxis(prop.to_string(), idx, x)
                         } else {
-                            let mut n = rustudio_core::math::v3(*v3);
+                            let mut n = rostudio_core::math::v3(*v3);
                             n[idx] = x;
-                            Edit::Prop(prop.to_string(), Variant::Vector3(rustudio_core::math::rv3(n)))
+                            Edit::Prop(prop.to_string(), Variant::Vector3(rostudio_core::math::rv3(n)))
                         }
                     })
                 }
@@ -4807,7 +4807,7 @@ pub(crate) fn is_prop_read_only_for_doc(doc: &doc::Document, sel: &[Ref], name: 
         let Some(class) = doc.class_of(r) else {
             return false;
         };
-        let ro_api = rustudio_core::api::get()
+        let ro_api = rostudio_core::api::get()
             .and_then(|a| a.lookup(class.as_str(), name))
             .is_some_and(|(_, m)| m.read_only);
         is_prop_read_only(class.as_str(), name, ro_api, any_parent_is_root)
@@ -4861,7 +4861,7 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
         Edit::Prop(name, Variant::BrickColor(b))
             if name == "BrickColor" && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "BasePart"))) =>
         {
-            let rgb = rustudio_render::scene::brick_rgb(b);
+            let rgb = rostudio_render::scene::brick_rgb(b);
             let mut changes = Vec::new();
             for &r in sel {
                 let Some(c) = doc.class_of(r) else { continue };
@@ -5031,7 +5031,7 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
                 let Some(c) = doc.class_of(r) else { continue };
                 let clamped = match (&name as &str, &v) {
                     ("Size", Variant::Vector3(v3)) if doc::is_a(c.as_str(), "BasePart") => {
-                        Variant::Vector3(rustudio_core::math::rv3(clamp_part_size(rustudio_core::math::v3(*v3))))
+                        Variant::Vector3(rostudio_core::math::rv3(clamp_part_size(rostudio_core::math::v3(*v3))))
                     }
                     ("Scale", Variant::Float32(f)) if c == "UIScale" => {
                         Variant::Float32(if f.is_finite() { f.max(0.0) } else { 0.0 })
@@ -5062,12 +5062,12 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
                 }
                 match read_prop_value_doc(doc, None, r, c.as_str(), &name) {
                     Some(Variant::Vector3(v3)) if axis < 3 => {
-                        let mut g = rustudio_core::math::v3(v3);
+                        let mut g = rostudio_core::math::v3(v3);
                         g[axis] = val;
                         if name == "Size" && doc::is_a(c.as_str(), "BasePart") {
                             g = clamp_part_size(g);
                         }
-                        changes.push((r, ustr(&name), Variant::Vector3(rustudio_core::math::rv3(g))));
+                        changes.push((r, ustr(&name), Variant::Vector3(rostudio_core::math::rv3(g))));
                     }
                     Some(Variant::Vector2(v2)) if axis < 2 => {
                         let mut xy = [v2.x, v2.y];
@@ -5187,7 +5187,7 @@ fn typed_empty(class: &str, prop: &str) -> Option<Variant> {
                 T::MaterialColors => Variant::MaterialColors(Default::default()),
                 T::SecurityCapabilities => Variant::SecurityCapabilities(rbx_dom_weak::types::SecurityCapabilities::from_bits(0)),
                 _ => {
-                    let api = rustudio_core::api::get()?;
+                    let api = rostudio_core::api::get()?;
                     let (_, m) = api.lookup(class, prop)?;
                     if m.value_type_category == "Enum" {
                         let disc = api
@@ -5202,7 +5202,7 @@ fn typed_empty(class: &str, prop: &str) -> Option<Variant> {
             });
         }
     }
-    let api = rustudio_core::api::get()?;
+    let api = rostudio_core::api::get()?;
     let (_, m) = api.lookup(class, prop)?;
     if m.value_type_category == "Enum" {
         let disc = api
@@ -5273,7 +5273,7 @@ fn enum_type_of(class: &str, prop: &str) -> Option<String> {
             return Some(e);
         }
     }
-    let api = rustudio_core::api::get()?;
+    let api = rostudio_core::api::get()?;
     let (_, m) = api.lookup(class, prop)?;
     if m.value_type_category == "Enum" && !m.value_type_name.is_empty() {
         return Some(m.value_type_name.clone());
@@ -5448,20 +5448,20 @@ mod tests {
         assert!(!super::variants_equal(&Variant::Bool(true), &Variant::Bool(false)));
     }
 
-    fn test_doc() -> (rustudio_core::doc::Document, rbx_dom_weak::types::Ref) {
-        let doc = rustudio_core::doc::Document::new_place();
+    fn test_doc() -> (rostudio_core::doc::Document, rbx_dom_weak::types::Ref) {
+        let doc = rostudio_core::doc::Document::new_place();
         let ws = doc.workspace().expect("workspace");
         (doc, ws)
     }
 
     fn cf(pos: glam::Vec3) -> rbx_dom_weak::types::Variant {
         rbx_dom_weak::types::Variant::CFrame(
-            rustudio_core::math::Xform { pos, rot: glam::Mat3::IDENTITY }.to_cframe(),
+            rostudio_core::math::Xform { pos, rot: glam::Mat3::IDENTITY }.to_cframe(),
         )
     }
 
     fn v3_var(v: glam::Vec3) -> rbx_dom_weak::types::Variant {
-        rbx_dom_weak::types::Variant::Vector3(rustudio_core::math::rv3(v))
+        rbx_dom_weak::types::Variant::Vector3(rostudio_core::math::rv3(v))
     }
 
     fn assert_vec3_near(a: glam::Vec3, b: glam::Vec3, eps: f32) {
@@ -5539,7 +5539,7 @@ mod tests {
         assert_eq!(doc.prop(model, "Scale"), Some(Variant::Float32(2.0)));
 
         // Part size doubled, position scaled around pivot (10,0,0): 10 + (4,2,0)*2 = (18,4,0)
-        let sz = match doc.prop(p1, "Size") { Some(Variant::Vector3(v)) => rustudio_core::math::v3(v), _ => panic!() };
+        let sz = match doc.prop(p1, "Size") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
         assert_vec3_near(sz, Vec3::new(8.0, 4.0, 4.0), 1e-4);
         assert_vec3_near(cf_of(doc.prop(p1, "CFrame")).unwrap().pos, Vec3::new(18.0, 4.0, 0.0), 1e-4);
         assert_vec3_near(cf_of(doc.prop(p1, "PivotOffset")).unwrap().pos, Vec3::new(2.0, 0.0, 0.0), 1e-4);
@@ -5548,9 +5548,9 @@ mod tests {
         assert_vec3_near(cf_of(doc.prop(att, "CFrame")).unwrap().pos, Vec3::new(0.0, 2.0, 0.0), 1e-4);
         assert_vec3_near(cf_of(doc.prop(joint, "C0")).unwrap().pos, Vec3::new(0.0, 4.0, 0.0), 1e-4);
         assert_vec3_near(cf_of(doc.prop(joint, "C1")).unwrap().pos, Vec3::new(0.0, -2.0, 0.0), 1e-4);
-        let msc = match doc.prop(mesh, "Scale") { Some(Variant::Vector3(v)) => rustudio_core::math::v3(v), _ => panic!() };
+        let msc = match doc.prop(mesh, "Scale") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
         assert_vec3_near(msc, Vec3::new(2.0, 2.0, 2.0), 1e-4);
-        let moff = match doc.prop(mesh, "Offset") { Some(Variant::Vector3(v)) => rustudio_core::math::v3(v), _ => panic!() };
+        let moff = match doc.prop(mesh, "Offset") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
         assert_vec3_near(moff, Vec3::new(1.0, 0.0, 0.0), 1e-4);
         assert_eq!(doc.prop(rope, "Length"), Some(Variant::Float32(10.0)));
         assert_eq!(doc.prop(rope, "Thickness"), Some(Variant::Float32(0.4)));
@@ -5723,17 +5723,17 @@ mod tests {
         // Setting BrickColor syncs both Color and BrickColor.
         apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("BrickColor".into(), Variant::BrickColor(BrickColor::BrightRed)));
         assert_eq!(doc.prop(part, "BrickColor"), Some(Variant::BrickColor(BrickColor::BrightRed)));
-        let red = rustudio_render::scene::brick_rgb(BrickColor::BrightRed);
+        let red = rostudio_render::scene::brick_rgb(BrickColor::BrightRed);
         assert_eq!(doc.prop(part, "Color"), Some(Variant::Color3uint8(Color3uint8::new(red[0], red[1], red[2]))));
 
         // Setting Color updates Color and syncs stored BrickColor to closest palette entry.
-        let blue = rustudio_render::scene::brick_rgb(BrickColor::BrightBlue);
+        let blue = rostudio_render::scene::brick_rgb(BrickColor::BrightBlue);
         apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Color".into(), Variant::Color3uint8(Color3uint8::new(blue[0], blue[1], blue[2]))));
         assert_eq!(doc.prop(part, "BrickColor"), Some(Variant::BrickColor(BrickColor::BrightBlue)));
 
         // BasePart.Size clamps axes to [0.001, 2048.0].
         apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Size".into(), v3_var(Vec3::new(-5.0, 0.0, 9999.0))));
-        let sz = match doc.prop(part, "Size") { Some(Variant::Vector3(v)) => rustudio_core::math::v3(v), _ => panic!() };
+        let sz = match doc.prop(part, "Size") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
         assert_vec3_near(sz, Vec3::new(0.001, 0.001, 2048.0), 1e-6);
 
         // UIScale.Scale clamps >= 0.0.
@@ -5890,7 +5890,7 @@ mod tests {
         commit_text_edit_doc(&mut doc, &[lv], "VectorVelocity.Y", "99");
 
         let vel = match doc.prop(lv, "VectorVelocity") {
-            Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
             other => panic!("expected Vector3, got {other:?}"),
         };
         assert_vec3_near(vel, Vec3::new(12.0, 99.0, -5.0), 1e-4);
@@ -6033,10 +6033,10 @@ mod tests {
         assert_eq!(doc.dom.get_by_ref(p1).unwrap().name, "A");
         assert_eq!(doc.dom.get_by_ref(p2).unwrap().name, "B");
 
-        if let Some(api) = rustudio_core::api::get() {
+        if let Some(api) = rostudio_core::api::get() {
             for (cname, c) in &api.classes {
                 for (mname, m) in &c.members {
-                    if m.kind == rustudio_core::api::Kind::Property && m.value_type_category == "Enum" {
+                    if m.kind == rostudio_core::api::Kind::Property && m.value_type_category == "Enum" {
                         if let Some(Variant::Enum(e)) = typed_empty(cname, mname) {
                             if let Some(items) = api.enums.get(&m.value_type_name) {
                                 if !items.is_empty() {

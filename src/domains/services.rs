@@ -194,7 +194,7 @@ pub const EVENTS: &[(&str, &str)] = &[
     ("ServerLowMemoryWarning", "DataModel"),
     ("AllowedGearTypeChanged", "DataModel"),
     ("DataChanged", "MicroProfilerService"),
-    // Prediction: nothing is resimulated in rustudio (or in a Studio test),
+    // Prediction: nothing is resimulated in rostudio (or in a Studio test),
     // so neither fires. Game scripts may index both, connect to Rollback,
     // but not to Misprediction (PluginOrOpenCloud: src/security.rs).
     ("Misprediction", "RunService"),
@@ -458,7 +458,7 @@ fn call_inner(lua: &Lua, name: &str, owner: &str, class: &str, this: Ref, args: 
                 let o = st.streams.0.get(&this).ok_or_else(|| rt_err("WebStreamClient is not connected"))?;
                 (o.kind, o.id, o.state)
             };
-            // (Both wordings are rustudio's: Studio's are not measured.)
+            // (Both wordings are rostudio's: Studio's are not measured.)
             if kind != stream::Kind::WebSocket {
                 return Err(rt_err("Send is only supported for WebSocket clients"));
             }
@@ -575,7 +575,7 @@ fn call_inner(lua: &Lua, name: &str, owner: &str, class: &str, this: Ref, args: 
         // ---------------------------------------------------- the rest
         ("ScriptService", "ResolveModulePath") => Err(rt_err("ScriptService:ResolveModulePath is not enabled")),
         ("UniqueIdLookupService", _) => Err(capability("call", name, "RemoteCommand")),
-        // rustudio has no MicroProfiler: no captured data to hand out.
+        // rostudio has no MicroProfiler: no captured data to hand out.
         ("MicroProfilerService", "GetDataSize") => ok(Value::Integer(0)),
         ("MicroProfilerService", _) => ok(Value::Integer(0)),
         ("RomarkService", _) => nothing(),
@@ -675,7 +675,7 @@ fn rss_mb() -> f64 {
 
 // ------------------------------------------------------------------ output
 
-/// A line in the session output, as rustudio's own engine lines are pushed.
+/// A line in the session output, as rostudio's own engine lines are pushed.
 fn emit(lua: &Lua, level: crate::app::Level, text: String) -> mlua::Result<()> {
     world(lua)?.output.push((level, text));
     Ok(())
@@ -1667,15 +1667,15 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     let m: Table = lua
         .load(include_str!("services.luau"))
-        .set_name("=rustudio.services")
+        .set_name("=rostudio.services")
         .call(rs)?;
     lua.set_named_registry_value("svc_impl", m)?;
     let start = lua.create_function(http_start)?;
     let poll = lua.create_function(http_poll)?;
-    lua.load(HTTP_LUA).set_name("=rustudio.services.http").call::<()>((start, poll))?;
+    lua.load(HTTP_LUA).set_name("=rostudio.services.http").call::<()>((start, poll))?;
     let ser = lua.create_function(serialize)?;
     let deser = lua.create_function(deserialize)?;
-    lua.load(SER_LUA).set_name("=rustudio.services.serialization").call::<()>((ser, deser))?;
+    lua.load(SER_LUA).set_name("=rostudio.services.serialization").call::<()>((ser, deser))?;
     Ok(())
 }
 

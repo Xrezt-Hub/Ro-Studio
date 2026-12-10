@@ -843,7 +843,7 @@ fn write_clipboard(text: &str) -> Result<()> {
         if cm.is_null() {
             return Err(jni::errors::Error::NullPtr("ClipboardManager"));
         }
-        let label = env.new_string("rustudio")?;
+        let label = env.new_string("rostudio")?;
         let jtext = env.new_string(text)?;
         let clip = env
             .call_static_method(
@@ -863,7 +863,7 @@ fn write_clipboard(text: &str) -> Result<()> {
 /// returned slot when the main thread gets to it (a frame or two); the
 /// editor's thread doesn't wait (see [`clipboard_set`]). Android 10+
 /// answers only the app whose window has the input focus — the editor's,
-/// once it is in front — and Android 12+ may show "rustudio pasted from
+/// once it is in front — and Android 12+ may show "rostudio pasted from
 /// your clipboard" for a read.
 pub fn clipboard_get_later() -> ClipboardAnswer {
     let slot: ClipboardAnswer = std::sync::Arc::new(std::sync::Mutex::new(None));
@@ -1071,7 +1071,7 @@ pub fn hardware_input_devices() -> Result<HardwareInput> {
     })
 }
 
-/// Sets Android window `layoutInDisplayCutoutMode` via `RustudioActivity.setDisplayCutoutMode`.
+/// Sets Android window `layoutInDisplayCutoutMode` via `RoStudioActivity.setDisplayCutoutMode`.
 /// `avoid_cutout == true` uses `LAYOUT_IN_DISPLAY_CUTOUT_MODE_NEVER` (0),
 /// `false` uses `ALWAYS` (API 30+) / `SHORT_EDGES` (API 28-29) (1).
 pub fn set_display_cutout_mode(avoid_cutout: bool) {
@@ -1156,7 +1156,7 @@ pub fn display_cutout_insets() -> [i32; 4] {
     res
 }
 
-/// Requests or releases Android API 26+ pointer capture on RustudioActivity's captureView.
+/// Requests or releases Android API 26+ pointer capture on RoStudioActivity's captureView.
 pub fn set_pointer_capture(capture: bool) {
     if sdk_int() < 26 {
         return;
@@ -1197,7 +1197,7 @@ pub fn install_apk(apk_path: &std::path::Path) -> Result<String> {
 }
 
 /// Relaunches the app in a fresh task and terminates the current process
-/// via `RustudioActivity.restartApp()`.
+/// via `RoStudioActivity.restartApp()`.
 pub fn restart_app() {
     let _ = with_activity(|env, activity| {
         env.call_method(activity, jni_str!("restartApp"), jni_sig!("()V"), &[])?;
@@ -1206,7 +1206,7 @@ pub fn restart_app() {
 }
 
 /// Closes the app task cleanly and terminates the process via
-/// `RustudioActivity.exitApp()`.
+/// `RoStudioActivity.exitApp()`.
 pub fn exit_app() {
     let _ = with_activity(|env, activity| {
         env.call_method(activity, jni_str!("exitApp"), jni_sig!("()V"), &[])?;

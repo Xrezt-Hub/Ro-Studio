@@ -213,7 +213,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         Ok(())
     })?;
     lua.load(SOURCE)
-        .set_name("=rustudio.pages")
+        .set_name("=rostudio.pages")
         .call::<()>((register, current, begin, commit))
 }
 

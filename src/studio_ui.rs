@@ -3,8 +3,8 @@
 //! Help with Studio's items, order and shortcuts), the top row (run type,
 //! Play / Pause / Stop on the left, the ribbon tabs in the middle, the
 //! account at the right) and the ribbon tabs (Home, Model, Avatar, UI,
-//! Script, Plugins). What rustudio can't do yet is shown disabled, never
-//! left out or faked. Names and icons are rustudio's own (Tabler, crates/rustudio-engine/src/ti.rs).
+//! Script, Plugins). What rostudio can't do yet is shown disabled, never
+//! left out or faked. Names and icons are rostudio's own (Tabler, crates/rostudio-engine/src/ti.rs).
 //!
 //! This file: the state and the menus' contents; studio_actions.rs: what
 //! each item does; studio_ribbon.rs: the top row and the ribbon.
@@ -137,8 +137,8 @@ pub struct UiState {
     pub show_gui: bool,
     pub show_view_selector: bool,
     /// View > Play Fills the Screen: a played game alone over the window
-    /// (RustudioApp::play_fills_screen); on by default on a phone or
-    /// tablet, RUSTUDIO_PLAY_FULL=1 / 0 sets it.
+    /// (RoStudioApp::play_fills_screen); on by default on a phone or
+    /// tablet, ROSTUDIO_PLAY_FULL=1 / 0 sets it.
     pub play_full: bool,
     pub grid_size: f32,
     pub about: bool,
@@ -179,13 +179,13 @@ impl Default for UiState {
             popped_class: None,
             zoom: 1.0,
             show_gui: true,
-            show_view_selector: rustudio_core::rustudio_settings::show_view_selector(),
-            play_full: match std::env::var("RUSTUDIO_PLAY_FULL").ok().as_deref() {
+            show_view_selector: rostudio_core::rostudio_settings::show_view_selector(),
+            play_full: match std::env::var("ROSTUDIO_PLAY_FULL").ok().as_deref() {
                 Some("0") => false,
                 Some(_) => true,
                 None => cfg!(target_os = "android"),
             },
-            grid_size: rustudio_core::mech::GRID_SPACING,
+            grid_size: rostudio_core::mech::GRID_SPACING,
             about: false,
             graphics_settings: false,
             studio_settings: Default::default(),
@@ -199,8 +199,8 @@ impl Default for UiState {
 }
 
 fn recent_file() -> PathBuf {
-    let base = rustudio_core::paths::config();
-    base.join("rustudio").join("recent.txt")
+    let base = rostudio_core::paths::config();
+    base.join("rostudio").join("recent.txt")
 }
 
 fn load_recent() -> Vec<PathBuf> {
@@ -214,9 +214,9 @@ fn load_recent() -> Vec<PathBuf> {
 }
 
 /// Remembers an opened file or folder for File > Recent (newest first).
-/// Test runs (RUSTUDIO_NO_RECENT; the harness sets it) don't.
+/// Test runs (ROSTUDIO_NO_RECENT; the harness sets it) don't.
 pub fn remember_recent(ui: &mut UiState, p: &std::path::Path) {
-    if std::env::var_os("RUSTUDIO_NO_RECENT").is_some() {
+    if std::env::var_os("ROSTUDIO_NO_RECENT").is_some() {
         return;
     }
     let p = p.to_path_buf();
@@ -228,7 +228,7 @@ pub fn remember_recent(ui: &mut UiState, p: &std::path::Path) {
 
 /// Writes File > Recent (the Start Page's Remove from Recent too).
 pub fn save_recent(ui: &UiState) {
-    if std::env::var_os("RUSTUDIO_NO_RECENT").is_some() {
+    if std::env::var_os("ROSTUDIO_NO_RECENT").is_some() {
         return;
     }
     let f = recent_file();
@@ -286,8 +286,8 @@ pub const FILE: &[M] = &[
     S,
     I("Open Auto Saves", "", "auto_saves"),
     S,
-    I("About rustudio", "", "about"),
-    I("Restart rustudio", "", "restart"),
+    I("About rostudio", "", "about"),
+    I("Restart rostudio", "", "restart"),
     S,
     I("Exit", "", "exit"),
 ];
@@ -330,7 +330,7 @@ pub const VIEW: &[M] = &[
     I("Play Fills the Screen", "", "play_full"),
     // Which adapter and driver draw the 3D view; on Android the Mesa
     // driver switch (src/graphics_settings.rs). The quality settings are
-    // File > Studio Settings > rustudio > Performance.
+    // File > Studio Settings > rostudio > Performance.
     I("GPU & Display Info...", "", "graphics_settings"),
     I("Performance Overlay", "", "perf_overlay"),
     I("Editor Virtual Joystick", "", "editor_joystick"),
@@ -634,7 +634,7 @@ mod tests {
     fn ribbon_tab_icons_exist() {
         for tab in RibbonTab::ALL {
             assert!(
-                rustudio_engine::ti::has(tab.icon()),
+                rostudio_engine::ti::has(tab.icon()),
                 "RibbonTab::{tab:?} icon {:?} missing from Tabler",
                 tab.icon()
             );

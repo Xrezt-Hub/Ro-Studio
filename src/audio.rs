@@ -4,7 +4,7 @@
 //! Every sound is keyed by a caller-chosen `u64` (normally the Sound instance's id). Each key
 //! owns one rodio `Player` connected to a shared mixer. The output device is opened lazily on
 //! the first `play()` from a helper thread, so `Audio::new()` never blocks or panics. When
-//! `RUSTUDIO_NO_AUDIO` is set, or no device can be opened, the engine runs silently: it still
+//! `ROSTUDIO_NO_AUDIO` is set, or no device can be opened, the engine runs silently: it still
 //! opens and pulls the same stream a device would play (so a sound that can't play fails the
 //! same way in headless runs), tracks pause/speed/loop state and times every sound with
 //! its decoded length and `Instant`, so `TimePosition`, `IsPlaying`, `Ended` and `DidLoop` keep
@@ -279,7 +279,7 @@ impl<S: Source> Source for Primed<S> {
 }
 
 enum Output {
-    /// RUSTUDIO_NO_AUDIO or a test: silent forever.
+    /// ROSTUDIO_NO_AUDIO or a test: silent forever.
     Disabled,
     Unopened,
     Opening {
@@ -472,9 +472,9 @@ impl Default for Audio {
 impl Audio {
     /// Never blocks or panics: the device is opened on the first `play()`.
     pub fn new() -> Audio {
-        let off = std::env::var_os("RUSTUDIO_NO_AUDIO").is_some_and(|v| !v.is_empty() && v != "0");
+        let off = std::env::var_os("ROSTUDIO_NO_AUDIO").is_some_and(|v| !v.is_empty() && v != "0");
         let mut a = Audio::silent();
-        if let Some(path) = std::env::var_os("RUSTUDIO_AUDIO_CAPTURE") {
+        if let Some(path) = std::env::var_os("ROSTUDIO_AUDIO_CAPTURE") {
             let (m, source) = rodio::mixer::mixer(
                 ChannelCount::new(2).unwrap(),
                 SampleRate::new(dsp::RATE).unwrap(),
@@ -531,7 +531,7 @@ impl Audio {
         let (tx, rx) = mpsc::channel();
         let (hold_tx, hold_rx) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new()
-            .name("rustudio-audio".into())
+            .name("rostudio-audio".into())
             .spawn(move || {
                 match rodio::DeviceSinkBuilder::open_default_sink() {
                     Ok(mut sink) => {
@@ -581,7 +581,7 @@ impl Audio {
                     match got {
                         Ok(m) => Output::Ready(m),
                         Err(e) => {
-                            eprintln!("rustudio: {e}; sounds will be silent");
+                            eprintln!("rostudio: {e}; sounds will be silent");
                             self.hold = None;
                             Output::Failed(e)
                         }
@@ -644,7 +644,7 @@ impl Audio {
         // The same stream (decoder, seek, loop wrapper, resampler, effects)
         // is opened with or without a device and must yield audio, so a
         // sound that would play nothing fails here, and headless runs
-        // (RUSTUDIO_NO_AUDIO) fail the same way a real run does.
+        // (ROSTUDIO_NO_AUDIO) fail the same way a real run does.
         let per_sec = dec.sample_rate().get() as f64 * dec.channels().get() as f64;
         let pos = seek_to(&mut dec, start);
         let ctl = Arc::new(Ctl {
@@ -700,7 +700,7 @@ impl Audio {
                 if len.secs.get().is_none() && !len.scanning.swap(true, Ordering::AcqRel) {
                     let (cell, data) = (len.clone(), bytes.clone());
                     let _ = std::thread::Builder::new()
-                        .name("rustudio-audio-len".into())
+                        .name("rostudio-audio-len".into())
                         .spawn(move || {
                             if let Some(l) = decoder(&data).ok().and_then(length_of) {
                                 let _ = cell.secs.set(l);
@@ -747,7 +747,7 @@ impl Audio {
     /// Configure buses root-first, then the sound; shared buses process the sum once.
     pub fn configure(&mut self, key: u64, groups: Vec<(u64, Settings)>, settings: Settings) {
         if !self.routes.contains_key(&key) {
-            if let Some(path) = std::env::var_os("RUSTUDIO_AUDIO_RMS") {
+            if let Some(path) = std::env::var_os("ROSTUDIO_AUDIO_RMS") {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -1091,7 +1091,7 @@ mod tests {
 
     #[test]
     fn audio_env_disables_output() {
-        std::env::set_var("RUSTUDIO_NO_AUDIO", "1");
+        std::env::set_var("ROSTUDIO_NO_AUDIO", "1");
         let a = Audio::new();
         assert!(!a.available());
         assert!(!Audio::silent().available());
@@ -1452,9 +1452,9 @@ fn ogg_vorbis_frames(b: &[u8]) -> Option<usize> {
 
 /// AudioDeviceOutput's device: the Audio* graph's interleaved stereo 48 kHz
 /// blocks, played on the default device (opened on first use from a helper
-/// thread) or, with RUSTUDIO_GRAPH_CAPTURE=path.wav, written to a float WAV
+/// thread) or, with ROSTUDIO_GRAPH_CAPTURE=path.wav, written to a float WAV
 /// by a thread that pulls them in real time like a device (silent; for
-/// parity captures). Never opened with RUSTUDIO_NO_AUDIO and no capture.
+/// parity captures). Never opened with ROSTUDIO_NO_AUDIO and no capture.
 /// Muted / master volume apply as for Sounds.
 ///
 /// The graph runs on the device's clock, as Studio's mixer thread does: each
@@ -1489,8 +1489,8 @@ const GRAPH_LATENCY_MAX: f64 = 0.25;
 fn graph_device() -> Option<&'static Arc<GraphDevice>> {
     static DEV: OnceLock<Option<Arc<GraphDevice>>> = OnceLock::new();
     DEV.get_or_init(|| {
-        let capture = std::env::var_os("RUSTUDIO_GRAPH_CAPTURE").filter(|v| !v.is_empty());
-        let off = std::env::var_os("RUSTUDIO_NO_AUDIO").is_some_and(|v| !v.is_empty() && v != "0");
+        let capture = std::env::var_os("ROSTUDIO_GRAPH_CAPTURE").filter(|v| !v.is_empty());
+        let off = std::env::var_os("ROSTUDIO_NO_AUDIO").is_some_and(|v| !v.is_empty() && v != "0");
         // Unit tests never open the speakers.
         if (off || cfg!(test)) && capture.is_none() {
             return None;
@@ -1509,7 +1509,7 @@ fn graph_device() -> Option<&'static Arc<GraphDevice>> {
                 // and the WAV header is rewritten every second.
                 std::mem::forget(tx);
                 std::thread::Builder::new()
-                    .name("rustudio-graph-capture".into())
+                    .name("rostudio-graph-capture".into())
                     .spawn(move || {
                         if let Err(e) = crate::audio_capture::run(path.into(), src, rx) {
                             eprintln!("graph capture: {e}");
@@ -1518,7 +1518,7 @@ fn graph_device() -> Option<&'static Arc<GraphDevice>> {
                     .is_ok()
             }
             None => std::thread::Builder::new()
-                .name("rustudio-graph-audio".into())
+                .name("rostudio-graph-audio".into())
                 .spawn(move || {
                     if let Ok(mut sink) = rodio::DeviceSinkBuilder::open_default_sink() {
                         sink.log_on_drop(false);
@@ -1553,7 +1553,7 @@ pub fn graph_demand() -> Option<(usize, usize)> {
     let queued = dev.q.lock().ok()?.len() / 2;
     let starved = dev.starved.swap(0, Ordering::Relaxed) as usize / 2;
     let fill = graph_fill(queued, starved, dev.fed.load(Ordering::Relaxed), frame, peak);
-    if fill.0 > 0 && std::env::var_os("RUSTUDIO_GRAPH_CAPTURE").is_some() {
+    if fill.0 > 0 && std::env::var_os("ROSTUDIO_GRAPH_CAPTURE").is_some() {
         // Parity captures: say where a gap comes from (a game-thread stall).
         eprintln!(
             "graph audio: the game stalled {:.0} ms; {:.1} ms the device played as silence were dropped",

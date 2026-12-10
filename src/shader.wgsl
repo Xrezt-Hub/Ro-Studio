@@ -1,4 +1,4 @@
-// rustudio viewport shader: sky, parts, lines, shadows and the final image.
+// rostudio viewport shader: sky, parts, lines, shadows and the final image.
 //
 // Lighting follows Roblox Studio's own shaders and measurements (see
 // docs/MECHANICS.md, "Lighting"): colours are linearised by squaring (gamma 2.0),
@@ -9,7 +9,7 @@
 
 // The lite shader (quality.rs `RenderSettings::lite`; render.rs
 // shader_source puts `LITE`, a bitmask, in front of this file: the phone
-// levels 1 to 3 build with 7, `RUSTUDIO_LITE` any): what the part, terrain
+// levels 1 to 3 build with 7, `ROSTUDIO_LITE` any): what the part, terrain
 // and water fragment shaders leave out. Decided when the module is
 // compiled, so each branch on these below folds away in the driver's
 // compiler, as Studio's LQ shader variants are separate programs.
@@ -333,7 +333,7 @@ fn fog_rgb() -> vec3<f32> {
 fn fog_rgb_at(world: vec3<f32>) -> vec3<f32> {
     if (g.fog.z > 2.5) {
         // Studio's part FS: the prefiltered sky cube along the view ray at
-        // mip max(Offset, visibility) x 5; rustudio's skybox has more mips
+        // mip max(Offset, visibility) x 5; rostudio's skybox has more mips
         // than that cube, so its top levels are skipped.
         let rel = world - g.cam_pos.xyz;
         let vis = 1.0 - fog_amount(length(rel));
@@ -677,7 +677,7 @@ fn brdf_ab(rough: f32, nv: f32) -> vec2<f32> {
 }
 
 /// The prefiltered environment a part reflects along `r` at roughness
-/// `rough` (mip roughness x 5 of Studio's cube; rustudio's cubes have more
+/// `rough` (mip roughness x 5 of Studio's cube; rostudio's cubes have more
 /// mips, so their top levels are skipped): indoors the indoor cube, outdoors
 /// the sky tinted by SkyGradientBottom..Top by the ray's height, blended by
 /// the skylight (HQ part FS).
@@ -994,7 +994,7 @@ fn fs_decal_depth(in: PartOut) -> @location(0) vec4<f32> {
 // see-through parts are drawn into a copy of the scene in that encoding
 // (fs_see_encode, then fs_part_enc, then fs_see_decode: render.rs).
 var<private> ENC_OUT: bool = false;
-// The encoding's exponent on rustudio's linear light: Studio's own is a
+// The encoding's exponent on rostudio's linear light: Studio's own is a
 // square root, but 0.525 fits its pixels (131 probe cells within 4 levels
 // but the alpha-to-coverage ones; 0.5 left them 3 levels dark on average,
 // up to 9), i.e. Studio's linear light grows a little faster than colour².
@@ -1427,7 +1427,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         let local = local_pbr(in.world, select(n, normalize(in.normal), g.sun_color.w > 0.5), v, rough, f0, kd, sS);
         light += local.diffuse;
         sun_spec += local.specular;
-        // RUSTUDIO_SHADE_DEBUG light / local / sun / ambient: that light alone, no albedo.
+        // ROSTUDIO_SHADE_DEBUG light / local / sun / ambient: that light alone, no albedo.
         if (g.sky_rot.z > 4.5) {
             let dm = g.sky_rot.z;
             var dl = light;
@@ -1482,7 +1482,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     if ((mode == 1u || mode >= 3u) && any(in.emissive > vec3<f32>(0.0))) {
         c += t.rgb * emask * in.emissive;
     }
-    // Debug views (RUSTUDIO_SHADE_DEBUG): world normal, or surface colour.
+    // Debug views (ROSTUDIO_SHADE_DEBUG): world normal, or surface colour.
     if (g.sky_rot.z > 0.5 && g.sky_rot.z < 1.5) {
         c = sq(n * 0.5 + vec3<f32>(0.5));
     } else if (g.sky_rot.z > 1.5 && g.sky_rot.z < 2.5) {
@@ -2102,7 +2102,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
         c = mix(c, fog_rgb_at(in.world), f);
     }
     if (g.sky_rot.z > 3.5) {
-        // RUSTUDIO_SHADE_DEBUG=skylight: the sky a point sees.
+        // ROSTUDIO_SHADE_DEBUG=skylight: the sky a point sees.
         c = vec3<f32>(sv);
     }
     return vec4<f32>(c, 1.0);

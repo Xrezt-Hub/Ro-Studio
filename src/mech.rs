@@ -43,7 +43,7 @@ pub const TECHNOLOGY_FUTURE: u32 = 4; // Enum.Technology.Future: PrioritizeLight
 pub const TERRAIN_BRUSH_INTERVAL_S: f32 = 1.0 / 30.0; // Terrain Editor: one brush application per this while the button is held (estimated, not measured in Studio)
 pub const UNDERWATER_FOG: [f32; 2] = [1.066, 0.00137]; // camera in terrain water: visibility = clamp(2^(a − k·d) − 1, 0, 1) toward the lit WaterColor (Studio's exp2 fog form, fs FogParams); fitted to Place B's lake (F4, Place B-terrain 22 s: hit distances 63–698 studs, linear-light blue channel, < 0.02 off): clear to 48 studs, gone by 778
 pub const RANDOM_PCG_INC: u64 = 0x69; // Random: PCG32 (multiplier 0x5851f42d4c957f2d) with increment 105, seeded like pcg32_srandom; NextNumber = (second draw << 32 | first) × 2^-64, NextNumber(a, b) = min(1 − t) + max·t clamped; matches Studio's sequences for seeds 0, 1, 1001, 1005, 123456789
-pub const TECHNOLOGY_NO_TONE_CURVE: [u32; 1] = [2]; // Enum.Technology Compatibility only (Studio migrates it on load to Voxel + a ColorGradingEffect TonemapperPreset Retro, roughly sqrt). Measured 2026-11-08 in Studio (~/.cache/rustudio/lightov/tone/REPORT.md): Legacy, Voxel, ShadowMap and Future all draw the Default curve, bit-identical (RMS 1.03 levels on TONE_CURVE); round 21 had Legacy/Voxel curve-free, which only offset the sRGB texel decode fixed in 3f3dffc
+pub const TECHNOLOGY_NO_TONE_CURVE: [u32; 1] = [2]; // Enum.Technology Compatibility only (Studio migrates it on load to Voxel + a ColorGradingEffect TonemapperPreset Retro, roughly sqrt). Measured 2026-11-08 in Studio (~/.cache/rostudio/lightov/tone/REPORT.md): Legacy, Voxel, ShadowMap and Future all draw the Default curve, bit-identical (RMS 1.03 levels on TONE_CURVE); round 21 had Legacy/Voxel curve-free, which only offset the sRGB texel decode fixed in 3f3dffc
 pub const TECHNOLOGY_QUALITY: [u32; 2] = [3, 4]; // Enum.Technology ShadowMap, Future: PrioritizeLightingQuality on when not saved (control place, Future, reads true; Place B, ShadowMap, reads true; Place A, Voxel, false)
 /// Services every place has in Studio even when its file doesn't list them
 /// (made on load). Checked against offline Studio by tools/fidelity (the
@@ -71,7 +71,7 @@ pub const LOOK_DEG_PER_PX: f32 = 0.25;
 // FLY_BASE_STEP × CAMERA_SPEED studs; after
 // FLY_RAMP_AFTER_TICKS ticks of holding (no Shift) the step becomes
 // min(ticks / FLY_RAMP_TICKS_PER_STUD, FLY_STEP_CAP). Studio ticks once per
-// rendered frame; rustudio uses the rate that matches the offline Studio's measurement.
+// rendered frame; rostudio uses the rate that matches the offline Studio's measurement.
 pub const CAMERA_SPEED: f32 = 1.5; // "Camera Speed" default,
 pub const FLY_BASE_STEP: f32 = 0.5;
 pub const FLY_RAMP_AFTER_TICKS: f32 = 120.0;
@@ -146,10 +146,10 @@ pub const ATMOS_DECAY_LIN: f32 = 4.0; // glare exponent per channel = exp2((1 �
 pub const ATMOS_FOG_DENSITY_K: f32 = 0.1; // part fog with an Atmosphere: FogParams.z = −0.14427·clamp(Density,0,1)^4, i.e. visibility = e^(−this·Density⁴·studs)
 pub const ATMOS_FOG_DENSITY_POW: f32 = 4.0;
 pub const ATMOS_FOG_MIP: f32 = 5.0; // fog colour = the sky cube along the view ray at mip max(Offset, visibility) × this (DefaultUnified*FS)
-pub const ATMOS_ENV_CUBE_LEVELS: f32 = 8.0; // mips of Studio's prefiltered sky cube the fog reads (estimated: 128 px); rustudio's skybox has more, so the fog lod is offset by the difference
+pub const ATMOS_ENV_CUBE_LEVELS: f32 = 8.0; // mips of Studio's prefiltered sky cube the fog reads (estimated: 128 px); rostudio's skybox has more, so the fog lod is offset by the difference
 pub const ENV_PREFILTER_SIZE: u32 = 128; // the face size of that cube (2^(ATMOS_ENV_CUBE_LEVELS − 1)): render::cube_mips GGX-filters the sky's levels below it (Studio's FastConvolutionPS)
 pub const ENV_PREFILTER_SAMPLES: usize = 64; // GGX importance samples per texel of those levels (each reads the box chain at its solid angle)
-pub const ATMOS_HAZE_K: f32 = 2.65; // haze = skybox irradiance(dir) × Color² × mean irradiance × this (structure from AdvSkyFS +; this factor is Lighting's members, not yet read: measured on two Colors, day and night alike: 2.93-3.12 from the faces in Python, 2.65 once rustudio draws it (its haze read 6 % over Studio at 2.95))
+pub const ATMOS_HAZE_K: f32 = 2.65; // haze = skybox irradiance(dir) × Color² × mean irradiance × this (structure from AdvSkyFS +; this factor is Lighting's members, not yet read: measured on two Colors, day and night alike: 2.93-3.12 from the faces in Python, 2.65 once rostudio draws it (its haze read 6 % over Studio at 2.95))
 pub const TONE_CURVE: [f32; 5] = [6.0402, 0.0064675, 2.41386, 0.656391, 1.157207]; // Default tone curve a..e: y = x(ax+b)/(x(ax+c)+d)·e, fitted to 16 Studio screenshots, RMS 0.38 levels
 pub const LIGHT_INTENSITY: f32 = 1.06; // local light = Color² × Brightness × 1.06 × falloff × N·L (fit over 5 configurations)
 pub const LIGHT_MAX_RANGE: f32 = 120.0; // Range setters clamp to [0, 120]: SpotLight, PointLight/SurfaceLight
@@ -260,18 +260,18 @@ pub const HUMANOID_BRAKE_PER_FRICTION: f32 = 2270.0; // (same fit; residuals und
 pub const HUMANOID_CEILING_BOUNCE: f32 = 0.5; // the head hitting a ceiling sends the root back down at this × its speed (fitted: Studio's ceiling jump lands 0.11 s after the jump; Plastic elasticity 0.5)
 pub const HUMANOID_WALL_BOUNCE_FRICTION: f32 = 0.8; // on a floor, a body that walked into a wall bounces off it and its slide along it loses this × the wall's friction mix × the speed pushed into it (Plastic: 0.24; fitted, round 25: Studio's wall_slide averages 8.62 instead of 11.31 studs/s at 45°, both rigs; round 22's 0.122 was fitted to wall_slide's peaks). Held flush (pressed in the air, then landing) it loses the full Coulomb mix: Plastic 0.3, R6 wall_jump_diag after landing 2.87 = 7.16 − 0.3 × 14.31, corner 7.92 = 11.31 × 0.7 once settled (round 26: R15's faster ~5 there was the wall's end, not friction). The body also turns flush to the wall
 pub const HUMANOID_BOX_CHAMFER: f32 = 0.3; // the body box's vertical edges are cut this far (at most 0.6 × its smaller half-width): Studio's box pivots round a wall's end and gets free ~0.3 studs sooner (movement-wall wall_jump_diag: R6 starts leaving at x 8.64, a square box at 9.0; R15 ~8.6) and turns away (yaw +0.17 R6, +0.30 R15); the cut edge's slanted normal does both (estimated, round 26)
-pub const HUMANOID_JUMP_WALL_HOLD_S: f32 = 0.03; // jumping while walking into a wall, Studio stays Jumping this long, its step re-applying the take-off speed (Jumping adds mass × (1.06 × GetJumpVelocity − v·up) each step until that is ≤ 1e-6, which the wall's friction keeps from happening): movement-wall wall_jump_diag Jumping lasts 0.034–0.048 s in 6 of 6 runs over 3 captures, a free jump 0.007; rustudio's own samples land a frame late, so the measured 0.04 rose too far (fitted, round 26: diagonal rise 8.31 R6 / 8.16 R15 for Studio's 8.0–8.4 / 8.7–9.1)
+pub const HUMANOID_JUMP_WALL_HOLD_S: f32 = 0.03; // jumping while walking into a wall, Studio stays Jumping this long, its step re-applying the take-off speed (Jumping adds mass × (1.06 × GetJumpVelocity − v·up) each step until that is ≤ 1e-6, which the wall's friction keeps from happening): movement-wall wall_jump_diag Jumping lasts 0.034–0.048 s in 6 of 6 runs over 3 captures, a free jump 0.007; rostudio's own samples land a frame late, so the measured 0.04 rose too far (fitted, round 26: diagonal rise 8.31 R6 / 8.16 R15 for Studio's 8.0–8.4 / 8.7–9.1)
 pub const HUMANOID_JUMP_WALL_SLIDE_MIN: f32 = 0.2; // … only when the walk also slides along the wall by more than this × its length: straight in (wall_jump) Studio's Jumping lasts one step (R6 3 of 3 captures, R15 1 of 3; the other two 0.042), at 26.6° (wall_jump_diag, 0.45 of the walk along it) 0.034–0.048 (estimated threshold, round 26)
-pub const HUMANOID_WALL_AIR_GRIP: f32 = 32.0; // after a jump into a wall its friction brakes the rise by this (studs/s²) on top of gravity (fitted, round 26: straight in Studio rises 6.55–6.76 for a free 7.27 (rustudio 6.54); the first frames read 20–90, noisy; then the body has drifted off the wall and falls at g)
+pub const HUMANOID_WALL_AIR_GRIP: f32 = 32.0; // after a jump into a wall its friction brakes the rise by this (studs/s²) on top of gravity (fitted, round 26: straight in Studio rises 6.55–6.76 for a free 7.27 (rostudio 6.54); the first frames read 20–90, noisy; then the body has drifted off the wall and falls at g)
 pub const HUMANOID_WALL_AIR_GRIP_S: f32 = 0.1; // … for this long after the take-off (the same lanes: gone by ~0.1 s)
 pub const HUMANOID_WALL_AIR_PUSH: f32 = 0.30; // in the air the slide along a wall gains this × the speed pushed into it instead (R15; fitted, movement-wall wall_jump_diag: Studio 11.44 studs/s along the wall for 7.16 + 14.31 into it, 0.30; round 25 had one 0.28 for both rigs, round 26's slow start after a jump made the plateau count)
 pub const HUMANOID_WALL_AIR_PUSH_R6: f32 = 0.22; // … R6 (fitted to where it lands, x 7.24 / 7.30 / 7.93 over three captures; its plateau reads 10.5–10.8, 0.24–0.26, but 0.25 lands it ~0.3 studs late). Measured per rig: R15 collides with four parts (root, Upper/LowerTorso, Head; a deeper 1.16-stud box), R6 with two (Torso, Head), and its contacts differ (round 26)
 pub const HUMANOID_WALL_AIR_ACCEL: f32 = 70.0; // … reached at this many studs/s² (fitted, round 26: movement-wall wall_jump_diag ramps 5 → 10.6 within ~0.08 s once the grip below ends, R6 ~75, R15 ~65; round 25's 50 started at once and averaged the slow start in)
 pub const HUMANOID_WALL_GRIP_SLIDE_ACCEL: f32 = 20.0; // … while the wall's grip brakes the rise after a jump into it (HUMANOID_WALL_AIR_GRIP_S) the slide speeds up only this fast, and not at all while Jumping is held (the same lanes: R6 2.89 held, then 3.2 / 3.8 / 4.3 / 4.7 / 5.05 at 0.02 s steps; R15 3.34 held, then 3.9 → 5.2) (fitted, round 26)
 pub const HUMANOID_WALL_LAND_DECEL: f32 = 50.0; // landing from that slide, the floor's slower one is reached at this many studs/s² (round 25: R15 11.5 → 8.2 → 5.9 → 3.8 at 0.05 s steps; R6 is faster, 10.4 → 2.5 in ~0.08 s)
-pub const HUMANOID_WALL_NORMAL_Y: f32 = 0.7; // a body-box contact whose normal is flatter than this is a wall (rustudio's own)
-pub const HUMANOID_BOX_SKIN: f32 = 0.02; // the body box's contact offset (rustudio's own)
-pub const HUMANOID_BOX_CLIMB_DEG: f32 = 5.0; // the body box itself never climbs slopes steeper than this: the floor rays do the climbing (rustudio's own)
+pub const HUMANOID_WALL_NORMAL_Y: f32 = 0.7; // a body-box contact whose normal is flatter than this is a wall (rostudio's own)
+pub const HUMANOID_BOX_SKIN: f32 = 0.02; // the body box's contact offset (rostudio's own)
+pub const HUMANOID_BOX_CLIMB_DEG: f32 = 5.0; // the body box itself never climbs slopes steeper than this: the floor rays do the climbing (rostudio's own)
 pub const WATER_DRAG_PER_PART: f32 = 13.4; // water drag /s on a swimming Humanoid = this × its parts / its mass; against SWIM_GAIN 35 it settles at 35 / (35 + drag) × WalkSpeed (fitted, round 22 movement_probe water: Studio R15 16 parts, mass 14.26 → 11.12 studs/s at 16; R6 7 parts, 12.6 → 13.26; this predicts 11.14 and 13.20)
 pub const CHARACTER_RADIUS: f32 = 1.0;
 pub const CHARACTER_HALF_HEIGHT: f32 = 1.5; // capsule: 5 studs tall
@@ -434,7 +434,7 @@ pub const TERRAIN_OCCUPANCY_SCALE: f32 = 255.0; // occupancy byte = round(share 
 /// material in without its texture pack, where it isn't the pack's
 /// avgAlbedo (FStringTerrainColorTable): grey materials come out greener
 /// and less blue. Measured round 26 (tools/fidelity terraincolor, flat
-/// slabs lit by Ambient 128 alone: Studio's linear colour over rustudio's,
+/// slabs lit by Ambient 128 alone: Studio's linear colour over rostudio's,
 /// times avgAlbedo); the rest, and any material a place recolours with
 /// Terrain.MaterialColors, keep avgAlbedo.
 pub const TERRAIN_FALLBACK_ALBEDO: &[(u8, [u8; 3])] = &[
@@ -449,7 +449,7 @@ pub const TERRAIN_FALLBACK_ALBEDO: &[(u8, [u8; 3])] = &[
     (16, [114, 121, 104]), // Asphalt (114, 117, 110)
     (22, [99, 106, 85]),   // Pavement (99, 100, 95)
 ];
-pub const PERF_PLACE: &str = "/tmp/rustudio-place-a/place-a-latest.rbxl"; // main test place: the latest Place A build saved from offline Studio (opened read-only)
+pub const PERF_PLACE: &str = "/tmp/rostudio-place-a/place-a-latest.rbxl"; // main test place: the latest Place A build saved from offline Studio (opened read-only)
 pub const PERF_PLACE_FALLBACK: &str = "/home/user/games/place-b/og.rbxl"; // secondary test place (opened read-only)
 pub const PERF_MIN_FPS: f32 = 60.0; // perf check target in Play (person's request)
 pub const SNAP_ON_BY_DEFAULT: bool = false; // Studio opens with move and rotate snapping unticked
@@ -507,7 +507,7 @@ pub const FX_MOON_PER_BRIGHTNESS: f32 = 0.115; // night: the moon lights a Light
 pub const FX_LOCAL_SLOPE: f32 = 0.055; // a local light's light on effects falls this much per stud per unit of Brightness × Color², straight down to 0 at Range + FX_LOCAL_REACH, no N·L (measured: calibration q, offline Studio, PointLights Range 8 / 16 / 30 at Brightness 1 and 4: a white LightInfluence 1 particle reads 0.050–0.055 per stud at Range 8, 0.05–0.07 at 16, 0.04–0.056 at 30; Studio lights effects from its voxel light grid)
 pub const FX_LOCAL_REACH: f32 = 4.0; // studs past Range a local light still reaches effects (measured: calibration q, the light reaches 0 at Range + 4 for Range 8 and 16, + 2.5 for Range 30)
 pub const FX_LIGHT_CAP: f32 = 1.0; // the luminance an effect's ambient + local light is held to before the sun is added (ParticleLightingFS min(…, cap); measured: calibration q, white particles read 0.99 near a Range 30 PointLight; an orange light's red channel reads 1.58 at luminance 0.85)
-pub const FX_LIGHT_CLAMP: f32 = 4.5; // an effect's linear light is held to this (ParticleCustomFS sqrt(clamp(lin × exposure))) before it joins the scene's light, so Studio's bloom sees no more of it (measured: calibration b, white squares glow the same at Brightness 4, 10 and 100: the halo 1.8–3.5 studs out reads 8.8 / 10.0 / 12.4 levels; rustudio unclamped 8.9 / 28.7 / 96.3, clamped 9.1 / 11.0 / 10.9)
+pub const FX_LIGHT_CLAMP: f32 = 4.5; // an effect's linear light is held to this (ParticleCustomFS sqrt(clamp(lin × exposure))) before it joins the scene's light, so Studio's bloom sees no more of it (measured: calibration b, white squares glow the same at Brightness 4, 10 and 100: the halo 1.8–3.5 studs out reads 8.8 / 10.0 / 12.4 levels; rostudio unclamped 8.9 / 28.7 / 96.3, clamped 9.1 / 11.0 / 10.9)
 
 // GUI (gui.rs)
 pub const GUI_TOP_INSET: f32 = 58.0; // GuiService:GetGuiInset() in Studio's Play (Studio, 863x675 view): ScreenGuis without IgnoreGuiInset start this far down
@@ -650,7 +650,7 @@ pub const EVSM_SHADOW_BIAS: f32 = 0.0075; // Globals.shadowBias: minimum varianc
 pub const EVSM_BLEED_CUT: f32 = 0.2; // light-bleed reduction: clamp((p − 0.2) × 1.25) (the shader's constants)
 pub const LSHADOW_TAN_HALF_FOV: f32 = 1.053_774; // each cube face's projection scale 0.94896 = 1/tan(46.5°): 93° faces
 pub const LSHADOW_NEAR: f32 = 0.1; // face near plane (far = Range)
-pub const LSHADOW_ATLAS: u32 = 2048; // rustudio's atlas side (Studio packs faces at 3/32 × 1/20 of its atlas; its size isn't read yet)
+pub const LSHADOW_ATLAS: u32 = 2048; // rostudio's atlas side (Studio packs faces at 3/32 × 1/20 of its atlas; its size isn't read yet)
 pub const LSHADOW_FACE: u32 = 192; // pixels per face (estimated: Studio's ratios fit 192 on a 2048-wide atlas)
 pub const LSHADOW_MAX_LIGHTS: usize = 16; // shadowed lights at once: (2048/192)² faces / 6 (Studio has 128 slots and shrinks faces as its atlas fills)
 // The sun's shadow cascades (sun_shadow.rs; docs/MECHANICS.md "Sun shadow cascades").
@@ -661,9 +661,9 @@ pub const SUN_CASCADE_PANCAKE: f32 = 64.0; // studs toward the sun a cascade's d
 pub const SUN_CASCADE_CASTER_DEPTH: f32 = 2000.0; // studs toward the sun casters are gathered from
 pub const SUN_CASCADE_UP_FLIP: f32 = 0.7; // light space's up turns from +Y to +Z when the light's |y| reaches this
 pub const SHADOW_SOFTNESS_BLUR: [f32; 2] = [1.71, 0.05]; // the blur's reach in studs = ShadowSoftness × [0] + [1] (as Studio); also what a cascade's sphere gives up for the shader's test
-pub const SUN_SHADOW_ATLAS: [u32; 2] = [3200, 2048]; // rustudio's atlas for the four tiles (Studio shares a 4096 × 7680 one with the local lights)
+pub const SUN_SHADOW_ATLAS: [u32; 2] = [3200, 2048]; // rostudio's atlas for the four tiles (Studio shares a 4096 × 7680 one with the local lights)
 pub const SUN_CASCADE_ORIGINS: [[u32; 2]; 4] = [[2816, 1024], [2048, 1024], [2048, 0], [0, 0]]; // each tile's corner in that atlas
-pub const SUN_SHADOW_TEXEL_SCALE_PHONE: f32 = 0.5; // the low graphics quality levels' cascade tiles, atlas and depth map at this fraction of the texels across (a quarter of the shadow fill and blur work; RUSTUDIO_SHADOW_SCALE overrides) (estimated; a phone GPU has a tenth of a desktop card's bandwidth)
+pub const SUN_SHADOW_TEXEL_SCALE_PHONE: f32 = 0.5; // the low graphics quality levels' cascade tiles, atlas and depth map at this fraction of the texels across (a quarter of the shadow fill and blur work; ROSTUDIO_SHADOW_SCALE overrides) (estimated; a phone GPU has a tenth of a desktop card's bandwidth)
 // Graphics quality levels (quality.rs; docs/MECHANICS.md "Graphics quality levels"): Studio's
 // Settings slider, 1 (cheapest) to 10, each a row of these tables (index = level − 1). Studio's
 // QualityLevel enum spans Level01..Level21 behind the same slider; level 10 is Studio's defaults.
@@ -679,7 +679,7 @@ pub const QUALITY_MOTION_HOLD_S: f32 = 0.25; // the camera still for this long d
 pub const UPSCALE_SHARPNESS: f32 = 0.2; // RCAS's sharpness after EASU scales the 3D view up (shader.wgsl fs_rcas): 0 the sharpest, 2 the least; AMD's recommended setting for FSR 1.0's Quality mode
 pub const QUALITY_ANISOTROPY: [u16; 10] = [1, 1, 1, 2, 2, 2, 2, 4, TEXTURE_ANISOTROPY, TEXTURE_ANISOTROPY]; // the material maps' and part textures' anisotropic filter: 8 taps per sample at a grazing angle were a fifth of a phone's material cost; none at the phone levels 1–3, where the frame is drawn at half scale (Roblox: better filtering from Level07, the most from Level09; estimated)
 pub const QUALITY_LITE: [u32; 10] = [7, 7, 7, 0, 0, 0, 0, 0, 0, 0]; // the lite shader's bits (shader.wgsl LITE_*: 1 no normal maps, 2 reflections from the ambient cube, 4 one material read; 8 and 16, diagnostics, off): a separate shader build (RenderSettings::build_key), as Studio's LQ variants are separate programs below Level04 (estimated)
-pub const QUALITY_FPS_CAP: [u32; 10] = [0; 10]; // frames per second at most while playing (0: none, the display's rate): Roblox's phone client runs at the display's rate at every level (its own cap setting is the player's, 60 by default); a cap below the display's rate under FIFO vsync lands frames on every second or third refresh by turns — 30 asked on a 60 Hz panel showed ~20 fps on the first phone — so none is set by the levels; RUSTUDIO_FPS_CAP / the setting are the player's choice for heat and battery (estimated)
+pub const QUALITY_FPS_CAP: [u32; 10] = [0; 10]; // frames per second at most while playing (0: none, the display's rate): Roblox's phone client runs at the display's rate at every level (its own cap setting is the player's, 60 by default); a cap below the display's rate under FIFO vsync lands frames on every second or third refresh by turns — 30 asked on a 60 Hz panel showed ~20 fps on the first phone — so none is set by the levels; ROSTUDIO_FPS_CAP / the setting are the player's choice for heat and battery (estimated)
 pub const QUALITY_SUN_CASCADES: [u32; 10] = [0, 1, 1, 2, 2, 2, 3, 4, 4, 4]; // sun shadow cascades drawn (0: the voxel sun alone, as Studio below Level04)
 pub const QUALITY_SHADOW_SCALE: [f32; 10] = [0.5, 0.5, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0, 1.0]; // the cascades' texels as a fraction of Studio's (SUN_SHADOW_TEXEL_SCALE_PHONE at the bottom)
 pub const QUALITY_LIGHT_SHADOWS_FROM: u8 = 5; // local lights' shadow maps from this level (Studio: ShadowMap from Level04, Future from Level05)

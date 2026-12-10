@@ -1,4 +1,4 @@
-//! Avatar property classes rustudio's reflection database doesn't know yet,
+//! Avatar property classes rostudio's reflection database doesn't know yet,
 //! or that Roblox works out at run time:
 //! - AvatarAccessoryRules / AnimationRules / BodyRules / ClothingRules /
 //!   CollisionRules (the place's Avatar Settings): saved properties, stored

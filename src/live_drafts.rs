@@ -28,8 +28,8 @@ pub struct DraftStore {
 
 impl DraftStore {
     pub fn for_place(place: u64) -> Self {
-        let base = rustudio_core::paths::state();
-        Self::new(base.join("rustudio/script-drafts").join(place.to_string()))
+        let base = rostudio_core::paths::state();
+        Self::new(base.join("rostudio/script-drafts").join(place.to_string()))
     }
     fn new(root: PathBuf) -> Self {
         // Scan the draft directory once so register() skips synchronous flash I/O
@@ -284,7 +284,7 @@ mod tests {
     #[test]
     fn commit_acknowledges_only_the_submitted_snapshot() {
         let root =
-            std::env::temp_dir().join(format!("rustudio-draft-inflight-{}", std::process::id()));
+            std::env::temp_dir().join(format!("rostudio-draft-inflight-{}", std::process::id()));
         let mut d = DraftStore::new(root.clone());
         d.register(1, Some("inflight"), "base".into()).unwrap();
         d.edit(1, "submitted".into()).unwrap();
@@ -300,7 +300,7 @@ mod tests {
     }
     #[test]
     fn drafts_survive_reconnect_and_preserve_peer_conflicts() {
-        let root = std::env::temp_dir().join(format!("rustudio-drafts-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rostudio-drafts-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         {
             let mut d = DraftStore::new(root.clone());

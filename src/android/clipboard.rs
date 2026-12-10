@@ -29,7 +29,7 @@
 //! every paste then arrives as `Paste(marker)` and is swapped for the
 //! system clipboard's text here (`before_frame` runs before the menu's and
 //! the bar's, whose pastes come with their text). Every read and write is
-//! logged (`adb logcat -s rustudio`: "clipboard: ..."); Android 10+ lets
+//! logged (`adb logcat -s rostudio`: "clipboard: ..."); Android 10+ lets
 //! only the focused app read.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -39,7 +39,7 @@ use std::time::{Duration, Instant};
 use super::jni::ClipboardAnswer;
 
 /// egui-winit's stand-in clipboard text (never shown, never mirrored).
-const SEED: &str = "\u{200b}rustudio-clipboard-seed\u{200b}";
+const SEED: &str = "\u{200b}rostudio-clipboard-seed\u{200b}";
 /// A question the main thread hasn't answered in this long is given up
 /// on (it is busy with a pause or a configuration change) and asked again.
 const GIVE_UP: Duration = Duration::from_secs(2);

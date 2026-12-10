@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{ustr, InstanceBuilder};
-use rustudio_engine::runtime::Side;
+use rostudio_engine::runtime::Side;
 use serde_json::{json, Value as J};
 
 use super::server::ToolResult;
@@ -36,7 +36,7 @@ fn flag(a: &J, k: &str, d: bool) -> bool {
 fn path_arg(a: &J, k: &str) -> R<PathBuf> {
     let p = PathBuf::from(req(a, k)?);
     if !p.is_absolute() {
-        return Err(format!("\"{k}\" must be an absolute path (rustudio's working folder isn't the agent's)"));
+        return Err(format!("\"{k}\" must be an absolute path (rostudio's working folder isn't the agent's)"));
     }
     Ok(p)
 }
@@ -56,7 +56,7 @@ pub fn base64(bytes: &[u8]) -> String {
 }
 
 fn class_exists(class: &str) -> bool {
-    rustudio_core::doc::db().classes.contains_key(class)
+    rostudio_core::doc::db().classes.contains_key(class)
 }
 
 impl Editor {
@@ -287,7 +287,7 @@ impl Editor {
         let mut hits = Vec::new();
         let mut total = 0;
         for inst in doc.dom.descendants() {
-            if !rustudio_core::doc::is_a(inst.class.as_str(), "LuaSourceContainer") {
+            if !rostudio_core::doc::is_a(inst.class.as_str(), "LuaSourceContainer") {
                 continue;
             }
             let Some(Variant::String(src)) = inst.properties.get(&ustr("Source")) else { continue };
@@ -363,18 +363,18 @@ impl Editor {
                 if self.place_loading() {
                     return Err("A place is still loading; try again when it has opened.".into());
                 }
-                let identity = rustudio_engine::runtime::security::COMMAND;
+                let identity = rostudio_engine::runtime::security::COMMAND;
                 self.edit_audio_tick();
                 let ea_len = self.game.edit_audio.lengths.clone();
                 let sync_done = self.plugins.with_edit_vm(&mut self.game.doc, |rt| -> R<Option<J>> {
-                    if let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) {
+                    if let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) {
                         for (&r, &len) in &ea_len {
                             w.input.sound_len.insert(r, len);
                         }
                     }
-                    rustudio_player::luau_eval::start(&rt.lua, &code, id, identity)?;
+                    rostudio_player::luau_eval::start(&rt.lua, &code, id, identity)?;
                     rt.dispatch();
-                    Ok(rustudio_player::luau_eval::poll(&rt.lua, id))
+                    Ok(rostudio_player::luau_eval::poll(&rt.lua, id))
                 })??;
                 self.edit_audio_tick();
                 if sync_done.is_some() {
@@ -398,7 +398,7 @@ impl Editor {
 
     fn mcp_eval_poll(&mut self, side: Option<Side>, id: u64) -> Option<J> {
         match side {
-            None => match self.plugins.with_edit_vm(&mut self.game.doc, |rt| rustudio_player::luau_eval::poll(&rt.lua, id)) {
+            None => match self.plugins.with_edit_vm(&mut self.game.doc, |rt| rostudio_player::luau_eval::poll(&rt.lua, id)) {
                 Ok(r) => r,
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             },
@@ -421,7 +421,7 @@ impl Editor {
                 },
                 "Parent" => errors.push("Parent: use move_instance".into()),
                 "ClassName" => errors.push("ClassName can't change".into()),
-                _ => match rustudio_core::project_values::resolve(class, k, v) {
+                _ => match rostudio_core::project_values::resolve(class, k, v) {
                     Ok(x) => out.push(x),
                     Err(e) => errors.push(format!("{k}: {e}")),
                 },
@@ -450,7 +450,7 @@ impl Editor {
                     cur.remove(k.as_str());
                     continue;
                 }
-                match rustudio_core::project_values::resolve(&class, "Attributes", &json!({ "Attributes": { k.clone(): v } })) {
+                match rostudio_core::project_values::resolve(&class, "Attributes", &json!({ "Attributes": { k.clone(): v } })) {
                     Ok((_, Variant::Attributes(one))) => {
                         if let Some(x) = one.get(k.as_str()) {
                             cur.insert(k.clone(), x.clone());
@@ -494,7 +494,7 @@ impl Editor {
         let r = self.mcp_resolve(req(a, "path")?)?;
         let src = req(a, "source")?.to_string();
         let class = self.game.doc.class_of(r).ok_or("gone")?;
-        if !rustudio_core::doc::is_a(class.as_str(), "LuaSourceContainer") {
+        if !rostudio_core::doc::is_a(class.as_str(), "LuaSourceContainer") {
             return Err(format!("{} is a {class}, not a script", tree::path(&self.game.doc, r)));
         }
         let lines = src.lines().count();
@@ -572,7 +572,7 @@ impl Editor {
                 return Err("Nothing was moved: services and the DataModel stay where they are".into());
             }
             if self.game.doc.dom.get_by_ref(r).map(|i| i.parent()) != Some(p) && self.game.doc.reparent(&[r], p) == 0 {
-                return Err("Nothing was moved: rustudio refused that parent".into());
+                return Err("Nothing was moved: rostudio refused that parent".into());
             }
         }
         if let Some(n) = name {
@@ -588,7 +588,7 @@ impl Editor {
             None => self.game.doc.workspace().ok_or("no Workspace")?,
         };
         let bytes = std::fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
-        rustudio_core::doc::Document::decode(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+        rostudio_core::doc::Document::decode(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
         let refs = self.game.doc.paste(&bytes, parent, "Insert model (MCP)");
         Ok(ToolResult::json(&json!({ "inserted": refs.iter().map(|r| tree::path(&self.game.doc, *r)).collect::<Vec<_>>() })))
     }
@@ -607,7 +607,7 @@ impl Editor {
         report["dry_run"] = json!(dry);
         if !dry {
             let (made, set, gone) = project_apply::apply(&mut self.game.doc, plan)?;
-            for r in self.game.doc.dom.descendants().filter(|i| rustudio_core::doc::is_a(i.class.as_str(), "LuaSourceContainer")).map(|i| i.referent()).collect::<Vec<_>>() {
+            for r in self.game.doc.dom.descendants().filter(|i| rostudio_core::doc::is_a(i.class.as_str(), "LuaSourceContainer")).map(|i| i.referent()).collect::<Vec<_>>() {
                 if let (Some(buf), Some(Variant::String(src))) = (self.scripts.bufs.get_mut(&r), self.game.doc.prop(r, "Source")) {
                     buf.text = src;
                 }
@@ -714,7 +714,7 @@ impl Editor {
             let at = now + num(st, "at").unwrap_or(0.0).max(0.0) as f32;
             let bad = |what: &str| format!("Nothing was sent. step {}: {what}", i + 1);
             if let Some(k) = s(st, "key") {
-                let (key, mods) = rustudio_player::run_harness::parse_harness_key(k).ok_or_else(|| bad(&format!("{k:?} isn't a key name (egui names: A, Space, Enter, ArrowUp, F1, ctrl+a…)")))?;
+                let (key, mods) = rostudio_player::run_harness::parse_harness_key(k).ok_or_else(|| bad(&format!("{k:?} isn't a key name (egui names: A, Space, Enter, ArrowUp, F1, ctrl+a…)")))?;
                 match num(st, "hold") {
                     Some(h) if h > 0.0 => {
                         out.push((at, H::KeyState(key, mods, true)));
@@ -835,7 +835,7 @@ impl Editor {
             self.stop_play();
         }
         self.cloud.open_error = None;
-        rustudio_account::session::set_place_context(place);
+        rostudio_account::session::set_place_context(place);
         self.perform_open_cloud(place, a.get("version").and_then(|v| v.as_u64()), flag(a, "local_copy", false));
         Ok(Step::Wait(Op::Load { live: false, frames: 0 }, Duration::from_secs(300)))
     }
@@ -1025,14 +1025,14 @@ impl Editor {
             Op::Eval { side, id, out_from, .. } => {
                 match side {
                     None => {
-                        let _ = self.plugins.with_edit_vm(&mut self.game.doc, |rt| rustudio_player::luau_eval::forget(&rt.lua, *id));
+                        let _ = self.plugins.with_edit_vm(&mut self.game.doc, |rt| rostudio_player::luau_eval::forget(&rt.lua, *id));
                         self.game.doc.commit_pending_script_changes("Run Luau (MCP)");
                     }
                     Some(side) if self.game.is_playing() => self.game.mcp_eval_forget(*side, *id),
                     Some(_) => {}
                 }
                 let output = self.mcp.output.text_since(*out_from, 200);
-                let mut r = ToolResult::json(&json!({ "error": "still running at the timeout; it keeps running in rustudio, its return values are dropped", "output": output }));
+                let mut r = ToolResult::json(&json!({ "error": "still running at the timeout; it keeps running in rostudio, its return values are dropped", "output": output }));
                 r.is_error = true;
                 r
             }
@@ -1057,7 +1057,7 @@ impl Editor {
             let ready = self.game.viewport_rect.is_positive()
                 && !self.place_loading()
                 && self.game.draw_cache.waiting.is_empty()
-                && rustudio_core::assets::content_queue_size() == 0
+                && rostudio_core::assets::content_queue_size() == 0
                 && !self.game.assets.busy()
                 && !self.game.textures.decoding();
             if !ready && asked.elapsed() < Duration::from_secs(20) {

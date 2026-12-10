@@ -1,4 +1,4 @@
-//! RUSTUDIO_GPU_TIMING=1: GPU time per pass group, from timestamp queries.
+//! ROSTUDIO_GPU_TIMING=1: GPU time per pass group, from timestamp queries.
 //!
 //! `begin(device, encoder)` writes a timestamp; each `mark(encoder, label)`
 //! writes another and books the GPU time since the previous one to `label`.
@@ -24,7 +24,7 @@ const MAPPED: u8 = 2;
 
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_GPU_TIMING").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_GPU_TIMING").is_some())
 }
 
 /// The device features the switch needs, from what the adapter offers.
@@ -60,7 +60,7 @@ static UNSUPPORTED: OnceLock<()> = OnceLock::new();
 fn init(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<State> {
     let need = wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
     if !device.features().contains(need) {
-        UNSUPPORTED.get_or_init(|| eprintln!("RUSTUDIO_GPU_TIMING: the adapter has no timestamp queries inside encoders"));
+        UNSUPPORTED.get_or_init(|| eprintln!("ROSTUDIO_GPU_TIMING: the adapter has no timestamp queries inside encoders"));
         return None;
     }
     let bytes = MAX_QUERIES as u64 * 8;

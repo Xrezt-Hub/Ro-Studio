@@ -31,7 +31,7 @@
 //! widget that was docked, restores it next session: HostWidgetWasRestored
 //! true and Enabled = the saved state unless InitialEnabledShouldOverride
 //! Restore (F54). Here: `plugin_widgets.json` beside layout.json (plain
-//! interactive runs), or `RUSTUDIO_PLUGIN_LAYOUT=FILE` (tests), written at
+//! interactive runs), or `ROSTUDIO_PLUGIN_LAYOUT=FILE` (tests), written at
 //! exit.
 //!
 //! **Play.** Studio loads every plugin again in the Play server and client
@@ -61,18 +61,18 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{Editor, Tab};
 use crate::game::Game;
-use rustudio_core::doc::Document;
-use rustudio_engine::gui::{Gui, GuiBox, GuiEvent, Roots};
+use rostudio_core::doc::Document;
+use rostudio_engine::gui::{Gui, GuiBox, GuiEvent, Roots};
 
 use super::ui_ribbon::Where;
 use super::{PluginId, UiKind};
 use crate::plugin_host::api::widgets as W;
-use rustudio_engine::runtime::Side;
+use rostudio_engine::runtime::Side;
 
 pub const KEY_PREFIX: &str = "plugin:";
 
 /// A DataModel's prefix in widget keys (`edit_<plugin>_<id>` as Studio's
-/// dock layout; the Play ones are rustudio's, after the loader's names).
+/// dock layout; the Play ones are rostudio's, after the loader's names).
 pub fn context_prefix(at: Where) -> &'static str {
     match at {
         Where::Edit => "edit",
@@ -273,7 +273,7 @@ pub fn initial_size(state: &str, fx: f64, fy: f64) -> [f32; 2] {
 }
 
 fn layout_path() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("RUSTUDIO_PLUGIN_LAYOUT") {
+    if let Some(p) = std::env::var_os("ROSTUDIO_PLUGIN_LAYOUT") {
         return Some(PathBuf::from(p));
     }
     None
@@ -450,7 +450,7 @@ pub struct PluginUi {
     /// workspace.CurrentCamera as last written from the editor's view
     /// (CFrame, Focus position, FieldOfView): a plugin's write since moves
     /// the view.
-    cam_sent: Option<(rustudio_core::math::Xform, glam::Vec3, f32)>,
+    cam_sent: Option<(rostudio_core::math::Xform, glam::Vec3, f32)>,
     /// `--action plugin-widget:…:shot:FILE`: (widget key, file) waiting for
     /// the frame's picture.
     shots: Vec<(String, PathBuf)>,
@@ -507,7 +507,7 @@ impl PluginUi {
     }
 
     /// True when the pointer is over an interactive CoreGui object (Active, button, TextBox, etc.).
-    pub(crate) fn core_world_batches(&self) -> &[rustudio_render::world_gui::GuiBatch] {
+    pub(crate) fn core_world_batches(&self) -> &[rostudio_render::world_gui::GuiBatch] {
         &self.core.world_batches
     }
 
@@ -582,7 +582,7 @@ impl PluginUi {
     pub fn collect_vf_requests(
         &self,
         doc: &Document,
-        out: &mut HashMap<Ref, rustudio_render::render::vf::Request>,
+        out: &mut HashMap<Ref, rostudio_render::render::vf::Request>,
     ) {
         out.extend(self.core.vf_requests(doc));
         for s in &self.slots {
@@ -915,7 +915,7 @@ impl Editor {
         let play_now = self.game.play.is_some();
         let ui_rev = self.plugins.ui_rev();
         static PLUGIN_DEBUG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let debug_on = *PLUGIN_DEBUG.get_or_init(|| { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_DEBUG").is_some()) });
+        let debug_on = *PLUGIN_DEBUG.get_or_init(|| { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_DEBUG").is_some()) });
         if !play_now
             && !self.plugin_ui.had_play
             && self.plugin_ui.slots.is_empty()
@@ -926,7 +926,7 @@ impl Editor {
             let doc: *mut Document = edit_doc(self);
             // SAFETY: as in plugin_widget_ui.
             let doc = unsafe { &mut *doc };
-            let marks = doc.marks_for(rustudio_core::doc::Reader::PluginGui);
+            let marks = doc.marks_for(rostudio_core::doc::Reader::PluginGui);
             self.plugin_ui.core.input_inset = Some(0.0);
             self.plugin_ui.core.sync_plugin(doc, &marks);
             return;
@@ -938,7 +938,7 @@ impl Editor {
         let mut contexts: Vec<Where> = vec![Where::Edit];
         if discover || debug_on {
             let items = self.plugins.ui_items();
-            // RUSTUDIO_PLUGIN_DEBUG: the plugins' toolbar buttons (for --action plugin-button:…)
+            // ROSTUDIO_PLUGIN_DEBUG: the plugins' toolbar buttons (for --action plugin-button:…)
             if debug_on {
                 for it in &items {
                     if let UiKind::Button { id, text, .. } = &it.kind {
@@ -1064,7 +1064,7 @@ impl Editor {
             // SAFETY: the document stays put while this runs (the editor's
             // own, or one Play holds; nothing here moves either).
             let doc = unsafe { &mut *doc };
-            let marks = doc.marks_for(rustudio_core::doc::Reader::PluginGui);
+            let marks = doc.marks_for(rostudio_core::doc::Reader::PluginGui);
             for (i, s) in self.plugin_ui.slots.iter_mut().enumerate() {
                 if s.at != at {
                     continue;
@@ -1088,7 +1088,7 @@ impl Editor {
                     if s.synced_visible {
                         s.gui.sync_widget(doc, &marks);
                     } else {
-                        s.gui.sync_widget(doc, &rustudio_core::doc::Marks::All);
+                        s.gui.sync_widget(doc, &rostudio_core::doc::Marks::All);
                         s.synced_visible = true;
                     }
                 } else {
@@ -1187,7 +1187,7 @@ impl Editor {
             let c = float_client(rs.float[0], rs.float[1]);
             let want = egui::vec2(c[0].max(rs.min_size[0]), c[1].max(rs.min_size[1]));
             let d = want - rect.size();
-            if { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_DEBUG").is_some()) } {
+            if { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_DEBUG").is_some()) } {
                 eprintln!("[plugin-float] {} content {:?} want {want:?} win {:?} area {:?}", s.key, rect.size(), s.win, r.dock_area);
             }
             // (the last correction changed nothing: the window is held by the
@@ -1253,7 +1253,7 @@ impl Editor {
         let painter = ui.painter_at(rect);
         let doc_dir = self.game.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
         let at = self.plugin_ui.slots[n].at;
-        let _ch = rustudio_engine::gui::share_channel(channel(at));
+        let _ch = rostudio_engine::gui::share_channel(channel(at));
         let state = self.plugin_ui.slots[n].state.clone();
         // Explorer instances dragged over the widget (see explorer_drag_widget).
         let xd = crate::explorer::explorer_drag_active(&ctx);
@@ -1300,7 +1300,7 @@ impl Editor {
         slot.gui.draw(
             &ctx,
             &painter,
-            rustudio_engine::gui::DrawIn {
+            rostudio_engine::gui::DrawIn {
                 render_state: render_state.as_ref(),
                 doc,
                 cam,
@@ -1316,7 +1316,7 @@ impl Editor {
             let drag_rects = slot.gui.direct_drag_rects(rect);
             if !drag_rects.is_empty() {
                 ctx.data_mut(|d| {
-                    d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::new("rustudio_plugin_direct_drag_rects"))
+                    d.get_temp_mut_or_default::<Vec<egui::Rect>>(egui::Id::new("rostudio_plugin_direct_drag_rects"))
                         .extend(drag_rects);
                 });
             }
@@ -1384,7 +1384,7 @@ impl Editor {
             return false;
         }
         reg().view = [rect.width(), rect.height()];
-        let _ch = rustudio_engine::gui::share_channel(1);
+        let _ch = rostudio_engine::gui::share_channel(1);
         let doc_dir = self.game.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
         // (a Toolbox card dragged in and inserted: the plugin drags it, so
         // its mouse follows the pointer though egui's drag owns it)
@@ -1440,7 +1440,7 @@ impl Editor {
             let xy_rel = [(p.x - rect.min.x) / core_scale, (p.y - rect.min.y) / core_scale];
             let camera_orbiting = !allow_input
                 || self.game.look_grab.is_some()
-                || self.game.touch.mode() == Some(rustudio_engine::touch_input::Mode::Look);
+                || self.game.touch.mode() == Some(rostudio_engine::touch_input::Mode::Look);
             let primary_active = ctx.input(|i| {
                 i.pointer.primary_down() || i.pointer.primary_pressed() || i.pointer.primary_released()
             });
@@ -1479,7 +1479,7 @@ impl Editor {
             // Preserve tap coordinates/ray for the 1-frame deferred Button1Up
             // after a quick touchscreen tap so PluginMouse/UIS still see the hit.
             let prev = self.plugin_ui.view;
-            let ray = rustudio_core::math::Ray { origin: prev.ray.0, dir: prev.ray.1 };
+            let ray = rostudio_core::math::Ray { origin: prev.ray.0, dir: prev.ray.1 };
             let hit = if ray.dir.length_squared() > 1e-8 {
                 self.plugin_pick(&ray).map(|(t, d)| (t, ray.at(d)))
             } else {
@@ -1500,11 +1500,11 @@ impl Editor {
             ..
         } = self;
         let gui_took = if show_gui {
-            if { static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); !*NO_GUI.get_or_init(|| std::env::var_os("RUSTUDIO_NO_GUI").is_some()) } {
+            if { static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); !*NO_GUI.get_or_init(|| std::env::var_os("ROSTUDIO_NO_GUI").is_some()) } {
                 plugin_ui.core.draw(
                     ctx,
                     painter,
-                    rustudio_engine::gui::DrawIn {
+                    rostudio_engine::gui::DrawIn {
                         render_state: render_state.as_ref(),
                         doc,
                         cam,
@@ -1556,7 +1556,7 @@ impl Editor {
         let exclusive = self.plugins.active_plugin_exclusive_mouse();
         let viewport_camera_busy = !allow_input
             || self.game.look_grab.is_some()
-            || self.game.touch.mode() == Some(rustudio_engine::touch_input::Mode::Look);
+            || self.game.touch.mode() == Some(rostudio_engine::touch_input::Mode::Look);
         let (sync_adorn_hit, sync_handles_hit) = if self.plugins.is_idle() || viewport_camera_busy || over_gui {
             (false, false)
         } else if let Some(pt) = pointer {
@@ -1578,7 +1578,7 @@ impl Editor {
             (false, false)
         };
         let (adorn_hot, adorn_handles) = {
-            let shared = rustudio_engine::gui::share();
+            let shared = rostudio_engine::gui::share();
             (shared.adorn_hot || sync_adorn_hit, shared.adorn_handles || sync_handles_hit)
         };
         let pointer_pressing = ctx.input(|i| {
@@ -2004,7 +2004,7 @@ impl Editor {
         let cam_now = (self.game.play.is_none()).then(|| {
             let c = &self.game.cam;
             let rot = glam::Mat3::from_cols(c.right(), c.up(), -c.forward());
-            (rustudio_core::math::Xform { pos: c.pos, rot }, c.focus, c.fov_deg)
+            (rostudio_core::math::Xform { pos: c.pos, rot }, c.focus, c.fov_deg)
         });
         let cam_sent = self.plugin_ui.cam_sent;
         let dt = self.plugin_ui.dt;
@@ -2022,7 +2022,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn finish_plugin_ui_flush(&mut self, cam_sent: Option<(rustudio_core::math::Xform, glam::Vec3, f32)>) {
+    pub(super) fn finish_plugin_ui_flush(&mut self, cam_sent: Option<(rostudio_core::math::Xform, glam::Vec3, f32)>) {
         self.plugin_ui.cam_sent = cam_sent;
         if self.game.play.is_some() {
             self.plugin_play_flush();
@@ -2066,18 +2066,18 @@ impl Editor {
                 set.extend(layout.keys().copied());
             }
             self.game.queue_play_side(side, move |rt, _, _| {
-                let _ch = rustudio_engine::gui::share_channel(channel(at));
+                let _ch = rostudio_engine::gui::share_channel(channel(at));
                 let lua = &rt.lua;
                 if changed {
-                    if let Ok(mut w) = rustudio_engine::runtime::world(lua) {
+                    if let Ok(mut w) = rostudio_engine::runtime::world(lua) {
                         for k in old.keys().filter(|k| !layout.contains_key(k)) {
                             w.input.gui_layout.remove(k);
                         }
                         w.input.gui_layout.extend(layout.iter().map(|(k, v)| (*k, *v)));
                     }
-                    let _ = rustudio_engine::runtime::ext::fire_layout_changes(lua);
+                    let _ = rostudio_engine::runtime::ext::fire_layout_changes(lua);
                 }
-                let gui_service = rustudio_engine::runtime::world(lua).ok().and_then(|w| {
+                let gui_service = rostudio_engine::runtime::world(lua).ok().and_then(|w| {
                     let d = w.d();
                     d.find_child(d.dom.root_ref(), "GuiService")
                 });
@@ -2118,16 +2118,16 @@ pub(super) struct PluginUiFlush {
     view: ViewIn,
     active_mouse: Option<Ref>,
     keys: Option<HashSet<String>>,
-    cam_now: Option<(rustudio_core::math::Xform, glam::Vec3, f32)>,
-    pub(super) cam_sent: Option<(rustudio_core::math::Xform, glam::Vec3, f32)>,
+    cam_now: Option<(rostudio_core::math::Xform, glam::Vec3, f32)>,
+    pub(super) cam_sent: Option<(rostudio_core::math::Xform, glam::Vec3, f32)>,
     dt: f32,
     vp_rect: Option<Rect>,
 }
 
 pub(super) fn apply_plugin_ui_flush(
-    rt: &rustudio_engine::runtime::Runtime,
+    rt: &rostudio_engine::runtime::Runtime,
     flush: PluginUiFlush,
-    cam_sent: &mut Option<(rustudio_core::math::Xform, glam::Vec3, f32)>,
+    cam_sent: &mut Option<(rostudio_core::math::Xform, glam::Vec3, f32)>,
 ) {
     let lua = &rt.lua;
     let layout_changed = flush.layout.is_some();
@@ -2137,7 +2137,7 @@ pub(super) fn apply_plugin_ui_flush(
     let mut mouse_changed = false;
     let mut view_size_changed = false;
     let hit_rot = crate::plugin_host::api::mouse::ray_look_rot(view.ray.1);
-    if let Ok(mut w) = rustudio_engine::runtime::world(lua) {
+    if let Ok(mut w) = rostudio_engine::runtime::world(lua) {
         if let Some(rect) = view.rect.or(flush.vp_rect) {
             let next_vs = [rect.width(), rect.height()];
             view_size_changed = w.input.view_size != next_vs;
@@ -2148,12 +2148,12 @@ pub(super) fn apply_plugin_ui_flush(
         w.input.mouse_xy = next_xy;
         w.input.mouse_ray = view.ray;
         w.input.mouse_target = view.hit.map(|h| h.0);
-        w.input.mouse_hit = view.hit.map(|h| rustudio_core::math::Xform {
+        w.input.mouse_hit = view.hit.map(|h| rostudio_core::math::Xform {
             pos: h.1,
             rot: hit_rot,
         });
         if view.hit.is_none() && view.xy.is_some() {
-            w.input.mouse_hit = Some(rustudio_core::math::Xform {
+            w.input.mouse_hit = Some(rostudio_core::math::Xform {
                 pos: view.ray.0 + view.ray.1 * 10000.0,
                 rot: hit_rot,
             });
@@ -2167,7 +2167,7 @@ pub(super) fn apply_plugin_ui_flush(
     }
     crate::plugin_host::api::mouse::set_pointer_in_view(lua, view.xy.is_some());
     if let Some(now) = flush.cam_now {
-        let dom_stale = rustudio_engine::runtime::world(lua)
+        let dom_stale = rostudio_engine::runtime::world(lua)
             .ok()
             .and_then(|w| read_camera(w.d()))
             .is_none_or(|dom_cam| !same_cam(&dom_cam, &now));
@@ -2177,10 +2177,10 @@ pub(super) fn apply_plugin_ui_flush(
         }
     }
     if layout_changed || view_size_changed {
-        let _ = rustudio_engine::runtime::ext::fire_layout_changes(lua);
+        let _ = rostudio_engine::runtime::ext::fire_layout_changes(lua);
     }
     if had_queue {
-        let gui_service = rustudio_engine::runtime::world(lua).ok().and_then(|w| {
+        let gui_service = rostudio_engine::runtime::world(lua).ok().and_then(|w| {
             let d = w.d();
             d.find_child(d.dom.root_ref(), "GuiService")
         });
@@ -2200,14 +2200,14 @@ fn camera_of(d: &Document) -> Option<Ref> {
     }
 }
 
-fn read_camera(d: &Document) -> Option<(rustudio_core::math::Xform, glam::Vec3, f32)> {
+fn read_camera(d: &Document) -> Option<(rostudio_core::math::Xform, glam::Vec3, f32)> {
     let c = camera_of(d)?;
     let xf = match d.prop(c, "CFrame")? {
-        Variant::CFrame(cf) => rustudio_core::math::Xform::from_cframe(&cf),
+        Variant::CFrame(cf) => rostudio_core::math::Xform::from_cframe(&cf),
         _ => return None,
     };
     let focus = match d.prop(c, "Focus") {
-        Some(Variant::CFrame(f)) => rustudio_core::math::v3(f.position),
+        Some(Variant::CFrame(f)) => rostudio_core::math::v3(f.position),
         _ => xf.pos - xf.rot.z_axis * 20.0,
     };
     let fov = match d.prop(c, "FieldOfView") {
@@ -2218,7 +2218,7 @@ fn read_camera(d: &Document) -> Option<(rustudio_core::math::Xform, glam::Vec3, 
     Some((xf, focus, fov))
 }
 
-fn same_cam(a: &(rustudio_core::math::Xform, glam::Vec3, f32), b: &(rustudio_core::math::Xform, glam::Vec3, f32)) -> bool {
+fn same_cam(a: &(rostudio_core::math::Xform, glam::Vec3, f32), b: &(rostudio_core::math::Xform, glam::Vec3, f32)) -> bool {
     a.0.pos.distance(b.0.pos) < 1e-3
         && (a.0.rot.x_axis - b.0.rot.x_axis).length() < 1e-4
         && (a.0.rot.y_axis - b.0.rot.y_axis).length() < 1e-4
@@ -2228,11 +2228,11 @@ fn same_cam(a: &(rustudio_core::math::Xform, glam::Vec3, f32), b: &(rustudio_cor
 
 /// The editor's view into the edit VM's Camera (its properties change as
 /// when Studio's camera moves: Changed fires; the place stays saved).
-fn write_camera(rt: &rustudio_engine::runtime::Runtime, now: &(rustudio_core::math::Xform, glam::Vec3, f32)) {
-    let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) else { return };
+fn write_camera(rt: &rostudio_engine::runtime::Runtime, now: &(rostudio_core::math::Xform, glam::Vec3, f32)) {
+    let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) else { return };
     let Some(c) = camera_of(w.d()) else { return };
     let old = read_camera(w.d());
-    let focus = rustudio_core::math::Xform {
+    let focus = rostudio_core::math::Xform {
         pos: now.1,
         rot: glam::Mat3::IDENTITY,
     };
@@ -2290,22 +2290,22 @@ fn layout_fingerprint(map: &HashMap<Ref, GuiBox>) -> (usize, u64, u64) {
     (map.len(), xor_acc, sum_acc)
 }
 
-fn fire_inputs(rt: &rustudio_engine::runtime::Runtime, queue: Vec<In>, active_mouse: Option<Ref>, gui_service: Option<Ref>) {
+fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mouse: Option<Ref>, gui_service: Option<Ref>) {
     let lua = &rt.lua;
     let mut pending = false;
     for ev in queue {
         let boundary = match ev {
             In::Gui(evs) => {
                 let has_boundary = evs.iter().any(|e| match e {
-                    rustudio_engine::gui::GuiEvent::Fire(_, name, args) => match *name {
+                    rostudio_engine::gui::GuiEvent::Fire(_, name, args) => match *name {
                         "MouseMoved" | "MouseEnter" | "MouseLeave" => false,
                         "InputBegan" | "InputChanged" | "InputEnded" => !matches!(
                             args.first(),
-                            Some(rustudio_engine::gui::GuiArg::Input { button: 0, .. })
+                            Some(rostudio_engine::gui::GuiArg::Input { button: 0, .. })
                         ),
                         _ => true,
                     },
-                    rustudio_engine::gui::GuiEvent::GuiStateChanged(_) => false,
+                    rostudio_engine::gui::GuiEvent::GuiStateChanged(_) => false,
                     _ => true,
                 });
                 crate::play::game::fire_gui_events(rt, evs, gui_service);
@@ -2403,7 +2403,7 @@ fn fire_inputs(rt: &rustudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                     };
                     let list = lua.create_table().and_then(|t| {
                         for r in &alive {
-                            t.push(rustudio_engine::runtime::inst_value(lua, *r)?)?;
+                            t.push(rostudio_engine::runtime::inst_value(lua, *r)?)?;
                         }
                         Ok(t)
                     });
@@ -2585,7 +2585,7 @@ impl Editor {
     /// The nearest part (or Workspace.Terrain) along a ray, locked ones too
     /// (Mouse.Target: Studio reports the locked Baseplate, F57), skipping
     /// `Mouse.TargetFilter` and its descendants.
-    fn plugin_pick(&self, ray: &rustudio_core::math::Ray) -> Option<(Ref, f32)> {
+    fn plugin_pick(&self, ray: &rostudio_core::math::Ray) -> Option<(Ref, f32)> {
         let filter = self.plugins.edit_mouse_target_filter();
         let mut best: Option<(f32, Ref)> = None;
         for (sp, b) in self.game.scene.parts.iter().zip(&self.game.scene.bounds) {
@@ -2659,7 +2659,7 @@ impl Editor {
         const HANDLE_R: f32 = 0.55;
         let doc = &self.game.doc;
         let root = doc.dom.root_ref();
-        let resolve_adornee = |r: Ref, inst: &rbx_dom_weak::Instance| -> Option<(rustudio_core::math::Xform, glam::Vec3)> {
+        let resolve_adornee = |r: Ref, inst: &rbx_dom_weak::Instance| -> Option<(rostudio_core::math::Xform, glam::Vec3)> {
             let target_ref = match doc.prop(r, "Adornee") {
                 Some(Variant::Ref(a)) if doc.exists(a) => Some(a),
                 _ => {
@@ -2670,7 +2670,7 @@ impl Editor {
             let target_cls = doc.class_of(target_ref)?;
             if target_cls == "Terrain" {
                 return Some((
-                    rustudio_core::math::Xform {
+                    rostudio_core::math::Xform {
                         pos: glam::Vec3::ZERO,
                         rot: glam::Mat3::IDENTITY,
                     },
@@ -2678,16 +2678,16 @@ impl Editor {
                 ));
             }
             if target_cls == "Bone" {
-                return Some((rustudio_core::attachment::world(doc, target_ref, true)?, glam::Vec3::ZERO));
+                return Some((rostudio_core::attachment::world(doc, target_ref, true)?, glam::Vec3::ZERO));
             }
-            if rustudio_core::doc::is_a(&target_cls, "Attachment") {
-                return Some((rustudio_core::attachment::world(doc, target_ref, false)?, glam::Vec3::ZERO));
+            if rostudio_core::doc::is_a(&target_cls, "Attachment") {
+                return Some((rostudio_core::attachment::world(doc, target_ref, false)?, glam::Vec3::ZERO));
             }
             if target_cls == "Model" {
                 let basis_rot = match doc.prop(target_ref, "PrimaryPart") {
                     Some(Variant::Ref(pp)) if pp.is_some() && doc.exists(pp) => {
                         match doc.prop(pp, "CFrame") {
-                            Some(Variant::CFrame(pcf)) => rustudio_core::math::Xform::from_cframe(&pcf).rot,
+                            Some(Variant::CFrame(pcf)) => rostudio_core::math::Xform::from_cframe(&pcf).rot,
                             _ => glam::Mat3::IDENTITY,
                         }
                     }
@@ -2696,12 +2696,12 @@ impl Editor {
                 let inv_rot = basis_rot.transpose();
                 let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
                 for sub in doc.subtree(target_ref) {
-                    if doc.class_of(sub).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+                    if doc.class_of(sub).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                         if let (Some(Variant::CFrame(c)), Some(Variant::Vector3(s))) =
                             (doc.prop(sub, "CFrame"), doc.prop(sub, "Size"))
                         {
-                            let x = rustudio_core::math::Xform::from_cframe(&c);
-                            let sv = rustudio_core::math::v3(s);
+                            let x = rostudio_core::math::Xform::from_cframe(&c);
+                            let sv = rostudio_core::math::v3(s);
                             let local_pos = inv_rot * x.pos;
                             let local_rot = inv_rot * x.rot;
                             let e = local_rot.x_axis.abs() * sv.x * 0.5
@@ -2714,7 +2714,7 @@ impl Editor {
                 }
                 if lo.x <= hi.x {
                     return Some((
-                        rustudio_core::math::Xform {
+                        rostudio_core::math::Xform {
                             pos: basis_rot * ((lo + hi) * 0.5),
                             rot: basis_rot,
                         },
@@ -2724,9 +2724,9 @@ impl Editor {
                 return None;
             }
             if let Some(Variant::CFrame(cf)) = doc.prop(target_ref, "CFrame") {
-                let ad_xf = rustudio_core::math::Xform::from_cframe(&cf);
+                let ad_xf = rostudio_core::math::Xform::from_cframe(&cf);
                 let ad_size = match doc.prop(target_ref, "Size") {
-                    Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                    Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                     _ => glam::Vec3::ZERO,
                 };
                 return Some((ad_xf, ad_size));
@@ -2869,21 +2869,21 @@ impl Editor {
                                 }
                                 _ => {
                                     let rel = match doc.prop(r, "SizeRelativeOffset") {
-                                        Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                                        Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                                         _ => glam::Vec3::ZERO,
                                     };
                                     let local = match doc.prop(r, "CFrame") {
-                                        Some(Variant::CFrame(lcf)) => rustudio_core::math::Xform::from_cframe(&lcf),
-                                        _ => rustudio_core::math::Xform {
+                                        Some(Variant::CFrame(lcf)) => rostudio_core::math::Xform::from_cframe(&lcf),
+                                        _ => rostudio_core::math::Xform {
                                             pos: glam::Vec3::ZERO,
                                             rot: glam::Mat3::IDENTITY,
                                         },
                                     };
-                                    let off_xf = rustudio_core::math::Xform {
+                                    let off_xf = rostudio_core::math::Xform {
                                         pos: ad_xf.apply(ad_size * rel * 0.5),
                                         rot: ad_xf.rot,
                                     };
-                                    let base = rustudio_core::math::Xform {
+                                    let base = rostudio_core::math::Xform {
                                         pos: off_xf.apply(local.pos),
                                         rot: off_xf.rot * local.rot,
                                     };
@@ -2928,7 +2928,7 @@ impl Editor {
                                         }
                                         "BoxHandleAdornment" => {
                                             let sz = match doc.prop(r, "Size") {
-                                                Some(Variant::Vector3(v)) => rustudio_core::math::v3(v) * 0.5,
+                                                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v) * 0.5,
                                                 _ => glam::Vec3::splat(0.5),
                                             };
                                             seg_hit(
@@ -2977,12 +2977,12 @@ impl Editor {
         {
             return true;
         }
-        if rustudio_engine::gui::share().adorn_hot {
+        if rostudio_engine::gui::share().adorn_hot {
             return true;
         }
         {
-            let _ch = rustudio_engine::gui::share_channel(1);
-            if rustudio_engine::gui::share().adorn_hot {
+            let _ch = rostudio_engine::gui::share_channel(1);
+            if rostudio_engine::gui::share().adorn_hot {
                 return true;
             }
         }
@@ -3267,7 +3267,7 @@ impl Editor {
                 .show(ctx, |ui| {
                     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     child.set_clip_rect(rect);
-                    child.painter().rect_filled(rect, 0.0, rustudio_engine::theme::BG);
+                    child.painter().rect_filled(rect, 0.0, rostudio_engine::theme::BG);
                     self.plugin_widget_ui(&mut child, i as u32);
                 });
         }
@@ -3380,7 +3380,7 @@ mod tests {
     use crate::plugin_host::{PluginHost, PluginSource};
 
     fn host_with(src: &str) -> (PluginHost, Document) {
-        // (the plugin tests' one folder: RUSTUDIO_PLUGIN_DATA is process-wide)
+        // (the plugin tests' one folder: ROSTUDIO_PLUGIN_DATA is process-wide)
         crate::plugin_host::tests::temp_data();
         let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
         let root = dom.root_ref();
@@ -3690,7 +3690,7 @@ mod tests {
     #[test]
     fn animation_clip_editor_allows_camera_look_on_unlocked_parts_but_still_hits_adornments() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             Some(false),
@@ -3708,7 +3708,7 @@ mod tests {
                 .with_property("Size", rbx_dom_weak::types::Vector3::new(10.0, 10.0, 10.0))
                 .with_property(
                     "CFrame",
-                    rustudio_core::math::Xform {
+                    rostudio_core::math::Xform {
                         pos: glam::Vec3::new(0.0, 2.0, 0.0),
                         rot: glam::Mat3::IDENTITY,
                     }
@@ -3769,7 +3769,7 @@ mod tests {
     #[test]
     fn plugin_touch_hits_adornment_detail_distinguishes_handles_from_handle_adornments() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             Some(false),
@@ -3786,7 +3786,7 @@ mod tests {
                 .with_property("Size", rbx_dom_weak::types::Vector3::new(2.0, 2.0, 2.0))
                 .with_property(
                     "CFrame",
-                    rustudio_core::math::Xform {
+                    rostudio_core::math::Xform {
                         pos: glam::Vec3::new(0.0, 2.0, 0.0),
                         rot: glam::Mat3::IDENTITY,
                     }

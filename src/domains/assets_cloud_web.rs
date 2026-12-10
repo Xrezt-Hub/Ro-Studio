@@ -3,7 +3,7 @@ use super::*;
 #[path = "assets_cloud_load.rs"]
 mod load;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use rustudio_account::assets_cloud::Read;
+use rostudio_account::assets_cloud::Read;
 enum Reply { Json(String), Asset(Vec<u8>,u64) }
 #[derive(Default)]
 struct Jobs { next: u64, pending: HashMap<u64, Receiver<Result<Reply,String>>> }
@@ -74,16 +74,16 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             let response=(|| {
                 if let Some(id)=id {
                     let bytes=if name=="LoadAssetVersion" {
-                        let config=rustudio_account::AccountConfig::load().map_err(|e|e.to_string())?;
-                        let c=rustudio_account::Client::open(config).map_err(|e|e.describe())?;
+                        let config=rostudio_account::AccountConfig::load().map_err(|e|e.to_string())?;
+                        let c=rostudio_account::Client::open(config).map_err(|e|e.describe())?;
                         let url=format!("https://assetdelivery.roblox.com/v1/asset/?assetversionid={id}&serverplaceid={place}&scriptinsert=1&clientinsert=0");
                         let (status,bytes)=c.session.fetch_bytes(&url,true).map_err(|e|e.to_string())?;
                         if !(200..300).contains(&status){return Err(format!("HTTP {status}"))} bytes
                     } else { load::asset_bytes(id).map_err(|e|studio_asset_error(id,&e))? };
                     Ok(Reply::Asset(bytes,id))
                 } else {
-                    let config=rustudio_account::AccountConfig::load().map_err(|e|e.to_string())?;
-                    let c=rustudio_account::Client::open(config).map_err(|e|e.describe())?;
+                    let config=rostudio_account::AccountConfig::load().map_err(|e|e.to_string())?;
+                    let c=rostudio_account::Client::open(config).map_err(|e|e.describe())?;
                     read.fetch(&c.session).map(|v|Reply::Json(v.to_string())).map_err(|e|e.to_string())
                 }
             })();
@@ -272,5 +272,5 @@ M.GetGamePlacesAsync=function(self)
     until cursor==nil or cursor==''
     return __ac_pages('StandardPages',pages)
 end
-"#).set_name("=rustudio.assets_cloud.web").exec()
+"#).set_name("=rostudio.assets_cloud.web").exec()
 }

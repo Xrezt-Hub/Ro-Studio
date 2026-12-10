@@ -47,7 +47,7 @@ impl Physics {
     }
 
     pub(super) fn apply_ropes(&mut self, doc: &Document, dt: f32) {
-        // RUSTUDIO_SOLVER=studio: ropes and rods are the solver's rows (studio_constraints)
+        // ROSTUDIO_SOLVER=studio: ropes and rods are the solver's rows (studio_constraints)
         if self.ropes.is_empty() || self.studio.is_some() { return; }
         let ropes: Vec<Ref> = self.ropes.iter().copied().collect();
         for r in ropes {

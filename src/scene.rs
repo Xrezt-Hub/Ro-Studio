@@ -87,7 +87,7 @@ pub struct DecalDesc {
 /// offline Studio reads the pack instead of ColorMap, can't fetch it
 /// ("Failed to fetch TexturePack in …") and draws the part's plain Color
 /// (round 26: Place B Newer's sky domes, orange and pale in Studio, clouds in
-/// rustudio). With packs on rustudio keeps the ColorMap, the online look.
+/// rostudio). With packs on rostudio keeps the ColorMap, the online look.
 fn sa_unloaded(doc: &Document, sa: Ref) -> bool {
     !crate::matpack::enabled()
         && (content_string(doc.prop(sa, "TexturePack")).is_some()
@@ -340,7 +340,7 @@ pub(crate) fn union_mesh(doc: &Document, r: Ref) -> Option<MeshAsset> {
         }
         return Some(MeshAsset { id, fit_to_part: true, scale: Vec3::ONE, offset: Vec3::ZERO, vertex_colors: true });
     };
-    if std::env::var_os("RUSTUDIO_UNION_DENSITY_TRACE").is_some() {
+    if std::env::var_os("ROSTUDIO_UNION_DENSITY_TRACE").is_some() {
         static SEEN: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
         if SEEN.get_or_init(Default::default).lock().unwrap().insert(hash.clone()) {
             if let Ok(m) = crate::mesh::parse(&bytes) {
@@ -348,7 +348,7 @@ pub(crate) fn union_mesh(doc: &Document, r: Ref) -> Option<MeshAsset> {
             }
         }
     }
-    let base = format!("rbxtemp://rustudio/union/{hash}");
+    let base = format!("rbxtemp://rostudio/union/{hash}");
     if crate::assets::generated(&base).is_none() {
         crate::assets::register_generated(&base, bytes.clone());
     }
@@ -1169,7 +1169,7 @@ pub(crate) fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
     }
     if class == "TrussPart" {
         mesh_asset = Some(MeshAsset {
-            id: format!("rustudio-truss:{:08x}:{:08x}:{:08x}:{}", size.x.to_bits(), size.y.to_bits(), size.z.to_bits(), enum_u32(doc.prop(r, "Style").or_else(|| doc.prop(r, "style"))).unwrap_or(0)),
+            id: format!("rostudio-truss:{:08x}:{:08x}:{:08x}:{}", size.x.to_bits(), size.y.to_bits(), size.z.to_bits(), enum_u32(doc.prop(r, "Style").or_else(|| doc.prop(r, "style"))).unwrap_or(0)),
             fit_to_part: true,
             scale: Vec3::ONE,
             offset: Vec3::ZERO,
@@ -1572,7 +1572,7 @@ fn studio_avatar_mesh(rel: &str) -> Option<String> {
         .entry(rel.to_string())
         .or_insert_with(|| {
             let bytes = std::fs::read(crate::default_scripts::studio_dir()?.join("content/avatar").join(rel)).ok()?;
-            let id = format!("rbxtemp://rustudio/avatar/{rel}");
+            let id = format!("rbxtemp://rostudio/avatar/{rel}");
             crate::assets::register_generated(&id, bytes);
             Some(id)
         })

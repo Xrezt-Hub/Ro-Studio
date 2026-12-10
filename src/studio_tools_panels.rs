@@ -23,11 +23,11 @@ use std::time::{Duration, Instant};
 use egui::{FontId, RichText, Sense, Vec2};
 use rbx_dom_weak::types::{Ref, Tags, Variant};
 use rbx_dom_weak::ustr;
-use rustudio_core::collision_groups::{
+use rostudio_core::collision_groups::{
     self, CollisionGroups, DEFAULT as DEFAULT_COLLISION_GROUP, MAX_GROUPS,
 };
-use rustudio_core::math::{v3, Xform};
-use rustudio_engine::runtime::Side;
+use rostudio_core::math::{v3, Xform};
+use rostudio_engine::runtime::Side;
 fn pal() -> crate::studio_ui::theme::ThemePalette {
     crate::studio_ui::theme::current()
 }
@@ -706,17 +706,17 @@ impl Editor {
 
         match effective_side {
             None => {
-                let identity = rustudio_engine::runtime::security::COMMAND;
+                let identity = rostudio_engine::runtime::security::COMMAND;
                 let ea_len = self.game.edit_audio.lengths.clone();
                 let sync_done = self.plugins.with_edit_vm(&mut self.game.doc, |rt| -> Result<Option<serde_json::Value>, String> {
-                    if let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) {
+                    if let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) {
                         for (&r, &len) in &ea_len {
                             w.input.sound_len.insert(r, len);
                         }
                     }
-                    rustudio_player::luau_eval::start(&rt.lua, code, id, identity)?;
+                    rostudio_player::luau_eval::start(&rt.lua, code, id, identity)?;
                     rt.dispatch();
-                    Ok(rustudio_player::luau_eval::poll(&rt.lua, id))
+                    Ok(rostudio_player::luau_eval::poll(&rt.lua, id))
                 })??;
                 if let Some(val) = sync_done {
                     self.game.doc.commit_pending_script_changes(source_label);
@@ -743,7 +743,7 @@ impl Editor {
         for item in pending {
             let polled = match item.side {
                 None => match self.plugins.with_edit_vm(&mut self.game.doc, |rt| {
-                    rustudio_player::luau_eval::poll(&rt.lua, item.id)
+                    rostudio_player::luau_eval::poll(&rt.lua, item.id)
                 }) {
                     Ok(v) => v,
                     Err(e) => Some(serde_json::json!({ "ok": false, "error": e })),
@@ -995,16 +995,16 @@ impl Editor {
                 if !q.is_empty() || self.ui.tools.insert_category == "All" {
                     let meta = class_meta();
                     let mut seen = std::collections::HashSet::new();
-                    let mut classes: Vec<&str> = rustudio_core::doc::db()
+                    let mut classes: Vec<&str> = rostudio_core::doc::db()
                         .classes
                         .keys()
                         .copied()
-                        .filter(|c| rustudio_core::doc::is_creatable(c) && (q.is_empty() || c.to_lowercase().contains(&q)) && seen.insert(*c))
+                        .filter(|c| rostudio_core::doc::is_creatable(c) && (q.is_empty() || c.to_lowercase().contains(&q)) && seen.insert(*c))
                         .collect();
-                    if let Some(api) = rustudio_core::api::get() {
+                    if let Some(api) = rostudio_core::api::get() {
                         for c in api.classes.keys() {
                             let cname = c.as_str();
-                            if rustudio_core::doc::is_creatable(cname) && (q.is_empty() || cname.to_lowercase().contains(&q)) && seen.insert(cname) {
+                            if rostudio_core::doc::is_creatable(cname) && (q.is_empty() || cname.to_lowercase().contains(&q)) && seen.insert(cname) {
                                 classes.push(cname);
                             }
                         }
@@ -1048,7 +1048,7 @@ impl Editor {
                         ui.add_space(4.0);
                         ui.label(RichText::new(cat_name).small().strong().color(pal().text_muted));
                         for &c in items {
-                            if !rustudio_core::doc::is_creatable(c) {
+                            if !rostudio_core::doc::is_creatable(c) {
                                 continue;
                             }
                             if Self::insert_class_row(ui, c, !playing) {
@@ -1772,8 +1772,8 @@ impl Editor {
             return;
         }
 
-        let api = rustudio_core::api::get();
-        let db = rustudio_core::doc::db();
+        let api = rostudio_core::api::get();
+        let db = rostudio_core::doc::db();
         let q = self.ui.tools.browser_query.trim().to_lowercase();
 
         let mut class_names: Vec<String> = if let Some(a) = api {
@@ -1826,7 +1826,7 @@ impl Editor {
                 ui.horizontal(|ui| {
                     crate::icons::class_icon(ui, &sel, 18.0);
                     ui.label(RichText::new(&sel).strong().size(15.0));
-                    if rustudio_core::doc::is_creatable(&sel) {
+                    if rostudio_core::doc::is_creatable(&sel) {
                         ui.label(RichText::new("Creatable").small().color(pal().success));
                     }
                     if api.and_then(|a| a.classes.get(&sel)).is_some_and(|c| c.service) {
@@ -1902,10 +1902,10 @@ impl Editor {
                                     }
                                     let entry = (mname.clone(), cls.to_string(), m.read_only, m.deprecated, m.security.clone());
                                     match m.kind {
-                                        rustudio_core::api::Kind::Property => props.push(entry),
-                                        rustudio_core::api::Kind::Function => funcs.push(entry),
-                                        rustudio_core::api::Kind::Event => events.push(entry),
-                                        rustudio_core::api::Kind::Callback => callbacks.push(entry),
+                                        rostudio_core::api::Kind::Property => props.push(entry),
+                                        rostudio_core::api::Kind::Function => funcs.push(entry),
+                                        rostudio_core::api::Kind::Event => events.push(entry),
+                                        rostudio_core::api::Kind::Callback => callbacks.push(entry),
                                     }
                                 }
                             }
@@ -1980,8 +1980,8 @@ impl Editor {
 
     fn object_browser_enums_ui(&mut self, ui: &mut egui::Ui) {
         let q = self.ui.tools.browser_query.trim().to_lowercase();
-        let api = rustudio_core::api::get();
-        let db = rustudio_core::doc::db();
+        let api = rostudio_core::api::get();
+        let db = rostudio_core::doc::db();
 
         let mut enum_names: Vec<String> = if let Some(a) = api {
             a.enums.keys().filter(|e| q.is_empty() || e.to_lowercase().contains(&q)).cloned().collect()
@@ -2763,7 +2763,7 @@ impl Editor {
         for inst in self.game.doc.dom.descendants() {
             total_instances += 1;
             let cls = inst.class.as_str();
-            if rustudio_core::doc::is_a(cls, "BasePart") {
+            if rostudio_core::doc::is_a(cls, "BasePart") {
                 part_count += 1;
             }
             if matches!(cls, "Script" | "LocalScript" | "ModuleScript") {
@@ -2897,7 +2897,7 @@ impl Editor {
         let mut edits = vec![(ps, ustr("CollisionGroups"), Variant::String(serialized))];
         if let Some((old_name, new_name)) = part_remap {
             for inst in self.game.doc.dom.descendants() {
-                if !rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+                if !rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
                     continue;
                 }
                 if matches!(
@@ -3011,7 +3011,7 @@ impl Editor {
                     .dom
                     .descendants()
                     .filter(|inst| {
-                        if !rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+                        if !rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
                             return false;
                         }
                         let cur = match inst.properties.get(&ustr("CollisionGroup")) {
@@ -3203,7 +3203,7 @@ impl Editor {
             .iter()
             .filter(|&&r| {
                 self.game.doc.class_of(r).is_some_and(|c| {
-                    rustudio_core::doc::is_a(&c, "BasePart") || c == "Model"
+                    rostudio_core::doc::is_a(&c, "BasePart") || c == "Model"
                 })
             })
             .count();
@@ -3212,7 +3212,7 @@ impl Editor {
             .rev()
             .find(|&&r| {
                 self.game.doc.class_of(r).is_some_and(|c| {
-                    rustudio_core::doc::is_a(&c, "BasePart") || c == "Model"
+                    rostudio_core::doc::is_a(&c, "BasePart") || c == "Model"
                 })
             })
             .and_then(|&r| self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()));
@@ -3324,7 +3324,7 @@ impl Editor {
             let Some(cls) = self.game.doc.class_of(r) else {
                 continue;
             };
-            if rustudio_core::doc::is_a(&cls, "BasePart") {
+            if rostudio_core::doc::is_a(&cls, "BasePart") {
                 if let Some((min, max)) = part_world_aabb(&self.game.doc, r) {
                     items.push(AlignItem {
                         min,
@@ -3347,7 +3347,7 @@ impl Editor {
                 }
                 for inst in self.game.doc.dom.descendants_of(r) {
                     let dr = inst.referent();
-                    if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+                    if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
                         if let Some((pmin, pmax)) = part_world_aabb(&self.game.doc, dr) {
                             lo = lo.min(pmin);
                             hi = hi.max(pmax);
@@ -3475,7 +3475,7 @@ fn serialize_collision_groups(groups: &CollisionGroups) -> String {
 }
 
 fn part_world_aabb(
-    doc: &rustudio_core::doc::Document,
+    doc: &rostudio_core::doc::Document,
     r: Ref,
 ) -> Option<(glam::Vec3, glam::Vec3)> {
     let Variant::CFrame(cf) = doc.prop(r, "CFrame")? else {
@@ -3631,8 +3631,8 @@ impl Editor {
 
     pub fn breakpoints_panel_ui(&mut self, ui: &mut egui::Ui) {
         let p = pal();
-        let bps = rustudio_engine::debugger::all_breakpoints();
-        let snap = rustudio_engine::debugger::pause_snapshot();
+        let bps = rostudio_engine::debugger::all_breakpoints();
+        let snap = rostudio_engine::debugger::pause_snapshot();
         let enabled_count = bps.iter().filter(|bp| bp.enabled).count();
 
         ui.horizontal_wrapped(|ui| {
@@ -3650,10 +3650,10 @@ impl Editor {
                 let all_enabled = enabled_count == bps.len();
                 let toggle_label = if all_enabled { "Disable All" } else { "Enable All" };
                 if ui.small_button(toggle_label).clicked() {
-                    rustudio_engine::debugger::set_all_breakpoints_enabled(!all_enabled);
+                    rostudio_engine::debugger::set_all_breakpoints_enabled(!all_enabled);
                 }
                 if ui.small_button("Clear All").clicked() {
-                    rustudio_engine::debugger::clear_all_breakpoints();
+                    rostudio_engine::debugger::clear_all_breakpoints();
                 }
             }
         });
@@ -3702,7 +3702,7 @@ impl Editor {
                     shown += 1;
                     let is_paused_here = snap.as_ref().is_some_and(|s| {
                         s.line == bp.line
-                            && rustudio_engine::debugger::source_matches(&s.source, &bp.source)
+                            && rostudio_engine::debugger::source_matches(&s.source, &bp.source)
                     });
 
                     let row_bg = if is_paused_here {
@@ -3718,7 +3718,7 @@ impl Editor {
                             ui.horizontal(|ui| {
                                 let mut enabled = bp.enabled;
                                 if ui.checkbox(&mut enabled, "").changed() {
-                                    rustudio_engine::debugger::set_breakpoint_enabled(
+                                    rostudio_engine::debugger::set_breakpoint_enabled(
                                         &bp.source,
                                         bp.line,
                                         enabled,
@@ -3755,7 +3755,7 @@ impl Editor {
                                     .on_hover_text("Remove breakpoint")
                                     .clicked()
                                 {
-                                    rustudio_engine::debugger::remove_breakpoint(
+                                    rostudio_engine::debugger::remove_breakpoint(
                                         &bp.source,
                                         bp.line,
                                     );
@@ -3783,35 +3783,35 @@ impl Editor {
 
     pub fn call_stack_panel_ui(&mut self, ui: &mut egui::Ui) {
         let p = pal();
-        let snap = rustudio_engine::debugger::pause_snapshot();
+        let snap = rostudio_engine::debugger::pause_snapshot();
         let is_playing = self.game.is_playing();
         let is_paused = snap.is_some();
 
         ui.horizontal_wrapped(|ui| {
             if is_paused {
                 if ui.small_button("▶ Continue").clicked() {
-                    rustudio_engine::debugger::resume(
-                        rustudio_engine::debugger::StepAction::Continue,
+                    rostudio_engine::debugger::resume(
+                        rostudio_engine::debugger::StepAction::Continue,
                     );
                 }
                 if ui.small_button("⤵ Step Over").clicked() {
-                    rustudio_engine::debugger::resume(
-                        rustudio_engine::debugger::StepAction::StepOver,
+                    rostudio_engine::debugger::resume(
+                        rostudio_engine::debugger::StepAction::StepOver,
                     );
                 }
                 if ui.small_button("↓ Step Into").clicked() {
-                    rustudio_engine::debugger::resume(
-                        rustudio_engine::debugger::StepAction::StepInto,
+                    rostudio_engine::debugger::resume(
+                        rostudio_engine::debugger::StepAction::StepInto,
                     );
                 }
                 if ui.small_button("↑ Step Out").clicked() {
-                    rustudio_engine::debugger::resume(
-                        rustudio_engine::debugger::StepAction::StepOut,
+                    rostudio_engine::debugger::resume(
+                        rostudio_engine::debugger::StepAction::StepOut,
                     );
                 }
             } else if is_playing {
                 if ui.small_button("⏸ Pause").clicked() {
-                    rustudio_engine::debugger::request_pause_next();
+                    rostudio_engine::debugger::request_pause_next();
                 }
                 ui.add_enabled(false, egui::Button::new("▶ Continue").small());
                 ui.add_enabled(false, egui::Button::new("⤵ Step Over").small());
@@ -3920,7 +3920,7 @@ impl Editor {
 
     pub fn watch_panel_ui(&mut self, ui: &mut egui::Ui) {
         let p = pal();
-        let snap = rustudio_engine::debugger::pause_snapshot();
+        let snap = rostudio_engine::debugger::pause_snapshot();
 
         let mut add_submitted = false;
         let has_watches = !self.ui.tools.watch_expressions.is_empty();
@@ -4145,7 +4145,7 @@ fn debug_value_color(ty: &str, p: &crate::studio_ui::theme::ThemePalette) -> egu
 
 fn resolve_watch_value(
     expr: &str,
-    snap: &rustudio_engine::debugger::PauseSnapshot,
+    snap: &rostudio_engine::debugger::PauseSnapshot,
 ) -> (String, String, bool) {
     let trimmed = expr.trim();
     if let Some(local) = snap.locals.iter().find(|l| l.name == trimmed) {

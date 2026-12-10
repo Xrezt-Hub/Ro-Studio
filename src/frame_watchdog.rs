@@ -37,7 +37,7 @@ impl Watchdog {
                 let p = s.lock().unwrap();
                 let stalled = p.stalled(Instant::now());
                 if stalled && !reported {
-                    eprintln!("rustudio frame stall: {:.1}s since completed frame; last completed stage={}; pending waits={}", p.completed.elapsed().as_secs_f32(), p.stage, p.pending);
+                    eprintln!("rostudio frame stall: {:.1}s since completed frame; last completed stage={}; pending waits={}", p.completed.elapsed().as_secs_f32(), p.stage, p.pending);
                     dump_waits();
                 }
                 reported = stalled;
@@ -83,7 +83,7 @@ fn dump_waits() {
         let name = std::fs::read_to_string(path.join("comm")).unwrap_or_default();
         let wait = std::fs::read_to_string(path.join("wchan")).unwrap_or_default();
         eprintln!(
-            "rustudio pending wait: tid={} thread={} wchan={}",
+            "rostudio pending wait: tid={} thread={} wchan={}",
             task.file_name().to_string_lossy(),
             name.trim(),
             wait.trim()

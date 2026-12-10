@@ -128,7 +128,7 @@ impl ClientSim {
         dt: f32,
     ) -> StepResult {
         // A/B switch for perf checks.
-        if std::env::var_os("RUSTUDIO_NO_CLIENT_PHYSICS").is_some() {
+        if std::env::var_os("ROSTUDIO_NO_CLIENT_PHYSICS").is_some() {
             return StepResult::default();
         }
         self.frame += 1;
@@ -230,7 +230,7 @@ impl ClientSim {
                 }
             }
             let mut now: HashSet<Ref> = HashSet::default();
-            // RUSTUDIO_SOLVER=studio: the player's character meets the client's bodies
+            // ROSTUDIO_SOLVER=studio: the player's character meets the client's bodies
             // in the server's world, through their stand-ins (physics_client_link.rs);
             // here it would push them a second time. Under rapier its parts come in.
             let link = server.studio.is_some() && server.link.player.is_some() && !super::client_link::off();

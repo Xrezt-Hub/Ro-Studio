@@ -1005,7 +1005,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     let m: Table = lua
         .load(include_str!("gui_input.luau"))
-        .set_name("=rustudio.gui_input")
+        .set_name("=rostudio.gui_input")
         .call(g)?;
     m.set("defaults", lua.create_table()?)?;
     lua.set_named_registry_value("rs_gui_input", m)?;
@@ -1014,7 +1014,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
 
 /// First argument marking a client → server message as the engine's own
 /// (not a RemoteEvent's).
-const ENGINE_MSG: &[u8] = b"\x01rustudio.gui_input";
+const ENGINE_MSG: &[u8] = b"\x01rostudio.gui_input";
 
 /// Whether a client → server message is one of this domain's (play.rs
 /// hands those to `engine_message` instead of OnServerEvent).

@@ -73,7 +73,7 @@ pub trait Http: Send + Sync {
 }
 
 /// The signed-in session (a copy that doesn't hold the account lock).
-pub struct SessionHttp(pub rustudio_account::session::Session);
+pub struct SessionHttp(pub rostudio_account::session::Session);
 
 impl Http for SessionHttp {
     fn get(&self, url: &str, cookie: bool) -> Result<(u16, Vec<u8>), String> {
@@ -94,7 +94,7 @@ impl Http for SessionHttp {
 }
 
 /// The network down (signed in, every call fails as offline):
-/// `RUSTUDIO_TOOLBOX_OFFLINE=1` for the error / retry states.
+/// `ROSTUDIO_TOOLBOX_OFFLINE=1` for the error / retry states.
 pub struct OfflineHttp(pub u64);
 
 impl Http for OfflineHttp {
@@ -133,7 +133,7 @@ impl Http for AnonHttp {
 /// A GET without the session (thumbnails CDN, signed-out browsing).
 pub fn anon_get(url: &str) -> Result<(u16, Vec<u8>), String> {
     use std::io::Read;
-    let a = rustudio_account::api::agent();
+    let a = rostudio_account::api::agent();
     let mut r = a.get(url).header("Accept-Encoding", "gzip").call().map_err(|e| e.to_string())?;
     let st = r.status().as_u16();
     let mut b = Vec::new();
@@ -147,7 +147,7 @@ pub fn anon_get(url: &str) -> Result<(u16, Vec<u8>), String> {
 }
 
 /// Retry waits after a 429 (seconds): Studio's Networking retries with a
-/// growing wait; rustudio gives up after the fourth.
+/// growing wait; rostudio gives up after the fourth.
 pub const BACKOFF: [f32; 4] = [1.0, 2.0, 4.0, 8.0];
 
 /// GET with retries on 429 and transient 5xx; `cancel` is polled between tries.
@@ -177,7 +177,7 @@ pub fn get_json(h: &dyn Http, url: &str, cancel: &dyn Fn() -> bool) -> Result<Va
 
 /// Percent-encodes a query value.
 pub fn enc(s: &str) -> String {
-    rustudio_account::plugins::enc(s)
+    rostudio_account::plugins::enc(s)
 }
 
 // ------------------------------------------------------------------ lists
@@ -589,9 +589,9 @@ pub fn is_favorited(h: &dyn Http, asset_id: u64) -> Option<bool> {
     Some(t.trim() != "null" && !t.trim().is_empty())
 }
 
-/// The account-changing requests Studio's buttons send. rustudio builds
+/// The account-changing requests Studio's buttons send. rostudio builds
 /// them exactly; the owner's rules keep vote / favorite / report from
-/// being sent live by tests (`RUSTUDIO_TOOLBOX_DRY_RUN=1` logs instead).
+/// being sent live by tests (`ROSTUDIO_TOOLBOX_DRY_RUN=1` logs instead).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mutation {
     pub method: &'static str,
@@ -639,7 +639,7 @@ pub fn store_url(asset_id: u64, kind: Kind) -> String {
 }
 
 /// The purchase request for a free asset (Toolbox "Get"); refused for
-/// anything with a price (rustudio never spends Robux or money).
+/// anything with a price (rostudio never spends Robux or money).
 pub fn acquire_body(asset_id: u64, kind: Kind) -> Option<Value> {
     let pt = kind.product_type()?;
     Some(serde_json::json!({
@@ -664,7 +664,7 @@ pub fn acquire_free(h: &dyn Http, asset: &Asset) -> Result<bool, Failure> {
     }
     let body = acquire_body(asset.id, kind).ok_or_else(|| Failure::Other("This asset type can't be taken from the Toolbox.".into()))?;
     let (st, t) = h
-        .post(rustudio_account::plugins::PURCHASE_URL, "application/json", body.to_string().as_bytes())
+        .post(rostudio_account::plugins::PURCHASE_URL, "application/json", body.to_string().as_bytes())
         .map_err(Failure::Offline)?;
     let v: Value = serde_json::from_str(&t).unwrap_or(Value::Null);
     match v.get("purchaseTransactionStatus").and_then(|x| x.as_str()).unwrap_or("") {

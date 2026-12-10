@@ -244,7 +244,7 @@ fn shared_storage() -> PathBuf {
 }
 
 fn roots(_storage_access: bool) -> Vec<Root> {
-    let mut v = vec![Root { label: "Rustudio", path: super::data_dir() }];
+    let mut v = vec![Root { label: "RoStudio", path: super::data_dir() }];
     let imported = super::data_dir().join("Imported");
     let _ = std::fs::create_dir_all(&imported);
     v.push(Root { label: "Imported", path: imported });
@@ -1044,7 +1044,7 @@ impl Picker {
                                         .show(ui, |ui| {
                                             ui.spacing_mut().item_spacing.y = 2.0;
                                             let btn_w = (sidebar_w - 14.0).min(ui.available_width()).max(72.0);
-                                            // Find most specific matching root so "Imported" highlights instead of "Rustudio".
+                                            // Find most specific matching root so "Imported" highlights instead of "RoStudio".
                                             let active_idx = roots
                                                 .iter()
                                                 .enumerate()
@@ -1899,7 +1899,7 @@ fn shorten(p: &Path) -> String {
 }
 
 /// The place or model this activity was started to open ("Open with
-/// rustudio" in a file manager, a share sheet, a download notification):
+/// rostudio" in a file manager, a share sheet, a download notification):
 /// the Intent's data URI, copied into the app's folder when it is a
 /// `content:` URI (another app's document, readable only through its
 /// ContentResolver) — unless the last start ended while opening that same
@@ -1977,7 +1977,7 @@ fn import_uri_with(uri: &str, with: &dyn Fn(Fetch<'_>) -> super::jni::Result<(Op
             }
         }
         if head.starts_with(b"<roblox!") {
-            if rustudio_core::doc::Document::decode(&bytes).is_ok_and(|dom| {
+            if rostudio_core::doc::Document::decode(&bytes).is_ok_and(|dom| {
                 dom.root().children().iter().any(|&r| {
                     dom.get_by_ref(r).is_some_and(|i| i.class.as_str() == "Workspace")
                 })
@@ -2048,10 +2048,10 @@ pub fn take_opened() -> Vec<PathBuf> {
     std::mem::take(&mut *OPENED.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
-/// Raw JNI bridge called from `crates/rustudio-android/src/lib.rs` on SAF open-document result.
+/// Raw JNI bridge called from `crates/rostudio-android/src/lib.rs` on SAF open-document result.
 ///
 /// Receives either newline-separated local file paths copied into `cacheDir/picked/` by
-/// `RustudioActivity.java`, raw `content://` URIs (fallback), or an empty string when cancelled.
+/// `RoStudioActivity.java`, raw `content://` URIs (fallback), or an empty string when cancelled.
 /// Delivers directly to [`SAF_PICKER_RESULT`] for the waiting [`Picker`] — never to [`OPENED`].
 ///
 /// # Safety
@@ -2093,7 +2093,7 @@ pub unsafe fn jni_on_saf_document_opened(
     super::lifecycle::wake();
 }
 
-/// Parses the newline-delimited payload passed by `RustudioActivity.java` to
+/// Parses the newline-delimited payload passed by `RoStudioActivity.java` to
 /// [`jni_on_saf_document_opened`] into either selected local file paths (`Ok`)
 /// or a user-facing error (`Err`) when `ERR:` lines were reported and no files
 /// succeeded. An empty/whitespace-only payload represents user cancellation
@@ -2181,8 +2181,8 @@ fn skip_crashed(p: &Path) -> bool {
     }
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let line = format!(
-        "rustudio ended within {} s of opening {name} the last time, so it wasn't opened again by itself. \
-         File ▸ Open Recent opens it on purpose (adb logcat -s rustudio RustStdoutStderr tells what ended the last start).",
+        "rostudio ended within {} s of opening {name} the last time, so it wasn't opened again by itself. \
+         File ▸ Open Recent opens it on purpose (adb logcat -s rostudio RustStdoutStderr tells what ended the last start).",
         SETTLED.as_secs()
     );
     log::warn!("{line}");

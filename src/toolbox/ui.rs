@@ -1,5 +1,5 @@
 //! Drawing the Toolbox panel in Studio's layout (checks/toolbox/ref/NOTES.md,
-//! "Panel layout"), in rustudio's dark Studio theme (theme.rs).
+//! "Panel layout"), in rostudio's dark Studio theme (theme.rs).
 
 use std::collections::{HashMap, HashSet};
 
@@ -157,7 +157,7 @@ fn bold(size: f32) -> FontId {
 }
 
 fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
-    rustudio_engine::ti::paint(p, r, name, c);
+    rostudio_engine::ti::paint(p, r, name, c);
 }
 
 /// An icon button (square), returns the response.
@@ -395,7 +395,7 @@ impl Editor {
                 ui.painter().rect_filled(Rect::from_min_size(Pos2::new(r.min.x, r.max.y - 2.0), Vec2::new(r.width(), 2.0)), 0.0, pal.accent);
             }
             let name = if sel { format!("{}-filled", icons[i]) } else { icons[i].to_string() };
-            let name = if rustudio_engine::ti::has(&name) { name } else { icons[i].to_string() };
+            let name = if rostudio_engine::ti::has(&name) { name } else { icons[i].to_string() };
             icon(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(18.0)), &name, if sel { pal.accent } else { pal.text_muted });
             if resp.clicked() {
                 self.toolbox.st.tab = *t;
@@ -1216,7 +1216,7 @@ impl Editor {
             self.toolbox.preview.start(id);
             self.toolbox.pool.run(move |h| {
                 let r = super::insert::download(h, id, &|| false)
-                    .and_then(|b| rustudio_core::doc::Document::decode(&b).map_err(super::api::Failure::Other));
+                    .and_then(|b| rostudio_core::doc::Document::decode(&b).map_err(super::api::Failure::Other));
                 Some(super::Msg::PreviewModel { id, result: r })
             });
         }
@@ -1770,7 +1770,7 @@ impl Editor {
         };
         self.toolbox.ensure(&req);
         let mut l = self.toolbox.list(&req).cloned().unwrap_or_default();
-        // Recent: inserts made in rustudio first, then Roblox's list.
+        // Recent: inserts made in rostudio first, then Roblox's list.
         if tab == Tab::Recent {
             let kind = req.kind;
             let local: Vec<u64> = self.toolbox.st.recent_local.iter().filter(|(_, t)| Kind::from_asset_type(*t).map(|k| k == kind || (kind == Kind::Model && k == Kind::Package)).unwrap_or(false)).map(|r| r.0).collect();
@@ -2050,7 +2050,7 @@ impl Editor {
             ),
             Ask::Paid { asset } => (
                 "Buy Item",
-                format!("\"{}\" costs {}. rustudio doesn't buy anything: open its Creator Store page to buy it there.", asset.name, asset.price.label(false)),
+                format!("\"{}\" costs {}. rostudio doesn't buy anything: open its Creator Store page to buy it there.", asset.name, asset.price.label(false)),
                 vec![("Open Store Page", true, false), ("Cancel", false, false)],
             ),
         };
@@ -2309,7 +2309,7 @@ mod tests {
 
     #[test]
     fn plugin_button_healthy_installed() {
-        let dir = std::env::temp_dir().join(format!("rustudio_tb_test_healthy_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_healthy_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("Plugin.rbxm");
         std::fs::write(&file, b"<roblox!>test-payload").unwrap();
@@ -2327,7 +2327,7 @@ mod tests {
 
     #[test]
     fn plugin_button_missing_or_zero_byte_file_shows_reinstall_enabled() {
-        let dir = std::env::temp_dir().join(format!("rustudio_tb_test_missing_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_missing_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let asset = super::Asset { id: 23456, price: super::Price::Free, ..Default::default() };
 
@@ -2353,7 +2353,7 @@ mod tests {
 
     #[test]
     fn plugin_button_disabled_shows_enable_enabled() {
-        let dir = std::env::temp_dir().join(format!("rustudio_tb_test_disabled_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_disabled_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("Plugin.rbxm");
         std::fs::write(&file, b"<roblox!>test-payload").unwrap();
@@ -2371,7 +2371,7 @@ mod tests {
 
     #[test]
     fn plugin_button_unloaded_in_host_shows_reload_enabled() {
-        let dir = std::env::temp_dir().join(format!("rustudio_tb_test_reload_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_reload_{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let file = dir.join("Plugin.rbxm");
         std::fs::write(&file, b"<roblox!>test-payload").unwrap();

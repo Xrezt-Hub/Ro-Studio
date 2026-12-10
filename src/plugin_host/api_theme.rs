@@ -4,8 +4,8 @@
 //! real Studio for both themes into studio_theme.txt (one line per
 //! Enum.StudioStyleGuideColor: name, then the hex colour per
 //! StudioStyleGuideModifier in enum order Default, Selected, Pressed,
-//! Disabled, Hover). The theme is Studio Settings > Theme (rustudio's
-//! store); "Default" follows rustudio's own UI, which is dark.
+//! Disabled, Hover). The theme is Studio Settings > Theme (rostudio's
+//! store); "Default" follows rostudio's own UI, which is dark.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -111,13 +111,13 @@ fn theme_instance(lua: &Lua, name: &'static str) -> mlua::Result<Value> {
     inst_value(lua, r)
 }
 
-fn enum_arg(v: &Value, en: &str) -> mlua::Result<Option<rustudio_engine::ltypes::LEnumItem>> {
+fn enum_arg(v: &Value, en: &str) -> mlua::Result<Option<rostudio_engine::ltypes::LEnumItem>> {
     let item = match v {
         Value::Nil => return Ok(None),
-        Value::String(s) => rustudio_engine::ltypes::LEnumItem::from_name(en, &s.to_string_lossy()),
-        Value::Integer(i) => rustudio_engine::ltypes::LEnumItem::from_value(en, *i as u32),
-        Value::Number(n) => rustudio_engine::ltypes::LEnumItem::from_value(en, *n as u32),
-        v => opt_ud::<rustudio_engine::ltypes::LEnumItem>(v).filter(|e| e.enum_type == en),
+        Value::String(s) => rostudio_engine::ltypes::LEnumItem::from_name(en, &s.to_string_lossy()),
+        Value::Integer(i) => rostudio_engine::ltypes::LEnumItem::from_value(en, *i as u32),
+        Value::Number(n) => rostudio_engine::ltypes::LEnumItem::from_value(en, *n as u32),
+        v => opt_ud::<rostudio_engine::ltypes::LEnumItem>(v).filter(|e| e.enum_type == en),
     };
     item.map(Some).ok_or_else(|| rt_err(format!("Unable to cast value to {en}")))
 }
@@ -138,7 +138,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
             .and_then(|t| t.get(&color.name))
             .map(|row| row[modifier.min(4)])
             .unwrap_or([0.0, 0.0, 0.0]);
-        ret1(Value::UserData(lua.create_userdata(rustudio_engine::ltypes::LColor3(c))?))
+        ret1(Value::UserData(lua.create_userdata(rostudio_engine::ltypes::LColor3(c))?))
     })())
 }
 
@@ -152,7 +152,7 @@ pub fn note_theme(lua: &Lua) {
     lua.set_app_data(SeenTheme(theme_name()));
 }
 
-/// Once a frame (the plugin host): the person switched rustudio's theme
+/// Once a frame (the plugin host): the person switched rostudio's theme
 /// (Studio Settings > Theme): `settings().Studio` fires Changed("Theme")
 /// and ThemeChanged, as Studio's does when its theme changes.
 pub fn watch_theme(lua: &Lua) -> mlua::Result<bool> {
@@ -172,7 +172,7 @@ pub fn watch_theme_as(lua: &Lua, now: &'static str) -> mlua::Result<bool> {
     // settings().Studio, as a plugin would get it (identity 5).
     let f = lua.load("return settings().Studio").set_name("=plugin.theme").into_function()?;
     let th = lua.create_thread(f)?;
-    rustudio_engine::runtime::security::set(&th, rustudio_engine::runtime::security::PLUGIN_IDENT);
+    rostudio_engine::runtime::security::set(&th, rostudio_engine::runtime::security::PLUGIN_IDENT);
     let Some(studio) = th.resume::<Value>(()).ok().and_then(|v| opt_inst(&v)) else { return Ok(false) };
     let mut w = world(lua)?;
     w.fire(studio, "Changed", vec![Value::String(lua.create_string("Theme")?)]);

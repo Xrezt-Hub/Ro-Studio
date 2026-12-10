@@ -37,7 +37,7 @@ struct Open {
     surrender: egui::SurrenderFocusOn,
 }
 
-const ID: &str = "rustudio text menu";
+const ID: &str = "rostudio text menu";
 
 impl TextMenu {
     /// In `App::raw_input_hook`: the entry chosen last frame.

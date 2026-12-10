@@ -26,7 +26,7 @@
 //!   - rides in Globals SkyAmbient.w (Studio → renderer), which
 //!     the Vulkan pack's surface shaders use as: sun diffuse × cover, sun
 //!     specular × cover², SkyAmbientNoIBL × skylight × (2 − cover)
-//!     (DefaultUnified*, SmoothCluster, SmoothWater, Grass). rustudio keeps
+//!     (DefaultUnified*, SmoothCluster, SmoothWater, Grass). rostudio keeps
 //!     it in Globals.outdoor.w (shader.wgsl `sun_shadow`, `sun_cover`).
 
 use crate::doc::Document;
@@ -519,7 +519,7 @@ impl CloudsGpu {
                     if let Some(b) = byte {
                         self.target = (b as f32 / 255.0).max(COVER_FLOOR);
                         self.have_cover = true;
-                        if std::env::var_os("RUSTUDIO_CLOUDS_DEBUG").is_some() {
+                        if std::env::var_os("ROSTUDIO_CLOUDS_DEBUG").is_some() {
                             eprintln!("[clouds] sun cover texel {b} target {:.4} smoothed {:.4}", self.target, self.cover);
                         }
                     }
@@ -555,7 +555,7 @@ impl CloudsGpu {
         self.last = now;
         self.active = true;
         self.update_cover(device, dt);
-        let time = std::env::var("RUSTUDIO_CLOUDS_TIME")
+        let time = std::env::var("ROSTUDIO_CLOUDS_TIME")
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or_else(|| crate::sim_clock::since(self.started).as_secs_f32());

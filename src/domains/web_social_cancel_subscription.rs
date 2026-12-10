@@ -6,14 +6,14 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
     ctx.set("server",lua.create_function(|lua,()|Ok(world(lua)?.side==Side::Server))?)?;
     ctx.set("peer",lua.create_function(|lua,()|Ok(world(lua)?.has_peer))?)?;
     ctx.set("begin",lua.create_function(|lua,(user,id):(u64,String)| {
-        http::background(lua,move |session,scope|rustudio_account::web_social::Read::SubscriptionDetails{user,subscription:id}.fetch_in(&session,&scope).map_err(|e|e.to_string()))
+        http::background(lua,move |session,scope|rostudio_account::web_social::Read::SubscriptionDetails{user,subscription:id}.fetch_in(&session,&scope).map_err(|e|e.to_string()))
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
     ctx.set("fire",lua.create_function(|lua,(service,id):(Value,String)| {
         let r=opt_inst(&service).ok_or_else(||rt_err("Service expected"))?;
         world(lua)?.fire(r,"UserSubscriptionStatusChanged",vec![Value::String(lua.create_string(&id)?)]);Ok(())
     })?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.cancel_subscription").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.cancel_subscription").call(ctx)?;
     lua.globals().set("__ws_subscription_override",module.get::<mlua::Function>("cached")?)?;
     lua.globals().get::<Table>("__rs_lua_methods")?.set("PromptCancelSubscription",module.get::<Table>("methods")?.get::<mlua::Function>("PromptCancelSubscription")?)?;
     lua.set_named_registry_value("web_social.cancel_subscription",module)

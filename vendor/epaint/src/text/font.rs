@@ -33,7 +33,7 @@ pub struct UvRect {
     /// Bottom right corner (exclusive).
     pub max: [u16; 2],
 
-    /// rustudio: true when rasterized from a color glyph (COLR/CPAL) and stored
+    /// rostudio: true when rasterized from a color glyph (COLR/CPAL) and stored
     /// in the atlas as premultiplied RGBA; must not be tinted by text color.
     #[cfg_attr(feature = "serde", serde(default))]
     pub is_color: bool,
@@ -236,7 +236,7 @@ impl FontCell {
             "Can't allocate glyph for id 0"
         );
 
-        // rustudio: render COLR/CPAL color glyphs (e.g. TwemojiMozilla, RobloxEmoji)
+        // rostudio: render COLR/CPAL color glyphs (e.g. TwemojiMozilla, RobloxEmoji)
         // in full RGBA color directly into the atlas without applying the monochrome
         // color_transfer_function.
         if let Some(alloc) =
@@ -328,7 +328,7 @@ impl FontCell {
         Some(GlyphAllocation { uv_rect })
     }
 
-    /// rustudio: rasterize a COLR/CPAL color glyph via `skrifa::color` + `vello_cpu`.
+    /// rostudio: rasterize a COLR/CPAL color glyph via `skrifa::color` + `vello_cpu`.
     /// Returns `None` if `glyph_id` is not a color glyph in this face.
     fn allocate_color_glyph_uncached(
         &mut self,
@@ -520,19 +520,19 @@ pub struct FontFace {
     subpixel_binning: bool,
     has_color_glyphs: bool,
     row_height_per_em: f32,
-    /// rustudio: unscaled hhea ascender - descender (Studio's FontSubsystem
+    /// rostudio: unscaled hhea ascender - descender (Studio's FontSubsystem
     /// overrides FreeType's USE_TYPO_METRICS back to hhea).
     hhea_asc_desc: i32,
-    /// rustudio: unscaled hhea ascender - descender + line_gap.
+    /// rostudio: unscaled hhea ascender - descender + line_gap.
     hhea_height: i32,
-    /// rustudio: head.unitsPerEm.
+    /// rostudio: head.unitsPerEm.
     units_per_em: u16,
 
     /// Cached `harfrust` shaper data (parsed GSUB/GPOS tables).
     /// `ShaperData` is `Copy` — lives outside the `self_cell`.
     shaper_data: harfrust::ShaperData,
 
-    /// Shape plans built for this face (rustudio): `harfrust::Shaper::shape`
+    /// Shape plans built for this face (rostudio): `harfrust::Shaper::shape`
     /// without a plan compiles one per call, the same each time for a given
     /// script, direction, language and variation instance. Found with
     /// `harfrust::ShapePlanKey::matches`, the key harfrust provides for this.
@@ -818,7 +818,7 @@ impl FontFace {
         self.row_height_per_em
     }
 
-    /// rustudio: FreeType 16.16 `y_scale` matching Studio's `FontSubsystem::setSize`
+    /// rostudio: FreeType 16.16 `y_scale` matching Studio's `FontSubsystem::setSize`
     /// (`FT_SIZE_REQUEST_TYPE_REAL_DIM` with `hhea` metrics, `trunc(text_size) + 1`,
     /// and `lineGap` compensation).
     #[inline]
@@ -840,7 +840,7 @@ impl FontFace {
         }
     }
 
-    /// rustudio: effective em size in logical points for rasterizing glyphs at
+    /// rostudio: effective em size in logical points for rasterizing glyphs at
     /// Studio's `text_size` (derived from `studio_y_scale`).
     #[inline]
     pub(crate) fn studio_em_size(&self, text_size: f32) -> f32 {
@@ -849,7 +849,7 @@ impl FontFace {
         ((em_26_6 as f32) / 64.0).max(1.0)
     }
 
-    /// rustudio: convert a HarfBuzz/font-unit horizontal advance to whole logical
+    /// rostudio: convert a HarfBuzz/font-unit horizontal advance to whole logical
     /// pixels using FreeType's `FT_MulFix` (to 26.6) and Studio's `(adv + 32) >> 6`
     /// rounding.
     #[inline]
@@ -926,7 +926,7 @@ impl FontFace {
 
         let cache_key = GlyphCacheKey::new(glyph_id, metrics, bin);
 
-        // rustudio: measuring only. Positions and advances don't depend on
+        // rostudio: measuring only. Positions and advances don't depend on
         // the allocation; the glyph just gets no texture.
         if atlas.measure_only {
             let alloc = self.glyph_alloc_cache.get(&cache_key).copied().unwrap_or_default();
@@ -1052,7 +1052,7 @@ impl Font<'_> {
         font_key
     }
 
-    /// rustudio: resolve `c` preferring a COLR/CPAL color-glyph face (for emoji
+    /// rostudio: resolve `c` preferring a COLR/CPAL color-glyph face (for emoji
     /// presentation sequences such as `1️⃣`, `❤️`, flags, ZWJ).
     #[inline]
     pub(crate) fn resolve_color_face(&mut self, c: char) -> FontFaceKey {

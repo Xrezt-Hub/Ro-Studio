@@ -1,4 +1,4 @@
--- rustudio engine domain gui_input (src/domains/gui_input.rs): GUI objects,
+-- rostudio engine domain gui_input (src/domains/gui_input.rs): GUI objects,
 -- input services, the input action system, styles, haptics / VR / gamepad,
 -- proximity prompts. Studio's behaviour measured in an offline Studio
 -- (checks/parity/gui_input.md). Loaded once per runtime after the library.

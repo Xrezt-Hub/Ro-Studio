@@ -1,9 +1,9 @@
 //! The person's own take on "Open a Template": Roblox templates they hid,
 //! templates they added from local place files, and the order of them all.
 //!
-//! Kept in `~/.config/rustudio/templates.json`. An added template's place
+//! Kept in `~/.config/rostudio/templates.json`. An added template's place
 //! file (and its thumbnail, if one was set) is copied into
-//! `~/.local/share/rustudio/templates/`, so moving or editing the original
+//! `~/.local/share/rostudio/templates/`, so moving or editing the original
 //! afterwards doesn't change the template.
 
 use std::path::{Path, PathBuf};
@@ -67,16 +67,16 @@ impl Entry {
 }
 
 pub fn prefs_file() -> PathBuf {
-    match std::env::var_os("RUSTUDIO_TEMPLATE_PREFS") {
+    match std::env::var_os("ROSTUDIO_TEMPLATE_PREFS") {
         Some(p) => PathBuf::from(p),
-        None => rustudio_core::paths::config().join("rustudio").join("templates.json"),
+        None => rostudio_core::paths::config().join("rostudio").join("templates.json"),
     }
 }
 
 fn store_dir() -> PathBuf {
-    match std::env::var_os("RUSTUDIO_TEMPLATE_PREFS") {
+    match std::env::var_os("ROSTUDIO_TEMPLATE_PREFS") {
         Some(p) => PathBuf::from(p).with_extension("d"),
-        None => rustudio_core::paths::data().join("rustudio").join("templates"),
+        None => rostudio_core::paths::data().join("rostudio").join("templates"),
     }
 }
 
@@ -299,10 +299,10 @@ mod tests {
 
     #[test]
     fn order_hide_add_remove() {
-        let dir = std::env::temp_dir().join(format!("rustudio-tpl-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-tpl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: only this test reads the variable.
-        unsafe { std::env::set_var("RUSTUDIO_TEMPLATE_PREFS", dir.join("templates.json")) };
+        unsafe { std::env::set_var("ROSTUDIO_TEMPLATE_PREFS", dir.join("templates.json")) };
         let roblox = measured();
         let mut p = TemplatePrefs::default();
         assert_eq!(p.entries(&roblox)[0].key(), "r:95206881");

@@ -7,7 +7,7 @@
 //! through their distance / angle curves and panning, AudioAnalyzers measure
 //! what reaches them (RmsLevel, PeakLevel, GetSpectrum) and
 //! AudioDeviceOutput plays it (audio::graph_output; silent under
-//! RUSTUDIO_NO_AUDIO). The graph renders once per frame at 48 kHz.
+//! ROSTUDIO_NO_AUDIO). The graph renders once per frame at 48 kHz.
 //!
 //! Studio's rules, measured in an offline Studio (checks/parity/media.md):
 //! - A wire's validity is decided when its SourceInstance / TargetInstance /
@@ -26,7 +26,7 @@
 //!   Stop() keeps TimePosition.
 //!
 //! Where Studio has no backend offline (text-to-speech, speech-to-text,
-//! recording, voice, video capture), rustudio does what Studio does then:
+//! recording, voice, video capture), rostudio does what Studio does then:
 //! see media_misc.rs.
 #![allow(unused_imports, unused_variables)]
 
@@ -443,7 +443,7 @@ fn decode(id: &str, bytes: Arc<Vec<u8>>) -> Got {
 
 /// Audio is script-readable (GetWaveformAsync, AudioAnalyzer), and a
 /// runtime means scripts run: Roblox content only, unless
-/// RUSTUDIO_ALLOW_LOCAL_CONTENT=1 (assets::place_content_allowed). Asked
+/// ROSTUDIO_ALLOW_LOCAL_CONTENT=1 (assets::place_content_allowed). Asked
 /// before the PCM cache so cached samples never bypass it (#16).
 fn audio_allowed(id: &str) -> bool {
     crate::assets::place_content_allowed(id, true)
@@ -2179,7 +2179,7 @@ mod curve_tests {
     /// don't load, even with their samples already decoded and cached.
     #[test]
     fn local_audio_is_denied_even_if_pcm_is_cached() {
-        let path = std::env::temp_dir().join(format!("rustudio-private-audio-{}.wav", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rostudio-private-audio-{}.wav", std::process::id()));
         let path = path.to_string_lossy().into_owned();
         for id in [format!("file://{path}"), path.clone(), "private.wav".to_string()] {
             pcm_store(&id, Arc::new(Pcm { rate: 8000, chans: vec![vec![0.25, -0.25]] }));
@@ -2188,7 +2188,7 @@ mod curve_tests {
             assert!(denied || crate::assets::local_content_opt_in(), "local audio cache bypass: {id}");
         }
         // Roblox content still plays from the cache.
-        for id in ["rbxasset://sounds/x.wav", "rbxassetid://123", "rbxtemp://rustudio/tts/1"] {
+        for id in ["rbxasset://sounds/x.wav", "rbxassetid://123", "rbxtemp://rostudio/tts/1"] {
             pcm_store(id, Arc::new(Pcm { rate: 8000, chans: vec![vec![0.25, -0.25]] }));
             let ready = matches!(start_load(id), Got::Ready(_));
             PCM.lock().unwrap().as_mut().unwrap().remove(id);
@@ -2209,7 +2209,7 @@ mod curve_tests {
         assert_eq!(back, vec![(0.0, 1.0), (8.0, 0.0)]);
     }
 
-    /// rustudio's place writer keeps it as Studio writes it.
+    /// rostudio's place writer keeps it as Studio writes it.
     #[test]
     fn curve_saves_like_studio() {
         let mut dom = rbx_dom_weak::WeakDom::new(rbx_dom_weak::InstanceBuilder::new("DataModel"));

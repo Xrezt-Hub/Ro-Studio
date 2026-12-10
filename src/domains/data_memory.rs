@@ -56,7 +56,7 @@ local function open(class,name,invisibility)
     if not localMode then
         if class=='MemoryStoreDistributedCounter' then error('MemoryStoreDistributedCounter is not enabled.',0) end
         if game.PlaceId==0 then error('You must publish this place to use MemoryStoreService.',0) end
-        error('rustudio: session MemoryStore backend is not implemented',0)
+        error('rostudio: session MemoryStore backend is not implemented',0)
     end
     if type(name)~='string'then error('Unable to cast value to string',0)end
     local namespace=class..':'..name

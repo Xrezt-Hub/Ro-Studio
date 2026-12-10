@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{ustr, InstanceBuilder};
-use rustudio_core::doc::Document;
+use rostudio_core::doc::Document;
 use serde_json::{json, Value as J};
 
 use super::tree;
@@ -267,7 +267,7 @@ mod tests {
     use super::*;
 
     fn project_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("rustudio-mcp-project-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-mcp-project-{}-{:?}", std::process::id(), std::thread::current().id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src/server/Lib")).unwrap();
         std::fs::write(

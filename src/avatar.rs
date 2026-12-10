@@ -5,7 +5,7 @@
 
 use rbx_dom_weak::types::{Content, ContentId, Enum, Ref, Variant};
 use rbx_dom_weak::{ustr, InstanceBuilder, WeakDom};
-use rustudio_account::avatar::{parse_avatar, AvatarInfo};
+use rostudio_account::avatar::{parse_avatar, AvatarInfo};
 
 use crate::app::Editor;
 use crate::assets::SharedClient;
@@ -40,7 +40,7 @@ pub struct AvatarLook {
     pub animations: Vec<(String, u64, Vec<u8>)>,
     /// Equipped emotes: (name, emote asset id, wheel slot 1–8).
     pub emotes: Vec<(String, u64, u32)>,
-    /// Worn items rustudio can't show yet (emotes…).
+    /// Worn items rostudio can't show yet (emotes…).
     pub skipped: Vec<String>,
 }
 
@@ -133,7 +133,7 @@ pub fn load(client: &SharedClient, log: &mut dyn FnMut(String)) -> Result<Avatar
         let id = c.user_id();
         let fetched = c
             .session
-            .get(&rustudio_account::avatar::avatar_fetch_url(0, id))
+            .get(&rostudio_account::avatar::avatar_fetch_url(0, id))
             .ok()
             .filter(|(status, _)| *status == 200)
             .and_then(|(_, text)| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -665,7 +665,7 @@ pub fn meshpart_accessory(id: u64) -> Option<Vec<u8>> {
             return Some(b);
         }
     }
-    let agent = rustudio_account::api::agent();
+    let agent = rostudio_account::api::agent();
     let body = format!("[{{\"assetId\":{id},\"requestId\":\"0\",\"assetFormat\":\"avatar_meshpart_accessory\"}}]");
     let mut r = agent
         .post("https://assetdelivery.roblox.com/v1/assets/batch")

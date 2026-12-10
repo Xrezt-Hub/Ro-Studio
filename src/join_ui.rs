@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use egui::{Color32, RichText};
-use rustudio_net::live::{DiagLog, JoinStage};
+use rostudio_net::live::{DiagLog, JoinStage};
 
 use crate::app::Editor;
 use crate::studio_ui::theme;
@@ -125,7 +125,7 @@ impl JoinProgress {
             "In progress".into()
         };
         let mut out = String::new();
-        out.push_str("=== Rustudio Team Create Diagnostic Log ===
+        out.push_str("=== RoStudio Team Create Diagnostic Log ===
 ");
         out.push_str(&format!("Place ID: {}
 ", self.place));
@@ -308,7 +308,7 @@ fn step_row(ui: &mut egui::Ui, label: &str, mark: Mark, detail: Option<(String, 
     let p = ui.painter();
     let (text, time) = match &mark {
         Mark::Done(d) => {
-            rustudio_engine::ti::paint(p, ir, "circle-check-filled", pal.accent);
+            rostudio_engine::ti::paint(p, ir, "circle-check-filled", pal.accent);
             (pal.text_dim, secs(*d))
         }
         Mark::Now(d) => {
@@ -316,7 +316,7 @@ fn step_row(ui: &mut egui::Ui, label: &str, mark: Mark, detail: Option<(String, 
             (pal.text, secs(*d))
         }
         Mark::Failed(d) => {
-            rustudio_engine::ti::paint(p, ir, "circle-x-filled", pal.danger);
+            rostudio_engine::ti::paint(p, ir, "circle-x-filled", pal.danger);
             (pal.text, secs(*d))
         }
         Mark::Later => {
@@ -405,7 +405,7 @@ impl Editor {
                         None => {
                             let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                             ui.painter().rect_filled(r, 10.0, pal.panel_alt);
-                            rustudio_engine::ti::paint(ui.painter(), r.shrink(28.0), "world", pal.text_dim);
+                            rostudio_engine::ti::paint(ui.painter(), r.shrink(28.0), "world", pal.text_dim);
                         }
                     }
                     ui.add_space(14.0);

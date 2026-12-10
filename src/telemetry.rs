@@ -1,13 +1,13 @@
 //! API-gap telemetry: every touch of a Studio API member (from the API dump)
-//! that rustudio doesn't implement, with the script that touched it.
+//! that rostudio doesn't implement, with the script that touched it.
 //!
-//! On with `RUSTUDIO_GAPS=FILE` (or the coverage probe). Kinds:
+//! On with `ROSTUDIO_GAPS=FILE` (or the coverage probe). Kinds:
 //! - `missing`: a real member (in the dump) that indexing doesn't know.
 //! - `call-unimplemented`: a known method whose call has no implementation.
 //! - `default-only`: a property the engine computes at run time in Roblox
-//!   (not saved in places) that rustudio only answers with its default.
+//!   (not saved in places) that rostudio only answers with its default.
 //! - `write-ignored`: such a property written, with nothing acting on it.
-//! - `event-unwired`: an event scripts touched that nothing in rustudio
+//! - `event-unwired`: an event scripts touched that nothing in rostudio
 //!   fires (not in the sources' fire calls, and not fired in the run).
 //!
 //! The file is JSON, rewritten on every flush (each harness shot and Stop).
@@ -33,14 +33,14 @@ struct State {
     gaps: HashMap<(&'static str, String, String), Entry>,
     /// Events scripts touched: (declaring class, event) → counts.
     events_used: HashMap<(String, String), Entry>,
-    /// Event names rustudio fired (by name: the declaring class isn't known there).
+    /// Event names rostudio fired (by name: the declaring class isn't known there).
     fired: HashSet<String>,
     /// Every touch of an API member (index or assignment) by (declaring
     /// class, member): the weights of the call-weighted coverage.
     touches: HashMap<(&'static str, &'static str), u64>,
 }
 
-/// Whether `touch` has read RUSTUDIO_GAPS yet.
+/// Whether `touch` has read ROSTUDIO_GAPS yet.
 static CHECKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Mirror of `State.on` for the hottest path (every member access).
@@ -51,7 +51,7 @@ static STATE: Mutex<Option<State>> = Mutex::new(None);
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
     let mut g = STATE.lock().ok()?;
     let s = g.get_or_insert_with(|| {
-        let path = std::env::var_os("RUSTUDIO_GAPS").map(std::path::PathBuf::from);
+        let path = std::env::var_os("ROSTUDIO_GAPS").map(std::path::PathBuf::from);
         ON.store(path.is_some(), std::sync::atomic::Ordering::Relaxed);
         INIT.store(true, std::sync::atomic::Ordering::Relaxed);
         State {
@@ -85,7 +85,7 @@ pub fn enable() {
 /// the API dump has that member.
 pub fn touch(class: &str, member: &str) {
     if !ON.load(std::sync::atomic::Ordering::Relaxed) {
-        // (The first call reads RUSTUDIO_GAPS; after that, off costs one
+        // (The first call reads ROSTUDIO_GAPS; after that, off costs one
         // atomic load per member access.)
         if CHECKED.load(std::sync::atomic::Ordering::Relaxed)
             || CHECKED.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -114,7 +114,7 @@ pub fn current_script(lua: &mlua::Lua) -> String {
                     .unwrap_or_default()
             })
         })
-        .find(|s| !s.is_empty() && !s.starts_with("rustudio.") && s != "[C]")
+        .find(|s| !s.is_empty() && !s.starts_with("rostudio.") && s != "[C]")
         .unwrap_or_else(|| "?".into())
 }
 
@@ -193,7 +193,7 @@ pub fn event_used(lua: &mlua::Lua, class: &str, name: &str) {
     });
 }
 
-/// rustudio fired event `name` (on any instance).
+/// rostudio fired event `name` (on any instance).
 pub fn fired(name: &str) {
     if !on() {
         return;
@@ -226,7 +226,7 @@ pub fn snapshot() -> serde_json::Value {
             .iter()
             .map(|((k, c, m), e)| entry_json(k, c, m, e))
             .collect();
-        // Events scripts use that nothing in rustudio fires (by name: the
+        // Events scripts use that nothing in rostudio fires (by name: the
         // sources' fire calls, and what fired during the run).
         for ((c, m), e) in &s.events_used {
             if !s.fired.contains(m) && !ENGINE_FIRES.contains(&m.as_str()) {
@@ -253,7 +253,7 @@ pub fn snapshot() -> serde_json::Value {
     .unwrap_or_default()
 }
 
-/// Rewrites RUSTUDIO_GAPS's file with everything so far.
+/// Rewrites ROSTUDIO_GAPS's file with everything so far.
 pub fn flush() {
     let Some(path) = with(|s| s.path.clone()).flatten() else {
         return;

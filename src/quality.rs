@@ -30,9 +30,9 @@
 //! `anisotropy` taps; `lite` picks the shader build with the costly
 //! material and reflection paths left out; `fps_cap` paces the frames
 //! while playing.
-//! `RUSTUDIO_QUALITY=auto|low|medium|high|1..10` and the per-field
-//! `RUSTUDIO_*` switches ([`RenderSettings::with_env`]) override for a
-//! run (on Android through `adb shell setprop debug.rustudio.env`,
+//! `ROSTUDIO_QUALITY=auto|low|medium|high|1..10` and the per-field
+//! `ROSTUDIO_*` switches ([`RenderSettings::with_env`]) override for a
+//! run (on Android through `adb shell setprop debug.rostudio.env`,
 //! docs/ANDROID.md).
 //!
 //! What each field costs on a phone's GPU (a tiler with a tenth of a
@@ -73,7 +73,7 @@ pub fn level_to_studio(level: u8) -> u32 {
     (level.clamp(1, LEVELS) as u32 * 21) / LEVELS as u32
 }
 
-/// `RUSTUDIO_QUALITY` and the layout store's spelling: `auto`
+/// `ROSTUDIO_QUALITY` and the layout store's spelling: `auto`
 /// (`Ok(None)`), `low` / `medium` / `high` (levels 3 / 6 / 10) or a
 /// level number.
 pub fn parse_level(s: &str) -> Option<Option<u8>> {
@@ -183,7 +183,7 @@ pub struct Graphics {
 
 impl Graphics {
     /// Automatic from level `QUALITY_DEFAULT_PHONE` on Android, level 10
-    /// elsewhere; `RUSTUDIO_QUALITY` overrides (and then wins over the
+    /// elsewhere; `ROSTUDIO_QUALITY` overrides (and then wins over the
     /// saved layout: layout_store.rs).
     pub fn platform_default() -> Graphics {
         let mut g = if cfg!(target_os = "android") {
@@ -197,9 +197,9 @@ impl Graphics {
         g
     }
 
-    /// `RUSTUDIO_QUALITY`, when set and understood.
+    /// `ROSTUDIO_QUALITY`, when set and understood.
     pub fn env_level() -> Option<Option<u8>> {
-        std::env::var("RUSTUDIO_QUALITY").ok().and_then(|v| parse_level(&v))
+        std::env::var("ROSTUDIO_QUALITY").ok().and_then(|v| parse_level(&v))
     }
 
     /// `None`: Automatic (from the level it is at); `Some(n)`: level n, fixed.
@@ -213,13 +213,13 @@ impl Graphics {
         }
     }
 
-    /// The choice as `RUSTUDIO_QUALITY` / the layout store spell it.
+    /// The choice as `ROSTUDIO_QUALITY` / the layout store spell it.
     pub fn choice_name(&self) -> String {
         if self.auto { "auto".to_string() } else { self.level.to_string() }
     }
 
     /// What the renderer draws with: the level's row, the overrides, then
-    /// the run's `RUSTUDIO_*` switches (a device run's comparison wins
+    /// the run's `ROSTUDIO_*` switches (a device run's comparison wins
     /// over the saved choices).
     pub fn settings(&self) -> RenderSettings {
         RenderSettings::level(self.level).with_overrides(&self.over).with_env().normalized()
@@ -302,7 +302,7 @@ pub struct RenderSettings {
     pub motion_scale: f32,
     /// A frame drawn under the panel's size is scaled up by EASU and RCAS
     /// (shader.wgsl fs_easu, fs_rcas) rather than egui's bilinear blit
-    /// (`RUSTUDIO_UPSCALE=0` for the comparison).
+    /// (`ROSTUDIO_UPSCALE=0` for the comparison).
     pub upscale: bool,
     /// The material maps' and part textures' anisotropic filter taps, 1
     /// (off) ..= 16 (rebuild: the samplers).
@@ -433,79 +433,79 @@ impl RenderSettings {
         Graphics::platform_default().settings()
     }
 
-    /// The `RUSTUDIO_*` switches over these settings: `RUSTUDIO_MSAA`
-    /// (1, 2, 4), `RUSTUDIO_HDR` (0|1), `RUSTUDIO_RENDER_SCALE` (0.25 to
-    /// 1), `RUSTUDIO_SUN_SHADOWS` (0: no cascades), `RUSTUDIO_SUN_CASCADES`
-    /// (0 to 4), `RUSTUDIO_SHADOW_SCALE` (0.25 to 1), `RUSTUDIO_LIGHT_SHADOWS`
-    /// (0|1), `RUSTUDIO_SSAO` (0|1), `RUSTUDIO_BLOOM` (levels, 0 off),
-    /// `RUSTUDIO_DOF` (0|1), `RUSTUDIO_CLOUDS` (0|1), `RUSTUDIO_NO_ENV_PROBE`,
-    /// `RUSTUDIO_VIEW_DISTANCE` (studs, 0 unlimited), `RUSTUDIO_DETAIL_PX`,
-    /// `RUSTUDIO_TEXTURE_TEXELS` (256, 512, 1024), `RUSTUDIO_MOTION_SCALE`
-    /// (0.25 to 1), `RUSTUDIO_UPSCALE` (0: egui's bilinear blit),
-    /// `RUSTUDIO_ANISOTROPY` (1, 2, 4, 8, 16), `RUSTUDIO_LITE` (the lite
-    /// shader's bits, 0 to 31), `RUSTUDIO_FPS_CAP` (0 none).
+    /// The `ROSTUDIO_*` switches over these settings: `ROSTUDIO_MSAA`
+    /// (1, 2, 4), `ROSTUDIO_HDR` (0|1), `ROSTUDIO_RENDER_SCALE` (0.25 to
+    /// 1), `ROSTUDIO_SUN_SHADOWS` (0: no cascades), `ROSTUDIO_SUN_CASCADES`
+    /// (0 to 4), `ROSTUDIO_SHADOW_SCALE` (0.25 to 1), `ROSTUDIO_LIGHT_SHADOWS`
+    /// (0|1), `ROSTUDIO_SSAO` (0|1), `ROSTUDIO_BLOOM` (levels, 0 off),
+    /// `ROSTUDIO_DOF` (0|1), `ROSTUDIO_CLOUDS` (0|1), `ROSTUDIO_NO_ENV_PROBE`,
+    /// `ROSTUDIO_VIEW_DISTANCE` (studs, 0 unlimited), `ROSTUDIO_DETAIL_PX`,
+    /// `ROSTUDIO_TEXTURE_TEXELS` (256, 512, 1024), `ROSTUDIO_MOTION_SCALE`
+    /// (0.25 to 1), `ROSTUDIO_UPSCALE` (0: egui's bilinear blit),
+    /// `ROSTUDIO_ANISOTROPY` (1, 2, 4, 8, 16), `ROSTUDIO_LITE` (the lite
+    /// shader's bits, 0 to 31), `ROSTUDIO_FPS_CAP` (0 none).
     pub fn with_env(mut self) -> Self {
         let var = |k: &str| std::env::var(k).ok().map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
         let flag = |k: &str| var(k).map(|v| v != "0" && !v.eq_ignore_ascii_case("off") && !v.eq_ignore_ascii_case("false"));
         let num = |k: &str| var(k).and_then(|v| v.parse::<f32>().ok()).filter(|v| v.is_finite());
-        if let Some(n) = num("RUSTUDIO_MSAA") {
+        if let Some(n) = num("ROSTUDIO_MSAA") {
             self.msaa = n as u32;
         }
-        if let Some(on) = flag("RUSTUDIO_HDR") {
+        if let Some(on) = flag("ROSTUDIO_HDR") {
             self.hdr = on;
         }
-        if let Some(s) = num("RUSTUDIO_RENDER_SCALE") {
+        if let Some(s) = num("ROSTUDIO_RENDER_SCALE") {
             self.render_scale = s;
         }
-        if let Some(s) = num("RUSTUDIO_MOTION_SCALE") {
+        if let Some(s) = num("ROSTUDIO_MOTION_SCALE") {
             self.motion_scale = s;
         }
-        if let Some(on) = flag("RUSTUDIO_UPSCALE") {
+        if let Some(on) = flag("ROSTUDIO_UPSCALE") {
             self.upscale = on;
         }
-        if let Some(n) = num("RUSTUDIO_ANISOTROPY") {
+        if let Some(n) = num("ROSTUDIO_ANISOTROPY") {
             self.anisotropy = n.clamp(1.0, 16.0) as u16;
         }
-        if let Some(n) = num("RUSTUDIO_LITE") {
+        if let Some(n) = num("ROSTUDIO_LITE") {
             self.lite = n.clamp(0.0, 31.0) as u32;
         }
-        if let Some(n) = num("RUSTUDIO_FPS_CAP") {
+        if let Some(n) = num("ROSTUDIO_FPS_CAP") {
             self.fps_cap = n.clamp(0.0, 1000.0) as u32;
         }
-        if flag("RUSTUDIO_SUN_SHADOWS") == Some(false) {
+        if flag("ROSTUDIO_SUN_SHADOWS") == Some(false) {
             self.sun_cascades = 0;
         }
-        if let Some(n) = num("RUSTUDIO_SUN_CASCADES") {
+        if let Some(n) = num("ROSTUDIO_SUN_CASCADES") {
             self.sun_cascades = n.max(0.0) as u32;
         }
-        if let Some(s) = num("RUSTUDIO_SHADOW_SCALE") {
+        if let Some(s) = num("ROSTUDIO_SHADOW_SCALE") {
             self.shadow_scale = s;
         }
-        if let Some(on) = flag("RUSTUDIO_LIGHT_SHADOWS") {
+        if let Some(on) = flag("ROSTUDIO_LIGHT_SHADOWS") {
             self.light_shadows = on;
         }
-        if let Some(on) = flag("RUSTUDIO_SSAO") {
+        if let Some(on) = flag("ROSTUDIO_SSAO") {
             self.ssao = on;
         }
-        if let Some(n) = num("RUSTUDIO_BLOOM") {
+        if let Some(n) = num("ROSTUDIO_BLOOM") {
             self.bloom_levels = n.max(0.0) as u32;
         }
-        if let Some(on) = flag("RUSTUDIO_DOF") {
+        if let Some(on) = flag("ROSTUDIO_DOF") {
             self.dof = on;
         }
-        if let Some(on) = flag("RUSTUDIO_CLOUDS") {
+        if let Some(on) = flag("ROSTUDIO_CLOUDS") {
             self.clouds = on;
         }
-        if std::env::var_os("RUSTUDIO_NO_ENV_PROBE").is_some() {
+        if std::env::var_os("ROSTUDIO_NO_ENV_PROBE").is_some() {
             self.env_probe = false;
         }
-        if let Some(d) = num("RUSTUDIO_VIEW_DISTANCE") {
+        if let Some(d) = num("ROSTUDIO_VIEW_DISTANCE") {
             self.view_distance = if d <= 0.0 { f32::INFINITY } else { d };
         }
-        if let Some(px) = num("RUSTUDIO_DETAIL_PX") {
+        if let Some(px) = num("ROSTUDIO_DETAIL_PX") {
             self.detail_px = px;
         }
-        if let Some(t) = num("RUSTUDIO_TEXTURE_TEXELS") {
+        if let Some(t) = num("ROSTUDIO_TEXTURE_TEXELS") {
             self.texture_texels = t.max(1.0) as u32;
         }
         self.normalized()

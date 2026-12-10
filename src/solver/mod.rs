@@ -1,5 +1,5 @@
-//! The Studio solver port: `RUSTUDIO_SOLVER` unset / `studio` (the default) or
-//! `studio-nextgen`; `RUSTUDIO_SOLVER=rapier` is the old physics.
+//! The Studio solver port: `ROSTUDIO_SOLVER` unset / `studio` (the default) or
+//! `studio-nextgen`; `ROSTUDIO_SOLVER=rapier` is the old physics.
 //!
 //! Two Studio solvers share this module (LEAD-NOTES.md 2026-11-13):
 //! * `studio`: the legacy solver Studio 0.747 runs by default
@@ -39,7 +39,7 @@
 //!
 //! Every solver decision that the reverse-engineering lanes have not specified yet
 //! is a `todo_spec!("LANE §n …")` hook naming the spec section it waits for
-//! (checks/humanoid-physics/solver/<LANE>.md). `RUSTUDIO_SOLVER_STRICT=1` makes the
+//! (checks/humanoid-physics/solver/<LANE>.md). `ROSTUDIO_SOLVER_STRICT=1` makes the
 //! first hook reached panic; otherwise each hook site prints `SOLVER-TODO` once.
 //! `grep -rn todo_spec src/solver` lists what is left. See solver/IMPLEMENT.md.
 
@@ -65,7 +65,7 @@ use std::sync::OnceLock;
 
 pub use step::StudioSolver;
 
-/// Which solver steps the bodies (`RUSTUDIO_SOLVER`, read once per process).
+/// Which solver steps the bodies (`ROSTUDIO_SOLVER`, read once per process).
 /// Unset or empty = `studio` (the default since the solver landed on master);
 /// `rapier` = the old physics, unchanged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,20 +93,20 @@ impl SolverKind {
     }
 }
 
-/// The solver of this Play session: `RUSTUDIO_SOLVER`, else the saved
-/// rustudio option, else studio (src/rustudio_settings.rs), re-read at each
+/// The solver of this Play session: `ROSTUDIO_SOLVER`, else the saved
+/// rostudio option, else studio (src/rostudio_settings.rs), re-read at each
 /// Play start.
 pub fn kind() -> SolverKind {
-    crate::rustudio_settings::solver()
+    crate::rostudio_settings::solver()
 }
 
 pub fn strict() -> bool {
     static S: OnceLock<bool> = OnceLock::new();
-    *S.get_or_init(|| std::env::var_os("RUSTUDIO_SOLVER_STRICT").is_some())
+    *S.get_or_init(|| std::env::var_os("ROSTUDIO_SOLVER_STRICT").is_some())
 }
 
 /// A hook site reached: printed once per site (`SOLVER-TODO site spec`), a panic
-/// under RUSTUDIO_SOLVER_STRICT.
+/// under ROSTUDIO_SOLVER_STRICT.
 #[cold]
 pub fn hook_hit(seen: &AtomicBool, site: &'static str, spec: &'static str) {
     if strict() {
@@ -194,7 +194,7 @@ pub struct StepStats {
     pub rows: u32,
 }
 
-/// RUSTUDIO_SOLVER_STATS=1: what the world holds after each step, counted the
+/// ROSTUDIO_SOLVER_STATS=1: what the world holds after each step, counted the
 /// same way under either solver (the perf budget's denominators), printed as a
 /// `SOLVERSTATS` line (averages per step) every 240 steps.
 pub struct Census {

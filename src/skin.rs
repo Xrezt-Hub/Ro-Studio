@@ -698,11 +698,11 @@ pub fn same_pose(part: Ref, tag: u32, base: &Base, palette: &[Xform], scale: Vec
 /// Slot tag of a skinned part's decal copy for a face (`slot_of_tag`).
 pub const DECAL_TAG: u32 = 16;
 
-/// RUSTUDIO_SKIN_CPU=1: deform on the CPU and re-upload (the old path,
+/// ROSTUDIO_SKIN_CPU=1: deform on the CPU and re-upload (the old path,
 /// kept for comparison and for machines without compute).
 pub fn cpu_skinning() -> bool {
     static CPU: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CPU.get_or_init(|| std::env::var_os("RUSTUDIO_SKIN_CPU").is_some_and(|v| v != "0"))
+    *CPU.get_or_init(|| std::env::var_os("ROSTUDIO_SKIN_CPU").is_some_and(|v| v != "0"))
 }
 
 /// This frame's pose of a skinned part: the palette (current × bind⁻¹ per

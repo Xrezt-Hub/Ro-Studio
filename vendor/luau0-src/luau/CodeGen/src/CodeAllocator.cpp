@@ -134,7 +134,7 @@ static void flushInstructionCache(uint8_t* mem, size_t size)
 #elif defined(__APPLE__)
     sys_icache_invalidate(mem, size);
 #elif defined(__ANDROID__) && defined(__aarch64__)
-    // rustudio: on AArch64 the builtin below is a call to __clear_cache in
+    // rostudio: on AArch64 the builtin below is a call to __clear_cache in
     // the compiler's runtime library (compiler-rt's builtins, libgcc), which
     // the Rust link of the Android library has no copy of: rustc links with
     // -nodefaultlibs, and the NDK sysroot xbuild builds against carries no

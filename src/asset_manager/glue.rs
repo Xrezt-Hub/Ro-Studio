@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use crate::app::Editor;
 use crate::file_dialog::Purpose;
 use crate::toolbox::insert::Target;
-use rustudio_account::VersionType;
+use rostudio_account::VersionType;
 
 use super::ui::DrawCtx;
 use super::{Action, ImportModal, Scope};
@@ -26,7 +26,7 @@ impl Editor {
                     .map(|g| g.as_ref().map(|c| (c.session.downloader(), c.user_id())));
                 if let Some(s) = got {
                     self.asset_manager
-                        .set_session(s.filter(|_| std::env::var_os("RUSTUDIO_NO_SESSION").is_none()));
+                        .set_session(s.filter(|_| std::env::var_os("ROSTUDIO_NO_SESSION").is_none()));
                 }
             } else {
                 self.asset_manager.set_session(None);
@@ -263,7 +263,7 @@ impl Editor {
     }
 
     /// Opens the multi-file native dialog for Asset Manager Bulk Import.
-    /// Opens a place of the experience in a new rustudio window, as Studio's
+    /// Opens a place of the experience in a new rostudio window, as Studio's
     /// Asset Manager does: the place being edited stays open here. The
     /// place already open here is not opened twice.
     fn asset_manager_open_place_window(&mut self, place: u64) {

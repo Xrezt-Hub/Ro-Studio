@@ -27,9 +27,9 @@ use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::ustr;
 
-use rustudio_core::doc::{self, Document, Mark, Marks, Reader};
-use rustudio_core::math::Xform;
-use rustudio_engine::runtime::Runtime;
+use rostudio_core::doc::{self, Document, Mark, Marks, Reader};
+use rostudio_core::math::Xform;
+use rostudio_engine::runtime::Runtime;
 
 const EDIT_JOINT_CLASSES: [&str; 8] = [
     "Motor6D",
@@ -121,9 +121,9 @@ impl EditJointCache {
                 let j = inst.referent();
                 self.joints.push(j);
                 let parts = if cls == "WeldConstraint" {
-                    rustudio_core::body::joint_parts(d, j)
+                    rostudio_core::body::joint_parts(d, j)
                 } else {
-                    rustudio_core::body::joint_frames_for(d, inst).map(|(p0, p1, _, _)| (p0, p1))
+                    rostudio_core::body::joint_frames_for(d, inst).map(|(p0, p1, _, _)| (p0, p1))
                 };
                 if let Some((p0, p1)) = parts {
                     if p0 != p1
@@ -145,11 +145,11 @@ impl EditJointCache {
 fn eval_edit_joint(d: &Document, j: Ref) -> Option<(Ref, Ref, Xform)> {
     let inst = d.dom.get_by_ref(j)?;
     let cls = inst.class.as_str();
-    if !is_edit_joint_class(cls) || !rustudio_core::body::joint_enabled(d, j) {
+    if !is_edit_joint_class(cls) || !rostudio_core::body::joint_enabled(d, j) {
         return None;
     }
     if cls == "WeldConstraint" {
-        let (p0, p1) = rustudio_core::body::joint_parts(d, j)?;
+        let (p0, p1) = rostudio_core::body::joint_parts(d, j)?;
         if p0 == p1 {
             return None;
         }
@@ -161,7 +161,7 @@ fn eval_edit_joint(d: &Document, j: Ref) -> Option<(Ref, Ref, Xform)> {
         let rel = edit_weld_offset(d, j, p0, p1)?;
         Some((p0, p1, rel))
     } else {
-        let (p0, p1, c0, c1) = rustudio_core::body::joint_frames_for(d, inst)?;
+        let (p0, p1, c0, c1) = rostudio_core::body::joint_frames_for(d, inst)?;
         if p0 == p1 {
             return None;
         }
@@ -345,7 +345,7 @@ impl EditSync {
                             }
                         }
                         Mark::Tree(r) => {
-                            if !rustudio_core::doc::in_unsaved_service(d, r) {
+                            if !rostudio_core::doc::in_unsaved_service(d, r) {
                                 self.joint_cache.invalidate();
                             }
                             if seen_trees.insert(r) {
@@ -478,7 +478,7 @@ impl EditSync {
             for m in list {
                 match m {
                     Mark::Tree(r) => {
-                        if !rustudio_core::doc::in_unsaved_service(d, r) {
+                        if !rostudio_core::doc::in_unsaved_service(d, r) {
                             self.joint_cache.invalidate();
                         }
                         if seen.insert(r) {
@@ -487,8 +487,8 @@ impl EditSync {
                             let changed = self.update_parents_only(d, r);
                             let t = (was_in || changed)
                                 && !old_unsaved
-                                && !rustudio_core::doc::in_unsaved_service(d, r);
-                            if t && { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_DEBUG_MARKS").is_some()) } {
+                                && !rostudio_core::doc::in_unsaved_service(d, r);
+                            if t && { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_DEBUG_MARKS").is_some()) } {
                                 eprintln!("plugin touched tree {:?} {:?}", d.class_of(r), d.dom.get_by_ref(r).map(|i| i.name.clone()));
                             }
                             touched |= t;
@@ -535,8 +535,8 @@ impl EditSync {
                             && !is_ephemeral_rig_transform
                             && (r == root || self.parents.contains_key(&r))
                             && !self.was_in_unsaved_service(d, r)
-                            && !rustudio_core::doc::in_unsaved_service(d, r);
-                        if t && { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_DEBUG_MARKS").is_some()) } {
+                            && !rostudio_core::doc::in_unsaved_service(d, r);
+                        if t && { static DBG: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); *DBG.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_DEBUG_MARKS").is_some()) } {
                             eprintln!("plugin touched {:?}.{name}", d.class_of(r));
                         }
                         touched |= t
@@ -554,7 +554,7 @@ impl EditSync {
             for &p0 in &dirty_cframe_parts {
                 if let Some(joints) = self.joint_cache.by_part0.get(&p0) {
                     for &j in joints {
-                        if rustudio_core::body::joint_enabled(d, j) {
+                        if rostudio_core::body::joint_enabled(d, j) {
                             dirty_joints.insert(j);
                         }
                     }
@@ -599,11 +599,11 @@ impl Pending {
         for (r, old, new, below) in self.trees {
             if new.is_none() {
                 let immediate = {
-                    let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) else { continue };
+                    let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) else { continue };
                     if w.dm().unlimbo(r) {
                         lent.push(r);
                     }
-                    w.signal_mode == rustudio_engine::runtime::signal_timing::SignalMode::Immediate
+                    w.signal_mode == rostudio_engine::runtime::signal_timing::SignalMode::Immediate
                 };
                 // Immediate signals: DescendantRemoving runs while the
                 // instance is still in place (Studio fires it before the
@@ -611,7 +611,7 @@ impl Pending {
                 // Deferred: they all run later, after the removal (Studio's
                 // handler of an undone insert reads Parent nil).
                 if immediate && old.is_some() {
-                    let back = rustudio_engine::runtime::world(&rt.lua).is_ok_and(|mut w| {
+                    let back = rostudio_engine::runtime::world(&rt.lua).is_ok_and(|mut w| {
                         let ok = w.d().exists(r) && w.d().exists(old);
                         if ok {
                             w.dm().dom.transfer_within(r, old);
@@ -619,16 +619,16 @@ impl Pending {
                         ok
                     });
                     if back {
-                        if let Err(e) = rustudio_engine::runtime::fire_descendant_removing(&rt.lua, old, &below) {
+                        if let Err(e) = rostudio_engine::runtime::fire_descendant_removing(&rt.lua, old, &below) {
                             rt.report_error(&e);
                         }
                         rt.dispatch();
-                        if let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) {
+                        if let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) {
                             if w.d().exists(r) {
                                 w.dm().dom.transfer_within(r, Ref::none());
                             }
                         }
-                        if let Err(e) = rustudio_engine::runtime::fire_parent_signals_opts(&rt.lua, r, old, new, below, false) {
+                        if let Err(e) = rostudio_engine::runtime::fire_parent_signals_opts(&rt.lua, r, old, new, below, false) {
                             rt.report_error(&e);
                         }
                         continue;
@@ -641,7 +641,7 @@ impl Pending {
             rt.notify_prop(r, &name);
         }
         if self.selection_changed {
-            let sel = rustudio_engine::runtime::world(&rt.lua).ok().and_then(|w| {
+            let sel = rostudio_engine::runtime::world(&rt.lua).ok().and_then(|w| {
                 let d = w.d();
                 d.find_child(d.dom.root_ref(), "Selection")
             });

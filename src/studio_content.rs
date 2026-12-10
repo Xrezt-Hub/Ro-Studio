@@ -1,11 +1,11 @@
 //! Roblox Studio's built-in content, downloaded on demand.
 //!
-//! rustudio ships no Roblox files. When this machine has no Studio install
-//! (no `RUSTUDIO_STUDIO_DIR`, no `~/.local/share/rustudio/content` link),
-//! rustudio downloads the parts of Studio it reads from Roblox's own
+//! rostudio ships no Roblox files. When this machine has no Studio install
+//! (no `ROSTUDIO_STUDIO_DIR`, no `~/.local/share/rostudio/content` link),
+//! rostudio downloads the parts of Studio it reads from Roblox's own
 //! deployment CDN (`setup.rbxcdn.com`), the same packages the Studio
 //! installer and Linux launchers such as Vinegar fetch, and unpacks them in
-//! Studio's folder layout under `~/.local/share/rustudio/studio`:
+//! Studio's folder layout under `~/.local/share/rostudio/studio`:
 //!
 //! - `content/{avatar,fonts,sky,sounds,textures,models,configs}`: default
 //!   characters, fonts, sky, sounds and `rbxasset://` textures,
@@ -15,9 +15,9 @@
 //! - `ReflectionMetadata.xml`, taken alone out of `RobloxStudio.zip` with
 //!   HTTP range requests (about 30 KB instead of the 120 MB package).
 //!
-//! About 60 MB to download. `rustudio --install-studio-content` does it in
+//! About 60 MB to download. `rostudio --install-studio-content` does it in
 //! the terminal; a normal launch does it in the background the first time
-//! (`RUSTUDIO_NO_STUDIO_FETCH=1` turns that off).
+//! (`ROSTUDIO_NO_STUDIO_FETCH=1` turns that off).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -44,18 +44,18 @@ const SINGLE_FILES: &[(&str, &str)] = &[("RobloxStudio.zip", "ReflectionMetadata
 
 const VERSION_URL: &str = "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64";
 const CDN: &str = "https://setup.rbxcdn.com";
-const MARKER: &str = ".rustudio-studio-version";
+const MARKER: &str = ".rostudio-studio-version";
 // Bump when the installed content layout changes, even within one CDN version.
 const CONTENT_REVISION: &str = "legacy-textures-1";
 
 /// Where the downloaded content lives.
 pub fn install_dir() -> PathBuf {
-    if let Ok(p) = std::env::var("RUSTUDIO_STUDIO_DOWNLOAD_DIR") {
+    if let Ok(p) = std::env::var("ROSTUDIO_STUDIO_DOWNLOAD_DIR") {
         if !p.is_empty() {
             return PathBuf::from(p);
         }
     }
-    crate::paths::data().join("rustudio/studio")
+    crate::paths::data().join("rostudio/studio")
 }
 
 /// The downloaded Studio root, when a complete download is there.
@@ -80,7 +80,7 @@ fn post(err: bool, t: String) {
 /// background and report to Output.
 pub fn spawn_background_install_if_missing() {
     fetch_classic_oof_once();
-    if std::env::var_os("RUSTUDIO_NO_STUDIO_FETCH").is_some()
+    if std::env::var_os("ROSTUDIO_NO_STUDIO_FETCH").is_some()
         || crate::default_scripts::studio_dir().is_some()
     {
         return;
@@ -102,7 +102,7 @@ pub fn spawn_background_install_if_missing() {
             match install(&step) {
                 Ok(v) => {
                     post(false, format!(
-                        "Studio content {v} installed in {}. Play now uses Roblox's default character and player scripts; restart rustudio to use Studio's fonts everywhere.",
+                        "Studio content {v} installed in {}. Play now uses Roblox's default character and player scripts; restart rostudio to use Studio's fonts everywhere.",
                         install_dir().display()
                     ));
                     break;
@@ -112,7 +112,7 @@ pub fn spawn_background_install_if_missing() {
                     std::thread::sleep(std::time::Duration::from_secs(20));
                 }
                 Err(e) => post(true, format!(
-                    "Couldn't download Studio's built-in content: {e}. It continues where it stopped at the next start; `rustudio --install-studio-content` retries now, or point RUSTUDIO_STUDIO_DIR at a Studio install."
+                    "Couldn't download Studio's built-in content: {e}. It continues where it stopped at the next start; `rostudio --install-studio-content` retries now, or point ROSTUDIO_STUDIO_DIR at a Studio install."
                 )),
             }
         }
@@ -122,7 +122,7 @@ pub fn spawn_background_install_if_missing() {
 fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(std::time::Duration::from_secs(600)))
-        .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -158,18 +158,18 @@ fn content_length(agent: &ureq::Agent, url: &str) -> Result<u64, String> {
 /// classic death sound `uuhhh.mp3` ("Oof"); later Studios play a replacement.
 const CLASSIC_OOF_PKG: &str = "version-58ed123c874e44c1-content-sounds.zip";
 
-/// Where rustudio keeps the classic Oof it fetched from Roblox's CDN (its own
+/// Where rostudio keeps the classic Oof it fetched from Roblox's CDN (its own
 /// data folder: never inside a Studio install, never in the repo).
 pub fn classic_oof() -> PathBuf {
-    crate::paths::data().join("rustudio/classic-sounds/uuhhh.mp3")
+    crate::paths::data().join("rostudio/classic-sounds/uuhhh.mp3")
 }
 
 /// Fetch the classic Oof in the background, once, unless it is already here.
 pub fn fetch_classic_oof_once() {
     static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    // (RUSTUDIO_NO_STUDIO_FETCH or the rustudio option turns it off)
+    // (ROSTUDIO_NO_STUDIO_FETCH or the rostudio option turns it off)
     if cfg!(test)
-        || !crate::rustudio_settings::classic_death_sound_fetch()
+        || !crate::rostudio_settings::classic_death_sound_fetch()
         || classic_oof().is_file()
         || STARTED.swap(true, std::sync::atomic::Ordering::AcqRel)
     {

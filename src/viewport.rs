@@ -7,10 +7,10 @@ use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::ustr;
 
 use crate::app::{Editor, Tool};
-use rustudio_core::math::{snap, Xform};
-use rustudio_core::mech;
-use rustudio_render::render::LineVertex;
-use rustudio_render::scene::{self, ScenePart};
+use rostudio_core::math::{snap, Xform};
+use rostudio_core::mech;
+use rostudio_render::render::LineVertex;
+use rostudio_render::scene::{self, ScenePart};
 /// World-space 3D selection and hover highlight defaults (used when Studio Settings has no override).
 const DEFAULT_3D_SELECT_COLOR: Color32 = Color32::from_rgb(37, 99, 235);
 const DEFAULT_3D_HOVER_COLOR: Color32 = Color32::from_rgb(179, 230, 255);
@@ -184,8 +184,8 @@ fn gui_drag_active() -> bool {
 
 fn gui_precise_pointer() -> bool {
     !cfg!(target_os = "android")
-        || rustudio_engine::touch_input::kbm_active()
-        || rustudio_core::rustudio_settings::virtual_mouse_enabled()
+        || rostudio_engine::touch_input::kbm_active()
+        || rostudio_core::rostudio_settings::virtual_mouse_enabled()
 }
 
 fn gui_handle_hit_radius() -> f32 {
@@ -456,7 +456,7 @@ impl Editor {
     /// Distance along a ray to the nearest visible part (locked ones count).
     /// Cached per `(doc, journal, parts_len, ray)` while not playing so terrain
     /// brush hover/strokes at a stationary pointer/camera are O(1).
-    pub fn ray_distance(&self, ray: &rustudio_core::math::Ray) -> Option<f32> {
+    pub fn ray_distance(&self, ray: &rostudio_core::math::Ray) -> Option<f32> {
         #[derive(Clone, Copy, PartialEq, Eq)]
         struct RayDistKey {
             doc: u64,
@@ -517,7 +517,7 @@ impl Editor {
     }
 
     pub fn pick(&self, rect: Rect, p: Pos2, raw: bool) -> Option<Ref> {
-        let _p = rustudio_core::bench::scope("viewport_pick");
+        let _p = rostudio_core::bench::scope("viewport_pick");
         let ray = self.game.cam.ray(rect, p);
         let mut best: Option<(f32, Ref)> = None;
         let mut invisible_host: Option<(f32, Ref)> = None;
@@ -542,7 +542,7 @@ impl Editor {
                 // Prefer ordinary visible geometry so a large volume cannot
                 // intercept every click on the scene inside it.
                 let target = if sp.draw.alpha < 0.02 {
-                    if !rustudio_render::effects::is_emitter_host(&self.game.doc, sp.r) { continue; }
+                    if !rostudio_render::effects::is_emitter_host(&self.game.doc, sp.r) { continue; }
                     &mut invisible_host
                 } else {
                     &mut best
@@ -679,7 +679,7 @@ impl Editor {
         if parts.is_empty() {
             if matches!(self.tool, Tool::Move | Tool::Rotate | Tool::Transform) {
                 if let Some((_, parent_xf, local_xf)) = self.selected_single_attachment() {
-                    let world = rustudio_core::math::cf_mul(&parent_xf, &local_xf);
+                    let world = rostudio_core::math::cf_mul(&parent_xf, &local_xf);
                     let rot = if self.game.local_space {
                         world.rot
                     } else {
@@ -738,7 +738,7 @@ impl Editor {
                 Some(rbx_dom_weak::types::Variant::CFrame(cf)) => Xform::from_cframe(&cf),
                 _ => Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY },
             };
-            let pivot = rustudio_core::math::cf_mul(&p.xf, &pivot_offset);
+            let pivot = rostudio_core::math::cf_mul(&p.xf, &pivot_offset);
             let rot = if self.game.local_space || self.tool == Tool::Scale {
                 pivot.rot
             } else {
@@ -991,7 +991,7 @@ impl Editor {
         };
         let attachment_drag = if parts.is_empty() && matches!(handle.tool, Tool::Move | Tool::Rotate) {
             self.selected_single_attachment().map(|(att_r, parent_xf, start_local)| {
-                let start_world = rustudio_core::math::cf_mul(&parent_xf, &start_local);
+                let start_world = rostudio_core::math::cf_mul(&parent_xf, &start_local);
                 AttachmentDragState {
                     att_r,
                     parent_xf,
@@ -1128,8 +1128,8 @@ impl Editor {
                     },
                     _ => start_world,
                 };
-                rustudio_engine::ltypes::cf_mul(
-                    &rustudio_engine::ltypes::cf_inv(&rest_xf),
+                rostudio_engine::ltypes::cf_mul(
+                    &rostudio_engine::ltypes::cf_inv(&rest_xf),
                     &new_world,
                 )
             } else {
@@ -1171,8 +1171,8 @@ impl Editor {
                 },
                 _ => ad.start_world,
             };
-            let new_local = rustudio_core::math::cf_mul(
-                &rustudio_core::math::cf_inv(&ad.parent_xf),
+            let new_local = rostudio_core::math::cf_mul(
+                &rostudio_core::math::cf_inv(&ad.parent_xf),
                 &new_world,
             );
             drag.last_good = wanted;
@@ -1215,7 +1215,7 @@ impl Editor {
                 .set_prop_live(r, ustr("CFrame"), Variant::CFrame(xf.to_cframe()));
             if h.tool == Tool::Scale {
                 self.game.doc
-                    .set_prop_live(r, ustr("Size"), Variant::Vector3(rustudio_core::math::rv3(size)));
+                    .set_prop_live(r, ustr("Size"), Variant::Vector3(rostudio_core::math::rv3(size)));
             }
         }
         self.sync_accessory_from_handle_live(&part_refs);
@@ -1232,7 +1232,7 @@ impl Editor {
             let props = &self.game.doc.dom.get_by_ref(*r)?.properties;
             let Variant::CFrame(cf) = props.get(&ustr("CFrame"))? else { return None };
             let Variant::Vector3(size) = props.get(&ustr("Size"))? else { return None };
-            Some((*r, Xform::from_cframe(cf), rustudio_core::math::v3(*size)))
+            Some((*r, Xform::from_cframe(cf), rostudio_core::math::v3(*size)))
         }).collect());
     }
 
@@ -1285,7 +1285,7 @@ impl Editor {
                     changes.push((
                         *r,
                         ustr("Size"),
-                        Some(Variant::Vector3(rustudio_core::math::rv3(*size))),
+                        Some(Variant::Vector3(rostudio_core::math::rv3(*size))),
                         new_size,
                     ));
                 }
@@ -1551,7 +1551,7 @@ impl Editor {
         let cover = self.keyboard_cover;
         if cover <= 0.0 || self.game.play.is_none() || !rect.is_positive() {
             self.view_pan = 0.0;
-            rustudio_engine::touch_input::set_soft_keyboard(None);
+            rostudio_engine::touch_input::set_soft_keyboard(None);
             return rect;
         }
         let keyboard_top = ctx.viewport_rect().max.y - cover;
@@ -1570,7 +1570,7 @@ impl Editor {
         };
         self.view_pan = pan;
         let rect = rect.translate(egui::vec2(0.0, -pan));
-        rustudio_engine::touch_input::set_soft_keyboard(Some(rustudio_engine::touch_input::SoftKeyboard {
+        rostudio_engine::touch_input::set_soft_keyboard(Some(rostudio_engine::touch_input::SoftKeyboard {
             x: 0.0,
             y: keyboard_top - (rect.min.y + inset),
             w: rect.width(),
@@ -1627,9 +1627,9 @@ impl Editor {
         if !self.plugins.is_idle() && self.plugin_touch_hits_adornment_cached(rect, pos) {
             return true;
         }
-        rustudio_engine::gui::share().adorn_hot || {
-            let _ch = rustudio_engine::gui::share_channel(1);
-            rustudio_engine::gui::share().adorn_hot
+        rostudio_engine::gui::share().adorn_hot || {
+            let _ch = rostudio_engine::gui::share_channel(1);
+            rostudio_engine::gui::share().adorn_hot
         }
     }
 
@@ -1670,17 +1670,17 @@ impl Editor {
         // The part of the view on the panel (a slide takes the rest above it).
         let visible = rect.intersect(ui.clip_rect());
         self.game.viewport_rect = rect;
-        rustudio_render::grass_temporal::tick(&mut self.game.cam, ui.ctx());
-        self.ui.show_view_selector = rustudio_core::rustudio_settings::show_view_selector();
+        rostudio_render::grass_temporal::tick(&mut self.game.cam, ui.ctx());
+        self.ui.show_view_selector = rostudio_core::rostudio_settings::show_view_selector();
         let selector = Self::view_selector_rect(rect);
         let native_view_selector = self
             .builtin_tools
-            .use_native(rustudio_core::rustudio_settings::BuiltinTool::ViewSelector)
+            .use_native(rostudio_core::rostudio_settings::BuiltinTool::ViewSelector)
             && self.ui.show_view_selector;
         let ctx = ui.ctx().clone();
-        let modal_open = rustudio_engine::touch_input::is_modal_open()
+        let modal_open = rostudio_engine::touch_input::is_modal_open()
             || egui::Popup::is_any_open(&ctx)
-            || ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rustudio_modal_open")).unwrap_or(false));
+            || ctx.data(|d| d.get_temp::<bool>(egui::Id::new("rostudio_modal_open")).unwrap_or(false));
         let press_started_on_overlay = ctx
             .input(|i| i.pointer.press_origin())
             .is_some_and(|p| self.is_on_viewport_overlay(&ctx, p));
@@ -1708,7 +1708,7 @@ impl Editor {
         );
         let context_menu_open = resp.context_menu_opened();
         let dt = ctx.input(|i| i.unstable_dt).min(0.1);
-        let vp_input = rustudio_core::bench::scope("vp_input");
+        let vp_input = rostudio_core::bench::scope("vp_input");
 
         if !self.game.is_playing() && self.game.cam.advance_view(dt) { ctx.request_repaint(); }
 
@@ -1773,7 +1773,7 @@ impl Editor {
             if self.game.look_grab.is_some() || !blocked_by_core_gui {
                 if let Some(look_delta) = self.game.update_look_grab(&ctx, &resp, delta) {
                     let touch_scale = if self.game.touch.mode()
-                        == Some(rustudio_engine::touch_input::Mode::Look)
+                        == Some(rostudio_engine::touch_input::Mode::Look)
                     {
                         self.joystick_config.clamped().look_sensitivity
                     } else {
@@ -1794,11 +1794,11 @@ impl Editor {
             }
         }
         // Editor virtual joystick (left side) & right-side touch camera rotation (Edit mode only).
-        self.joystick_config.enabled = rustudio_core::rustudio_settings::joystick_enabled();
+        self.joystick_config.enabled = rostudio_core::rostudio_settings::joystick_enabled();
         let joystick_cfg = self.joystick_config;
         let anim_split_active = self.ui.anim.anim_open && self.ui.anim.split_view;
         let editing_gui = gui_drag_active() || self.is_editing_2d_gui();
-        let show_joystick = !driving && !anim_split_active && !editing_gui && joystick_cfg.enabled && !rustudio_engine::touch_input::kbm_active();
+        let show_joystick = !driving && !anim_split_active && !editing_gui && joystick_cfg.enabled && !rostudio_engine::touch_input::kbm_active();
         if self.editor_joystick.update_fade(show_joystick, dt) {
             ctx.request_repaint();
         }
@@ -1856,7 +1856,7 @@ impl Editor {
             });
             if show_joystick && self.editor_joystick.tick_hold_to_hide(&ctx, window_unfocused) {
                 self.joystick_config.enabled = false;
-                rustudio_core::rustudio_settings::set_joystick_enabled(false);
+                rostudio_core::rostudio_settings::set_joystick_enabled(false);
                 self.info("On-screen joystick hidden. Re-enable it in View menu or Studio Settings.");
             }
             if self.editor_joystick.apply_to_camera(
@@ -1972,9 +1972,9 @@ impl Editor {
 
         drop(vp_input);
         // ---------------------------------------------------------- render
-        let vf_snaps = rustudio_engine::gui::vf_snap_pending();
+        let vf_snaps = rostudio_engine::gui::vf_snap_pending();
         {
-            let _s = rustudio_core::bench::scope("vp_scene_sync");
+            let _s = rostudio_core::bench::scope("vp_scene_sync");
             if self.game.scene_synced_frame != self.game.frame_no {
                 self.game.scene.sync(&mut self.game.doc);
                 self.game.scene_synced_frame = self.game.frame_no;
@@ -1986,7 +1986,7 @@ impl Editor {
             self.toolbox_vf = if !hide_editor_vf
                 && self
                     .builtin_tools
-                    .use_native(rustudio_core::rustudio_settings::BuiltinTool::Toolbox)
+                    .use_native(rostudio_core::rostudio_settings::BuiltinTool::Toolbox)
             {
                 self.toolbox.preview.frames(&mut self.game.doc)
             } else {
@@ -2005,7 +2005,7 @@ impl Editor {
                 self.game.vf_scene.sync(&mut self.game.doc);
             }
         }
-        let vp_pick = rustudio_core::bench::scope("vp_pick");
+        let vp_pick = rostudio_core::bench::scope("vp_pick");
         let pointer = resp
             .hover_pos()
             .or_else(|| {
@@ -2052,7 +2052,7 @@ impl Editor {
             && !alt
             && self
                 .builtin_tools
-                .use_native(rustudio_core::rustudio_settings::BuiltinTool::TerrainEditor)
+                .use_native(rostudio_core::rostudio_settings::BuiltinTool::TerrainEditor)
             && self
                 .terrain_ed
                 .tool
@@ -2073,8 +2073,8 @@ impl Editor {
             || self.game.touch.mode().is_some_and(|m| {
                 matches!(
                     m,
-                    rustudio_engine::touch_input::Mode::Look
-                        | rustudio_engine::touch_input::Mode::Multi
+                    rostudio_engine::touch_input::Mode::Look
+                        | rostudio_engine::touch_input::Mode::Multi
                 )
             })
             || ctx.input(|i| i.multi_touch().is_some());
@@ -2098,12 +2098,12 @@ impl Editor {
             // (its own thumbstick and jump button, its GUIs' touch events:
             // play_game.rs "Fingers in Play"); the in-game menu is egui's.
             let menu_open = self.game.play.as_ref().is_some_and(|s| s.game.menu_open);
-            let game = driving && !menu_open && rustudio_engine::touch_input::game_touch();
+            let game = driving && !menu_open && rostudio_engine::touch_input::game_touch();
             // The open menu covers the view: no stick or jump button under
             // it, and its fingers are the chrome's (a finger that moves
             // scrolls its page, as a ScrollingFrame; a tap clicks), not the
             // view's right-button look.
-            let (stick, jump) = if driving && !game && !menu_open && !rustudio_engine::touch_input::kbm_active() { rustudio_engine::touch_input::play_zones(rect) } else { (None, None) };
+            let (stick, jump) = if driving && !game && !menu_open && !rostudio_engine::touch_input::kbm_active() { rostudio_engine::touch_input::play_zones(rect) } else { (None, None) };
             // The editor's widgets over the view are this frame's: game_viewport
             // (the top bar's buttons, the hotbar, the chat box) and the Stop
             // button of a filled screen (app.rs play_stop_button) add theirs
@@ -2130,7 +2130,7 @@ impl Editor {
             if !driving {
                 direct_drag.extend_from_slice(&self.mobile_drag_rects);
                 let modal_drags = ctx.data(|d| {
-                    d.get_temp::<Vec<egui::Rect>>(egui::Id::new("rustudio_modal_direct_drag"))
+                    d.get_temp::<Vec<egui::Rect>>(egui::Id::new("rostudio_modal_direct_drag"))
                         .unwrap_or_default()
                 });
                 direct_drag.extend(modal_drags);
@@ -2191,7 +2191,7 @@ impl Editor {
             } else {
                 Vec::new()
             };
-            self.game.touch.zones = rustudio_engine::touch_input::Zones {
+            self.game.touch.zones = rostudio_engine::touch_input::Zones {
                 viewport: if menu_open { egui::Rect::NOTHING } else { visible },
                 playing: driving,
                 game,
@@ -2203,8 +2203,8 @@ impl Editor {
                 handle_hover: hover_handle.is_some()
                     || self.drag.is_some()
                     || gui_drag_active()
-                    || rustudio_engine::gui::share().adorn_hot
-                    || { let _ch = rustudio_engine::gui::share_channel(1); rustudio_engine::gui::share().adorn_hot }
+                    || rostudio_engine::gui::share().adorn_hot
+                    || { let _ch = rostudio_engine::gui::share_channel(1); rostudio_engine::gui::share().adorn_hot }
                     || (!driving
                         && !camera_moving
                         && self.ui.show_gui
@@ -2242,14 +2242,14 @@ impl Editor {
             }
             let vm_vp = self.game.touch.zones.viewport;
             ctx.data_mut(|d| {
-                d.insert_temp(egui::Id::new("rustudio_vm_viewport_zones"), (vm_vp, vm_blocked));
+                d.insert_temp(egui::Id::new("rostudio_vm_viewport_zones"), (vm_vp, vm_blocked));
             });
         }
         // (No hover outline while playing the game, as in Studio.)
         let in_play = self.game
             .play
             .as_ref()
-            .is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play);
+            .is_some_and(|p| p.mode == rostudio_engine::runtime::RunMode::Play);
 
         let pointer_on_joystick = pointer.is_some_and(|p| {
             joystick_zone.is_some_and(|jr| jr.contains(p))
@@ -2290,7 +2290,7 @@ impl Editor {
         if !sep_dragged || self.game.is_playing() {
             self.game.sync_view_draws(&ctx);
         }
-        let vp_prepare = rustudio_core::bench::scope("vp_prepare");
+        let vp_prepare = rostudio_core::bench::scope("vp_prepare");
         // Hover: the hovered part (or model's parts) drawn again, highlighted.
         let mut overlay = Vec::new();
         if let Some(h) = self.hover {
@@ -2304,13 +2304,13 @@ impl Editor {
             }
         }
         let mut lines: Vec<LineVertex> = Vec::new();
-        // (RUSTUDIO_NO_GRID hides it for lighting comparisons with Studio;
+        // (ROSTUDIO_NO_GRID hides it for lighting comparisons with Studio;
         // Studio's Play view has none, tools/fidelity demo shots.)
         static NO_GRID: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if self.show_grid
             && !self.game.is_playing()
-            && self.game.doc.kind == rustudio_core::doc::DocKind::Place
-            && !*NO_GRID.get_or_init(|| std::env::var_os("RUSTUDIO_NO_GRID").is_some())
+            && self.game.doc.kind == rostudio_core::doc::DocKind::Place
+            && !*NO_GRID.get_or_init(|| std::env::var_os("ROSTUDIO_NO_GRID").is_some())
             && !self.clean_view
         {
             scene::grid_lines(&mut lines, self.ui.grid_size);
@@ -2321,7 +2321,7 @@ impl Editor {
             crate::arm_3d_renderer_probe();
         }
         let has_extra_batches = !self.plugin_ui.core_world_batches().is_empty() || self.has_core_world_gui_roots();
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rustudio_has_extra_world_batches"), has_extra_batches));
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rostudio_has_extra_world_batches"), has_extra_batches));
         self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
         if self.game.viewport_drawn {
             crate::note_3d_renderer_frame_ok();
@@ -2333,7 +2333,7 @@ impl Editor {
         }
         self.hud.viewport_drawn |= self.game.viewport_drawn;
 
-        if !self.clean_view && rustudio_core::rustudio_settings::perf_overlay_enabled() {
+        if !self.clean_view && rostudio_core::rostudio_settings::perf_overlay_enabled() {
             self.perf_overlay.draw(&ctx, rect);
         }
 
@@ -2363,8 +2363,8 @@ impl Editor {
             self.plugin_ui.collect_vf_requests(&self.game.doc, &mut extra);
             for &(_, vf) in &vf_snaps {
                 let laid = self.game.gui.vf_size_of(vf).or_else(|| self.plugin_ui.vf_size_of(vf));
-                let size = rustudio_engine::gui::vf_snapshot_size(&self.game.doc, vf, laid);
-                if let Some(req) = rustudio_engine::gui::vf_request_for(&self.game.doc, vf, size) {
+                let size = rostudio_engine::gui::vf_snapshot_size(&self.game.doc, vf, laid);
+                if let Some(req) = rostudio_engine::gui::vf_request_for(&self.game.doc, vf, size) {
                     extra.insert(vf, req);
                 }
             }
@@ -2376,16 +2376,16 @@ impl Editor {
                 self.plugin_ui.set_vf_textures(|vf| r.vf_texture(vf));
                 for &(snap_id, vf) in &vf_snaps {
                     if !extra.contains_key(&vf) {
-                        rustudio_engine::gui::vf_snap_complete(snap_id, String::new());
+                        rostudio_engine::gui::vf_snap_complete(snap_id, String::new());
                     } else if let Some(png) = r.readback_vf_png(rs, vf) {
-                        let uri = format!("rbxtemp://rustudio/vf_snap_{snap_id}.png");
-                        rustudio_core::assets::register_generated(&uri, png);
-                        rustudio_engine::gui::vf_snap_complete(snap_id, uri);
+                        let uri = format!("rbxtemp://rostudio/vf_snap_{snap_id}.png");
+                        rostudio_core::assets::register_generated(&uri, png);
+                        rostudio_engine::gui::vf_snap_complete(snap_id, uri);
                     }
                 }
             } else {
                 for &(snap_id, _) in &vf_snaps {
-                    rustudio_engine::gui::vf_snap_complete(snap_id, String::new());
+                    rostudio_engine::gui::vf_snap_complete(snap_id, String::new());
                 }
             }
         }
@@ -2438,7 +2438,7 @@ impl Editor {
             && !alt
             && self
                 .builtin_tools
-                .use_native(rustudio_core::rustudio_settings::BuiltinTool::TerrainEditor)
+                .use_native(rostudio_core::rostudio_settings::BuiltinTool::TerrainEditor)
             && self.terrain_brush_ui(&ctx, rect, &resp, pointer, &painter);
 
         if self.part_drag.is_some() {
@@ -2589,10 +2589,10 @@ impl Editor {
             self.game.scene.sync(&mut self.game.doc);
             self.game.scene_synced_frame = self.game.frame_no;
         }
-        let _overlays = rustudio_core::bench::scope("viewport_overlays");
+        let _overlays = rostudio_core::bench::scope("viewport_overlays");
         // Comparison captures show the scene alone (clean_view).
         if !self.clean_view {
-            let _s = rustudio_core::bench::scope("vp_selection_outline");
+            let _s = rostudio_core::bench::scope("vp_selection_outline");
             self.draw_selection(&painter, rect);
             if !self.game.is_playing() {
                 self.draw_light_gizmos(&painter, rect);
@@ -2607,7 +2607,7 @@ impl Editor {
             self.hover = None;
         }
         if let Some(h) = self.hover.filter(|h| show_hover && !self.clean_view && self.part_drag.is_none() && self.drag.is_none() && self.game.doc.exists(*h)) {
-            let _s = rustudio_core::bench::scope("vp_hover_outline");
+            let _s = rostudio_core::bench::scope("vp_hover_outline");
             self.sync_hover_refs(h);
             let refs = std::mem::take(&mut self.hover_outline_refs.1);
             self.draw_outline_union(&painter, rect, &refs,
@@ -2765,7 +2765,7 @@ impl Editor {
         // Studio's Play view shows the game alone: no tool readout, axis
         // compass or border (tools/fidelity side-by-side shots).
         if !self.game.is_playing() && !self.clean_view {
-            let _s = rustudio_core::bench::scope("vp_view_selector");
+            let _s = rostudio_core::bench::scope("vp_view_selector");
             self.draw_viewport_hud(ui, rect);
             self.draw_gui_selection_overlay(&painter, rect);
             if !anim_split_active {
@@ -2796,7 +2796,7 @@ impl Editor {
         if !self.game.is_playing()
             && self
                 .builtin_tools
-                .use_native(rustudio_core::rustudio_settings::BuiltinTool::Toolbox)
+                .use_native(rostudio_core::rostudio_settings::BuiltinTool::Toolbox)
         {
             self.toolbox_viewport_drop(ui, rect, &resp);
         }
@@ -2818,12 +2818,12 @@ impl Editor {
     /// Allows one-tap switching between Server View and Client 1..N (row or 2-column grid)
     /// plus spawning additional local clients without duplicating full 3D render targets.
     fn draw_multi_client_split_bar(&mut self, ctx: &egui::Context, rect: Rect) {
-        use rustudio_player::PlayViewTarget;
+        use rostudio_player::PlayViewTarget;
         let is_play = self
             .game
             .play
             .as_ref()
-            .is_some_and(|p| p.mode == rustudio_engine::runtime::RunMode::Play);
+            .is_some_and(|p| p.mode == rostudio_engine::runtime::RunMode::Play);
         if !is_play || !self.ui.multi_client_split_view || rect.width() < 220.0 {
             self.ui.multi_client_bar_rect = None;
             return;
@@ -3056,7 +3056,7 @@ impl Editor {
             let quick = self.outline_quick_key(rect, vp);
             let mut cache = self.outline_cache.borrow_mut();
             if let Some(i) = cache.entries.iter().position(|e| e.2 == Some(quick) && e.0.refs == refs) {
-                let _s = rustudio_core::bench::scope("ol_quick_replay");
+                let _s = rostudio_core::bench::scope("ol_quick_replay");
                 let e = cache.entries.remove(i);
                 painter.extend(e.1.iter().map(|edge| egui::Shape::line_segment(*edge, stroke)));
                 cache.entries.push(e);
@@ -3086,7 +3086,7 @@ impl Editor {
                 }
             }
         }
-        let _key_scope = rustudio_core::bench::scope("ol_key");
+        let _key_scope = rostudio_core::bench::scope("ol_key");
         // What the outline is made from (OutlineKey): the view, the parts and
         // their drawn transforms, sizes, shapes and loaded meshes, and the
         // document's change journal (Bone, Motor6D and property edits). A
@@ -3098,7 +3098,7 @@ impl Editor {
         // parts share a mesh, and one not parsed yet is read from disk again
         // on every lookup; equal ids at two addresses are just looked up twice)
         #[allow(clippy::type_complexity)]
-        let mut meshes: rustc_hash::FxHashMap<(usize, usize), (Option<std::sync::Arc<Vec<[Vec3; 3]>>>, Option<std::sync::Arc<rustudio_render::skin::Base>>)> =
+        let mut meshes: rustc_hash::FxHashMap<(usize, usize), (Option<std::sync::Arc<Vec<[Vec3; 3]>>>, Option<std::sync::Arc<rostudio_render::skin::Base>>)> =
             rustc_hash::FxHashMap::default();
         let any_visible = refs
             .iter()
@@ -3117,7 +3117,7 @@ impl Editor {
             let (asset, skin) = match &sp.mesh_asset {
                 Some(a) => meshes
                     .entry((a.id.as_ptr() as usize, a.id.len()))
-                    .or_insert_with(|| (rustudio_core::assets::mesh_triangles(&a.id), rustudio_render::skin::cached_base(&a.id)))
+                    .or_insert_with(|| (rostudio_core::assets::mesh_triangles(&a.id), rostudio_render::skin::cached_base(&a.id)))
                     .clone(),
                 None => (None, None),
             };
@@ -3146,10 +3146,10 @@ impl Editor {
         let mut cache = self.outline_cache.borrow_mut();
         let cache = &mut *cache;
         if reuse {
-            let _hit_scope = rustudio_core::bench::scope("ol_hit_lookup");
+            let _hit_scope = rostudio_core::bench::scope("ol_hit_lookup");
             if let Some(i) = cache.entries.iter().position(|e| e.0 == key) {
                 drop(_hit_scope);
-                let _s = rustudio_core::bench::scope("ol_hit_replay");
+                let _s = rostudio_core::bench::scope("ol_hit_replay");
                 let mut e = cache.entries.remove(i);
                 painter.extend(e.1.iter().map(|edge| egui::Shape::line_segment(*edge, stroke)));
                 e.2 = quick;
@@ -3157,7 +3157,7 @@ impl Editor {
                 return;
             }
         }
-        let _mask_scope = rustudio_core::bench::scope("ol_mask");
+        let _mask_scope = rostudio_core::bench::scope("ol_mask");
         // What gets rasterized: each part's triangles, skipping parts wholly
         // outside the view (every triangle would be rejected on its own).
         let mut jobs: Vec<OutlineJob> = Vec::with_capacity(sources.len());
@@ -3195,7 +3195,7 @@ impl Editor {
                         return Some(hit);
                     }
                 }
-                let v = rustudio_render::skin::posed_triangles(&self.game.doc, *r, &a.id)?;
+                let v = rostudio_render::skin::posed_triangles(&self.game.doc, *r, &a.id)?;
                 let entry = (triangle_bounds(&v), std::sync::Arc::new(IndexedTris::unshared(&v)));
                 if !self.game.is_playing() {
                     SKINNED_OUTLINE_CACHE.with(|c| {
@@ -3211,7 +3211,7 @@ impl Editor {
             let (bounds, tris) = match posed_cached {
                 Some((b, t)) => (b, t),
                 None => {
-                    let t = asset.as_deref().map(Vec::as_slice).unwrap_or_else(|| rustudio_render::render::outline_triangles(d.mesh));
+                    let t = asset.as_deref().map(Vec::as_slice).unwrap_or_else(|| rostudio_render::render::outline_triangles(d.mesh));
                     let e = cache.bounds
                         .entry((t.as_ptr() as usize, t.len()))
                         .or_insert_with(|| (triangle_bounds(t), std::sync::Arc::new(IndexedTris::new(t)), asset.clone()));
@@ -3275,7 +3275,7 @@ impl Editor {
                     return v.clone();
                 }
             }
-            let rig = rustudio_engine::rig::Rig::read(&self.game.doc, rig_r);
+            let rig = rostudio_engine::rig::Rig::read(&self.game.doc, rig_r);
             let list: Vec<(Ref, Ref, Ref, Xform)> = rig
                 .joints
                 .iter()
@@ -3296,7 +3296,7 @@ impl Editor {
     /// World-space joint pivot for the skeleton overlay & picking (`Part0.CFrame * C0 * Transform.pos`),
     /// matching `active_rig_joint_pivot` so the pivot marker moves when a limb is translated.
     pub(crate) fn rig_overlay_joint_pivot(&self, motor: Ref, p0_xf: Xform, c0: &Xform) -> Vec3 {
-        let base_pivot = rustudio_engine::ltypes::cf_mul(&p0_xf, c0);
+        let base_pivot = rostudio_engine::ltypes::cf_mul(&p0_xf, c0);
         let tr_pos = match self.game.doc.prop(motor, "Transform") {
             Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).pos,
             _ => Vec3::ZERO,
@@ -3424,7 +3424,7 @@ impl Editor {
                 if !lights.contains(&sel) {
                     lights.push(sel);
                 }
-            } else if rustudio_core::doc::is_a(cls, "BasePart") || cls == "Attachment" {
+            } else if rostudio_core::doc::is_a(cls, "BasePart") || cls == "Attachment" {
                 for &child in inst.children() {
                     if let Some(cinst) = doc.dom.get_by_ref(child) {
                         if matches!(
@@ -3513,17 +3513,17 @@ impl Editor {
             let Some(hclass) = doc.class_of(host) else {
                 continue;
             };
-            let (pos, rot, size) = if rustudio_core::doc::is_a(&hclass, "BasePart") {
-                let Some(xf) = rustudio_core::doc::xform_of(doc, host) else {
+            let (pos, rot, size) = if rostudio_core::doc::is_a(&hclass, "BasePart") {
+                let Some(xf) = rostudio_core::doc::xform_of(doc, host) else {
                     continue;
                 };
                 (
                     xf.pos,
                     xf.rot,
-                    rustudio_core::doc::vec3_of(doc.prop(host, "Size")).unwrap_or(Vec3::ONE),
+                    rostudio_core::doc::vec3_of(doc.prop(host, "Size")).unwrap_or(Vec3::ONE),
                 )
-            } else if rustudio_core::doc::is_a(&hclass, "Attachment") {
-                let Some(xf) = rustudio_core::attachment::world(doc, host, true) else {
+            } else if rostudio_core::doc::is_a(&hclass, "Attachment") {
+                let Some(xf) = rostudio_core::attachment::world(doc, host, true) else {
                     continue;
                 };
                 (xf.pos, xf.rot, Vec3::ZERO)
@@ -3540,7 +3540,7 @@ impl Editor {
             } else {
                 8.0
             };
-            let range = rustudio_core::doc::f32_of(doc.prop(light_ref, "Range"))
+            let range = rostudio_core::doc::f32_of(doc.prop(light_ref, "Range"))
                 .unwrap_or(default_range)
                 .clamp(0.0, mech::LIGHT_MAX_RANGE);
             if range <= 1e-3 {
@@ -3584,8 +3584,8 @@ impl Editor {
                     }
                 }
                 "SpotLight" => {
-                    let fid = rustudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
-                    let angle_deg = rustudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
+                    let fid = rostudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
+                    let angle_deg = rostudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
                         .unwrap_or(90.0)
                         .clamp(0.0, mech::LIGHT_MAX_ANGLE);
                     let half_rad = (angle_deg * 0.5).to_radians();
@@ -3613,8 +3613,8 @@ impl Editor {
                     }
                 }
                 "SurfaceLight" => {
-                    let fid = rustudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
-                    let angle_deg = rustudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
+                    let fid = rostudio_core::doc::enum_u32(doc.prop(light_ref, "Face")).unwrap_or(5);
+                    let angle_deg = rostudio_core::doc::f32_of(doc.prop(light_ref, "Angle"))
                         .unwrap_or(90.0)
                         .clamp(0.0, mech::LIGHT_MAX_ANGLE);
                     let half_rad = (angle_deg * 0.5).to_radians();
@@ -3680,7 +3680,7 @@ impl Editor {
     /// camera and the box's corners (the same as projecting inside the box,
     /// in front of the camera). Added to the base selection (Shift / Ctrl).
     fn marquee_pick(&mut self, rect: Rect, area: Rect) -> Vec<Ref> {
-        let _p = rustudio_core::bench::scope("marquee_pick");
+        let _p = rostudio_core::bench::scope("marquee_pick");
         let key = (self.game.doc.id, self.game.doc.journal_end());
         if self.marquee_centres.key != Some(key) || self.game.is_playing() {
             self.marquee_centres = MarqueeCentres {
@@ -3720,7 +3720,7 @@ impl Editor {
     }
 
     fn collect_marquee_centres(&self) -> Vec<(Ref, Vec3)> {
-        let _p = rustudio_core::bench::scope("marquee_centres");
+        let _p = rostudio_core::bench::scope("marquee_centres");
         // selectable -> (centre if a part, else the box of its parts)
         let mut order: Vec<Ref> = Vec::new();
         let mut centres: std::collections::HashMap<Ref, Result<Vec3, (Vec3, Vec3)>> = std::collections::HashMap::new();
@@ -3792,7 +3792,7 @@ impl Editor {
         }
         if !self
             .builtin_tools
-            .use_native(rustudio_core::rustudio_settings::BuiltinTool::ViewSelector)
+            .use_native(rostudio_core::rostudio_settings::BuiltinTool::ViewSelector)
             || !self.ui.show_view_selector
         {
             ui.ctx().data_mut(|d| {
@@ -3838,7 +3838,7 @@ impl Editor {
                 if elapsed >= crate::editor_joystick::HOLD_HIDE_DURATION {
                     ui.ctx().data_mut(|d| d.remove::<(Pos2, std::time::Instant)>(hold_id));
                     self.ui.show_view_selector = false;
-                    rustudio_core::rustudio_settings::set_show_view_selector(false);
+                    rostudio_core::rostudio_settings::set_show_view_selector(false);
                     self.info("View Selector hidden. Re-enable it in View menu or Studio Settings.");
                     return;
                 } else if elapsed >= crate::editor_joystick::HOLD_HIDE_SHOW_DELAY {
@@ -3873,8 +3873,8 @@ impl Editor {
         };
         let pointer = if suppress_selector_input { None } else { ui.input(|i| i.pointer.hover_pos()) };
         let selector_resource = |id: &str| {
-            rustudio_core::assets::resolve(id, None).filter(|p| p.is_file()).or_else(|| {
-                let root = rustudio_core::assets::content_dir().canonicalize().ok()?;
+            rostudio_core::assets::resolve(id, None).filter(|p| p.is_file()).or_else(|| {
+                let root = rostudio_core::assets::content_dir().canonicalize().ok()?;
                 let p = root.parent()?.join("StudioContent").join(id.strip_prefix("rbxasset://")?);
                 p.is_file().then_some(p)
             })
@@ -3891,13 +3891,13 @@ impl Editor {
         }
         // Render the shipped rounded mesh once. Backface culling prevents
         // translucent rear surfaces and overlapping guessed face fills.
-        static SELECTOR: std::sync::OnceLock<rustudio_core::mesh::MeshData> = std::sync::OnceLock::new();
+        static SELECTOR: std::sync::OnceLock<rostudio_core::mesh::MeshData> = std::sync::OnceLock::new();
         // An existing content download can gain the selector while this
         // editor is running. Only cache a mesh after a successful read.
         if SELECTOR.get().is_none() {
             if let Some(geometry) = selector_resource("rbxasset://models/ViewSelector/Basic.mesh")
                 .and_then(|path| std::fs::read(path).ok())
-                .and_then(|bytes| rustudio_core::mesh::parse(&bytes).ok())
+                .and_then(|bytes| rostudio_core::mesh::parse(&bytes).ok())
             {
                 let _ = SELECTOR.set(geometry);
             }
@@ -4055,7 +4055,7 @@ fn gizmo_updates(drag: &GizmoDrag, dir: Vec3, d: f32, symmetric: bool, uniform: 
             let extent = (hi[a] - lo[a]).max(1e-6);
             let min_dim = drag.parts.iter().map(|(_, _, s)| s.min_element()).fold(f32::INFINITY, f32::min);
             let f = ((extent + d * if symmetric { 2.0 } else { 1.0 }) / extent)
-                .max(rustudio_core::mech::MIN_PART_SIZE / min_dim.max(1e-6));
+                .max(rostudio_core::mech::MIN_PART_SIZE / min_dim.max(1e-6));
             let centre = drag.origin + drag.axes * ((lo + hi) * 0.5);
             let anchor = if symmetric { centre } else { centre - dir * (extent * 0.5) };
             for (r, xf, size) in &drag.parts {
@@ -4124,7 +4124,7 @@ struct SelectorPrep {
     faces: [Vec<SelectorFaceTri>; 6],
 }
 
-fn selector_prep(geometry: &'static rustudio_core::mesh::MeshData) -> &'static SelectorPrep {
+fn selector_prep(geometry: &'static rostudio_core::mesh::MeshData) -> &'static SelectorPrep {
     static PREP: std::sync::OnceLock<SelectorPrep> = std::sync::OnceLock::new();
     PREP.get_or_init(|| {
         let mut body = Vec::new();
@@ -4168,7 +4168,7 @@ struct PartSig {
     pos: [u32; 3],
     rot: [[u32; 3]; 3],
     size: [u32; 3],
-    mesh: rustudio_render::render::MeshKind,
+    mesh: rostudio_render::render::MeshKind,
     /// The loaded mesh / skinning base (their allocation: a new download is a new one).
     asset: usize,
     skin: usize,
@@ -4206,7 +4206,7 @@ impl Editor {
             scene: (self.game.scene.doc_id, self.game.scene.parts.len()),
             // (no renderer: no draws to differ)
             items: self.game.renderer.as_ref().map_or(u64::MAX, |r| r.items_generation()),
-            meshes: rustudio_core::assets::mesh_generation(),
+            meshes: rostudio_core::assets::mesh_generation(),
         }
     }
 }
@@ -4268,7 +4268,7 @@ fn outline_thread_count(triangles: usize) -> usize {
 fn visible_outline_edges(
     rect: Rect, vp: Mat4, eye: Vec3, prepared: &mut PreparedOutline, main: &mut MaskScratch, extra: &mut Vec<MaskScratch>,
 ) -> Vec<[Pos2; 2]> {
-    let scope = rustudio_core::bench::scope("ol_prepared_cull");
+    let scope = rostudio_core::bench::scope("ol_prepared_cull");
     let eye_key = eye.to_array().map(f32::to_bits);
     if prepared.sorted_from != Some(eye_key) {
         sort_outline_jobs(eye, &mut prepared.jobs);
@@ -4326,7 +4326,7 @@ impl IndexedTris {
 /// deltas, summed after: the union (coverage > 0), and so the edges and
 /// their order, are the same as on one thread.
 fn union_edges(rect: Rect, vp: Mat4, jobs: &[impl std::borrow::Borrow<OutlineJob> + Sync], main: &mut MaskScratch, extra: &mut Vec<MaskScratch>, threads: usize) -> Vec<[Pos2; 2]> {
-    let _mask_scope = rustudio_core::bench::scope("ol_raster");
+    let _mask_scope = rostudio_core::bench::scope("ol_raster");
     // One job: its triangles, unless every row it could touch is covered
     // already (its triangles would each skip those rows: SilhouetteMask::triangle).
     let draw = |mask: &mut SilhouetteMask<'_>, clip: &mut Vec<glam::Vec4>, (tris, xf, size): &OutlineJob| {
@@ -4386,7 +4386,7 @@ fn union_edges(rect: Rect, vp: Mat4, jobs: &[impl std::borrow::Borrow<OutlineJob
             let boxes: Vec<_> = handles.into_iter().map(|h| h.join().unwrap_or((usize::MAX, 0, usize::MAX, 0))).collect();
             (m, boxes)
         });
-        let _merge = rustudio_core::bench::scope("ol_merge");
+        let _merge = rostudio_core::bench::scope("ol_merge");
         let stride = mask.width + 1;
         for (scratch, &(x0, x1, y0, y1)) in extra.iter_mut().zip(&boxes) {
             if x0 > x1 || y0 >= y1 {
@@ -4408,7 +4408,7 @@ fn union_edges(rect: Rect, vp: Mat4, jobs: &[impl std::borrow::Borrow<OutlineJob
         mask
     };
     drop(_mask_scope);
-    let _edges_scope = rustudio_core::bench::scope("ol_edges");
+    let _edges_scope = rostudio_core::bench::scope("ol_edges");
     mask.edges()
 }
 
@@ -4451,11 +4451,11 @@ const OUTLINE_PARALLEL_TRIANGLES: usize = 20_000;
 /// At most this many (a low-end laptop has four cores; the main thread is one).
 const OUTLINE_THREADS: usize = 4;
 
-/// OUTLINE_THREADS, or RUSTUDIO_OUTLINE_THREADS (1..=16, for measuring).
+/// OUTLINE_THREADS, or ROSTUDIO_OUTLINE_THREADS (1..=16, for measuring).
 fn outline_threads() -> usize {
     static N: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("RUSTUDIO_OUTLINE_THREADS").ok().and_then(|v| v.parse().ok()).map_or(OUTLINE_THREADS, |n: usize| n.clamp(1, 16))
+        std::env::var("ROSTUDIO_OUTLINE_THREADS").ok().and_then(|v| v.parse().ok()).map_or(OUTLINE_THREADS, |n: usize| n.clamp(1, 16))
     })
 }
 
@@ -4904,7 +4904,7 @@ mod outline_tests {
     fn skipped_parts_draw_nothing() {
         let mut seed = 5u64;
         let (mut scratch, mut extra) = (MaskScratch::default(), Vec::new());
-        let cube = rustudio_render::render::outline_triangles(rustudio_render::render::MeshKind::Block);
+        let cube = rostudio_render::render::outline_triangles(rostudio_render::render::MeshKind::Block);
         let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(952.0, 569.0));
         let (mut skipped, mut drawn) = (0, 0);
         for _ in 0..4000 {
@@ -4955,7 +4955,7 @@ mod outline_tests {
         let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(952.0, 569.0));
         let vp = Mat4::perspective_rh(1.2, rect.width() / rect.height(), 0.1, 1000.0)
             * Mat4::look_at_rh(Vec3::new(0.0, 5.0, 60.0), Vec3::new(0.0, -10.0, 0.0), Vec3::Y);
-        let cube = rustudio_render::render::outline_triangles(rustudio_render::render::MeshKind::Block);
+        let cube = rostudio_render::render::outline_triangles(rostudio_render::render::MeshKind::Block);
         let ground = IndexedTris::new(cube);
         let mut scratch = MaskScratch::default();
         let mut mask = SilhouetteMask::new(rect, &mut scratch);
@@ -4980,7 +4980,7 @@ mod outline_tests {
         let mut seed = 11u64;
         let (mut one, mut one_extra) = (MaskScratch::default(), Vec::new());
         let (mut many, mut many_extra) = (MaskScratch::default(), Vec::new());
-        let cube = rustudio_render::render::outline_triangles(rustudio_render::render::MeshKind::Block);
+        let cube = rostudio_render::render::outline_triangles(rostudio_render::render::MeshKind::Block);
         let mut with_edges = 0;
         for case in 0..40 {
             let rect = match case % 3 {
@@ -5050,8 +5050,8 @@ impl Editor {
             };
             let cs = class.as_str();
             cs == "StarterGui"
-                || rustudio_core::doc::is_a(cs, "GuiBase2d")
-                || rustudio_core::doc::is_a(cs, "UIBase")
+                || rostudio_core::doc::is_a(cs, "GuiBase2d")
+                || rostudio_core::doc::is_a(cs, "UIBase")
         })
     }
 
@@ -5101,11 +5101,11 @@ impl Editor {
         if self.game.is_playing() || !self.ui.show_gui || self.game.doc.selection.is_empty() {
             return Vec::new();
         }
-        let gui_viewport = rustudio_engine::gui::Gui::active_screen_rect(viewport, false);
+        let gui_viewport = rostudio_engine::gui::Gui::active_screen_rect(viewport, false);
         let mut out = Vec::new();
         for &r in &self.game.doc.selection {
             let Some(class) = self.game.doc.class_of(r) else { continue };
-            if !rustudio_core::doc::is_a(class.as_str(), "GuiObject") {
+            if !rostudio_core::doc::is_a(class.as_str(), "GuiObject") {
                 continue;
             }
             if let Some((c, sz, rot, quad)) = self.game.gui.oriented_rect_of(r, gui_viewport) {
@@ -5156,8 +5156,8 @@ impl Editor {
         }
         let r = self.game.doc.selection[0];
         let class = self.game.doc.class_of(r)?;
-        if rustudio_core::doc::is_a(class.as_str(), "GuiObject")
-            || !rustudio_core::doc::is_a(class.as_str(), "UIBase")
+        if rostudio_core::doc::is_a(class.as_str(), "GuiObject")
+            || !rostudio_core::doc::is_a(class.as_str(), "UIBase")
         {
             return None;
         }
@@ -5167,8 +5167,8 @@ impl Editor {
             if p.is_none() || guard > 32 {
                 break;
             }
-            if self.game.doc.class_of(p).is_some_and(|c| rustudio_core::doc::is_a(&c, "GuiObject")) {
-                let gui_viewport = rustudio_engine::gui::Gui::active_screen_rect(viewport, false);
+            if self.game.doc.class_of(p).is_some_and(|c| rostudio_core::doc::is_a(&c, "GuiObject")) {
+                let gui_viewport = rostudio_engine::gui::Gui::active_screen_rect(viewport, false);
                 return self.game.gui.oriented_rect_of(p, gui_viewport).map(|(c, sz, rot, quad)| {
                     (p, OrientedBox::from_parts(c, sz, rot, quad))
                 });
@@ -5199,7 +5199,7 @@ impl Editor {
         let Some(pinst) = self.game.doc.dom.get_by_ref(parent_ref) else {
             return out;
         };
-        let gui_viewport = rustudio_engine::gui::Gui::active_screen_rect(viewport, false);
+        let gui_viewport = rostudio_engine::gui::Gui::active_screen_rect(viewport, false);
         for &sib in pinst.children() {
             if sib == r || self.game.doc.selection.contains(&sib) {
                 continue;
@@ -5299,7 +5299,7 @@ impl Editor {
                         Some(Variant::Vector2(v)) => Vec2::new(v.x, v.y),
                         _ => Vec2::ZERO,
                     };
-                    let disp_scale = rustudio_engine::gui::Gui::active_display_scale(viewport, false);
+                    let disp_scale = rostudio_engine::gui::Gui::active_display_scale(viewport, false);
                     let parent_rect = self.game.gui.parent_rect_of(&self.game.doc, r, viewport);
                     let ui_scale = self.game.gui.ancestor_ui_scale(&self.game.doc, r) * disp_scale;
                     let mut extras = Vec::new();
@@ -5313,7 +5313,7 @@ impl Editor {
                             let mut covered = false;
                             while anc.is_some() {
                                 if self.game.doc.selection.contains(&anc)
-                                    && self.game.doc.class_of(anc).is_some_and(|c| rustudio_core::doc::is_a(&c, "GuiObject"))
+                                    && self.game.doc.class_of(anc).is_some_and(|c| rostudio_core::doc::is_a(&c, "GuiObject"))
                                 {
                                     covered = true;
                                     break;
@@ -5981,7 +5981,7 @@ impl Editor {
                                 if resp.hovered() {
                                     ui.painter().rect_filled(r, 5.0, pal.hover);
                                 }
-                                rustudio_engine::ti::paint(ui.painter(), Rect::from_center_size(r.center(), egui::Vec2::splat(16.0)), icon, col);
+                                rostudio_engine::ti::paint(ui.painter(), Rect::from_center_size(r.center(), egui::Vec2::splat(16.0)), icon, col);
                                 resp.on_hover_text(tip).clicked()
                             };
                             if icon_btn(ui, "percentage", "Convert Position & Size to Scale", pal.text) {

@@ -6,7 +6,7 @@
 //! `Detected add/change: user_X; loading/reloading the plugin now!` (load,
 //! or unload + load) and `Detected removal: user_X; unloading the plugin now!`.
 //!
-//! rustudio: a cheap poll of the folder (names, sizes, modification times)
+//! rostudio: a cheap poll of the folder (names, sizes, modification times)
 //! about once a second from the editor's frame loop, diffed against the last
 //! one. A new or changed file is acted on once it has stopped changing for
 //! one poll, so a file still being written isn't loaded half-written.

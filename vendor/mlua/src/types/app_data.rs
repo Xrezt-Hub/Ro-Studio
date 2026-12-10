@@ -20,7 +20,7 @@ type Slot = RefCell<Box<dyn Any>>;
 #[cfg(feature = "send")]
 type Slot = RefCell<Box<dyn Any + Send>>;
 
-/// rustudio: entries recently looked up, in front of the map (a runtime
+/// rostudio: entries recently looked up, in front of the map (a runtime
 /// looks the same few types up thousands of times a frame; the map probe
 /// and the `Any` downcast were ~140 instructions an access). Each holds a
 /// type and its slot in the map, valid until the map changes (`insert` /

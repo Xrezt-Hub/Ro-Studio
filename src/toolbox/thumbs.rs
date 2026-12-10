@@ -1,6 +1,6 @@
 //! Asset thumbnails for the Toolbox: thumbnails.roblox.com in batches,
 //! the PNGs from the CDN, decoded on worker threads, kept on disk
-//! (`<cache>/rustudio/toolbox-thumbs/<id>_<size>.png`, a day) and in
+//! (`<cache>/rostudio/toolbox-thumbs/<id>_<size>.png`, a day) and in
 //! memory as egui textures (least recently used dropped past a cap). The
 //! UI thread only asks (`get`) and uploads a few decoded images a frame.
 
@@ -77,7 +77,7 @@ impl Default for Thumbs {
             started: false,
             retry: Vec::new(),
             inflight: HashSet::new(),
-            dir: rustudio_core::paths::cache().join("rustudio").join("toolbox-thumbs"),
+            dir: rostudio_core::paths::cache().join("rostudio").join("toolbox-thumbs"),
             ready: VecDeque::new(),
             uploaded_last_frame: 0,
             pending_tries: HashMap::new(),

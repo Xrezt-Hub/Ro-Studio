@@ -173,7 +173,7 @@ static TString* readString(TempBuffer<TString*>& strings, const char* data, size
     return id == 0 ? NULL : strings[id - 1];
 }
 
-// rustudio: imports resolve against the chunk's own environment `env` (the
+// rostudio: imports resolve against the chunk's own environment `env` (the
 // one luau_load was given) and only when that environment is safe. Upstream
 // uses the loading thread's globals, which is the same table when the host
 // loads each script on a thread whose globals are its environment (Roblox);

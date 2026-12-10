@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, CornerRadius, Event, FontId, Id, Order, Pos2, Rect, Stroke, StrokeKind, TouchId, TouchPhase, Vec2};
-use rustudio_engine::touch_input::Zones;
+use rostudio_engine::touch_input::Zones;
 
 const PAD_WIDTH: f32 = 224.0;
 const PAD_HEIGHT: f32 = 176.0;
@@ -171,13 +171,13 @@ impl VirtualMousePad {
     }
 
     pub fn is_visible(&self, kb_open: bool) -> bool {
-        if !rustudio_core::rustudio_settings::virtual_mouse_enabled() {
+        if !rostudio_core::rostudio_settings::virtual_mouse_enabled() {
             return false;
         }
         if kb_open {
             return false;
         }
-        if rustudio_core::rustudio_settings::virtual_mouse_auto_hide() && is_physical_mouse_active() {
+        if rostudio_core::rostudio_settings::virtual_mouse_auto_hide() && is_physical_mouse_active() {
             return false;
         }
         true
@@ -502,12 +502,12 @@ impl VirtualMousePad {
 
         self.sync_soft_cursor(true);
         let ppp = ctx.pixels_per_point().max(0.5);
-        let sens = rustudio_core::rustudio_settings::virtual_mouse_sensitivity();
-        let tap_click_on = rustudio_core::rustudio_settings::virtual_mouse_tap_click();
-        let double_tap_drag_on = rustudio_core::rustudio_settings::virtual_mouse_double_tap_drag();
-        let two_finger_rmb_on = rustudio_core::rustudio_settings::virtual_mouse_two_finger_rmb();
-        let natural_scroll = rustudio_core::rustudio_settings::virtual_mouse_natural_scroll();
-        let scroll_speed = rustudio_core::rustudio_settings::virtual_mouse_scroll_speed();
+        let sens = rostudio_core::rostudio_settings::virtual_mouse_sensitivity();
+        let tap_click_on = rostudio_core::rostudio_settings::virtual_mouse_tap_click();
+        let double_tap_drag_on = rostudio_core::rostudio_settings::virtual_mouse_double_tap_drag();
+        let two_finger_rmb_on = rostudio_core::rostudio_settings::virtual_mouse_two_finger_rmb();
+        let natural_scroll = rostudio_core::rostudio_settings::virtual_mouse_natural_scroll();
+        let scroll_speed = rostudio_core::rostudio_settings::virtual_mouse_scroll_speed();
 
         let mut move_dx = 0.0f32;
         let mut move_dy = 0.0f32;
@@ -739,7 +739,7 @@ impl VirtualMousePad {
         kb_open: bool,
         zones: &mut Zones,
     ) {
-        if rustudio_core::rustudio_settings::take_virtual_mouse_reset() {
+        if rostudio_core::rostudio_settings::take_virtual_mouse_reset() {
             self.pos = None;
             self.size = None;
             self.collapsed = false;
@@ -759,7 +759,7 @@ impl VirtualMousePad {
 
         // Inset inside Android display cutouts / notches so neither the pad nor
         // the edge-docked "Mouse" restore pill sits inside a cutout or back-swipe edge.
-        let [raw_l, raw_t, raw_r, raw_b] = rustudio_engine::runtime::domains::gui_input::device_safe_insets();
+        let [raw_l, raw_t, raw_r, raw_b] = rostudio_engine::runtime::domains::gui_input::device_safe_insets();
         let win = ctx.viewport_rect();
         let inset_l = (win.min.x + raw_l - safe_rect.min.x).max(0.0);
         let inset_t = (win.min.y + raw_t - safe_rect.min.y).max(0.0);
@@ -773,7 +773,7 @@ impl VirtualMousePad {
             ),
         );
 
-        let opacity = rustudio_core::rustudio_settings::virtual_mouse_opacity();
+        let opacity = rostudio_core::rostudio_settings::virtual_mouse_opacity();
         let avail_w = (inset_rect.width() - PAD_MARGIN * 2.0).max(120.0);
         let avail_h = (inset_rect.height() - PAD_MARGIN * 2.0).max(100.0);
         let max_w = avail_w.min(MAX_PAD_SIZE.x);
@@ -854,7 +854,7 @@ impl VirtualMousePad {
                         StrokeKind::Inside,
                     );
                     let icon_r = Rect::from_center_size(rect.center(), Vec2::splat(18.0));
-                    rustudio_engine::ti::paint(
+                    rostudio_engine::ti::paint(
                         ui.painter(),
                         icon_r,
                         "mouse",
@@ -1004,7 +1004,7 @@ impl VirtualMousePad {
             Stroke::new(1.0, apply_opacity(pal.border, opacity)),
             StrokeKind::Inside,
         );
-        rustudio_engine::ti::paint(
+        rostudio_engine::ti::paint(
             painter,
             Rect::from_center_size(hide_rect.center(), Vec2::splat(14.0)),
             "minus",
@@ -1082,7 +1082,7 @@ impl VirtualMousePad {
                 apply_opacity(pal.text, opacity)
             };
             painter.rect(lock_rect, CornerRadius::same(6), fill, Stroke::new(1.0, border), StrokeKind::Inside);
-            rustudio_engine::ti::paint(
+            rostudio_engine::ti::paint(
                 painter,
                 Rect::from_center_size(lock_rect.center(), Vec2::splat(15.0)),
                 if drag_lock { "lock" } else { "lock-open" },
@@ -1181,12 +1181,12 @@ fn emit_soft_mouse(
 #[cfg(target_os = "android")]
 fn is_physical_mouse_active() -> bool {
     crate::android::ime_bridge::is_physical_mouse_active()
-        || rustudio_engine::touch_input::captured_hardware_mouse()
+        || rostudio_engine::touch_input::captured_hardware_mouse()
 }
 
 #[cfg(not(target_os = "android"))]
 fn is_physical_mouse_active() -> bool {
-    rustudio_engine::touch_input::captured_hardware_mouse()
+    rostudio_engine::touch_input::captured_hardware_mouse()
 }
 
 #[cfg(test)]
@@ -1230,7 +1230,7 @@ mod test_capture {
 mod tests {
     use super::*;
     use egui::{Modifiers, PointerButton, RawInput, TouchDeviceId};
-    use rustudio_engine::touch_input::Touch;
+    use rostudio_engine::touch_input::Touch;
 
     fn touch_ev(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
         Event::Touch {
@@ -1255,7 +1255,7 @@ mod tests {
 
     #[test]
     fn pill_and_pad_rects_are_exported_protected_and_foreground() {
-        rustudio_core::rustudio_settings::set_virtual_mouse_enabled(true);
+        rostudio_core::rostudio_settings::set_virtual_mouse_enabled(true);
         let ctx = egui::Context::default();
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 400.0));
         let mut vm = VirtualMousePad::new();
@@ -1298,7 +1298,7 @@ mod tests {
 
     #[test]
     fn tapping_mouse_pill_and_hide_btn_toggles_cleanly_under_plugin_exclusive_mouse() {
-        rustudio_core::rustudio_settings::set_virtual_mouse_enabled(true);
+        rostudio_core::rostudio_settings::set_virtual_mouse_enabled(true);
         let _ = test_capture::take_events();
         let ctx = egui::Context::default();
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 400.0));
@@ -1391,7 +1391,7 @@ mod tests {
 
     #[test]
     fn dragging_lmb_and_rmb_synthesizes_clean_pointer_events_with_plugin_exclusive_mouse() {
-        rustudio_core::rustudio_settings::set_virtual_mouse_enabled(true);
+        rostudio_core::rostudio_settings::set_virtual_mouse_enabled(true);
         let _ = test_capture::take_events();
         let ctx = egui::Context::default();
         let screen = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 400.0));

@@ -9,17 +9,17 @@ use rbx_dom_weak::{ustr, InstanceBuilder, WeakDom};
 use super::*;
 
 /// Settings go to a per-process temp folder (one for every test module:
-/// RUSTUDIO_PLUGIN_DATA is process-wide, so a second folder set by another
+/// ROSTUDIO_PLUGIN_DATA is process-wide, so a second folder set by another
 /// module's tests would move the files under a running test).
 pub(crate) fn temp_data() {
     // (the engine's `__rs_…` internals are hidden in the shipped binary and
     // in a non-test build of the engine crate; plugin tests drive them)
-    rustudio_engine::globals_parity::show_internals(true);
+    rostudio_engine::globals_parity::show_internals(true);
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let dir = std::env::temp_dir().join(format!("rustudio-plugin-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio-plugin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::env::set_var("RUSTUDIO_PLUGIN_DATA", &dir);
+        std::env::set_var("ROSTUDIO_PLUGIN_DATA", &dir);
     });
 }
 
@@ -446,7 +446,7 @@ fn play_copies_run_with_play_values() {
 
 #[test]
 fn plugins_folder_order() {
-    let dir = std::env::temp_dir().join(format!("rustudio-plugin-order-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rostudio-plugin-order-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("Sub/Deeper")).unwrap();
     for f in ["Zz.lua", "Aa.lua", "b.LUA", "Ab.rbxmx", "Zy.rbxmx", "M.rbxm", "skip.luau", "x.txt", "Sub/In.lua", "Sub/Deeper/D.lua", "Sub/no.rbxmx"] {
@@ -522,7 +522,7 @@ fn input_object_changed_and_property_signals_fire_once_per_write() {
 
 #[test]
 fn command_identity_gets_plugin_manager_interface() {
-    use rustudio_engine::runtime::security::{with_main_identity, COMMAND};
+    use rostudio_engine::runtime::security::{with_main_identity, COMMAND};
 
     let rt = crate::studio_hooks::new_runtime().unwrap();
     rt.enter(World::new(Document::new_place(), RunMode::Run));
@@ -536,7 +536,7 @@ fn command_identity_gets_plugin_manager_interface() {
 #[test]
 fn builtin_plugin_runs_at_identity_6_with_roblox_script_capabilities() {
     temp_data();
-    let dir = std::env::temp_dir().join(format!("rustudio-builtin-test-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rostudio-builtin-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     // Write a minimal valid binary .rbxm with a Script whose Source is Luau bytecode or plain string.
@@ -586,7 +586,7 @@ fn builtin_plugin_runs_at_identity_6_with_roblox_script_capabilities() {
 #[test]
 fn builtin_plugin_round2_apis_and_security_gates() {
     temp_data();
-    let dir = std::env::temp_dir().join(format!("rustudio-builtin-r2-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rostudio-builtin-r2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
@@ -762,7 +762,7 @@ fn builtin_plugin_round2_apis_and_security_gates() {
             .write_to(&mut std::io::Cursor::new(&mut png_bytes), image::ImageFormat::Png)
             .unwrap();
     }
-    rustudio_core::assets::register_generated("rbxtemp://987654321", png_bytes);
+    rostudio_core::assets::register_generated("rbxtemp://987654321", png_bytes);
 
     let mut doc = Document::new_place();
     let mut h = PluginHost::default();
@@ -782,14 +782,14 @@ fn builtin_plugin_round2_apis_and_security_gates() {
     let out = lines(&mut h);
     assert!(has(&out, "r2_ok"), "{out:#?}");
     assert!(has(&out, "user_gate true true false false"), "{out:#?}");
-    rustudio_core::assets::unregister_generated("rbxtemp://987654321");
+    rostudio_core::assets::unregister_generated("rbxtemp://987654321");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
 fn deferred_builtin_plugins_load_on_first_use() {
     temp_data();
-    let dir = std::env::temp_dir().join(format!("rustudio-lazy-builtin-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rostudio-lazy-builtin-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -923,10 +923,10 @@ fn deferred_builtin_plugins_load_on_first_use() {
 
 #[test]
 fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen() {
-    use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices, ToolImpl};
+    use rostudio_core::rostudio_settings::{BuiltinTool, BuiltinToolChoices, ToolImpl};
 
     temp_data();
-    let dir = std::env::temp_dir().join(format!("rustudio-tool-selector-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("rostudio-tool-selector-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
 
@@ -991,7 +991,7 @@ fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen()
         assert_eq!(ui_ribbon::promoted_builtin_tool("builtin_MaterialPicker.rbxm", choices), None);
     }
 
-    // 2) Built-in plugins ON, default (all rustudio): only non-duplicated TagEditor registers.
+    // 2) Built-in plugins ON, default (all rostudio): only non-duplicated TagEditor registers.
     //    Unchosen duplicated plugins are absent and never materialize even if woken or triggered.
     {
         let mut doc = Document::new_place();
@@ -1112,7 +1112,7 @@ fn builtin_tool_selector_registers_one_of_each_and_never_materializes_unchosen()
 
 #[test]
 fn builtin_ui_editor_choice_routes_between_native_and_roblox() {
-    use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices, ToolImpl};
+    use rostudio_core::rostudio_settings::{BuiltinTool, BuiltinToolChoices, ToolImpl};
 
     let mut host = PluginHost::default();
     super::native::register_default_suite(host.native_mut());
@@ -1120,7 +1120,7 @@ fn builtin_ui_editor_choice_routes_between_native_and_roblox() {
     // Default: native UI Editor is active when built-in plugins are off.
     let default_choices = BuiltinToolChoices::default();
     host.sync_native_builtins(default_choices, None);
-    assert!(host.native().is_loaded("rustudio_native_ui_editor"));
+    assert!(host.native().is_loaded("rostudio_native_ui_editor"));
     assert!(default_choices.use_native(BuiltinTool::UiEditor));
     assert!(!default_choices.use_roblox(BuiltinTool::UiEditor));
 
@@ -1131,7 +1131,7 @@ fn builtin_ui_editor_choice_routes_between_native_and_roblox() {
         ..Default::default()
     };
     host.sync_native_builtins(roblox_ui, None);
-    assert!(!host.native().is_loaded("rustudio_native_ui_editor"));
+    assert!(!host.native().is_loaded("rostudio_native_ui_editor"));
     assert!(roblox_ui.use_roblox(BuiltinTool::UiEditor));
     assert_eq!(BuiltinTool::for_plugin_stem("UIEditor"), Some(BuiltinTool::UiEditor));
 }
@@ -1173,7 +1173,7 @@ fn builtin_plugins_stay_off_plugins_tab_and_have_studio_icons() {
 
     // On a machine with Studio SVG textures installed, every single built-in
     // icon URI must resolve to an existing PNG file on disk.
-    let has_svg = rustudio_core::assets::resolve(
+    let has_svg = rostudio_core::assets::resolve(
         "rbxasset://studio_svg_textures/Shared/Ribbon/Dark/Medium/RibbonToolbox.png",
         None,
     )
@@ -1181,7 +1181,7 @@ fn builtin_plugins_stay_off_plugins_tab_and_have_studio_icons() {
     if has_svg {
         let mut missing = Vec::new();
         for (p, tb, id, uri) in &icon_uris {
-            let ok = rustudio_core::assets::resolve(uri, None).is_some_and(|path| path.is_file());
+            let ok = rostudio_core::assets::resolve(uri, None).is_some_and(|path| path.is_file());
             if !ok {
                 missing.push(format!("{p} {tb}/{id} -> {uri}"));
             }
@@ -1196,7 +1196,7 @@ fn edit_sound_preview_syncs_dom_properties_and_edit_vm() {
     use rbx_dom_weak::{ustr, InstanceBuilder};
     use std::time::Duration;
 
-    let dir = rustudio_core::assets::content_dir().join("sounds");
+    let dir = rostudio_core::assets::content_dir().join("sounds");
     let _ = std::fs::create_dir_all(&dir);
     // 0.30 s 16-bit mono WAV at 16 kHz.
     let n = 4800u32;
@@ -1221,11 +1221,11 @@ fn edit_sound_preview_syncs_dom_properties_and_edit_vm() {
     let _ = std::fs::write(dir.join("app-edit-preview.wav"), &wav);
     let id = "rbxasset://sounds/app-edit-preview.wav".to_string();
 
-    let mut game = rustudio_player::game::Game::new(None);
+    let mut game = rostudio_player::game::Game::new(None);
     let mut host = PluginHost::default();
     let _ = host.with_edit_vm(&mut game.doc, |_| ());
 
-    let tick = |game: &mut rustudio_player::game::Game, host: &mut PluginHost| {
+    let tick = |game: &mut rostudio_player::game::Game, host: &mut PluginHost| {
         let (cmds, seeks, listener) = host.take_edit_audio_requests();
         let ev = game.edit_audio_tick(cmds, seeks, listener);
         host.deliver_edit_audio_events(&mut game.doc, &ev);

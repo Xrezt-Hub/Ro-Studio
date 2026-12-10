@@ -2,7 +2,7 @@
 //! connection indicator, and what leaving the live document would lose.
 //!
 //! Studio's Team Create has no "unsaved changes" for a live place: an edit is
-//! on the server as soon as it is made. rustudio's document stays dirty (its
+//! on the server as soon as it is made. rostudio's document stays dirty (its
 //! local revision moves on), so closing asked to discard changes that were
 //! already on the server, and the person could not tell. Leaving now asks
 //! only when something is not on the server: an edit that could not be sent,
@@ -49,7 +49,7 @@ pub enum Indicator {
 /// drafts and commits in flight (a handful), not the place's instances: the
 /// status bar asks every frame, and a big live place has hundreds of
 /// thousands of them.
-pub(super) fn lacking_count(doc: &rustudio_core::doc::Document, live: &LiveView) -> usize {
+pub(super) fn lacking_count(doc: &rostudio_core::doc::Document, live: &LiveView) -> usize {
     let mut count = live.unsynced.len();
     for id in live.drafts.ids() {
         let Some(r) = live.model.reference(id) else { continue };
@@ -66,7 +66,7 @@ pub(super) fn lacking_count(doc: &rustudio_core::doc::Document, live: &LiveView)
     count
 }
 
-pub(super) fn lacking(doc: &rustudio_core::doc::Document, live: &LiveView) -> Vec<String> {
+pub(super) fn lacking(doc: &rostudio_core::doc::Document, live: &LiveView) -> Vec<String> {
     let mut out: Vec<String> = live.unsynced.clone();
     let mut ids: Vec<u64> = live.drafts.ids().collect();
     ids.extend(live.script_commits.values().map(|(script, _, _)| *script));
@@ -282,7 +282,7 @@ mod tests {
         let mut harness = crate::app::Harness::interactive();
         harness.run.no_ui = true;
         harness.no_plugins = true;
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &egui::Context::default(),
             None,
             None,

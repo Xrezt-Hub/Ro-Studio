@@ -5,7 +5,7 @@
 //! Play and again on every run. Bytecode of sources over MIN_MEMORY is kept
 //! for the process; over MIN_DISK also in <cache>/bytecode/, keyed by the
 //! source and the compiler (settings and its output for a probe).
-//! RUSTUDIO_NO_BYTECODE_CACHE=1 turns it off.
+//! ROSTUDIO_NO_BYTECODE_CACHE=1 turns it off.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -29,13 +29,13 @@ pub fn compiler() -> mlua::chunk::Compiler {
 
 fn enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_NO_BYTECODE_CACHE").is_none_or(|v| v == "0"))
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_NO_BYTECODE_CACHE").is_none_or(|v| v == "0"))
 }
 
 /// What the bytecode depends on besides the source: the compiler settings
 /// and the compiler itself, fingerprinted by its output for a probe chunk
 /// (a Luau update that changes code generation or the bytecode version
-/// changes it; rebuilding rustudio alone does not).
+/// changes it; rebuilding rostudio alone does not).
 fn salt() -> &'static [u8] {
     static SALT: OnceLock<Vec<u8>> = OnceLock::new();
     SALT.get_or_init(|| {
@@ -44,7 +44,7 @@ local function f(a, ...) local s = `{a}:{select("#", ...)}` for i, v in ipairs(t
 local v = Vector3.new(1, 2, 3) local g = game:GetService("Workspace") workspace.Name = script.Name
 return f(1, 2, 3), math.floor(v.X // 2) % 3, (if t[1] then 1 else 2) + bit32.band(7, 3), string.format("%d", 4)"##;
         let mut h = blake3::Hasher::new();
-        h.update(b"rustudio bytecode 1|O1 D1 Vector3.new Vector3 mutable globals|");
+        h.update(b"rostudio bytecode 1|O1 D1 Vector3.new Vector3 mutable globals|");
         h.update(&compiler().compile(PROBE).unwrap_or_default());
         h.finalize().as_bytes().to_vec()
     })

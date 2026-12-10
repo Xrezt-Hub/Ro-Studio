@@ -1,10 +1,10 @@
 //! Built-in Studio tool registry with metadata and capability flags.
 //!
-//! Describes both Rustudio's modular native Rust tools (each mapped to a
+//! Describes both RoStudio's modular native Rust tools (each mapped to a
 //! `BuiltinTool` toggle, including `BuiltinTool::UiEditor`) and the bundled
 //! Luau/Vide Studio utility plugins.
 
-use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices};
+use rostudio_core::rostudio_settings::{BuiltinTool, BuiltinToolChoices};
 
 /// Capability flags declared by a built-in Studio tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -78,7 +78,7 @@ pub enum BuiltinToolKind {
 /// Static metadata entry for a built-in Studio tool.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinToolDescriptor {
-    /// Stable identifier (e.g. `rustudio_native_ui_editor` or `rustudio_TagEditor`).
+    /// Stable identifier (e.g. `rostudio_native_ui_editor` or `rostudio_TagEditor`).
     pub id: &'static str,
     /// Human-readable display label shown in Manage Plugins.
     pub display_name: &'static str,
@@ -87,7 +87,7 @@ pub struct BuiltinToolDescriptor {
     /// Whether the tool is implemented in native Rust or bundled Luau.
     pub kind: BuiltinToolKind,
     /// Corresponding `BuiltinTool` override switch when this tool can be
-    /// swapped between Rustudio's native implementation and Roblox's plugin.
+    /// swapped between RoStudio's native implementation and Roblox's plugin.
     pub builtin_tool: Option<BuiltinTool>,
     /// Declared capability flags.
     pub capabilities: ToolCapabilities,
@@ -95,10 +95,10 @@ pub struct BuiltinToolDescriptor {
     pub default_enabled: bool,
 }
 
-/// Registry of Rustudio's modular native Rust built-in tools.
+/// Registry of RoStudio's modular native Rust built-in tools.
 pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
     BuiltinToolDescriptor {
-        id: "rustudio_native_toolbox",
+        id: "rostudio_native_toolbox",
         display_name: "Toolbox",
         description: "Browse and insert Creator Store models, decals, meshes, audio, and plugins",
         kind: BuiltinToolKind::NativeRust,
@@ -110,7 +110,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_terrain_editor",
+        id: "rostudio_native_terrain_editor",
         display_name: "Terrain Editor",
         description: "Sculpt, paint, generate, and edit voxel terrain directly in the viewport",
         kind: BuiltinToolKind::NativeRust,
@@ -124,7 +124,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_draggers",
+        id: "rostudio_native_draggers",
         display_name: "Transform Draggers",
         description: "Select, move, scale, and rotate parts and models in the 3D viewport",
         kind: BuiltinToolKind::NativeRust,
@@ -138,7 +138,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_view_selector",
+        id: "rostudio_native_view_selector",
         display_name: "View Selector",
         description: "Interactive orientation cube for snapping and orbiting the viewport camera",
         kind: BuiltinToolKind::NativeRust,
@@ -149,7 +149,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_rig_builder",
+        id: "rostudio_native_rig_builder",
         display_name: "Rig Builder",
         description: "Generate R6 and R15 character rigs ready for animation and testing",
         kind: BuiltinToolKind::NativeRust,
@@ -161,7 +161,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_material_picker",
+        id: "rostudio_native_material_picker",
         display_name: "Material Picker",
         description: "Pick and apply built-in materials and MaterialVariants to selected parts",
         kind: BuiltinToolKind::NativeRust,
@@ -174,7 +174,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_animation_editor",
+        id: "rostudio_native_animation_editor",
         display_name: "Animation Editor",
         description: "Author and preview keyframe animations for rigged characters and models",
         kind: BuiltinToolKind::NativeRust,
@@ -188,7 +188,7 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_native_ui_editor",
+        id: "rostudio_native_ui_editor",
         display_name: "UI Editor",
         description: "Select, resize, align, and reposition ScreenGui elements directly on the canvas",
         kind: BuiltinToolKind::NativeRust,
@@ -202,10 +202,10 @@ pub const NATIVE_TOOL_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
     },
 ];
 
-/// Registry of bundled Luau/Vide utility plugins shipped with Rustudio.
+/// Registry of bundled Luau/Vide utility plugins shipped with RoStudio.
 pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
     BuiltinToolDescriptor {
-        id: "rustudio_9SliceEditor",
+        id: "rostudio_9SliceEditor",
         display_name: "9-Slice Editor",
         description: "Visual SliceCenter inset editor for ImageLabel and ImageButton (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -218,7 +218,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_AlignmentTool",
+        id: "rostudio_AlignmentTool",
         display_name: "Alignment Tool",
         description: "Align and distribute selected parts along X, Y, or Z axes (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -231,7 +231,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_AudioDiscovery",
+        id: "rostudio_AudioDiscovery",
         display_name: "Audio Discovery",
         description: "Browse, preview, and insert audio assets in the place (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -243,7 +243,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_CollisionGroups",
+        id: "rostudio_CollisionGroups",
         display_name: "Collision Groups",
         description: "Create, rename, and configure PhysicsService collision group matrices (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -255,7 +255,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_EventEmulator",
+        id: "rostudio_EventEmulator",
         display_name: "Event Emulator",
         description: "Emulate Lifecycle, Memory, and Input events during testing (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -266,7 +266,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_FindInPlace",
+        id: "rostudio_FindInPlace",
         display_name: "Find In Place",
         description: "Search scripts and instance properties across the DataModel (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -278,7 +278,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_ForceVisualizationControl",
+        id: "rostudio_ForceVisualizationControl",
         display_name: "Force Visualization Control",
         description: "Toggle constraint, weld, and force visualization overlays (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -290,7 +290,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_LocalizationTools",
+        id: "rostudio_LocalizationTools",
         display_name: "Localization Tools",
         description: "Inspect and edit LocalizationTable entries (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -302,7 +302,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_MaterialManager",
+        id: "rostudio_MaterialManager",
         display_name: "Material Manager",
         description: "Create and assign custom MaterialVariants (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -315,7 +315,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_ObjectBrowser",
+        id: "rostudio_ObjectBrowser",
         display_name: "Object Browser",
         description: "Browse Roblox class hierarchy, properties, methods, and events (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -326,7 +326,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_PathEditor",
+        id: "rostudio_PathEditor",
         display_name: "Path Editor",
         description: "Edit Path2D control points visually in the viewport (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -341,7 +341,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_PivotEditor",
+        id: "rostudio_PivotEditor",
         display_name: "Pivot Editor",
         description: "Edit Model and BasePart PivotOffset transforms (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -355,7 +355,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_PlayerEmulator",
+        id: "rostudio_PlayerEmulator",
         display_name: "Player Emulator",
         description: "Test localization, policies, and player settings (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -366,7 +366,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_StyleEditor",
+        id: "rostudio_StyleEditor",
         display_name: "Style Editor",
         description: "Inspect and author StyleSheet rules and tokens (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -379,7 +379,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_TagEditor",
+        id: "rostudio_TagEditor",
         display_name: "Tag Editor",
         description: "Manage CollectionService tags on selected instances (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -392,7 +392,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_TextureViewer",
+        id: "rostudio_TextureViewer",
         display_name: "Texture Viewer",
         description: "Inspect surface textures, decals, and MeshPart TextureIDs (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -404,7 +404,7 @@ pub const BUNDLED_LUAU_DESCRIPTORS: &[BuiltinToolDescriptor] = &[
         default_enabled: true,
     },
     BuiltinToolDescriptor {
-        id: "rustudio_WindControl",
+        id: "rostudio_WindControl",
         display_name: "Wind Control",
         description: "Adjust Workspace.GlobalWind direction and speed visually (Luau / Vide)",
         kind: BuiltinToolKind::BundledLuau,
@@ -454,7 +454,7 @@ impl BuiltinSuiteRegistry {
 
     /// Formats a bundled Luau plugin stem into a readable display name.
     pub fn pretty_bundled_name(stem: &str) -> String {
-        let lookup_id = format!("rustudio_{stem}");
+        let lookup_id = format!("rostudio_{stem}");
         if let Some(desc) = Self::by_id(&lookup_id) {
             return desc.display_name.to_string();
         }
@@ -497,7 +497,7 @@ mod tests {
             assert!(seen.insert(desc.id), "duplicate descriptor id {}", desc.id);
         }
         let ui_editor = BuiltinSuiteRegistry::for_builtin_tool(BuiltinTool::UiEditor).unwrap();
-        assert_eq!(ui_editor.id, "rustudio_native_ui_editor");
+        assert_eq!(ui_editor.id, "rostudio_native_ui_editor");
         assert!(ui_editor.capabilities.viewport_overlay);
         assert!(ui_editor.capabilities.handles_pointer_input);
     }
@@ -506,7 +506,7 @@ mod tests {
     fn bundled_descriptions_and_names_resolve_cleanly() {
         assert_eq!(BuiltinSuiteRegistry::pretty_bundled_name("9SliceEditor"), "9-Slice Editor");
         assert_eq!(BuiltinSuiteRegistry::pretty_bundled_name("CustomTool"), "Custom Tool");
-        let fallback = BuiltinSuiteRegistry::bundled_description("rustudio_CustomTool", std::path::Path::new("CustomTool.luau"));
+        let fallback = BuiltinSuiteRegistry::bundled_description("rostudio_CustomTool", std::path::Path::new("CustomTool.luau"));
         assert!(fallback.contains("CustomTool.luau"));
     }
 }

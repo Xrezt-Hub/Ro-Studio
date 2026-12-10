@@ -1,5 +1,5 @@
 //! A line about the frames every few seconds (`log::info!`, so logcat on
-//! Android: `adb logcat -s rustudio`; RUSTUDIO_PERF_LOG=1 elsewhere): how
+//! Android: `adb logcat -s rostudio`; ROSTUDIO_PERF_LOG=1 elsewhere): how
 //! far apart the frames came, how many of them followed the frame before
 //! at once (the frame before asked for them; eframe draws only on request
 //! or input, so the rest came after a pause and their interval is idle
@@ -82,7 +82,7 @@ pub fn periods() -> u32 {
 /// Whether the log is wanted: always on a phone, by request elsewhere.
 pub fn on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| cfg!(target_os = "android") || std::env::var_os("RUSTUDIO_PERF_LOG").is_some())
+    *ON.get_or_init(|| cfg!(target_os = "android") || std::env::var_os("ROSTUDIO_PERF_LOG").is_some())
 }
 
 impl PerfLog {

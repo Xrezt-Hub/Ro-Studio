@@ -8,7 +8,7 @@ unit tests), `media_misc.rs` (TTS/STT/recorder/video/voice), plus
 All measurements below were taken in an offline Studio in an offline Studio's MCP
 (own instance, `media_probe.rbxlx`), mostly from the command bar; play-only
 ones from an F5 client. Test tones were added to the offline Studio's local asset store
-as `~/.local/share/rustudio/assets/80000000000990{01..04}.wav` (1 kHz sine 0.5,
+as `~/.local/share/rostudio/assets/80000000000990{01..04}.wav` (1 kHz sine 0.5,
 stereo L-only sine, on-bin 984.375 Hz sine, DC 0.25).
 
 ## Pins (GetInputPins / GetOutputPins)
@@ -31,7 +31,7 @@ Sorted alphabetically, independent of Layout:
   \"T\"'s \"I\" pin."). Errors print (Output, error level) only when the wire
   is in the DataModel at that moment. Non-audio endpoints: invalid, silent.
 - Built outside the DataModel, duplicates and cycles all connect (graph is
-  empty there) — so rustudio validates wires found by scanning (files,
+  empty there) — so rostudio validates wires found by scanning (files,
   Clone) on pins only.
 - A refused wire stays refused until one of its four properties changes.
 - Connected = valid ∧ wire, source, target all descendants of game.
@@ -55,7 +55,7 @@ the asset, n capped at 8192, {} before loading.
 N/2 bins = 2.5·|FFT(Hamming·x)|/N, channels combined as RMS; RmsLevel =
 RMS over all channels' samples; PeakLevel = max |x|. No input → 0, 0, {}.
 Studio's path has an unexplained ~+1.1–1.6 % gain (0.5 sine reads RMS
-0.3574 not 0.3536, peak 0.508); rustudio doesn't add it.
+0.3574 not 0.3536, peak 0.508); rostudio doesn't add it.
 
 ## Channels
 Mono→stereo: x/√2 on L and R (centre stays empty, also for 5.1).
@@ -72,7 +72,7 @@ Stereo→mono: (L+R)/√2. Mixer output takes the widest input.
 - Saved format (Studio-saved place, 2026-11-08): BinaryString properties
   DistanceAttenuation / AngleAttenuation = one 0x00 byte, then (key, value)
   pairs as little-endian f32; an empty curve is "AA==" (the byte alone).
-  e.g. {0=1,10=0.5,30=0.1} → AAAAAAAAAIA/AAAgQQAAAD8AAPBBzczMPQ==. rustudio
+  e.g. {0=1,10=0.5,30=0.1} → AAAAAAAAAIA/AAAgQQAAAD8AAPBBzczMPQ==. rostudio
   keeps curves in these properties (no Changed signal; replicated), so they
   save with the place and load from Studio's files (unit tests compare the
   bytes; rbx_xml wraps the base64 in CDATA, same payload).
@@ -104,7 +104,7 @@ measured: 1..99999 → 200..20000).
 - MaxDistance = RollOffMaxDistance; isPlaying = IsPlaying.
 - Loaded fires when a newly set SoundId's audio arrives.
 - GetMixerTime: Studio returns mixer seconds − 2^32 (e.g. −4294966392.5) —
-  an engine quirk; rustudio returns the mixer clock in seconds.
+  an engine quirk; rostudio returns the mixer clock in seconds.
 - SetInputDevice: "The current thread cannot call 'SetInputDevice'
   (lacking capability InternalTest)".
 
@@ -124,7 +124,7 @@ measured: 1..99999 → 200..20000).
   on the server (changed by the players_chat agent, 2026-11-08, from their
   signed-in Studio measurement): a connected player's UserId → that setting,
   otherwise "… the player must be connected to the current server" (Studio
-  also has "is not yet implemented on the server", which was rustudio's first
+  also has "is not yet implemented on the server", which was rostudio's first
   answer); on a client, another user "… cannot access
   eligibility info for other users"; the local player: GET
   https://voice.roblox.com/v1/settings with the login session (what Studio
@@ -132,7 +132,7 @@ measured: 1..99999 → 200..20000).
   answer = `isVoiceEnabled`, cached per user ("returning cached value");
   HTTP errors as "HTTP 503 (Service Unavailable)", bad JSON as Studio's
   "voice settings returned invalid response.". Live (2026-11-08): true.
-  Caveat: rustudio's Play LocalPlayer.UserId is 1, not the account's id
+  Caveat: rostudio's Play LocalPlayer.UserId is 1, not the account's id
   (players domain), so "other user" is judged against that id.
 - GetChatGroupsAsync → "VoiceChatService:GetChatGroupsAsync is disabled."
 - VideoCaptureService ClearMockInput / SetMockInputAsync → InternalTest
@@ -157,22 +157,22 @@ measured: 1..99999 → 200..20000).
 - Studio, measured with local test clips (`8000000000099010.webm` VP9+Opus,
   `…011.webm` VP8, ffmpeg testsrc2 320×240, 4 s): VideoPlayer:LoadAsync →
   Success, Resolution 320, 240, TimeLength 4.008 (container duration) /
-  VideoFrame TimeLength 4; rustudio gives the same.
+  VideoFrame TimeLength 4; rostudio gives the same.
 - VideoSampler (client only): CreateVideoSamplerAsync returns a
   VideoSampler (TimeLength 4.008, VideoContent = the Uri content, as Studio);
   GetSamplesAtTimesAsync per Roblox's docs: an array of {Time, Image} with
-  Image an Opaque Content (here `rbxtemp://rustudio/opaque/video/N.png`,
+  Image an Opaque Content (here `rbxtemp://rostudio/opaque/video/N.png`,
   SourceType Opaque, Uri nil), nil for out-of-range / non-number times.
   Studio itself crashes under Wine on any GetSamplesAtTimesAsync call, so
   the sample sizes are estimates: Size Small/Medium/Large/Full = larger side
-  480/960/1440/1920 (never upscaled). Rustudio's VideoSampler is an
+  480/960/1440/1920 (never upscaled). RoStudio's VideoSampler is an
   unparented instance (typeof "Instance"; Studio says "Object").
 - Soundtrack: the WebM's Opus track is decoded with the system libopus
   (dlopen `libopus.so.0`, 48 kHz, OpusHead pre-skip dropped) and comes out
   of the VideoPlayer's Output pin at its TimePosition / Volume /
   PlaybackSpeed. Measured, VideoPlayer → AudioAnalyzer on the VP9+Opus clip
   (ffmpeg 440 Hz sine): Studio RMS 0.08783, peak 0.1251, spectrum peak bin
-  10 = 0.0747, Volume 0.5 → 0.04409, paused → 0; rustudio 0.08806, 0.1255,
+  10 = 0.0747, Volume 0.5 → 0.04409, paused → 0; rostudio 0.08806, 0.1255,
   bin 10 = 0.0738, 0.04407, 0.
 - Not done: VideoFrame's own sound (it plays straight to the speakers with
   RollOff*; only the VideoPlayer path is wired), AV1 WebMs (dav1d is
@@ -191,7 +191,7 @@ wrapper that runs the call and then task.wait()s once.
 player load/Ended, analyzer levels and spectrum, GetGainAt, attenuation,
 waveform and recorder errors. It uses the local test tones above
 (80000000000990{03,04}); run:
-`RUSTUDIO_NO_AUDIO=1 gamescope --backend headless -- rustudio PLACE --play
+`ROSTUDIO_NO_AUDIO=1 gamescope --backend headless -- rostudio PLACE --play
 --from-play --luau server checks/parity/media_probe.luau@2 --screenshot
 s.png --shot-after 9 --log out.txt` and grep "MP ".
 Coverage after (2026-11-08): every listed member of the 39 media classes is

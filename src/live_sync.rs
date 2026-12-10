@@ -22,9 +22,9 @@
 //! Anything that cannot be sent is reported by path, never silently dropped.
 
 use rbx_types::{Ref, Variant};
-use rustudio_core::doc::{Document, Mark};
-use rustudio_net::model::LiveModel;
-use rustudio_net::replicator::PropValue;
+use rostudio_core::doc::{Document, Mark};
+use rostudio_net::model::LiveModel;
+use rostudio_net::replicator::PropValue;
 use std::collections::{HashMap, HashSet};
 
 /// One edit for the server, in send order.
@@ -231,7 +231,7 @@ pub fn plan(
         {
             continue;
         }
-        if let Some(twin) = rustudio_core::doc::content_twin(wire_name.as_str()) {
+        if let Some(twin) = rostudio_core::doc::content_twin(wire_name.as_str()) {
             if inst.properties.contains_key(&rbx_dom_weak::ustr(twin)) {
                 continue;
             }
@@ -253,11 +253,11 @@ pub fn plan(
                 } else if name.as_str() == "Tags" {
                     Some(Variant::Tags(rbx_types::Tags::new()))
                 } else if inst.class.as_str() == "Terrain" && name.as_str() == "SmoothGrid" {
-                    Some(Variant::BinaryString(rustudio_core::terrain::Voxels::empty().encode().into()))
+                    Some(Variant::BinaryString(rostudio_core::terrain::Voxels::empty().encode().into()))
                 } else if name.as_str() == "WorldPivotData" {
                     Some(Variant::OptionalCFrame(None))
                 } else {
-                    rustudio_core::doc::class_default(inst.class.as_str(), name.as_str())
+                    rostudio_core::doc::class_default(inst.class.as_str(), name.as_str())
                 }
             })
         };
@@ -341,14 +341,14 @@ fn create_props(doc: &Document, model: &LiveModel, r: Ref, skipped: &mut Vec<Str
         {
             continue;
         }
-        if let Some(twin) = rustudio_core::doc::content_twin(name.as_str()) {
+        if let Some(twin) = rostudio_core::doc::content_twin(name.as_str()) {
             if inst.properties.contains_key(&rbx_dom_weak::ustr(twin)) {
                 continue;
             }
         }
         let is_constraint_class = inst.class.as_str() == "WeldConstraint"
-            || rustudio_core::doc::is_a(inst.class.as_str(), "Constraint")
-            || rustudio_core::doc::is_a(inst.class.as_str(), "JointInstance");
+            || rostudio_core::doc::is_a(inst.class.as_str(), "Constraint")
+            || rostudio_core::doc::is_a(inst.class.as_str(), "JointInstance");
         let is_empty_value = matches!(value, Variant::String(s) if s.is_empty())
             || matches!(value, Variant::BinaryString(b) if AsRef::<[u8]>::as_ref(b).is_empty());
         let always = matches!(name.as_str(), "Source" | "ScriptGuid")
@@ -356,7 +356,7 @@ fn create_props(doc: &Document, model: &LiveModel, r: Ref, skipped: &mut Vec<Str
         // The server's default is the constructor's (Studio's measured
         // values where the reflection database is wrong: a Part's Smooth
         // top, the database's default, has to be sent, or it is Studs).
-        if !always && rustudio_core::doc::class_default(inst.class.as_str(), name.as_str()).as_ref() == Some(value) {
+        if !always && rostudio_core::doc::class_default(inst.class.as_str(), name.as_str()).as_ref() == Some(value) {
             continue;
         }
         if let Variant::Ref(target) = value {
@@ -411,7 +411,7 @@ pub fn renew_shared_script_guids(doc: &mut Document, model: &LiveModel, marks: &
         if others == 0 {
             continue;
         }
-        let new = rustudio_core::doc::new_script_guid();
+        let new = rostudio_core::doc::new_script_guid();
         log::info!("Team Create: {} shared ScriptGuid {guid} with another script; sent as {new}", path(doc, r));
         if let Some(list) = owners.get_mut(&guid) {
             list.retain(|&o| o != r);
@@ -434,7 +434,7 @@ pub fn server_owned(class: &str, name: &str) -> bool {
     if matches!(name, "numExpectedDirectChildren" | "NetworkOwnerV3" | "NetworkOwnerV2" | "NetworkIsSleeping") {
         return true;
     }
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     let Some(class) = db.classes.get(class) else { return false };
     db.superclasses_iter(class).find_map(|c| c.properties.get(name)).is_some_and(|p| {
         p.tags.contains(&PropertyTag::NotScriptable)
@@ -468,7 +468,7 @@ pub fn non_replicated_twin_or_computed(class: &str, name: &str) -> bool {
     ) {
         return true;
     }
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     let Some(class_desc) = db.classes.get(class) else { return false };
     db.superclasses_iter(class_desc)
         .find_map(|c| c.properties.get(name))
@@ -528,16 +528,16 @@ pub fn is_local_live_instance(doc: &Document, model: &LiveModel, reference: Ref)
         if instance.parent().is_none() {
             return instance.class.as_str() == "Plugin";
         }
-        if rustudio_core::doc::is_non_replicated_non_service(instance.class.as_str()) {
+        if rostudio_core::doc::is_non_replicated_non_service(instance.class.as_str()) {
             return true;
         }
         if instance.parent() == doc.dom.root_ref() {
             let class = instance.class.as_str();
-            if rustudio_core::doc::UNSAVED_SERVICES.contains(&class) {
+            if rostudio_core::doc::UNSAVED_SERVICES.contains(&class) {
                 return true;
             }
             return model.server_id(current).is_none()
-                && rustudio_core::doc::db().classes.get(class).is_some_and(|descriptor| {
+                && rostudio_core::doc::db().classes.get(class).is_some_and(|descriptor| {
                     descriptor.tags.contains(&ClassTag::Service)
                         && (current == reference || descriptor.tags.contains(&ClassTag::NotReplicated))
                 });
@@ -549,7 +549,7 @@ pub fn is_local_live_instance(doc: &Document, model: &LiveModel, reference: Ref)
 
 pub fn live_value(value: &Variant, model: &LiveModel) -> Option<PropValue> {
     use rbx_types::Variant as V;
-    use rustudio_net::replicator::PropValue as P;
+    use rostudio_net::replicator::PropValue as P;
     Some(match value {
         V::Bool(v) => P::Bool(*v), V::Int32(v) => P::Int(*v as i64), V::Int64(v) => P::Int(*v),
         V::Float32(v) => P::Float(*v as f64), V::Float64(v) => P::Float(*v),
@@ -564,7 +564,7 @@ pub fn live_value(value: &Variant, model: &LiveModel) -> Option<PropValue> {
         V::Vector2(v) => P::Vector2([v.x, v.y]), V::Vector3(v) => P::Vector3([v.x, v.y, v.z]),
         V::CFrame(v) => P::CFrame { pos: [v.position.x, v.position.y, v.position.z], rot: [v.orientation.x.x, v.orientation.x.y, v.orientation.x.z, v.orientation.y.x, v.orientation.y.y, v.orientation.y.z, v.orientation.z.x, v.orientation.z.y, v.orientation.z.z] },
         V::Ref(v) if v.is_none() => P::Ref(None), V::Ref(v) => P::Ref(Some(model.server_id(*v)?)),
-        other => rustudio_net::model::typed_value(other)?,
+        other => rostudio_net::model::typed_value(other)?,
     })
 }
 
@@ -1017,7 +1017,7 @@ pub fn probe_tcp_endpoint(host_port: &str, timeout: std::time::Duration) -> Netw
 mod tests {
     use super::*;
     use rbx_dom_weak::{InstanceBuilder, WeakDom};
-    use rustudio_net::model::LiveModel;
+    use rostudio_net::model::LiveModel;
 
     #[test]
     fn live_journal_excludes_local_services_and_keeps_place_edits() {
@@ -1076,7 +1076,7 @@ mod tests {
         let b = live.new_inst(InstanceBuilder::new("Script").with_name("Respawn").with_property("ScriptGuid", guid));
         live.set_parent(a, server);
         live.set_parent(b, server);
-        let rustudio_core::doc::Marks::Some(marks) = live.doc.marks_for(rustudio_core::doc::Reader::TeamCreate) else { panic!() };
+        let rostudio_core::doc::Marks::Some(marks) = live.doc.marks_for(rostudio_core::doc::Reader::TeamCreate) else { panic!() };
         renew_shared_script_guids(&mut live.doc, &live.model, &marks);
         let g = |r| live.doc.prop(r, "ScriptGuid");
         assert_ne!(g(a), g(b));
@@ -1146,7 +1146,7 @@ mod tests {
         }
 
         fn plan(&mut self) -> Plan {
-            let rustudio_core::doc::Marks::Some(marks) = self.doc.marks_for(rustudio_core::doc::Reader::TeamCreate) else {
+            let rostudio_core::doc::Marks::Some(marks) = self.doc.marks_for(rostudio_core::doc::Reader::TeamCreate) else {
                 panic!("the journal overflowed");
             };
             let next = &mut self.next;
@@ -1157,7 +1157,7 @@ mod tests {
         }
 
         fn start(&mut self) {
-            let _ = self.doc.marks_for(rustudio_core::doc::Reader::TeamCreate);
+            let _ = self.doc.marks_for(rostudio_core::doc::Reader::TeamCreate);
         }
 
         fn new_inst(&mut self, builder: InstanceBuilder) -> Ref {
@@ -1281,7 +1281,7 @@ mod tests {
     #[test]
     fn a_local_service_the_server_lists_is_bound() {
         let (mut live, _) = Live::new();
-        live.model.apply(rustudio_net::replicator::RepOp::Services(vec![(0x2110, "ReplicatedFirst".into())]));
+        live.model.apply(rostudio_net::replicator::RepOp::Services(vec![(0x2110, "ReplicatedFirst".into())]));
         let made = live.model.reference(0x2110).expect("the model makes the listed service");
         live.model.unbind(made);
         let root = live.doc.dom.root_ref();
@@ -1321,7 +1321,7 @@ mod tests {
         let mut ids = vec![0x40u64, 0x12];
         let n = live.new_inst(InstanceBuilder::new("ModuleScript").with_name("New"));
         live.set_parent(n, server);
-        let rustudio_core::doc::Marks::Some(marks) = live.doc.marks_for(rustudio_core::doc::Reader::TeamCreate) else { panic!() };
+        let rostudio_core::doc::Marks::Some(marks) = live.doc.marks_for(rostudio_core::doc::Reader::TeamCreate) else { panic!() };
         let plan = plan(&live.doc, &mut live.model, &marks, &mut || Ok(ids.pop().unwrap()));
         assert!(matches!(&plan.ops[..], [LiveOp::Create { id: 0x40, .. }]), "{plan:?}");
         assert_eq!(live.model.server_id(a), Some(0x12), "A keeps its referent");
@@ -1420,8 +1420,8 @@ mod studio_parity_tests {
     /// One table for Names the wire leaves out, in both crates.
     #[test]
     fn default_name_tables_agree() {
-        for class in rustudio_core::doc::db().classes.keys() {
-            assert_eq!(rustudio_net::model::default_instance_name(class), rustudio_core::doc::default_instance_name(class), "{class}");
+        for class in rostudio_core::doc::db().classes.keys() {
+            assert_eq!(rostudio_net::model::default_instance_name(class), rostudio_core::doc::default_instance_name(class), "{class}");
         }
     }
 
@@ -1445,21 +1445,21 @@ mod studio_parity_tests {
     }
 
     /// Offline repro of a live push: builds the project items named in
-    /// RUSTUDIO_TC_REPRO_ITEMS (comma-separated paths) from the project at
-    /// RUSTUDIO_TC_REPRO_PROJECT the way File Sync creates them, plans them,
+    /// ROSTUDIO_TC_REPRO_ITEMS (comma-separated paths) from the project at
+    /// ROSTUDIO_TC_REPRO_PROJECT the way File Sync creates them, plans them,
     /// encodes them against the schema in the captured join stream at
-    /// RUSTUDIO_TC_REPRO_STREAM and decodes each frame back. Prints every
+    /// ROSTUDIO_TC_REPRO_STREAM and decodes each frame back. Prints every
     /// create: class, wire properties (name:type), bytes. Sends nothing.
-    /// Offline: the creates one subtree of a place file (RUSTUDIO_TC_REPRO_RBXL,
-    /// the first instance whose child is named RUSTUDIO_TC_REPRO_CHILD, or
-    /// whose path is RUSTUDIO_TC_REPRO_PATH) turns into, encoded against the
-    /// captured join stream's schema (RUSTUDIO_TC_REPRO_STREAM) and decoded
+    /// Offline: the creates one subtree of a place file (ROSTUDIO_TC_REPRO_RBXL,
+    /// the first instance whose child is named ROSTUDIO_TC_REPRO_CHILD, or
+    /// whose path is ROSTUDIO_TC_REPRO_PATH) turns into, encoded against the
+    /// captured join stream's schema (ROSTUDIO_TC_REPRO_STREAM) and decoded
     /// back. Sends nothing.
     #[test]
     #[ignore = "needs a place file and a captured stream (env)"]
     fn repro_subtree_push_offline() {
-        use rustudio_net::replicator::{Decoder, RepOp};
-        let (Ok(file), Ok(stream)) = (std::env::var("RUSTUDIO_TC_REPRO_RBXL"), std::env::var("RUSTUDIO_TC_REPRO_STREAM")) else {
+        use rostudio_net::replicator::{Decoder, RepOp};
+        let (Ok(file), Ok(stream)) = (std::env::var("ROSTUDIO_TC_REPRO_RBXL"), std::env::var("ROSTUDIO_TC_REPRO_STREAM")) else {
             return;
         };
         let data = std::fs::read(stream).unwrap();
@@ -1476,7 +1476,7 @@ mod studio_parity_tests {
         let schema = dec.schema.clone().unwrap();
         let mut doc = Document::open(std::path::Path::new(&file)).unwrap();
         let all = doc.subtree(doc.dom.root_ref());
-        let top = match (std::env::var("RUSTUDIO_TC_REPRO_PATH"), std::env::var("RUSTUDIO_TC_REPRO_CHILD")) {
+        let top = match (std::env::var("ROSTUDIO_TC_REPRO_PATH"), std::env::var("ROSTUDIO_TC_REPRO_CHILD")) {
             (Ok(want), _) => all.iter().copied().find(|&r| path(&doc, r) == want),
             (_, Ok(child)) => all.iter().copied().find(|&r| {
                 doc.dom.get_by_ref(r).unwrap().children().iter().any(|&c| doc.dom.get_by_ref(c).unwrap().name == child)
@@ -1494,9 +1494,9 @@ mod studio_parity_tests {
                 model.bind_local(next, r);
             }
         }
-        let _ = doc.marks_for(rustudio_core::doc::Reader::TeamCreate);
+        let _ = doc.marks_for(rostudio_core::doc::Reader::TeamCreate);
         doc.mark_tree(top);
-        let rustudio_core::doc::Marks::Some(marks) = doc.marks_for(rustudio_core::doc::Reader::TeamCreate) else { panic!() };
+        let rostudio_core::doc::Marks::Some(marks) = doc.marks_for(rostudio_core::doc::Reader::TeamCreate) else { panic!() };
         let mut next = (7u64 << 32) | 1;
         let plan = plan(&doc, &mut model, &marks, &mut || {
             next += 1;
@@ -1511,7 +1511,7 @@ mod studio_parity_tests {
         for op in plan.ops {
             let (reference, class, frame, skipped) = match op {
                 LiveOp::Create { reference, id, class, parent, props } => {
-                    let (frame, skipped) = rustudio_net::writer::create_partial(&schema, id, &class, parent, &props).unwrap();
+                    let (frame, skipped) = rostudio_net::writer::create_partial(&schema, id, &class, parent, &props).unwrap();
                     (reference, class, frame, skipped)
                 }
                 other => {
@@ -1534,11 +1534,11 @@ mod studio_parity_tests {
     #[ignore = "needs a project and a captured stream (env)"]
     fn repro_live_push_offline() {
         use rbx_dom_weak::{InstanceBuilder, WeakDom};
-        use rustudio_net::replicator::{Decoder, RepOp};
+        use rostudio_net::replicator::{Decoder, RepOp};
         let (Ok(project), Ok(stream), Ok(items)) = (
-            std::env::var("RUSTUDIO_TC_REPRO_PROJECT"),
-            std::env::var("RUSTUDIO_TC_REPRO_STREAM"),
-            std::env::var("RUSTUDIO_TC_REPRO_ITEMS"),
+            std::env::var("ROSTUDIO_TC_REPRO_PROJECT"),
+            std::env::var("ROSTUDIO_TC_REPRO_STREAM"),
+            std::env::var("ROSTUDIO_TC_REPRO_ITEMS"),
         ) else {
             return;
         };
@@ -1579,9 +1579,9 @@ mod studio_parity_tests {
                     r
                 });
             }
-            let _ = doc.marks_for(rustudio_core::doc::Reader::TeamCreate);
+            let _ = doc.marks_for(rostudio_core::doc::Reader::TeamCreate);
             crate::mcp::project_apply::create(&mut doc, parent, snap).unwrap();
-            let rustudio_core::doc::Marks::Some(marks) = doc.marks_for(rustudio_core::doc::Reader::TeamCreate) else { panic!() };
+            let rostudio_core::doc::Marks::Some(marks) = doc.marks_for(rostudio_core::doc::Reader::TeamCreate) else { panic!() };
             let plan = plan(&doc, &mut model, &marks, &mut || {
                 next += 1;
                 Ok(next)
@@ -1591,7 +1591,7 @@ mod studio_parity_tests {
             }
             for op in plan.ops {
                 let LiveOp::Create { reference, id, class, parent, props } = op else { continue };
-                let (frame, skipped) = rustudio_net::writer::create_partial(&schema, id, &class, parent, &props).unwrap();
+                let (frame, skipped) = rostudio_net::writer::create_partial(&schema, id, &class, parent, &props).unwrap();
                 let mut d = Decoder::new();
                 d.schema = Some(schema.clone());
                 let ops = d.decode_frame(frame[0], &frame[1..]);

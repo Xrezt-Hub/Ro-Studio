@@ -7,7 +7,7 @@ hooks) with `avatar_props.rs`, `avatar_desc.rs`, `avatar_rig.rs`,
 (ApplyDescription, GetAppliedInstance, Wrap* methods) and
 `avatar_rules.luau` (Studio's GetValidationRules table).
 
-Ground truth: a offline Studio 0.744 (own instance, closed after), the strings and CoreScripts of `Studio` (`ExtraContent/scripts/CoreScripts/Modules/AvatarEditorPrompts`), and live read-only calls through the login session (the ignored test `probe_avatar_endpoint` in `crates/rustudio-account/src/avatar.rs`).
+Ground truth: a offline Studio 0.744 (own instance, closed after), the strings and CoreScripts of `Studio` (`ExtraContent/scripts/CoreScripts/Modules/AvatarEditorPrompts`), and live read-only calls through the login session (the ignored test `probe_avatar_endpoint` in `crates/rostudio-account/src/avatar.rs`).
 
 ## Coverage (`--api-coverage`, game-script members of this domain's classes)
 
@@ -48,9 +48,9 @@ into `BodyColors` with Color3 values.
 In Studio, Prompt* fires an internal event (OpenPromptSaveAvatar …). The
 AvatarEditorPrompts CoreScript shows a dialog, its buttons call
 Perform*/Signal*PermissionDenied, and the engine writes to the account and
-fires Prompt*Completed. rustudio has no CoreScripts, so `avatar_aes.luau`
+fires Prompt*Completed. rostudio has no CoreScripts, so `avatar_aes.luau`
 builds the dialog itself as a ScreenGui "AvatarEditorPrompts" in the
-LocalPlayer's PlayerGui (the only GUI rustudio draws; Studio uses CoreGui).
+LocalPlayer's PlayerGui (the only GUI rostudio draws; Studio uses CoreGui).
 Cancel gives PermissionDenied and Confirm gives Success. Confirm never writes to the
 account. Studio's checks are kept: "X can only be called on the client" and
 "X can not be called again while currently in progress". GetInventory and
@@ -60,7 +60,7 @@ dialog with `__rs_avatar_prompt_answer(ok, text)`.
 
 The AvatarCreationService prompts show the same kind of dialog. Confirm
 reports `UploadFailed` with Studio's "Unable to Publish Assets" message,
-because rustudio never publishes or buys anything. Cancel reports
+because rostudio never publishes or buys anything. Cancel reports
 `PermissionDenied`.
 
 ## Behaviour checked against Studio
@@ -171,7 +171,7 @@ average 86–92), so the absolute numbers are inflated:
 
 - **AvatarCreationService moderation events** (AvatarAssetModerationCompleted,
   AvatarModerationCompleted, AvatarOutfitModerationCompleted): Roblox fires
-  them after a publish passes moderation. rustudio never publishes (it must
+  them after a publish passes moderation. rostudio never publishes (it must
   not write to the account), so they never fire. That is also what Studio
   does when nothing is published.
 - **Avatar generation** (GenerateAvatarAsync, GenerateAvatar2DPreviewAsync,
@@ -179,7 +179,7 @@ average 86–92), so the absolute numbers are inflated:
   RequestAvatarGenerationSessionAsync, AutoSetupAvatarAsync): these use a
   Roblox generation backend tied to a published experience's universe and
   create assets. Studio's argument errors are reproduced; after that,
-  rustudio refuses the session ("not available for this experience") instead
+  rostudio refuses the session ("not available for this experience") instead
   of calling the backend.
 - **GetBatchTokenDetailsAsync**: Studio's token validation is reproduced. The
   lookup itself (`universes/{u}/avatar-creation-tokens/{t}`, host not

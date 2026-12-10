@@ -239,14 +239,14 @@ pub(super) struct OwnerHooks<'a>(
 /// is two solves' pushes of m × 839 × 2h against one frame of the block's
 /// friction, shared by both masses; a block solved on the ticks in between
 /// as well, against a character it cannot move, would get its friction
-/// loss back for nothing (rustudio did: 0.395 a frame). Here the world
+/// loss back for nothing (rostudio did: 0.395 a frame). Here the world
 /// steps every tick, so on the tick in between the character's contacts
 /// are simply not solved: the other body goes on alone for that tick.
 #[derive(Default)]
 pub struct MidSolve {
     /// The colliders of those characters.
     colliders: HashSet<rp::ColliderHandle>,
-    /// RUSTUDIO_SOLVER=studio (CHAR-3, T11): the other side's stand-ins touch this tick.
+    /// ROSTUDIO_SOLVER=studio (CHAR-3, T11): the other side's stand-ins touch this tick.
     /// The network interpolator writes a remote assembly's pose once a frame, after the
     /// frame's ticks (Studio → world vtbl[1] → …
     /// Studio, STEP §7a), and setPV is a property wake (SLEEP §7.2); the copy is a
@@ -269,7 +269,7 @@ impl rp::PhysicsHooks for OwnerHooks<'_> {
         match (a, b) {
             // Each side meets the other's stand-in, never the body itself.
             (Some(Client), Some(Server)) | (Some(Server), Some(Client)) => None,
-            // (RUSTUDIO_SOLVER=studio: only on the tick the stand-in was written, see
+            // (ROSTUDIO_SOLVER=studio: only on the tick the stand-in was written, see
             // `MidSolve::remote_awake`.)
             (Some(Client), Some(GhostOfServer)) | (Some(GhostOfServer), Some(Client)) | (Some(Server), Some(GhostOfClient)) | (Some(GhostOfClient), Some(Server)) => {
                 self.2.remote_awake.then_some(rp::SolverFlags::COMPUTE_RIGID_IMPULSES)
@@ -339,7 +339,7 @@ pub struct Hums {
     pub fext: HashMap<rp::RigidBodyHandle, (Vec3, Vec3)>,
     /// See `MidSolve`.
     pub(super) mid: MidSolve,
-    /// RUSTUDIO_SOLVER=studio: loose floors under a character, with the world tick its
+    /// ROSTUDIO_SOLVER=studio: loose floors under a character, with the world tick its
     /// floor reaction last reached them (`humanoid_forces`: their slot-3 request is the
     /// character's level meanwhile).
     pub(super) floor_levels: HashMap<rp::RigidBodyHandle, u64>,
@@ -350,10 +350,10 @@ pub struct Hums {
     /// Their client-only attachments: (server part, CFrame in it).
     pub(super) foreign_att: HashMap<Ref, (Ref, Xform)>,
     /// Movers of client-owned assemblies whose values came from the client document
-    /// (`set_owned_movers`): under RUSTUDIO_SOLVER=studio they push through
+    /// (`set_owned_movers`): under ROSTUDIO_SOLVER=studio they push through
     /// `apply_movers` (the solver's force item is built from the server's copy).
     pub(super) owned_movers: HashSet<Ref>,
-    /// RUSTUDIO_SOLVER=studio: those movers' connector descriptions read from the client
+    /// ROSTUDIO_SOLVER=studio: those movers' connector descriptions read from the client
     /// document (the owner's DataModel drives the connector, T13 / movement-nova), and
     /// the client part → server part map `studio_desc` resolves their attachments with.
     pub(super) owned_descs: HashMap<Ref, crate::solver::joints::instance::Desc>,
@@ -365,10 +365,10 @@ pub struct Hums {
     /// The coming world tick is the first of a frame (physics.rs `step`): the
     /// network interpolator's once-per-frame write (STEP §7) is due.
     pub(super) frame_start: bool,
-    /// RUSTUDIO_SOLVER=studio: each copied body's frame-start states (world tick, pose,
+    /// ROSTUDIO_SOLVER=studio: each copied body's frame-start states (world tick, pose,
     /// v, ω), oldest first; a stand-in is written from the one `repl_delay` old.
     pub(super) history: HashMap<rp::RigidBodyHandle, std::collections::VecDeque<(u64, rp::Pose, Vec3, Vec3)>>,
-    /// RUSTUDIO_SOLVER=studio, `RUSTUDIO_REPL=interp` (default): the receiving side's
+    /// ROSTUDIO_SOLVER=studio, `ROSTUDIO_REPL=interp` (default): the receiving side's
     /// interpolation buffer of each copied body (`Repl`).
     pub(super) repl: HashMap<rp::RigidBodyHandle, Repl>,
 }
@@ -408,7 +408,7 @@ pub(super) struct Repl {
     /// The pose / v / ω written last (buffer.., held while the target does not move).
     out: Option<(rp::Pose, Vec3, Vec3)>,
     frames: u64,
-    /// (index, alpha, gap) of the last interpolation (RUSTUDIO_REPL_DEBUG).
+    /// (index, alpha, gap) of the last interpolation (ROSTUDIO_REPL_DEBUG).
     dbg: (usize, f32, f32),
 }
 
@@ -429,11 +429,11 @@ impl Default for Repl {
     }
 }
 
-/// `RUSTUDIO_REPL`: `interp` (default: `Repl`), anything else: CHAR-4's fixed delay
-/// (`RUSTUDIO_REPL_DELAY`, default 0 = the owner's frame-start state every frame).
+/// `ROSTUDIO_REPL`: `interp` (default: `Repl`), anything else: CHAR-4's fixed delay
+/// (`ROSTUDIO_REPL_DELAY`, default 0 = the owner's frame-start state every frame).
 pub(super) fn repl_mode() -> &'static str {
     static M: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    M.get_or_init(|| std::env::var("RUSTUDIO_REPL").unwrap_or_else(|_| "interp".into()))
+    M.get_or_init(|| std::env::var("ROSTUDIO_REPL").unwrap_or_else(|_| "interp".into()))
 }
 
 /// The network in front of the interpolator: (send period, transit) in seconds, for the
@@ -443,11 +443,11 @@ pub(super) fn repl_mode() -> &'static str {
 /// either way, passes all six; any transit (0.0167 s one way or the other, 0.05, 0.21) fails
 /// T11_push's root speed. Lab B's server copy trails its owner by 0.38 → 0.30 s, which the
 /// read structure reproduces only with a 0.21 s transit (`0.0333,0.2083,0`, 1 of 6 rows):
-/// the two recordings are not reconciled. `RUSTUDIO_REPL_NET=period,to_server,to_client`.
+/// the two recordings are not reconciled. `ROSTUDIO_REPL_NET=period,to_server,to_client`.
 fn repl_net(to_server: bool) -> (f64, f64) {
     static N: std::sync::OnceLock<(f64, f64, f64)> = std::sync::OnceLock::new();
     let n = *N.get_or_init(|| {
-        std::env::var("RUSTUDIO_REPL_NET")
+        std::env::var("ROSTUDIO_REPL_NET")
             .ok()
             .and_then(|v| {
                 let mut it = v.split(',').map(|x| x.trim().parse::<f64>().ok());
@@ -615,9 +615,9 @@ impl Repl {
 /// ReceiveAge 0 for ~0.1 s, then ~0.08), and from then on the client only shows the
 /// server's copy through the receiver's interpolation buffer (`Repl`, STEP §7b): its view
 /// freezes for ~0.2 s and then trails the server by 0.18–0.20 s in all three recordings.
-/// **Fitted** (the binary does not fix the network): `RUSTUDIO_REPL_NET_HANDOVER=period,transit`,
+/// **Fitted** (the binary does not fix the network): `ROSTUDIO_REPL_NET_HANDOVER=period,transit`,
 /// default 1/15 s and 0.03 s, fitted to the three recordings' Head / LowerTorso / LeftUpperArm
-/// heights (`target/death/fitdead.py`: 0.10 stud rms; CHAR-5's `RUSTUDIO_REPL_NET` stream,
+/// heights (`target/death/fitdead.py`: 0.10 stud rms; CHAR-5's `ROSTUDIO_REPL_NET` stream,
 /// a sample every frame and no transit, gives 0.61 here). The two fits are of the same
 /// server → client stream and are not reconciled.
 #[derive(Default)]
@@ -628,7 +628,7 @@ pub struct Handover {
 fn handover_net() -> (f64, f64) {
     static N: std::sync::OnceLock<(f64, f64)> = std::sync::OnceLock::new();
     *N.get_or_init(|| {
-        std::env::var("RUSTUDIO_REPL_NET_HANDOVER")
+        std::env::var("ROSTUDIO_REPL_NET_HANDOVER")
             .ok()
             .and_then(|v| {
                 let mut it = v.split(',').map(|x| x.trim().parse::<f64>().ok());
@@ -648,13 +648,13 @@ impl Handover {
     }
 }
 
-/// CHAR-4's replication delay (`RUSTUDIO_REPL` other than `interp`): the stand-in is the owner's
-/// frame-start state `RUSTUDIO_REPL_DELAY=server,client` seconds old (default 0 0). Superseded
+/// CHAR-4's replication delay (`ROSTUDIO_REPL` other than `interp`): the stand-in is the owner's
+/// frame-start state `ROSTUDIO_REPL_DELAY=server,client` seconds old (default 0 0). Superseded
 /// by `Repl` (the buffer as read, STEP §7b); kept for comparison.
 fn repl_delay(role: OwnRole) -> f32 {
     static D: std::sync::OnceLock<(f32, f32)> = std::sync::OnceLock::new();
     let d = *D.get_or_init(|| {
-        std::env::var("RUSTUDIO_REPL_DELAY")
+        std::env::var("ROSTUDIO_REPL_DELAY")
             .ok()
             .and_then(|v| {
                 let mut it = v.split(',').map(|x| x.trim().parse::<f32>().ok());
@@ -998,7 +998,7 @@ impl Physics {
         }
         let mut list = list;
         list.sort_unstable_by_key(|(b, _)| b.into_raw_parts());
-        // RUSTUDIO_SOLVER=studio: the other side's copy takes the owner's pose and velocity
+        // ROSTUDIO_SOLVER=studio: the other side's copy takes the owner's pose and velocity
         // once a frame, when the network interpolator writes it (Studio →
         // world vtbl[1], after a frame's ticks, STEP §7); between, a copy is a
         // non-sim record that keeps its pose (§7a step 5) and is touched only on the tick
@@ -1030,7 +1030,7 @@ impl Physics {
                 let to_server = self.hums.ghosts.get(&orig).map(|g| g.role) == Some(OwnRole::GhostOfClient);
                 let r = self.hums.repl.entry(orig).or_default();
                 let res = r.frame(now, to_server, (p, v, w), shown);
-                if std::env::var_os("RUSTUDIO_REPL_DEBUG").is_some() {
+                if std::env::var_os("ROSTUDIO_REPL_DEBUG").is_some() {
                     eprintln!(
                         "REPL t={now:.4} owner z={:.3} vz={:.2} copy {:?} n={} iv={:.4} off={:.4} tgt={:.4} dbg {:?} n {}",
                         p.translation.z,
@@ -1073,7 +1073,7 @@ impl Physics {
             // own to hand over (the other side only knows where the body is;
             // moved kinematically it rammed the server's character away at
             // the player's walking speed).
-            // RUSTUDIO_SOLVER=studio: the other side's copy of an assembly is a
+            // ROSTUDIO_SOLVER=studio: the other side's copy of an assembly is a
             // non-simulated body of the batch at the velocity its PV holds (STEP §7a
             // step 5: v = obj, ω = obj, infinite mass), the owner's velocity
             // as replicated; its contact rows move at it (T11's creep). Under rapier
@@ -1472,7 +1472,7 @@ impl Physics {
     /// solve (every tick at level 1, every 2nd at level 2) shows that state.
     pub(super) fn humanoid_solved(&mut self) {
         if self.studio.is_some() {
-            // RUSTUDIO_SOLVER=studio: the solver itself does what the rest of this
+            // ROSTUDIO_SOLVER=studio: the solver itself does what the rest of this
             // function emulates on rapier (restitution rows, the 0.05 slop / 0.7
             // depenetration, the level-2 2h solve with the assembly out of the solver
             // in between, the arbiter's slots 0 / 6): solver/CHAR-NOTES.md "Retired".
@@ -1831,7 +1831,7 @@ impl Physics {
                             if !b.is_kinematic() {
                                 // Zeroed while still dynamic: rapier ignores set_linvel on a
                                 // position-based kinematic body and only its own step rewrites
-                                // it from the move, which RUSTUDIO_SOLVER=studio never runs —
+                                // it from the move, which ROSTUDIO_SOLVER=studio never runs —
                                 // the walk's velocity stayed through the seated phase and the
                                 // character left the seat with it (T12_seat103.5 / 104).
                                 b.set_linvel(rp::Vector::ZERO, true);
@@ -1842,7 +1842,7 @@ impl Physics {
                             b.set_linvel(rp::Vector::ZERO, true);
                             b.set_angvel(rp::Vector::ZERO, true);
                         }
-                        // RUSTUDIO_SOLVER=studio: welded to an anchored seat the character is
+                        // ROSTUDIO_SOLVER=studio: welded to an anchored seat the character is
                         // part of the seat's anchored assembly, at seat · C0 · C1⁻¹. The
                         // kinematic target alone never got there (the body stayed where Seated
                         // began, 0.8 stud off the seat's centre on Seat_103, and left the seat
@@ -1959,11 +1959,11 @@ impl Physics {
     /// empty: Studio's T10 pushes run at the pair's level-2 values (14.26 / 9.93 = the
     /// port's 14.263 / 9.877 with the list empty; with "touching something that moves"
     /// the character asks 1 and the pair runs at 14.81 / 11.91) — fitted to that
-    /// recording (CHAR-NOTES round CHAR-4). `RUSTUDIO_HUM_LIST=moving` restores the
+    /// recording (CHAR-NOTES round CHAR-4). `ROSTUDIO_HUM_LIST=moving` restores the
     /// stand-in there; the rapier path keeps it (`=ladder` empties it there too).
     pub fn humanoid_touching_moving(&self, model: Ref) -> bool {
         static EMPTY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if *EMPTY.get_or_init(|| match std::env::var("RUSTUDIO_HUM_LIST").as_deref() {
+        if *EMPTY.get_or_init(|| match std::env::var("ROSTUDIO_HUM_LIST").as_deref() {
             Ok("ladder") => true,
             Ok("moving") => false,
             _ => crate::solver::kind() != crate::solver::SolverKind::Rapier,
@@ -2055,7 +2055,7 @@ impl Physics {
             let Some(hb) = self.hums.by_model.get_mut(&model) else { continue };
             let handle = hb.body;
             if let Some(sv) = self.studio.as_mut() {
-                // RUSTUDIO_SOLVER=studio (solver/CHAR-NOTES.md): the Humanoid's level
+                // ROSTUDIO_SOLVER=studio (solver/CHAR-NOTES.md): the Humanoid's level
                 // is its slot-3 request (Studio(body, req, 3), STEP
                 // §3.7); the solver's arbiter combines it with the body's own slots 0,
                 // 4, 6 and applies debounce and the rise rule. The forces are external
@@ -2064,13 +2064,13 @@ impl Physics {
                 // integrated over that solve's dt = L·h (STEP §4.1a): one force function
                 // call per own solve with k = L substeps of h (Studio; FInt
                 // SimAdaptiveHumanoidPDControllerSubstepMultiplier live 1).
-                // RUSTUDIO_SOLVER_LAB_SLOT3=L (harness, run_rustudio_play.py): Studio's tick
+                // ROSTUDIO_SOLVER_LAB_SLOT3=L (harness, run_rostudio_play.py): Studio's tick
                 // labs step the world with workspace:StepPhysics from Edit, where the
                 // Humanoid's frame step does not refresh its slot-3 request: the recordings
                 // walk at level 2 throughout, also pressed against a moving block where the
                 // Play-mode arbiter (touching something that moves) asks for 1. L holds it.
                 static LAB: std::sync::OnceLock<Option<u8>> = std::sync::OnceLock::new();
-                let lab = *LAB.get_or_init(|| std::env::var("RUSTUDIO_SOLVER_LAB_SLOT3").ok().and_then(|v| v.parse().ok()));
+                let lab = *LAB.get_or_init(|| std::env::var("ROSTUDIO_SOLVER_LAB_SLOT3").ok().and_then(|v| v.parse().ok()));
                 let req = match (lab, hb.ctl.as_ref()) {
                     (_, None) => 0,
                     (Some(l), Some(_)) => l,

@@ -23,7 +23,7 @@
 //!   differences a few pixels along the torso strip's edges).
 //!
 //! The body part is then drawn from a copy of its mesh without those faces
-//! (a generated `rbxtemp://rustudio/hsr/…` mesh with the same bounds).
+//! (a generated `rbxtemp://rostudio/hsr/…` mesh with the same bounds).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -189,7 +189,7 @@ fn content(doc: &Document, r: Ref, keys: &[&str]) -> Option<String> {
 /// What a body MeshPart (`part`, mesh `mesh_id`) is drawn with under its
 /// character's layered clothing.
 pub fn body_mesh(doc: &Document, part: Ref, mesh_id: &str) -> Look {
-    if std::env::var_os("RUSTUDIO_NO_HSR").is_some() {
+    if std::env::var_os("ROSTUDIO_NO_HSR").is_some() {
         return Look::None;
     }
     let Some(wt) = child_of_class(doc, part, "WrapTarget") else { return Look::None };
@@ -238,7 +238,7 @@ pub fn body_mesh(doc: &Document, part: Ref, mesh_id: &str) -> Look {
             let out = match hidden_mesh(&mesh_id, body_hsr, &cage, &garments) {
                 Ok(v) => v,
                 Err(e) => {
-                    if std::env::var_os("RUSTUDIO_HSR_TRACE").is_some() {
+                    if std::env::var_os("ROSTUDIO_HSR_TRACE").is_some() {
                         eprintln!("hsr: {e}");
                     }
                     None
@@ -334,7 +334,7 @@ fn hidden_mesh(mesh_id: &str, body_hsr: u64, cage: &str, garments: &[Garment]) -
         }
     }
     let hash = blake3::hash(&b).to_hex().to_string();
-    let id = format!("rbxtemp://rustudio/hsr/{}", &hash[..32]);
+    let id = format!("rbxtemp://rostudio/hsr/{}", &hash[..32]);
     crate::assets::register_generated(&id, b);
     Ok(Some(id))
 }

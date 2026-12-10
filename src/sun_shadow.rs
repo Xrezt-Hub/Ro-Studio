@@ -23,7 +23,7 @@ const ATLAS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// (quality.rs: 1 at High, 0.75 at Medium, on a phone's Low
 /// `mech::SUN_SHADOW_TEXEL_SCALE_PHONE`, a quarter of the shadow fill and
 /// blur work for cascades whose texels are still finer than the view's
-/// pixels; `RUSTUDIO_SHADOW_SCALE` overrides). The blur stays the same
+/// pixels; `ROSTUDIO_SHADOW_SCALE` overrides). The blur stays the same
 /// width in studs (`Cascade::level` counts texels).
 pub fn texel_scale() -> f32 {
     f32::from_bits(SCALE.load(std::sync::atomic::Ordering::Relaxed))
@@ -31,7 +31,7 @@ pub fn texel_scale() -> f32 {
 
 /// The scale in force: 1 until the renderer sets it from the quality
 /// settings (`RenderSettings::shadow_scale`: the low graphics levels' is
-/// mech::SUN_SHADOW_TEXEL_SCALE_PHONE; RUSTUDIO_SHADOW_SCALE overrides).
+/// mech::SUN_SHADOW_TEXEL_SCALE_PHONE; ROSTUDIO_SHADOW_SCALE overrides).
 static SCALE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
 
 /// Sets the scale (render.rs, before its shadow atlas is made or remade;

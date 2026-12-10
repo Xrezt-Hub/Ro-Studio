@@ -29,36 +29,36 @@ pub trait TabViewer {
     /// Called after each tab button is shown, so you can add a tooltip, check for clicks, etc.
     fn on_tab_button(&mut self, _tab: &mut Self::Tab, _response: &egui::Response) {}
 
-    /// rustudio: whether the tab shows a pop-out button just left of its
+    /// rostudio: whether the tab shows a pop-out button just left of its
     /// close button (moves the tab into its own OS window).
     fn show_pop_out_button(&self, _tab: &Self::Tab) -> bool {
         false
     }
 
-    /// rustudio: the tab's pop-out button was clicked.
+    /// rostudio: the tab's pop-out button was clicked.
     fn on_pop_out(&mut self, _tab: &mut Self::Tab) {}
 
-    /// rustudio: whether the tab shows a minimize button left of pop-out/close.
+    /// rostudio: whether the tab shows a minimize button left of pop-out/close.
     fn show_minimize_button(&self, _tab: &Self::Tab) -> bool {
         false
     }
 
-    /// rustudio: the tab's minimize button was clicked.
+    /// rostudio: the tab's minimize button was clicked.
     fn on_minimize(&mut self, _tab: &mut Self::Tab) {}
 
-    /// rustudio: whether the tab's context menu has egui_dock's own "Eject"
-    /// (a new floating window; rustudio's menu has Pop Out instead).
+    /// rostudio: whether the tab's context menu has egui_dock's own "Eject"
+    /// (a new floating window; rostudio's menu has Pop Out instead).
     fn show_eject_in_context_menu(&self, _tab: &Self::Tab) -> bool {
         true
     }
 
-    /// rustudio: the button docks the tab back instead (drawn with the
+    /// rostudio: the button docks the tab back instead (drawn with the
     /// arrow pointing into the box).
     fn pop_out_docks_back(&self, _tab: &Self::Tab) -> bool {
         false
     }
 
-    /// rustudio: the pop-out button's tooltip.
+    /// rostudio: the pop-out button's tooltip.
     fn pop_out_tooltip(&self, _tab: &Self::Tab) -> String {
         String::from("Pop out into its own window")
     }
@@ -121,7 +121,7 @@ pub trait TabViewer {
         None
     }
 
-    /// rustudio: true draws a leaf with these tabs without any tab bar
+    /// rostudio: true draws a leaf with these tabs without any tab bar
     /// (and without the button that shows it again).
     fn no_tab_bar(&self, _tabs: &[Self::Tab]) -> bool {
         false

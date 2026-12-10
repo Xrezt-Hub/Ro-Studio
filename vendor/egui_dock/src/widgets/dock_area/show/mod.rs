@@ -277,7 +277,7 @@ impl<Tab> DockArea<'_, Tab> {
             self.show_root_surface_inside(ui, tab_viewer, state);
         } else {
             let modal_open = ui.ctx().data(|d| {
-                d.get_temp::<bool>(egui::Id::new("rustudio_modal_open")).unwrap_or(false)
+                d.get_temp::<bool>(egui::Id::new("rostudio_modal_open")).unwrap_or(false)
             });
             if !modal_open {
                 if let Some(ws) = self.dock_state.get_window_state(surf_index) {
@@ -323,7 +323,7 @@ impl<Tab> DockArea<'_, Tab> {
 
         // Then, draw the bodies of each leaves.
         let modal_open = ui.ctx().data(|d| {
-            d.get_temp::<bool>(egui::Id::new("rustudio_modal_open")).unwrap_or(false)
+            d.get_temp::<bool>(egui::Id::new("rostudio_modal_open")).unwrap_or(false)
         });
         let tab_bar_h = fade_style
             .map(|(s, _)| s.tab_bar.height)
@@ -553,7 +553,7 @@ impl<Tab> DockArea<'_, Tab> {
                 expand.dim_point += style.separator.extra_interact_width / 2.0;
                 let interact_rect = separator.expand2(expand);
                 let modal_open = ui.ctx().data(|d| {
-                    d.get_temp::<bool>(egui::Id::new("rustudio_modal_open")).unwrap_or(false)
+                    d.get_temp::<bool>(egui::Id::new("rostudio_modal_open")).unwrap_or(false)
                 });
                 if !modal_open {
                     ui.ctx().data_mut(|d| {

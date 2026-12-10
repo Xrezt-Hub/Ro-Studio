@@ -72,7 +72,7 @@ fn hexagon(c: Pos2, r: f32) -> Vec<Pos2> {
 }
 
 fn rgb_of(n: u16) -> [u8; 3] {
-    BrickColor::from_number(n).map(rustudio_render::scene::brick_rgb).unwrap_or([163, 162, 165])
+    BrickColor::from_number(n).map(rostudio_render::scene::brick_rgb).unwrap_or([163, 162, 165])
 }
 
 pub struct BrickPopup {
@@ -103,7 +103,7 @@ pub enum BrickPick {
 /// routes drags on it immediately as Primary drags instead of scrolling.
 pub(crate) fn push_modal_direct_drag(ctx: &egui::Context, rect: Rect) {
     ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Vec<Rect>>(egui::Id::new("rustudio_modal_direct_drag"))
+        d.get_temp_mut_or_default::<Vec<Rect>>(egui::Id::new("rostudio_modal_direct_drag"))
             .push(rect);
     });
 }
@@ -416,7 +416,7 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             p.text(title.center(), egui::Align2::CENTER_CENTER, "Select Color", FontId::proportional(UI_FONT), pal.text);
             let close = Rect::from_center_size(Pos2::new(title.max.x - 14.0, title.center().y), Vec2::splat(16.0));
             let close_resp = ui.interact(close, ui.id().with("close"), Sense::click());
-            rustudio_engine::ti::paint(&p, close, "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
+            rostudio_engine::ti::paint(&p, close, "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
             if close_resp.clicked() {
                 out = DialogOut::Cancel;
             }
@@ -653,8 +653,8 @@ pub(crate) fn spin_box(ui: &mut egui::Ui, rect: Rect, idx: usize, value: i32, ma
     let arrows = Rect::from_min_max(Pos2::new(rect.max.x - 12.0, rect.min.y), rect.max);
     let up = Rect::from_min_max(arrows.min, Pos2::new(arrows.max.x, arrows.center().y));
     let down = Rect::from_min_max(Pos2::new(arrows.min.x, arrows.center().y), arrows.max);
-    rustudio_engine::ti::paint(&p, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", pal.text_muted);
-    rustudio_engine::ti::paint(&p, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", pal.text_muted);
+    rostudio_engine::ti::paint(&p, Rect::from_center_size(up.center() + Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-up", pal.text_muted);
+    rostudio_engine::ti::paint(&p, Rect::from_center_size(down.center() - Vec2::new(0.0, 1.5), Vec2::splat(9.0)), "chevron-down", pal.text_muted);
     let mut out = None;
     if ui.interact(up, ui.id().with(("spin_up", idx)), Sense::click()).clicked() {
         out = Some(if idx == 0 { (value + 1).rem_euclid(360) } else { (value + 1).min(max) });

@@ -1,5 +1,5 @@
 task.spawn(function()
--- rustudio --luau client probe (checks/parity/gui_input.md). Each line has
+-- rostudio --luau client probe (checks/parity/gui_input.md). Each line has
 -- Studio's answer for the same code (offline Studio, 2026-11-07) after "| studio".
 local function dump(v) if type(v)=="table" then local p={} for k,x in v do table.insert(p, tostring(k).."="..dump(x)) end table.sort(p) return "{"..table.concat(p,",").."}" end if typeof(v)=="Instance" then return v.Name end return tostring(v) end
 local function t(name, f) local r = table.pack(pcall(f)) local s = {} for i=1,r.n do s[i]=dump(r[i]) end print("GI " .. name .. " => " .. table.concat(s, " | ")) end

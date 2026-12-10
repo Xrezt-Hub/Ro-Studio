@@ -1,5 +1,5 @@
 use egui::{Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use rustudio_engine::ti;
+use rostudio_engine::ti;
 
 pub(super) const MAT_CARD: Color32 = Color32::from_rgb(0x14, 0x12, 0x1D);
 pub(super) const MAT_HEADER: Color32 = Color32::from_rgb(0x1E, 0x1B, 0x2E);

@@ -82,10 +82,10 @@ struct Paragraph {
     /// In case of an empty paragraph ("\n"), use this as height.
     pub empty_paragraph_height: f32,
 
-    /// rustudio: next bidi run id within this paragraph.
+    /// rostudio: next bidi run id within this paragraph.
     pub next_bidi_run: u32,
 
-    /// rustudio: true when any glyph in this paragraph has `bidi_level > 0`.
+    /// rostudio: true when any glyph in this paragraph has `bidi_level > 0`.
     pub has_rtl: bool,
 }
 
@@ -110,7 +110,7 @@ pub fn layout(fonts: &mut FontsImpl, pixels_per_point: f32, job: Arc<LayoutJob>)
     layout_shaped(fonts, pixels_per_point, job, None)
 }
 
-/// rustudio: the sections of a job as shaped into paragraphs (before any
+/// rostudio: the sections of a job as shaped into paragraphs (before any
 /// wrapping), kept between layouts of the same text in the same fonts.
 /// Shaping reads the text, its sections, `break_on_newline` and the pixels
 /// per point, never the wrap: a TextScaled size search, or a canvas whose
@@ -334,7 +334,7 @@ struct TextRun {
     /// Byte range within the section text.
     byte_range: ByteRange,
 
-    /// rustudio: UAX #9 bidi embedding level (0 = LTR, odd = RTL).
+    /// rostudio: UAX #9 bidi embedding level (0 = LTR, odd = RTL).
     bidi_level: u8,
 }
 
@@ -1627,7 +1627,7 @@ impl RowBreakCandidates {
 /// need script-aware splitting once RTL/bidi support is added.
 ///
 /// Results are appended to `out` (which is cleared first) to allow
-/// rustudio: whether a grapheme cluster explicitly requests color emoji
+/// rostudio: whether a grapheme cluster explicitly requests color emoji
 /// presentation (Variation Selector-16, Keycap sequence, Regional Indicator
 /// flag, or ZWJ emoji sequence).
 #[inline]
@@ -1735,7 +1735,7 @@ fn shape_text(
     }
     buffer.guess_segment_properties();
 
-    // (the plan `shape` would build, kept on the face: rustudio)
+    // (the plan `shape` would build, kept on the face: rostudio)
     let plan = font_face.shape_plan(&shaper, instance.as_ref(), &buffer);
     shaper.shape(buffer, harfrust::ShapeOptions::new().plan(plan.as_deref()))
 }

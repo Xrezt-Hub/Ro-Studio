@@ -564,17 +564,17 @@ mod gpu_tests {
         limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
         let desc = wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc))
-            .unwrap_or_else(|e| panic!("{} ({:?}) refused rustudio's limits: {e}", info.name, info.backend));
+            .unwrap_or_else(|e| panic!("{} ({:?}) refused rostudio's limits: {e}", info.name, info.backend));
         // Every quality level's build (quality.rs): the multisampled
         // shaders and the plain one, the HDR scene format and (where the
         // device has it) the 32-bit one, the light shadow atlas on and off,
-        // the lite shader of the low levels and (RUSTUDIO_LITE=31) the
+        // the lite shader of the low levels and (ROSTUDIO_LITE=31) the
         // litest one, the samplers' anisotropy.
         let mut builds: Vec<(String, crate::quality::RenderSettings)> =
             (1..=crate::quality::LEVELS).map(|level| (format!("level {level}"), crate::quality::RenderSettings::level(level))).collect();
         let mut litest = crate::quality::RenderSettings::level(1);
         litest.lite = crate::quality::LITE_ALL;
-        builds.push(("level 1, RUSTUDIO_LITE=31".to_string(), litest.normalized()));
+        builds.push(("level 1, ROSTUDIO_LITE=31".to_string(), litest.normalized()));
         let mut built = std::collections::HashSet::new();
         for (name, settings) in builds {
             if !built.insert(settings.build_key()) {
@@ -610,7 +610,7 @@ mod gpu_tests {
         limits.max_texture_dimension_2d = adapter.limits().max_texture_dimension_2d;
         let desc = wgpu::DeviceDescriptor { required_limits: limits, ..Default::default() };
         let (device, queue) = pollster::block_on(adapter.request_device(&desc))
-            .unwrap_or_else(|e| panic!("{} ({:?}) refused rustudio's limits: {e}", info.name, info.backend));
+            .unwrap_or_else(|e| panic!("{} ({:?}) refused rostudio's limits: {e}", info.name, info.backend));
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         // A phone's starting level (512² arrays), then more materials than
         // the arrays' first capacity, one per pack.
@@ -874,7 +874,7 @@ pub fn sphere_visible(planes: &[glam::Vec4; 5], c: Vec3, r: f32) -> bool {
 /// an item's bounding sphere (its box's, as frustum culling uses), plus a
 /// margin; a box behind or across the camera plane, or a skinned mesh,
 /// marks the whole view.
-/// RUSTUDIO_SEE_FULL=1: always the whole view.
+/// ROSTUDIO_SEE_FULL=1: always the whole view.
 struct SeeBounds {
     view_proj: Mat4,
     size: [u32; 2],
@@ -889,7 +889,7 @@ impl SeeBounds {
     fn new(view_proj: Mat4, size: [u32; 2]) -> Self {
         static FULL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let mut b = SeeBounds { view_proj, size, rows: [0; Self::TILES] };
-        if *FULL.get_or_init(|| std::env::var_os("RUSTUDIO_SEE_FULL").is_some()) {
+        if *FULL.get_or_init(|| std::env::var_os("ROSTUDIO_SEE_FULL").is_some()) {
             b.set_full();
         }
         b
@@ -1153,7 +1153,7 @@ impl MaterialArrays {
     fn upload(&self, queue: &wgpu::Queue, layer: u32, maps: &crate::matpack::Pixels) {
         if layer >= self.capacity {
             // (a write past the arrays' layers would be a fatal validation error)
-            eprintln!("rustudio: material layer {layer} past the arrays' {} layers: not uploaded", self.capacity);
+            eprintln!("rostudio: material layer {layer} past the arrays' {} layers: not uploaded", self.capacity);
             return;
         }
         let skip = self.skipped_mips();
@@ -1219,7 +1219,7 @@ struct Mesh {
 /// screen tiles those layers can cover (SeeBounds), not the whole view.
 /// The pipelines are the view's (`Pipe::SeeEncode`, `Pipe::SeeDecode`, the
 /// `*Enc` part pipelines), made for the scene's sample count and format.
-/// RUSTUDIO_LINEAR_BLEND=1 blends in linear light as before (for comparisons).
+/// ROSTUDIO_LINEAR_BLEND=1 blends in linear light as before (for comparisons).
 struct SeeThrough {
     /// The scene (or its encoded copy), at the scene's sample count.
     layout: wgpu::BindGroupLayout,
@@ -1241,7 +1241,7 @@ impl SeeThrough {
                 count: None,
             }],
         });
-        SeeThrough { layout, linear: std::env::var_os("RUSTUDIO_LINEAR_BLEND").is_some() }
+        SeeThrough { layout, linear: std::env::var_os("ROSTUDIO_LINEAR_BLEND").is_some() }
     }
 
     fn bind(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -1343,7 +1343,7 @@ struct SsaoTargets {
     bgs: [wgpu::BindGroup; 3],
 }
 
-/// `RUSTUDIO_GPU_BISECT=1` (with the perf log): the 3D frame drawn with
+/// `ROSTUDIO_GPU_BISECT=1` (with the perf log): the 3D frame drawn with
 /// one thing left out, a different one with every perf line (5 s each,
 /// perf_log::periods), the line naming it — to find what a frame's GPU
 /// time goes to on a device without a GPU profiler (docs/ANDROID.md
@@ -1382,10 +1382,10 @@ pub mod bisect {
         "no 3D frame",
     ];
 
-    /// Whether the bisection is on (RUSTUDIO_GPU_BISECT set, not 0).
+    /// Whether the bisection is on (ROSTUDIO_GPU_BISECT set, not 0).
     pub fn on() -> bool {
         static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *ON.get_or_init(|| std::env::var_os("RUSTUDIO_GPU_BISECT").is_some_and(|v| v != "0"))
+        *ON.get_or_init(|| std::env::var_os("ROSTUDIO_GPU_BISECT").is_some_and(|v| v != "0"))
     }
 
     /// The step in force this period (0 when off).
@@ -1704,15 +1704,15 @@ impl Pipe {
     fn wanted(self, s: &crate::quality::RenderSettings) -> bool {
         match self {
             Pipe::Shadow | Pipe::TerrainShadow => s.sun_cascades > 0,
-            Pipe::TerrainShadowBack => false, // (a diagnostic: RUSTUDIO_CULL_BACK)
+            Pipe::TerrainShadowBack => false, // (a diagnostic: ROSTUDIO_CULL_BACK)
             Pipe::LightShadow => s.light_shadows,
             Pipe::SsaoDown | Pipe::SsaoMain | Pipe::SsaoBlurX | Pipe::SsaoBlurY | Pipe::SsaoApply => s.ssao,
             Pipe::BloomBright | Pipe::BloomDown | Pipe::BloomUp => s.bloom_levels > 0,
             Pipe::DofH | Pipe::DofV | Pipe::Near(_) => s.dof,
             Pipe::Easu | Pipe::Rcas => s.upscales(),
-            // (RUSTUDIO_LINEAR_BLEND=1 never draws the encoded ones)
+            // (ROSTUDIO_LINEAR_BLEND=1 never draws the encoded ones)
             Pipe::TransparentEnc | Pipe::TransparentCulledEnc | Pipe::GlassEnc | Pipe::GlassCulledEnc | Pipe::OverlayEnc | Pipe::SeeEncode | Pipe::SeeDecode => {
-                std::env::var_os("RUSTUDIO_LINEAR_BLEND").is_none()
+                std::env::var_os("ROSTUDIO_LINEAR_BLEND").is_none()
             }
             _ => true,
         }
@@ -1728,7 +1728,7 @@ struct DiskCache {
 
 impl DiskCache {
     fn open(device: &wgpu::Device, info: &wgpu::AdapterInfo) -> Option<Self> {
-        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) || std::env::var_os("RUSTUDIO_NO_PIPELINE_CACHE").is_some() {
+        if !device.features().contains(wgpu::Features::PIPELINE_CACHE) || std::env::var_os("ROSTUDIO_NO_PIPELINE_CACHE").is_some() {
             return None;
         }
         let key = wgpu::util::pipeline_cache_key(info)?;
@@ -1738,7 +1738,7 @@ impl DiskCache {
         // a cache for the same adapter (the key); wgpu and the driver
         // validate its header and fall back to an empty cache otherwise.
         let cache = unsafe {
-            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("rustudio pipelines"), data: data.as_deref(), fallback: true })
+            device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor { label: Some("rostudio pipelines"), data: data.as_deref(), fallback: true })
         };
         Some(Self { cache, path })
     }
@@ -2282,7 +2282,7 @@ impl Renderer {
         let shader = {
             let _b = crate::bench::scope("shader_module");
             device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("rustudio viewport"),
+                label: Some("rostudio viewport"),
                 source: wgpu::ShaderSource::Wgsl(shader_source(&settings).into()),
             })
         };
@@ -2926,12 +2926,12 @@ impl Renderer {
     /// them ready instead of compiling them in its frame. Not in tests
     /// (they build on the calling thread and check the errors there).
     fn warm_pipelines(&self) {
-        if cfg!(test) || std::env::var_os("RUSTUDIO_NO_PIPELINE_WARMUP").is_some() {
+        if cfg!(test) || std::env::var_os("ROSTUDIO_NO_PIPELINE_WARMUP").is_some() {
             return;
         }
         let pipes = std::sync::Arc::clone(&self.pipes);
         let settings = self.settings.clone();
-        let _ = std::thread::Builder::new().name("rustudio-pipelines".into()).spawn(move || {
+        let _ = std::thread::Builder::new().name("rostudio-pipelines".into()).spawn(move || {
             let t0 = Instant::now();
             pipes.build_all(Some(&settings));
             if crate::perf_log::on() {
@@ -3004,7 +3004,7 @@ impl Renderer {
         // (the same cache object serves the new pipelines)
         let disk = self.pipes.factory.disk.as_ref().map(|d| DiskCache { cache: d.cache.clone(), path: d.path.clone() });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("rustudio viewport"),
+            label: Some("rostudio viewport"),
             source: wgpu::ShaderSource::Wgsl(shader_source(&settings).into()),
         });
         let shadow_side = crate::sun_shadow::depth_texels();
@@ -3150,7 +3150,7 @@ impl Renderer {
         }
         self.flush_deferred(&rs.queue);
         {
-            if let Ok(path) = std::env::var("RUSTUDIO_DUMP_HDR") {
+            if let Ok(path) = std::env::var("ROSTUDIO_DUMP_HDR") {
                 let half = [(target.size[0] >> 1).max(1), (target.size[1] >> 1).max(1)];
                 if let Some(bloom) = target.bloom.as_ref() {
                     if let Some(texture) = &bloom.bright_capture {
@@ -3683,7 +3683,7 @@ impl Renderer {
             key,
             TerrainChunk {
                 grass_ranges: Vec::new(),
-                diagnostic_positions: if std::env::var_os("RUSTUDIO_CULL_EXPORT").is_some() { verts.iter().map(|v| v.pos).collect() } else { Vec::new() },
+                diagnostic_positions: if std::env::var_os("ROSTUDIO_CULL_EXPORT").is_some() { verts.iter().map(|v| v.pos).collect() } else { Vec::new() },
                 vbuf,
                 count: verts.len() as u32,
                 lo,
@@ -4116,7 +4116,7 @@ impl Renderer {
                 .map(|level| tex_at("bloom pyramid", [size[0] >> level, size[1] >> level], scene_format, 1, attach | wgpu::TextureUsages::COPY_SRC))
                 .collect();
             let levels: Vec<_> = textures.iter().map(|t| t.create_view(&Default::default())).collect();
-            let bright_capture = std::env::var_os("RUSTUDIO_DUMP_HDR").map(|_| {
+            let bright_capture = std::env::var_os("ROSTUDIO_DUMP_HDR").map(|_| {
                 tex_at("diagnostic bloom extraction", [size[0] >> 1, size[1] >> 1], scene_format, 1, wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST)
             });
             BloomTargets {
@@ -4431,12 +4431,12 @@ impl Renderer {
 
     /// Whether this frame's commands wait for egui's submit (one
     /// vkQueueSubmit a frame instead of two: on a tiling GPU every submit
-    /// ends in a flush and an idle gap). `RUSTUDIO_ONE_SUBMIT=0|1`
+    /// ends in a flush and an idle gap). `ROSTUDIO_ONE_SUBMIT=0|1`
     /// decides; otherwise on a phone — and the bisection's step 9 takes
     /// the other way.
     fn one_submit_wanted(&self, bisect: usize) -> bool {
         static WANT: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
-        let want = *WANT.get_or_init(|| std::env::var_os("RUSTUDIO_ONE_SUBMIT").map(|v| v != "0"));
+        let want = *WANT.get_or_init(|| std::env::var_os("ROSTUDIO_ONE_SUBMIT").map(|v| v != "0"));
         let default = want.unwrap_or(cfg!(target_os = "android"));
         if bisect == 9 {
             !default
@@ -4551,7 +4551,7 @@ impl Renderer {
         // continuous across scene rebuilds, independently of lighting time.
         let mut globals = frame.globals;
         self.last_view_proj = Mat4::from_cols_array_2d(&frame.globals.view_proj);
-        if std::env::var_os("RUSTUDIO_RENDER_DIAGNOSTICS").is_some() {
+        if std::env::var_os("ROSTUDIO_RENDER_DIAGNOSTICS").is_some() {
             static LAST: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
             let state = [globals.cc_tint[3], globals.bloom[1], globals.bloom[0], globals.params[1]];
             let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
@@ -4596,13 +4596,13 @@ impl Renderer {
         self.post_dof = globals.dof[2] > 0.0 || globals.dof[3] > 0.0;
         globals.cam_pos[3] = self.material_epoch.elapsed().as_secs_f32();
         // Deterministic isolated render probes (no effect in ordinary runs).
-        if let Ok(t) = std::env::var("RUSTUDIO_MATERIAL_TIME") {
+        if let Ok(t) = std::env::var("ROSTUDIO_MATERIAL_TIME") {
             if let Ok(t) = t.parse::<f32>() { globals.cam_pos[3] = t; }
         }
         if let Some(n) = crate::grass_temporal::index() {
             globals.cam_pos[3] = crate::grass_temporal::time(n);
             use std::io::Write;
-            let dir=std::env::var("RUSTUDIO_GRASS_TEMPORAL").unwrap();
+            let dir=std::env::var("ROSTUDIO_GRASS_TEMPORAL").unwrap();
             let mut f=std::fs::OpenOptions::new().create(true).append(true).open(format!("{dir}/frames.jsonl")).unwrap();
             writeln!(f,"{}",serde_json::json!({"frame":n,"shader_time":globals.cam_pos[3],"camera":globals.cam_pos,"spheres":globals.sun_sphere,"matrices":globals.sun_casc,"rects":globals.sun_rect,"viewport":size,"wall":self.material_epoch.elapsed().as_secs_f64()})).unwrap();
         }
@@ -4884,10 +4884,10 @@ impl Renderer {
         let section = crate::bench::scope("vpr_shadows");
 
         // The sun's shadow cascades (sun_shadow.rs): which to redraw.
-        let diagnostic_back = std::env::var_os("RUSTUDIO_CULL_BACK").is_some() || std::env::var_os("RUSTUDIO_CULL_SWITCH").is_some_and(|p| std::path::Path::new(&p).exists());
+        let diagnostic_back = std::env::var_os("ROSTUDIO_CULL_BACK").is_some() || std::env::var_os("ROSTUDIO_CULL_SWITCH").is_some_and(|p| std::path::Path::new(&p).exists());
         let scene_gen = self.static_gen.wrapping_add(if diagnostic_back { 1u64 << 63 } else { 0 });
         static GRASS_SHADOWS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let grass_shadows = *GRASS_SHADOWS.get_or_init(|| std::env::var_os("RUSTUDIO_NO_GRASS_SHADOW").is_none());
+        let grass_shadows = *GRASS_SHADOWS.get_or_init(|| std::env::var_os("ROSTUDIO_NO_GRASS_SHADOW").is_none());
         let mut sun_due = if shadows {
             self.sun.upload(queue, &frame.sun_cascades);
             self.sun.plan(&frame.sun_cascades, scene_gen, !opaque_runs.is_empty() || !self.terrain_grass.is_empty())
@@ -4992,7 +4992,7 @@ impl Renderer {
                     // Grass remains two-sided, including in the opt-in solid
                     // terrain BACK-culling attribution capture.
                     pass.set_pipeline(self.pipe(Pipe::TerrainShadow));
-                    if let Some(dir) = std::env::var_os("RUSTUDIO_CULL_EXPORT") {
+                    if let Some(dir) = std::env::var_os("ROSTUDIO_CULL_EXPORT") {
                         let dir = std::path::PathBuf::from(dir);
                         std::fs::create_dir_all(&dir).unwrap();
                         let vp = cascade.view_proj();
@@ -5591,7 +5591,7 @@ impl Renderer {
                 ("ssao apply", Pipe::SsaoApply, &ao.bgs[1], &target.hdr_view, false),
             ];
             for (label, pipe, bg, view, clear) in steps {
-                if label == "ssao apply" && (std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some() || std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_ID").is_some()) { continue; }
+                if label == "ssao apply" && (std::env::var_os("ROSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some() || std::env::var_os("ROSTUDIO_TERRAIN_CAPTURE_ID").is_some()) { continue; }
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -6340,7 +6340,7 @@ fn shader_source(settings: &crate::quality::RenderSettings) -> String {
         m::EVSM_BLEED_CUT,
         m::LSHADOW_ATLAS / m::LSHADOW_FACE,
         m::LSHADOW_FACE as f32 / m::LSHADOW_ATLAS as f32,
-        format!("const TERRAIN_CAPTURE_ID: bool = {};\nconst TERRAIN_CAPTURE_NO_AO: bool = {};\nconst DETILE_LEVELS: f32 = {:?};\nconst WANG_CELLS: f32 = {:?};\nconst MATERIAL_DIFFUSE_FADE_DEPTH: f32 = {:?};\nconst MATERIAL_LQ_DIFFUSE_CUTOFF: f32 = {:?};\n{}", std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_ID").is_some(), std::env::var_os("RUSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some(), m::DETILE_LEVELS, m::WANG_CELLS, m::MATERIAL_DIFFUSE_FADE_DEPTH, m::MATERIAL_LQ_DIFFUSE_CUTOFF, format!("{quality}{grass}{}", msaa_wgsl(include_str!("shader.wgsl"), settings.msaa)))
+        format!("const TERRAIN_CAPTURE_ID: bool = {};\nconst TERRAIN_CAPTURE_NO_AO: bool = {};\nconst DETILE_LEVELS: f32 = {:?};\nconst WANG_CELLS: f32 = {:?};\nconst MATERIAL_DIFFUSE_FADE_DEPTH: f32 = {:?};\nconst MATERIAL_LQ_DIFFUSE_CUTOFF: f32 = {:?};\n{}", std::env::var_os("ROSTUDIO_TERRAIN_CAPTURE_ID").is_some(), std::env::var_os("ROSTUDIO_TERRAIN_CAPTURE_NO_AO").is_some(), m::DETILE_LEVELS, m::WANG_CELLS, m::MATERIAL_DIFFUSE_FADE_DEPTH, m::MATERIAL_LQ_DIFFUSE_CUTOFF, format!("{quality}{grass}{}", msaa_wgsl(include_str!("shader.wgsl"), settings.msaa)))
     )
 }
 

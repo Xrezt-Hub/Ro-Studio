@@ -6,7 +6,7 @@
 //! * `api.rs`: the web calls over the signed-in session, `model.rs` the
 //!   defensive parsers, `categories.rs` the tabs and categories;
 //! * this file: the panel's state (kept while hidden, saved to
-//!   `<config>/rustudio/toolbox.json` across restarts), a small worker
+//!   `<config>/rostudio/toolbox.json` across restarts), a small worker
 //!   pool so nothing waits on the network on the UI thread, the list cache
 //!   (one `List` per request key, paged), and the deep links
 //!   `toolbox:search:<category>:<query>` / `toolbox:insert:<assetId>`;
@@ -70,7 +70,7 @@ pub struct Persist {
     /// Scroll offset per view key.
     pub scroll: HashMap<String, f32>,
     pub banner_closed: bool,
-    /// Assets inserted in rustudio, newest first (Recent; Roblox's own
+    /// Assets inserted in rostudio, newest first (Recent; Roblox's own
     /// recent list is account-side and merged in front of these).
     pub recent_local: Vec<(u64, u32)>,
     pub recent_searches: Vec<String>,
@@ -251,14 +251,14 @@ pub enum Ask {
     ToolHome { ready: insert::Ready },
     /// A plugin the account doesn't own yet: Get (free) / Cancel.
     GetPlugin { asset: Asset },
-    /// A paid asset: Studio's Buy dialog; rustudio opens the store page.
+    /// A paid asset: Studio's Buy dialog; rostudio opens the store page.
     Paid { asset: Asset },
 }
 
 /// The audio card / detail player.
 #[derive(Default)]
 pub struct Player {
-    pub audio: Option<rustudio_engine::audio::Audio>,
+    pub audio: Option<rostudio_engine::audio::Audio>,
     pub playing: Option<u64>,
     pub loading: Option<u64>,
     pub bytes: HashMap<u64, Arc<Vec<u8>>>,
@@ -335,7 +335,7 @@ pub struct Toolbox {
     /// Transient UI state (popups, the filter sheet, hover).
     pub ui: ui::UiState,
     /// Account-changing requests are logged instead of sent
-    /// (RUSTUDIO_TOOLBOX_DRY_RUN=1, the default in checks).
+    /// (ROSTUDIO_TOOLBOX_DRY_RUN=1, the default in checks).
     pub dry_run: bool,
     pub sent: Vec<api::Mutation>,
     /// Results of `toolbox:*` deep links for `--result` (the check reads them).
@@ -374,7 +374,7 @@ impl Default for Toolbox {
             preview: preview::Previews::default(),
             log: Vec::new(),
             ui: ui::UiState::default(),
-            dry_run: std::env::var_os("RUSTUDIO_TOOLBOX_DRY_RUN").is_some_and(|v| v != "0"),
+            dry_run: std::env::var_os("ROSTUDIO_TOOLBOX_DRY_RUN").is_some_and(|v| v != "0"),
             sent: Vec::new(),
             harness: serde_json::Map::new(),
             frame_ms: Vec::new(),
@@ -384,10 +384,10 @@ impl Default for Toolbox {
 }
 
 fn persist_path() -> std::path::PathBuf {
-    if let Some(p) = std::env::var_os("RUSTUDIO_TOOLBOX_STATE") {
+    if let Some(p) = std::env::var_os("ROSTUDIO_TOOLBOX_STATE") {
         return p.into();
     }
-    rustudio_core::paths::config().join("rustudio").join("toolbox.json")
+    rostudio_core::paths::config().join("rostudio").join("toolbox.json")
 }
 
 fn load_persist() -> Persist {
@@ -406,14 +406,14 @@ fn load_persist() -> Persist {
 
 impl Toolbox {
     /// The current Http (session or anonymous) for workers.
-    pub fn set_session(&mut self, s: Option<(rustudio_account::session::Session, u64)>) {
+    pub fn set_session(&mut self, s: Option<(rostudio_account::session::Session, u64)>) {
         let now_in = s.is_some();
         let uid = s.as_ref().map(|x| x.1).unwrap_or(0);
         if now_in == self.signed_in && uid == self.user_id {
             return;
         }
         let h: Arc<dyn Http> = match s {
-            Some((_, uid)) if std::env::var_os("RUSTUDIO_TOOLBOX_OFFLINE").is_some() => Arc::new(api::OfflineHttp(uid)),
+            Some((_, uid)) if std::env::var_os("ROSTUDIO_TOOLBOX_OFFLINE").is_some() => Arc::new(api::OfflineHttp(uid)),
             Some((s, _)) => Arc::new(api::SessionHttp(s)),
             None => Arc::new(api::AnonHttp),
         };
@@ -889,7 +889,7 @@ impl Toolbox {
             }
             return;
         };
-        let a = self.player.audio.get_or_insert_with(rustudio_engine::audio::Audio::new);
+        let a = self.player.audio.get_or_insert_with(rostudio_engine::audio::Audio::new);
         match a.play(id, b, 0.5, 1.0, false, 0.0, Default::default()) {
             Ok(()) => {
                 self.player.playing = Some(id);
@@ -1233,7 +1233,7 @@ mod tests {
 
     #[test]
     fn paging_and_cache() {
-        std::env::set_var("RUSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rustudio-toolbox-test.json"));
+        std::env::set_var("ROSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rostudio-toolbox-test.json"));
         let mut tb = Toolbox::default();
         let m = Arc::new(Mock::default().route("/inventory/", "v1_inventory_model.json").raw("items/details", 200, "{\"data\":[]}"));
         tb.set_http(m.clone());
@@ -1311,7 +1311,7 @@ mod tests {
 
     #[test]
     fn suggestion_races() {
-        std::env::set_var("RUSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rustudio-toolbox-test-suggest.json"));
+        std::env::set_var("ROSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rostudio-toolbox-test-suggest.json"));
         let mut tb = Toolbox::default();
         tb.st = Persist::default();
         tb.set_http(Arc::new(Mock::default()));
@@ -1345,7 +1345,7 @@ mod tests {
     /// signed in, so the rows aren't left at the typed text alone.
     #[test]
     fn suggestions_asked_again_when_signed_in() {
-        std::env::set_var("RUSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rustudio-toolbox-test-suggest-session.json"));
+        std::env::set_var("ROSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rostudio-toolbox-test-suggest-session.json"));
         let mut tb = Toolbox::default();
         tb.st = Persist::default();
         tb.set_http(Arc::new(api::AnonHttp));
@@ -1375,7 +1375,7 @@ mod tests {
 
     #[test]
     fn choosing_a_suggestion() {
-        std::env::set_var("RUSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rustudio-toolbox-test-choose.json"));
+        std::env::set_var("ROSTUDIO_TOOLBOX_STATE", std::env::temp_dir().join("rostudio-toolbox-test-choose.json"));
         let mut tb = Toolbox::default();
         tb.st = Persist::default();
         let (model, plugin) = (autocomplete("autocomplete_tre.json"), autocomplete("autocomplete_tre_plugin.json"));

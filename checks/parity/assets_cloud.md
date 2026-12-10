@@ -72,7 +72,7 @@ These are static deltas, not a final rebuilt coverage measurement.
 
 ## Validation
 
-`RUSTUDIO_NO_AUDIO=1 gamescope --backend headless -- cargo test -q
+`ROSTUDIO_NO_AUDIO=1 gamescope --backend headless -- cargo test -q
 assets_cloud_material_and_preload -- --nocapture`: passed (1 test). This
 compiled the shared checkout after concurrent registration edits completed.
 No full self-test, live write, or authenticated endpoint parity claim is made.
@@ -148,13 +148,13 @@ empty). Enabled-key decryption is not implemented and is not claimed. Runtime
 remote flag overrides cannot be confirmed while an owned Studio cannot start.
 
 Compilation passed after the new paths. The focused test reached another
-domain's Runtime::new initialization error (`rustudio.avatar:19: attempt to
+domain's Runtime::new initialization error (`rostudio.avatar:19: attempt to
 index nil with GetService`), before executing this test's script; no unrelated
 code was changed to bypass it. Later verification will retry after agent edits.
 
 ## Follow-up group 3: viewport captures
 
-CaptureScreenshot and TakeScreenshotCaptureAsync now request rustudio's own
+CaptureScreenshot and TakeScreenshotCaptureAsync now request rostudio's own
 frame through egui screenshot readback, crop to the rendered viewport, encode
 PNG and register a rbxtemp content ID that the existing texture loader can draw.
 The callback runs on the task scheduler. The newer callback receives
@@ -184,7 +184,7 @@ property changes. Multi-slot mesh rendering itself remains a renderer gap.
 PackageLink and import classes expose metadata actually present in a loaded DOM
 (including Content and PackagePermission values) without substituting invented
 cage validation/geometry statistics. Missing import analysis is still a gap:
-rustudio imports FBX into MeshParts but does not currently construct Studio's
+rostudio imports FBX into MeshParts but does not currently construct Studio's
 BaseImportData/RootImportData analysis graph. Thus no source exists for IDs,
 cage-check booleans, polygon totals, dimensions, or status-report events on those
 objects. No fake successful cage checks or synthetic StatusReported events added.
@@ -238,7 +238,7 @@ Remaining genuine blockers, after source/binary inspection and read attempts:
 , but Studio's registration/bootstrap state and typed CreateModel
   schemas are unresolved. Notifications are live writes and were not sent.
   No API keys were used or requested.
-- ExecutedRemoteCommand: rustudio has no attached remote-command executor;
+- ExecutedRemoteCommand: rostudio has no attached remote-command executor;
   SendUpdate/RunMoreCode/Stop and ReceivedUpdate require its actual command and
   ownership state. The ordinary RemoteCommandService context error is supported,
   but manufacturing an executed handle or signaling a fake update is not.
@@ -308,11 +308,11 @@ Validation: focused tests `assets_cloud::web::load::tests`: 2 passed;
 `cargo check` passed (a transient unrelated world_misc import error in a
 release build was resolved by its owner). Actual signed-in **a live place Team
 Create join**, universe `10000000003`, place `100000000000004`, headless,
-read-only, serialized with `flock ~/.cache/rustudio/live-join.lock`:
+read-only, serialized with `flock ~/.cache/rostudio/live-join.lock`:
 
 ```
-RUSTUDIO_NO_AUDIO=1 flock ~/.cache/rustudio/live-join.lock \
-  timeout 240s gamescope --backend headless -- /tmp/assets-cloud-live-rustudio \
+ROSTUDIO_NO_AUDIO=1 flock ~/.cache/rostudio/live-join.lock \
+  timeout 240s gamescope --backend headless -- /tmp/assets-cloud-live-rostudio \
   --team-create 10000000003 100000000000004 --play --from-play \
   --luau server /tmp/assets-cloud-live-load.luau@3 \
   --screenshot /tmp/assets-cloud-live-load2.png --shot-after 30 \
@@ -440,15 +440,15 @@ LocalScript captured a real Studio screenshot (`rbxtemp://171`) and verified:
   Capture instances, although they are not valid gallery content values.
 - Neither CaptureScreenshot nor TakeScreenshotCaptureAsync fires CaptureBegan,
   CaptureEnded, CaptureSaved or UserCaptureSaved in this Studio build. The earlier
-  rustudio-only probe that expected two began/ended events was incorrect. Those
+  rostudio-only probe that expected two began/ended events was incorrect. Those
   artificial emissions and real-event registrations have been removed; no
   screenshot event is fabricated to inflate the event count. User gallery saves
   and supported video capture remain the unverified triggering contexts.
 
-Headless rustudio probe `/tmp/ac-capture-studio-mode.luau`, actual release run
+Headless rostudio probe `/tmp/ac-capture-studio-mode.luau`, actual release run
 `/tmp/ac-capture-studio-mode2.output.log`: ID prompt and object prompt assertions
 passed; `AC_CAPTURE_STUDIO_MODE_OK 0 0` confirms zero public events and callbacks.
-Its ImageLabel draws the captured rustudio viewport in
+Its ImageLabel draws the captured rostudio viewport in
 `/tmp/ac-capture-studio-mode2.view.png`. `cargo check` passed. This section
 supersedes the earlier screenshot-event and LocalId claims.
 
@@ -459,7 +459,7 @@ Name/Size/Children hierarchy: root service (`Chat`, `Players`, `Workspace`),
 `ModuleScripts` / `Scripts`, then full script path leaves, sorted by memory.
 The root includes unattributed VM overhead, so its Size exceeds the child sum.
 
-Rustudio now measures its own Luau VM using `lua_totalbytes` and assigns Luau
+RoStudio now measures its own Luau VM using `lua_totalbytes` and assigns Luau
 allocation categories to compiled Script/LocalScript/ModuleScript code,
 coroutines and signal callbacks. Requiring a module switches categories and
 restores the caller across yielding pcall execution. Source text/line numbers
@@ -551,7 +551,7 @@ LoadLocalAsset was separately rejected for lacking capability RobloxScript.
 Thus normal Play scripts cannot obtain this object to inspect its connection
 properties or subscribe to its four events; the boundary precedes those reads.
 
-Rustudio now enforces that class boundary for loaded files, cloned/internal
+RoStudio now enforces that class boundary for loaded files, cloned/internal
 objects and worker-loaded asset models, as well as the already observed
 Instance.new creation boundary. It does not synthesize connection state, SDP,
 messages, audio-input requests, or disconnected events. A focused loaded-fixture
@@ -562,7 +562,7 @@ scan. Existing allocation observers supply subsequent object scans.
 The offline Studio MCP then became unreachable (connection refused on 28100 and 28101),
 and the owned launch PID had already exited. No other Studio or broker was
 closed by this agent. Further native-only checks must wait for that external
-service to return; rustudio's headless verification remains available.
+service to return; rostudio's headless verification remains available.
 
 ## Final measured state after the priority fix and follow-up
 
@@ -596,7 +596,7 @@ assertions. `/tmp/assets-cloud-live-final.output.log` contains both LOAD_OK
 markers, the expected Decal texture, LOAD_DONE, and Factory assets ready in
 1.04 seconds; zero Invalid file header errors. Artifacts include `.png`,
 `.view.png` and `.process.log`. This repeat additionally sets
-`RUSTUDIO_LOCAL_DATASTORE=1`: other agents have since added live persistence,
+`ROSTUDIO_LOCAL_DATASTORE=1`: other agents have since added live persistence,
 and this confines game Play persistence to memory while retaining the real
 signed-in Team Create join and asset reads. No live edits or writes.
 
@@ -604,7 +604,7 @@ signed-in Team Create join and asset reads. No live edits or writes.
 
 - AssetService ComposeDecalAsync: valid native ColorMap input succeeds, clears
   the public maps and produces a private TexturePackContent protected by
-  RobloxEngine. Rustudio lacks that texture-pack compositor/renderer path;
+  RobloxEngine. RoStudio lacks that texture-pack compositor/renderer path;
   returning success after clearing maps would lose the image. GetCreatorAssetID:
   deprecated native bridge builds `GetCreatorAssetID?creationID=N`; its dynamic
   base is unresolved and a positive native call never completed. No guessed

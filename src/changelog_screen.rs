@@ -1,6 +1,6 @@
 //! Fullscreen post-update GitHub Changelog screen.
 //!
-//! Shown once after the user upgrades Rustudio to a newer version (never on
+//! Shown once after the user upgrades RoStudio to a newer version (never on
 //! brand-new fresh installs). Fetches the matching GitHub Release body in a
 //! background thread and renders its Markdown cleanly in a touch-friendly
 //! fullscreen overlay. If no matching release exists, the release body is
@@ -14,7 +14,7 @@ use egui::{Color32, CornerRadius, FontId, RichText, Sense, Stroke, Vec2};
 
 use crate::studio_ui::theme;
 
-const RELEASES_FEED: &str = "https://api.github.com/repos/GoyDevv/Rustudio-Android/releases";
+const RELEASES_FEED: &str = "https://api.github.com/repos/GoyDevv/RoStudio-Android/releases";
 const ANIM_DURATION_SECS: f32 = 0.22;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,12 +123,12 @@ pub fn should_show_post_update_changelog(
     }
 }
 
-/// Heuristic check for whether this device already has persisted Rustudio user
+/// Heuristic check for whether this device already has persisted RoStudio user
 /// data from a previous installation (distinguishing an upgrade from `r4` vs. a
 /// brand-new fresh install).
 pub fn has_existing_user_data() -> bool {
-    let cfg_dir = rustudio_core::paths::config().join("rustudio");
-    cfg_dir.join("rustudio-settings.json").is_file()
+    let cfg_dir = rostudio_core::paths::config().join("rostudio");
+    cfg_dir.join("rostudio-settings.json").is_file()
         || cfg_dir.join("recent.txt").is_file()
         || cfg_dir.join("layout.json").is_file()
 }
@@ -157,7 +157,7 @@ impl ChangelogScreen {
         ) {
             return Self::hidden();
         }
-        if std::env::var_os("RUSTUDIO_NO_UPDATE_CHECK").is_some() {
+        if std::env::var_os("ROSTUDIO_NO_UPDATE_CHECK").is_some() {
             return Self::hidden();
         }
 
@@ -252,12 +252,12 @@ impl ChangelogScreen {
                     ui.set_width(col_w);
                     ui.multiply_opacity(anim);
 
-                    // ---- Header: Rustudio logo + "What's New in Rustudio {version}" ----
+                    // ---- Header: RoStudio logo + "What's New in RoStudio {version}" ----
                     ui.vertical_centered(|ui| {
                         crate::icons::logo(ui, 44.0);
                         ui.add_space(10.0);
                         ui.label(
-                            RichText::new(format!("What's New in Rustudio {}", release.version))
+                            RichText::new(format!("What's New in RoStudio {}", release.version))
                                 .size(24.0)
                                 .strong()
                                 .color(pal.text),
@@ -379,7 +379,7 @@ fn finish_button(ui: &mut egui::Ui, width: f32, pal: &theme::ThemePalette) -> eg
         egui::pos2(start_x + icon_sz * 0.5, rect.center().y),
         Vec2::splat(icon_sz),
     );
-    rustudio_engine::ti::paint(p, icon_rect, "check", pal.text_on_accent);
+    rostudio_engine::ti::paint(p, icon_rect, "check", pal.text_on_accent);
     p.galley(
         egui::pos2(start_x + icon_sz + gap, rect.center().y - galley.size().y * 0.5),
         galley,
@@ -391,21 +391,21 @@ fn finish_button(ui: &mut egui::Ui, width: f32, pal: &theme::ThemePalette) -> eg
 // ------------------------------------------------------------------ GitHub Fetch
 
 fn http_agent() -> ureq::Agent {
-    rustudio_account::http::agent(
+    rostudio_account::http::agent(
         ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_connect(Some(rustudio_account::http::CONNECT_TIMEOUT))
+            .timeout_connect(Some(rostudio_account::http::CONNECT_TIMEOUT))
             .timeout_global(Some(Duration::from_secs(20)))
-            .max_idle_connections_per_host(rustudio_account::http::MAX_IDLE_CONNECTIONS_PER_HOST)
-            .max_idle_connections(rustudio_account::http::MAX_IDLE_CONNECTIONS)
-            .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+            .max_idle_connections_per_host(rostudio_account::http::MAX_IDLE_CONNECTIONS_PER_HOST)
+            .max_idle_connections(rostudio_account::http::MAX_IDLE_CONNECTIONS)
+            .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
             .build(),
     )
 }
 
 fn fetch_release_for_version(current_version: &str) -> Option<ChangelogRelease> {
-    let url = std::env::var("RUSTUDIO_CHANGELOG_URL").unwrap_or_else(|_| RELEASES_FEED.into());
-    let (status, bytes) = rustudio_account::http::retry_idempotent(
+    let url = std::env::var("ROSTUDIO_CHANGELOG_URL").unwrap_or_else(|_| RELEASES_FEED.into());
+    let (status, bytes) = rostudio_account::http::retry_idempotent(
         None,
         |_| {
             let mut resp = http_agent()
@@ -1071,10 +1071,10 @@ mod tests {
             },
             {
                 "tag_name": "v1.0.9r5",
-                "name": "Rustudio v1.0.9r5",
+                "name": "RoStudio v1.0.9r5",
                 "draft": false,
                 "published_at": "2026-12-02T10:00:00Z",
-                "html_url": "https://github.com/GoyDevv/Rustudio-Android/releases/tag/v1.0.9r5",
+                "html_url": "https://github.com/GoyDevv/RoStudio-Android/releases/tag/v1.0.9r5",
                 "body": "## Highlights\n- Fixed **Discord RPC** with `notify_app_resumed()`"
             },
             {
@@ -1103,7 +1103,7 @@ mod tests {
     #[test]
     fn parse_inline_markdown_parses_bold_italic_code_and_links() {
         let spans = parse_inline_markdown(
-            "Added **bold**, *italic*, `inline_code`, and [GitHub](https://github.com/GoyDevv/Rustudio-Android).",
+            "Added **bold**, *italic*, `inline_code`, and [GitHub](https://github.com/GoyDevv/RoStudio-Android).",
         );
         assert_eq!(
             spans,
@@ -1117,7 +1117,7 @@ mod tests {
                 MdSpan::Text(", and ".to_string()),
                 MdSpan::Link {
                     text: "GitHub".to_string(),
-                    url: "https://github.com/GoyDevv/Rustudio-Android".to_string(),
+                    url: "https://github.com/GoyDevv/RoStudio-Android".to_string(),
                 },
                 MdSpan::Text(".".to_string()),
             ]

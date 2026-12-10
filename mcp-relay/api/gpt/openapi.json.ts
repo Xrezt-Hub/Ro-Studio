@@ -22,24 +22,24 @@ export default function handler(
   const schema = {
     openapi: "3.1.0",
     info: {
-      title: "Rustudio Companion",
+      title: "RoStudio Companion",
       version: "1.0.0",
       description:
-        "Bridge between ChatGPT Custom GPT Actions and a live Rustudio Android MCP server using a user's Connect Code.",
+        "Bridge between ChatGPT Custom GPT Actions and a live RoStudio Android MCP server using a user's Connect Code.",
     },
     servers: [
       {
         url: baseUrl,
-        description: "Rustudio MCP Relay",
+        description: "RoStudio MCP Relay",
       },
     ],
     paths: {
       "/api/gpt/tools": {
         post: {
           operationId: "listTools",
-          summary: "List available Rustudio MCP tools",
+          summary: "List available RoStudio MCP tools",
           description:
-            "Retrieves all tools currently exposed by the user's Rustudio Android instance. Always call this before invoking an unfamiliar tool.",
+            "Retrieves all tools currently exposed by the user's RoStudio Android instance. Always call this before invoking an unfamiliar tool.",
           requestBody: {
             required: true,
             content: {
@@ -62,7 +62,7 @@ export default function handler(
               },
             },
             "503": {
-              description: "Rustudio is offline or unreachable",
+              description: "RoStudio is offline or unreachable",
               content: {
                 "application/json": {
                   schema: {
@@ -77,9 +77,9 @@ export default function handler(
       "/api/gpt/call": {
         post: {
           operationId: "callTool",
-          summary: "Call a Rustudio MCP tool",
+          summary: "Call a RoStudio MCP tool",
           description:
-            "Executes a named MCP tool on the user's live Rustudio Android instance with JSON arguments. Also accepts action='list_tools'.",
+            "Executes a named MCP tool on the user's live RoStudio Android instance with JSON arguments. Also accepts action='list_tools'.",
           requestBody: {
             required: true,
             content: {
@@ -102,7 +102,7 @@ export default function handler(
               },
             },
             "503": {
-              description: "Rustudio is offline or unreachable",
+              description: "RoStudio is offline or unreachable",
               content: {
                 "application/json": {
                   schema: {
@@ -124,7 +124,7 @@ export default function handler(
             connectCode: {
               type: "string",
               description:
-                "The user's 32-128 character Rustudio Connect Code from Rustudio MCP Settings.",
+                "The user's 32-128 character RoStudio Connect Code from RoStudio MCP Settings.",
             },
             action: {
               type: "string",
@@ -141,7 +141,7 @@ export default function handler(
             connectCode: {
               type: "string",
               description:
-                "The user's 32-128 character Rustudio Connect Code from Rustudio MCP Settings.",
+                "The user's 32-128 character RoStudio Connect Code from RoStudio MCP Settings.",
             },
             action: {
               type: "string",

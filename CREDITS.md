@@ -4,10 +4,10 @@
 
 ---
 
-rustudio is the person's own editor for their Roblox places. Nothing from
+rostudio is the person's own editor for their Roblox places. Nothing from
 Roblox Studio is copied into this repository or compiled into the program. The
 files below are downloaded from Roblox's own CDN into the app data directory on first launch and read at run time only,
-through the content cache (`RUSTUDIO_CONTENT_DIR` points it elsewhere).
+through the content cache (`ROSTUDIO_CONTENT_DIR` points it elsewhere).
 
 | File in the game's folder | Used for |
 |---|---|
@@ -33,7 +33,7 @@ Read straight from the Studio install or downloaded on first run from Roblox's d
 | `content/fonts/BuilderSans-Regular.otf`, `BuilderSans-Bold.otf` (through the content link) | the editor's own text, as Studio's panels and ribbon use |
 
 Studio's rules and default values (camera speed settings, the fly speed-up
-rule, wheel zoom, snap increments) are written into rustudio's own code; no
+rule, wheel zoom, snap increments) are written into rostudio's own code; no
 Studio code is copied. Values measured from Studio (listed in
 `docs/MECHANICS.md` and `mechanics.json`): camera speed, wheel step, field of view, snap increments, part defaults, theme colours, Studio's settings in an offline Studio's `appdata/Roblox/GlobalSettings_13.xml`, and Output messages seen while playing og.rbxl and Place A in an offline Studio.
 
@@ -49,13 +49,13 @@ With the person's own Roblox session (`docs/AUTH.md`; signed in only), the same 
 
 ## Vendored and patched crates
 
-Under `vendor/`, each with its upstream licence file and a note of what rustudio changed and why:
+Under `vendor/`, each with its upstream licence file and a note of what rostudio changed and why:
 
 | Crate | Licence | Change |
 |---|---|---|
 | `luau0-src` (Luau) | MIT | host hooks, incl. `lua_hostcall` (`vendor/luau0-src/PATCHES.md`) |
 | `mlua` 0.12.2 | MIT | `Lua::with_current_state` for the direct Instance bridge (`vendor/mlua/PATCHES.md`) |
 | `rbx_dom_weak` 4.2.0 (rbx-dom) | MIT | bulk child detach and end-first child removal (`vendor/rbx_dom_weak/PATCHES.md`) |
-| `rustls` 0.23.46 | Apache-2.0 / ISC / MIT | `vendor/rustls/RUSTUDIO-PATCH.md` |
+| `rustls` 0.23.46 | Apache-2.0 / ISC / MIT | `vendor/rustls/ROSTUDIO-PATCH.md` |
 | `egui` 0.36.2 | MIT / Apache-2.0 | click selection on press (see the root `Cargo.toml`) |
 | `mlua-sys` | MIT | see the root `Cargo.toml` |

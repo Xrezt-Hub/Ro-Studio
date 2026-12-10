@@ -1,4 +1,4 @@
--- rustudio engine library, players_chat domain (src/domains/players_chat.rs):
+-- rostudio engine library, players_chat domain (src/domains/players_chat.rs):
 -- the members of Player / Players / Chat / TextChatService that yield, and
 -- the TextChatService message flow, as measured in Studio's Play test
 -- (checks/parity/players_chat.md). Loaded once per runtime.

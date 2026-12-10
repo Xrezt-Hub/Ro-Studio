@@ -165,9 +165,9 @@ pub fn write_acts(_: &str, _: &str) -> bool {
 /// before its runtimes install this domain.
 pub static PLAY_UNIVERSE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// A scratch experience of your own where Play may write cloud data:
-/// `RUSTUDIO_SCRATCH_UNIVERSE=<universe id>` (unset or 0: none).
+/// `ROSTUDIO_SCRATCH_UNIVERSE=<universe id>` (unset or 0: none).
 pub fn scratch_universe() -> u64 {
-    std::env::var("RUSTUDIO_SCRATCH_UNIVERSE")
+    std::env::var("ROSTUDIO_SCRATCH_UNIVERSE")
         .ok()
         .and_then(|v| v.trim().parse().ok())
         .unwrap_or(0)
@@ -175,19 +175,19 @@ pub fn scratch_universe() -> u64 {
 
 /// Whether this Play keeps DataStores, MemoryStores and Messaging in memory.
 /// A published place other than the scratch experience does, unless the
-/// user opts in (RUSTUDIO_LIVE_DATA=1 or Studio Settings > rustudio > Use
-/// live DataStores, src/rustudio_settings.rs; latched at Play start). RUSTUDIO_LOCAL_DATASTORE=1
+/// user opts in (ROSTUDIO_LIVE_DATA=1 or Studio Settings > rostudio > Use
+/// live DataStores, src/rostudio_settings.rs; latched at Play start). ROSTUDIO_LOCAL_DATASTORE=1
 /// (a test aid) keeps everything in memory regardless: a Play of a live game must never
 /// read-modify-write real players' saves (the local player's own save
 /// included) or publish to its live servers.
 pub fn local_mode_for(universe: u64) -> bool {
-    if std::env::var("RUSTUDIO_LOCAL_DATASTORE").as_deref() == Ok("1") {
+    if std::env::var("ROSTUDIO_LOCAL_DATASTORE").as_deref() == Ok("1") {
         return true;
     }
     let scratch = scratch_universe();
     universe != 0
         && (scratch == 0 || universe != scratch)
-        && !crate::rustudio_settings::live_data()
+        && !crate::rostudio_settings::live_data()
 }
 
 pub fn install(lua: &Lua) -> mlua::Result<()> {
@@ -198,7 +198,7 @@ fn install_mode(lua: &Lua, local_mode: bool) -> mlua::Result<()> {
     lua.set_app_data(State::default());
     lua.set_app_data(budget::Budget::default());
     lua.load(local::SOURCE)
-        .set_name("=rustudio.data.local")
+        .set_name("=rostudio.data.local")
         .call::<()>(local_mode)?;
     let create = lua.create_function(|lua, class: String| {
         let r = crate::runtime::ext::create_any(lua, &class)?;
@@ -222,13 +222,13 @@ fn install_mode(lua: &Lua, local_mode: bool) -> mlua::Result<()> {
         .load("return function(v) return game:GetService('HttpService'):JSONEncode(v) end")
         .eval::<mlua::Function>()?;
     lua.load(memory::SOURCE)
-        .set_name("=rustudio.data.memory")
+        .set_name("=rostudio.data.memory")
         .call::<()>((local_mode, create.clone(), register, now, encode.clone()))?;
     let server = lua.load("return function() local r=game:GetService('RunService'); return r:IsServer() and r:IsRunning() end").eval::<mlua::Function>()?;
     let remote = lua.create_table()?;
-    lua.set_named_registry_value("rustudio_messaging_remote", remote.clone())?;
+    lua.set_named_registry_value("rostudio_messaging_remote", remote.clone())?;
     lua.load(messaging::SOURCE)
-        .set_name("=rustudio.data.messaging")
+        .set_name("=rostudio.data.messaging")
         .call::<()>((local_mode, create.clone(), encode, server.clone(), remote))?;
     let properties = lua.create_function(|lua, (obj, props): (crate::runtime::LInst, Table)| {
         lua.app_data_mut::<State>()
@@ -260,7 +260,7 @@ fn install_mode(lua: &Lua, local_mode: bool) -> mlua::Result<()> {
         )
         .eval::<Value>()?;
     lua.load(config::SOURCE)
-        .set_name("=rustudio.data.config")
+        .set_name("=rostudio.data.config")
         .call::<()>((local_mode, create, properties, fire, report, server, none))?;
     store::install(lua, local_mode)?;
     memory_backend::install(lua, local_mode)?;

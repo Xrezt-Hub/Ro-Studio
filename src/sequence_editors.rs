@@ -413,7 +413,7 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
             p.text(title.center(), egui::Align2::CENTER_CENTER, title_text, font.clone(), pal.text);
             let close_hit = Rect::from_center_size(Pos2::new(title.max.x - title_h * 0.5, title.center().y), Vec2::splat(title_h));
             let close_resp = ui.interact(close_hit, ui.id().with("cseq_close"), Sense::click());
-            rustudio_engine::ti::paint(&p, Rect::from_center_size(close_hit.center(), Vec2::splat(14.0)), "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
+            rostudio_engine::ti::paint(&p, Rect::from_center_size(close_hit.center(), Vec2::splat(14.0)), "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
             if close_resp.clicked() {
                 out = ColorSeqOut::Cancel;
             }
@@ -894,7 +894,7 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
             p.text(title.center(), egui::Align2::CENTER_CENTER, title_text, font.clone(), pal.text);
             let close_hit = Rect::from_center_size(Pos2::new(title.max.x - title_h * 0.5, title.center().y), Vec2::splat(title_h));
             let close_resp = ui.interact(close_hit, ui.id().with("nseq_close"), Sense::click());
-            rustudio_engine::ti::paint(&p, Rect::from_center_size(close_hit.center(), Vec2::splat(14.0)), "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
+            rostudio_engine::ti::paint(&p, Rect::from_center_size(close_hit.center(), Vec2::splat(14.0)), "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
             if close_resp.clicked() {
                 out = NumberSeqOut::Cancel;
             }

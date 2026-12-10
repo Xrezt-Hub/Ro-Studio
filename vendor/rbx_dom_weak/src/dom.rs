@@ -369,7 +369,7 @@ impl WeakDom {
         }
     }
 
-    /// rustudio: detaches every child of `referent` at once (each child's
+    /// rostudio: detaches every child of `referent` at once (each child's
     /// parent becomes none) and returns them in their order. O(children),
     /// where removing them one by one with `transfer_within` scans the
     /// parent's child list for each (quadratic for a 20k-part model).
@@ -377,7 +377,7 @@ impl WeakDom {
         self.detach_children_prefix(referent, usize::MAX)
     }
 
-    /// rustudio: detaches up to `count` leading children, preserving the
+    /// rostudio: detaches up to `count` leading children, preserving the
     /// order of the remaining children.
     pub fn detach_children_prefix(&mut self, referent: Ref, count: usize) -> Vec<Ref> {
         let children = match self.instances.get_mut(&referent) {
@@ -411,7 +411,7 @@ impl WeakDom {
         }
     }
 
-    /// rustudio: detaches the whole subtree under `referent` (not
+    /// rostudio: detaches the whole subtree under `referent` (not
     /// `referent` itself): every descendant ends with no parent and no
     /// children. Returns them in pre-order (each parent before its
     /// children, siblings in order) with each one's former parent.
@@ -1198,7 +1198,7 @@ mod test {
     }
 }
 
-/// rustudio: removes `referent` from a child list, searching from the end
+/// rostudio: removes `referent` from a child list, searching from the end
 /// (the newest children are the ones most often moved again) and shifting
 /// only what follows it, instead of `retain`'s full pass.
 fn remove_child(children: &mut Vec<Ref>, referent: Ref) {

@@ -9,7 +9,7 @@ export interface TunnelRecord {
 export type StorageBackend = "turso" | "upstash" | "memory";
 
 export const TTL_SECONDS = 86_400; // 24 hours
-const REDIS_PREFIX = "rustudio:mcp:";
+const REDIS_PREFIX = "rostudio:mcp:";
 const KEY_REGEX = /^[A-Za-z0-9_-]{32,128}$/;
 const WARM_CACHE_TTL_MS = 45_000; // 45s warm-instance read cache
 const WARM_CACHE_MAX_ENTRIES = 2_000;
@@ -21,18 +21,18 @@ interface CachedTunnel {
 
 // Persist fallback Map & warm read cache across warm serverless invocations.
 const globalForStore = globalThis as typeof globalThis & {
-  __rustudioMcpMemoryStore?: Map<string, TunnelRecord>;
-  __rustudioMcpReadCache?: Map<string, CachedTunnel>;
-  __rustudioMcpTursoSchemaReady?: boolean;
+  __rostudioMcpMemoryStore?: Map<string, TunnelRecord>;
+  __rostudioMcpReadCache?: Map<string, CachedTunnel>;
+  __rostudioMcpTursoSchemaReady?: boolean;
 };
 
 const memoryStore: Map<string, TunnelRecord> =
-  globalForStore.__rustudioMcpMemoryStore ?? new Map<string, TunnelRecord>();
-globalForStore.__rustudioMcpMemoryStore = memoryStore;
+  globalForStore.__rostudioMcpMemoryStore ?? new Map<string, TunnelRecord>();
+globalForStore.__rostudioMcpMemoryStore = memoryStore;
 
 const readCache: Map<string, CachedTunnel> =
-  globalForStore.__rustudioMcpReadCache ?? new Map<string, CachedTunnel>();
-globalForStore.__rustudioMcpReadCache = readCache;
+  globalForStore.__rostudioMcpReadCache ?? new Map<string, CachedTunnel>();
+globalForStore.__rostudioMcpReadCache = readCache;
 
 function isRecordExpired(record: TunnelRecord, now = Date.now()): boolean {
   return now - record.updatedAt > TTL_SECONDS * 1000;
@@ -156,7 +156,7 @@ async function tursoExecute(
     throw new Error("Turso environment variables are not configured");
   }
 
-  const includeSchema = ensureSchema && !globalForStore.__rustudioMcpTursoSchemaReady;
+  const includeSchema = ensureSchema && !globalForStore.__rostudioMcpTursoSchemaReady;
   const requests: Array<Record<string, unknown>> = [];
   if (includeSchema) {
     requests.push({
@@ -198,7 +198,7 @@ async function tursoExecute(
   }
 
   if (includeSchema) {
-    globalForStore.__rustudioMcpTursoSchemaReady = true;
+    globalForStore.__rostudioMcpTursoSchemaReady = true;
   }
 
   const targetStep = results[includeSchema ? 1 : 0];

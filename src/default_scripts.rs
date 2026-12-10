@@ -2,14 +2,14 @@
 //! Studio does it (checked in an offline Studio: the client's PlayerScripts and the
 //! character after Play start, source lengths matched file by file).
 //!
-//! Nothing is copied into rustudio: the scripts are read at Play start from
-//! the Studio install (read only), found as `RUSTUDIO_STUDIO_DIR`, else an
+//! Nothing is copied into rostudio: the scripts are read at Play start from
+//! the Studio install (read only), found as `ROSTUDIO_STUDIO_DIR`, else an
 //! up-to-date Studio on this machine (Vinegar's newest version folder: it
 //! updates itself, so its scripts are the ones Studio runs today), else the
-//! folder the default content link (`~/.local/share/rustudio/content`) points
-//! into, else the copy rustudio downloaded from Roblox's CDN
-//! (`~/.local/share/rustudio/studio`, see studio_content.rs), else
-//! `~/.local/share/rustudio/studio`.
+//! folder the default content link (`~/.local/share/rostudio/content`) points
+//! into, else the copy rostudio downloaded from Roblox's CDN
+//! (`~/.local/share/rostudio/studio`, see studio_content.rs), else
+//! `~/.local/share/rostudio/studio`.
 //!
 //! Which player scripts a place gets is `Workspace.PlayerScriptsUseInput-
 //! ActionSystem` (Enum.RolloutState Default / Disabled / Enabled), read as
@@ -67,7 +67,7 @@ use crate::rig::RigType;
 /// The Studio install the default scripts are read from.
 pub fn studio_dir() -> Option<PathBuf> {
     let has = |p: &Path| p.join("ExtraContent/scripts/PlayerScripts").is_dir();
-    if let Ok(p) = std::env::var("RUSTUDIO_STUDIO_DIR") {
+    if let Ok(p) = std::env::var("ROSTUDIO_STUDIO_DIR") {
         let p = PathBuf::from(p);
         return has(&p).then_some(p);
     }
@@ -85,7 +85,7 @@ pub fn studio_dir() -> Option<PathBuf> {
         }
     }
     // The person's content link usually points at Studio's own content/.
-    if let Ok(target) = std::fs::canonicalize(crate::paths::data().join("rustudio/content")) {
+    if let Ok(target) = std::fs::canonicalize(crate::paths::data().join("rostudio/content")) {
         if let Some(root) = target.parent() {
             if has(root) {
                 return Some(root.to_path_buf());
@@ -96,13 +96,13 @@ pub fn studio_dir() -> Option<PathBuf> {
     if let Some(d) = crate::paths::installed_studio() {
         return Some(d);
     }
-    // Studio's content downloaded by rustudio itself (studio_content.rs).
+    // Studio's content downloaded by rostudio itself (studio_content.rs).
     if let Some(d) = crate::studio_content::installed() {
         if has(&d) {
             return Some(d);
         }
     }
-    let fallback = crate::paths::data().join("rustudio/studio");
+    let fallback = crate::paths::data().join("rostudio/studio");
     has(&fallback).then_some(fallback)
 }
 
@@ -574,7 +574,7 @@ mod tests {
     fn player_scripts_layout_follows_the_rollout_flag() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("rustudio-player-layout-{}-{unique}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rostudio-player-layout-{}-{unique}", std::process::id()));
         install_with_both_layouts(&root);
         let classic = ["PlayerScriptsLoader", "PlayerModule", "RbxCharacterSounds"];
         let check = |mut d: Document, expect: &[&str], classic_tree: bool| {
@@ -636,7 +636,7 @@ mod tests {
     fn project_imports_input_contexts_with_properties_and_rejects_missing_sources() {
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("rustudio-player-project-{}-{unique}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rostudio-player-project-{}-{unique}", std::process::id()));
         let base = root.join(PLAYER_SCRIPTS);
         let module = base.join("StarterPlayer/PlayerModule");
         std::fs::create_dir_all(&module).unwrap();

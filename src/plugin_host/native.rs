@@ -6,8 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use rbx_dom_weak::types::Ref;
-use rustudio_core::doc::Document;
-use rustudio_core::rustudio_settings::{BuiltinTool, BuiltinToolChoices};
+use rostudio_core::doc::Document;
+use rostudio_core::rostudio_settings::{BuiltinTool, BuiltinToolChoices};
 use serde::{Deserialize, Serialize};
 
 use super::builtin_suite::{BuiltinSuiteRegistry, BuiltinToolDescriptor, ToolCapabilities};
@@ -175,8 +175,8 @@ pub struct SuitePrefs {
 impl SuitePrefs {
     /// Default on-disk location for Built-in Suite preferences.
     pub fn default_path() -> PathBuf {
-        rustudio_core::paths::config()
-            .join("rustudio")
+        rostudio_core::paths::config()
+            .join("rostudio")
             .join("builtin_suite_prefs.json")
     }
 
@@ -469,7 +469,7 @@ impl NativePlugin for BuiltinToolNativePlugin {
     }
 }
 
-/// Registers Rustudio's default suite of modular native Rust built-in tools.
+/// Registers RoStudio's default suite of modular native Rust built-in tools.
 pub fn register_default_suite(host: &mut NativePluginHost) {
     for desc in BuiltinSuiteRegistry::all_native() {
         let meta = NativePluginMeta::from(desc);
@@ -482,7 +482,7 @@ pub fn register_default_suite(host: &mut NativePluginHost) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustudio_core::rustudio_settings::ToolImpl;
+    use rostudio_core::rostudio_settings::ToolImpl;
 
     #[test]
     fn default_suite_registers_and_syncs_builtin_choices() {
@@ -499,33 +499,33 @@ mod tests {
 
         let mut choices = BuiltinToolChoices::default();
         host.sync_builtin_choices(choices, &mut alloc, None);
-        assert!(host.is_loaded("rustudio_native_ui_editor"));
-        assert!(host.get::<BuiltinToolNativePlugin>("rustudio_native_ui_editor").unwrap().is_active());
+        assert!(host.is_loaded("rostudio_native_ui_editor"));
+        assert!(host.get::<BuiltinToolNativePlugin>("rostudio_native_ui_editor").unwrap().is_active());
 
         // Switching UIEditor to Roblox's plugin unloads the native UI editor adapter.
         choices.plugins_enabled = true;
         choices.ui_editor = ToolImpl::Roblox;
         host.sync_builtin_choices(choices, &mut alloc, None);
-        assert!(!host.is_loaded("rustudio_native_ui_editor"));
-        assert!(host.is_loaded("rustudio_native_toolbox"));
+        assert!(!host.is_loaded("rostudio_native_ui_editor"));
+        assert!(host.is_loaded("rostudio_native_toolbox"));
     }
 
     #[test]
     fn prefs_persistence_and_file_dialog_callback_work() {
-        let dir = std::env::temp_dir().join(format!("rustudio_native_prefs_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rostudio_native_prefs_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let prefs_file = dir.join("prefs.json");
 
         let mut host = NativePluginHost::default();
         host.attach_prefs_file(prefs_file.clone());
-        host.set_suite_enabled_pref("rustudio_TagEditor", false);
-        host.set_setting("rustudio_native_ui_editor", "snap_px", serde_json::json!(4));
+        host.set_suite_enabled_pref("rostudio_TagEditor", false);
+        host.set_setting("rostudio_native_ui_editor", "snap_px", serde_json::json!(4));
 
         let mut reloaded = NativePluginHost::default();
         reloaded.attach_prefs_file(prefs_file);
-        assert!(reloaded.is_suite_disabled("rustudio_TagEditor"));
+        assert!(reloaded.is_suite_disabled("rostudio_TagEditor"));
         assert_eq!(
-            reloaded.get_setting("rustudio_native_ui_editor", "snap_px"),
+            reloaded.get_setting("rostudio_native_ui_editor", "snap_px"),
             Some(&serde_json::json!(4))
         );
 

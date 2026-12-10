@@ -17,7 +17,7 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
     })?)?;
     ctx.set("begin",lua.create_function(|lua,(kind,id,comment):(String,u64,Option<String>)| {
         http::background(lua,move|session,scope| {
-            use rustudio_account::web_social::{Read,submit_player_feedback};
+            use rostudio_account::web_social::{Read,submit_player_feedback};
             match kind.as_str() {
                 "root"=>Read::ExperienceDetails(id).fetch_in(&session,&scope),
                 "eligibility"=>Read::FeedbackEligibility(id).fetch_in(&session,&scope),
@@ -27,7 +27,7 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
         })
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.feedback").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.feedback").call(ctx)?;
     lua.globals().get::<Table>("__rs_lua_methods")?.set("PromptFeedbackSubmissionAsync",module.get::<mlua::Function>("prompt")?)?;
     lua.set_named_registry_value("web_social.feedback",module)
 }

@@ -5,9 +5,9 @@ pub fn install(lua: &Lua, local: bool) -> mlua::Result<()> {
     if local {
         return Ok(());
     }
-    let wire: Table = lua.named_registry_value("rustudio_data_wire")?;
+    let wire: Table = lua.named_registry_value("rostudio_data_wire")?;
     lua.load(SOURCE)
-        .set_name("=rustudio.data.ums")
+        .set_name("=rostudio.data.ums")
         .call::<()>(wire)
 }
 pub const SOURCE: &str = r###"
@@ -102,7 +102,7 @@ mod tests {
     use super::*;
     pub const LIVE_PROBE: &str = r#"
 assert(game.GameId==10000000007 and game.PlaceId==10000000000008)
-local service=game:GetService('MemoryStoreService');local name='rustudio_ums_'..os.time()
+local service=game:GetService('MemoryStoreService');local name='rostudio_ums_'..os.time()
 local h=service:GetHashMap(name);assert(h:SetAsync('a',{n=1},120)==false);assert(h:GetAsync('a').n==1)
 assert(h:UpdateAsync('a',function(v)return{n=v.n+1}end,120).n==2)
 assert(h:SetAsync('b',3,120)==false)

@@ -1,4 +1,4 @@
-//! Capture rustudio's own rendered play viewport. No external gallery/upload calls.
+//! Capture rostudio's own rendered play viewport. No external gallery/upload calls.
 use super::*;
 use std::sync::{LazyLock, atomic::{AtomicU64,Ordering}, mpsc::{self,Receiver,Sender,TryRecvError}};
 #[derive(Default)]
@@ -71,7 +71,7 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
         captures.pending.remove(&token);drop(captures);
         match result {
             Ok(bytes)=>{
-                let id=format!("rbxtemp://rustudio/capture/{token}.png");
+                let id=format!("rbxtemp://rostudio/capture/{token}.png");
                 crate::assets::register_generated(&id,bytes);
                 let r=crate::runtime::ext::create_any(lua,"ScreenshotCapture")?;
                 let (place,universe)={let w=world(lua)?;let d=w.d();let root=d.dom.root_ref();let get=|key|match d.prop(root,key){Some(Variant::Int64(n))=>n,_=>0};(get("PlaceId"),get("GameId"))};
@@ -154,7 +154,7 @@ M.ReadCapturesFromGalleryAsync=function(self,filters,allExperiences)
 end
 M.CaptureScreenshot=function(self,callback) capture(self,callback,false) end
 M.TakeScreenshotCaptureAsync=function(self,callback,params) capture(self,callback,true) end
-"#).set_name("=rustudio.assets_cloud.capture").exec()
+"#).set_name("=rostudio.assets_cloud.capture").exec()
 }
 pub fn prop_get(lua:&Lua,r:Ref,class:&str,key:&str)->mlua::Result<Option<Value>> {
     if !crate::doc::is_a(class,"Capture"){return Ok(None)}

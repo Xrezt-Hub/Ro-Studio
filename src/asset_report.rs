@@ -1,12 +1,12 @@
 //! The asset report (round 23): every image and mesh a place's properties
-//! name, and whether rustudio shows it. `RUSTUDIO_ASSET_REPORT=FILE` writes
+//! name, and whether rostudio shows it. `ROSTUDIO_ASSET_REPORT=FILE` writes
 //! it as JSON at each harness screenshot; tools/fidelity puts it in the
 //! place's report so a texture that stops loading shows up.
 //!
 //! Per id: `loaded`; `failed` with why (`not fetched: …` — the download's
 //! error, e.g. Roblox asking for a signed-in session — or `not decoded: …`);
 //! `downloading`; or `not requested` (the property is never read by the
-//! renderer: a rustudio gap).
+//! renderer: a rostudio gap).
 
 use std::collections::BTreeMap;
 
@@ -111,9 +111,9 @@ impl Editor {
         json!({ "summary": summary, "ids": rows })
     }
 
-    /// RUSTUDIO_ASSET_REPORT: write the report (called at each harness shot).
+    /// ROSTUDIO_ASSET_REPORT: write the report (called at each harness shot).
     pub fn write_asset_report(&self) {
-        let Some(path) = std::env::var_os("RUSTUDIO_ASSET_REPORT") else { return };
+        let Some(path) = std::env::var_os("ROSTUDIO_ASSET_REPORT") else { return };
         let r = self.asset_report();
         let _ = std::fs::write(path, serde_json::to_string_pretty(&r).unwrap_or_default());
     }

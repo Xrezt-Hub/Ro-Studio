@@ -4,7 +4,7 @@
 //! changes. On, each frame advances simulated time by exactly DT (the app
 //! calls `advance` once per frame), and the clocks a game or the harness
 //! reads follow it: the harness's --key/--luau/--shots times, os.clock (as
-//! RUSTUDIO_GAME_CLOCK), tick(), os.time(), DateTime.now(),
+//! ROSTUDIO_GAME_CLOCK), tick(), os.time(), DateTime.now(),
 //! GetServerTimeNow, task.wait's returned time, RunService.FrameTime, sound
 //! positions, water and the environment probe. Unseeded randomness
 //! (math.random's start state, Random.new(), BrickColor.Random()) takes
@@ -15,7 +15,7 @@
 //! on an idle one.
 //!
 //! The absolute clocks (tick, os.time, os.date, DateTime.now) start from a
-//! fixed epoch, 2026-01-01 00:00 UTC, or RUSTUDIO_EPOCH=SECONDS: games
+//! fixed epoch, 2026-01-01 00:00 UTC, or ROSTUDIO_EPOCH=SECONDS: games
 //! seed from them (Roblox's Animate script runs math.randomseed(tick())),
 //! so a run's start time must not leak in.
 
@@ -37,7 +37,7 @@ static SEEDS: AtomicU64 = AtomicU64::new(0);
 
 /// Turns simulated time on (once, at startup, before any clock is read).
 pub fn enable(dt: f64) {
-    let epoch = std::env::var("RUSTUDIO_EPOCH")
+    let epoch = std::env::var("ROSTUDIO_EPOCH")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(FIXED_EPOCH);

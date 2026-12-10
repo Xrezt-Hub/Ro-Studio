@@ -1,16 +1,16 @@
-# rustudio on Android
+# rostudio on Android
 
-The Android app is the same editor as the desktop one — the `rustudio`
+The Android app is the same editor as the desktop one — the `rostudio`
 library (src/lib.rs) — inside a `NativeActivity`. What differs is in
 `src/android/` (compiled only for `target_os = "android"`), in
-`crates/rustudio-android/` (the `cdylib` the activity loads, with the
+`crates/rostudio-android/` (the `cdylib` the activity loads, with the
 `manifest.yaml` xbuild turns into the AndroidManifest) and in
-`crates/rustudio-core/src/android_dirs.rs` (the app's folders, which core's
+`crates/rostudio-core/src/android_dirs.rs` (the app's folders, which core's
 `paths.rs` and `crash.rs` read; `android::run` sets them). The pieces that
 work on any system with a touch screen or a device's sensors live in the
 workspace's crates like the rest of the engine: `touch_input.rs` and
-`device_sensors.rs` in rustudio-engine (the sensors behind a `Source` the
-Android entry point installs), `touch_gestures.rs` in rustudio-player.
+`device_sensors.rs` in rostudio-engine (the sensors behind a `Source` the
+Android entry point installs), `touch_gestures.rs` in rostudio-player.
 Targets:
 `aarch64-linux-android` (arm64-v8a, every current phone and tablet),
 `armv7-linux-androideabi` (armeabi-v7a, 32-bit ARM devices),
@@ -22,10 +22,10 @@ differs on the two 32-bit targets.
 
 CI (`.github/workflows/android.yml`) builds four APKs on every push / PR
 that touches Rust sources — arm64 and x64, debug and release — and uploads
-them as artifacts (`rustudio-<arch>-<profile>.apk`). A `v*` tag builds the
+them as artifacts (`rostudio-<arch>-<profile>.apk`). A `v*` tag builds the
 two release APKs and adds them to the tag's GitHub release beside the
-desktop downloads (`rustudio-android-arm64-v8a.apk`,
-`rustudio-android-x86_64.apk`, `SHA256SUMS-android`); the editor's update
+desktop downloads (`rostudio-android-arm64-v8a.apk`,
+`rostudio-android-x86_64.apk`, `SHA256SUMS-android`); the editor's update
 notice (src/update.rs) stays off on Android, where the system installs
 APKs. Locally:
 
@@ -44,20 +44,20 @@ x doctor                                   # what it found; nothing here fails
 tools/android/fetch-turnip.sh
 
 # an APK (xbuild fetches its NDK sysroot and android.jar into ~/.cache/x)
-x build -p rustudio-android --platform android --arch arm64 --format apk
-x build -p rustudio-android --platform android --arch arm64 --format apk --release
-ls target/x/{debug,release}/android/rustudio-android.apk
+x build -p rostudio-android --platform android --arch arm64 --format apk
+x build -p rostudio-android --platform android --arch arm64 --format apk --release
+ls target/x/{debug,release}/android/rostudio-android.apk
 
 # on a device / emulator
-adb install -r target/x/debug/android/rustudio-android.apk
-adb logcat -s rustudio RustStdoutStderr
+adb install -r target/x/debug/android/rostudio-android.apk
+adb logcat -s rostudio RustStdoutStderr
 ```
 
 **Install the release APK to judge speed.** The debug one builds the
 editor at opt-level 1 with debug assertions and overflow checks in every
 crate (Cargo's dev profile): several times slower in the physics, the Luau
 runtime and the renderer's CPU side, and a phone shows it first. The
-start line in logcat says which one is running (`rustudio … starting
+start line in logcat says which one is running (`rostudio … starting
 (Android API 33; debug build, aarch64 android)` / `release build, …`).
 
 `x build` without `--pem` signs with xbuild's debug key (installs with
@@ -69,9 +69,9 @@ environment xbuild uses (sysroot, `--target=aarch64-linux-android33`, clang
 and lld) — see the `Build APK` step of the workflow for the variables. A
 check links nothing, though: an undefined C symbol (Luau's code generator
 calling `__clear_cache`, "Luau native code" below) only shows in a real
-link — `cargo build -p rustudio-android --target aarch64-linux-android`
+link — `cargo build -p rostudio-android --target aarch64-linux-android`
 with those variables, or `x build` — which
-`crates/rustudio-android/build.rs` makes strict (`-Wl,--no-undefined`).
+`crates/rostudio-android/build.rs` makes strict (`-Wl,--no-undefined`).
 The Android targets link libc++ statically (`.cargo/config.toml`, the
 reason in the same section).
 
@@ -110,21 +110,21 @@ xbuild quirks worth knowing (commit e67b501):
 ## 32-bit ABIs (`armeabi-v7a`, `x86`)
 
 The two 32-bit targets, `armv7-linux-androideabi` and `i686-linux-android`,
-build the same `librustudio_android.so` as the 64-bit ones, but not through
+build the same `librostudio_android.so` as the 64-bit ones, but not through
 xbuild: xbuild (commit e67b501) takes `--arch arm64` and `--arch x64` only.
-`tools/android/build-32bit.sh` runs `cargo build -p rustudio-android
+`tools/android/build-32bit.sh` runs `cargo build -p rostudio-android
 --target <triple>` with the NDK's clang as compiler and linker
 (`ANDROID_NDK_HOME`, NDK r25 or newer, API 26 like the manifest's
 `min_sdk_version`) and leaves the libraries in
 `target/android-32bit/<abi>/`. The manifest is the same for every ABI, so a
-32-bit library only has to sit at `lib/<abi>/librustudio_android.so` in the
+32-bit library only has to sit at `lib/<abi>/librostudio_android.so` in the
 APK that xbuild built for arm64:
 
 ```sh
 export ANDROID_NDK_HOME=/path/to/android-ndk
-APK=target/x/release/android/rustudio-android.apk \
+APK=target/x/release/android/rostudio-android.apk \
   tools/android/build-32bit.sh armeabi-v7a x86
-zipalign -p -f 4 target/x/release/android/rustudio-android-multiabi-unsigned.apk app.apk
+zipalign -p -f 4 target/x/release/android/rostudio-android-multiabi-unsigned.apk app.apk
 apksigner sign --ks my.keystore app.apk
 ```
 
@@ -141,7 +141,7 @@ What differs from the 64-bit builds:
   lcodegen_unsupported.cpp` instead of the generator for any other
   architecture: `luau_codegen_supported()` answers 0, so mlua never creates
   or calls it and `--!native` / `@native` code runs in the interpreter, as
-  it does with `RUSTUDIO_NO_NATIVE=1`. The four `luau_codegen_*` symbols
+  it does with `ROSTUDIO_NO_NATIVE=1`. The four `luau_codegen_*` symbols
   stay defined, so `-Wl,--no-undefined` is still satisfied.
 - **No Turnip / PanVK.** The Mesa drivers and libadrenotools ship for
   arm64-v8a only (`src/android/turnip.rs` stops at `cfg!(not(target_arch =
@@ -162,37 +162,37 @@ Status: the 32-bit targets were added by reading the code for 32-bit
 assumptions, with no NDK in the authoring environment. The first CI run of
 `build-32bit`, and a run on a 32-bit device or an x86 emulator image, are
 the checks that count; a link error there, or a crash at
-`NativeActivity.onCreate`, is the place to look (`adb logcat -s rustudio
+`NativeActivity.onCreate`, is the place to look (`adb logcat -s rostudio
 RustStdoutStderr`).
 
 ## What is where
 
 | Concern | Desktop | Android |
 |---|---|---|
-| Entry point | `src/main.rs` → `rustudio::run()` | `crates/rustudio-android/src/lib.rs`: `rustudio_on_create` (the manifest's `android.app.func_name`) → android-activity's `ANativeActivity_onCreate` + the destroy hook; `android_main` → `rustudio::android::run()` |
+| Entry point | `src/main.rs` → `rostudio::run()` | `crates/rostudio-android/src/lib.rs`: `rostudio_on_create` (the manifest's `android.app.func_name`) → android-activity's `ANativeActivity_onCreate` + the destroy hook; `android_main` → `rostudio::android::run()` |
 | Window / GPU | eframe + winit (Wayland, X11, Windows, macOS) | eframe + winit on `NativeActivity` (`android-native-activity`); wgpu Vulkan, GLES 3 fallback (`wgpu_options` in src/lib.rs) |
 | Lifecycle | — | eframe's wgpu backend drops the window + surface in `suspended()` and recreates them in `resumed()`; a rotation is a resize and reconfigures the swapchain |
-| Folders (`crates/rustudio-core/src/paths.rs`) | `~/.local/share`, `~/.config`, `~/.local/state`, `~/.cache`, `~/Pictures` | `getExternalFilesDir()` for data (Studio content, places), `getFilesDir()/config`, `/state`, `getCacheDir()`, `<external>/Pictures` (`src/android/mod.rs`); `HOME` and the `XDG_*` variables are set to the same so `dirs` (rustudio-account) agrees |
+| Folders (`crates/rostudio-core/src/paths.rs`) | `~/.local/share`, `~/.config`, `~/.local/state`, `~/.cache`, `~/Pictures` | `getExternalFilesDir()` for data (Studio content, places), `getFilesDir()/config`, `/state`, `getCacheDir()`, `<external>/Pictures` (`src/android/mod.rs`); `HOME` and the `XDG_*` variables are set to the same so `dirs` (rostudio-account) agrees |
 | `api-dump.json` | next to the executable / app bundle / source tree | APK `assets/`, unpacked to `files/resources/` at first start (`src/android/assets.rs`) |
-| File dialogs | rfd (async, on a worker thread) | rustudio's own picker (`src/android/storage.rs`) over the app folder and, once the storage permission is granted from the picker's own button, shared storage (Download, Documents, …); "Open with rustudio" from file managers through the VIEW intent (`content:` URIs copied in via ContentResolver) |
-| Input | mouse + keyboard | fingers through `crates/rustudio-engine/src/touch_input.rs` (below); hardware mice / keyboards work as on a desktop |
+| File dialogs | rfd (async, on a worker thread) | rostudio's own picker (`src/android/storage.rs`) over the app folder and, once the storage permission is granted from the picker's own button, shared storage (Download, Documents, …); "Open with rostudio" from file managers through the VIEW intent (`content:` URIs copied in via ContentResolver) |
+| Input | mouse + keyboard | fingers through `crates/rostudio-engine/src/touch_input.rs` (below); hardware mice / keyboards work as on a desktop |
 | Clipboard | egui-winit (arboard) | egui's copies mirrored to `ClipboardManager` after each frame, pastes read from it (`src/android/clipboard.rs`) |
 | Browser links (`platform::open_url`) | `ctx.open_url` (webbrowser) | `ACTION_VIEW` Intent from the activity (`jni::open_url`); eframe's `links` feature isn't built for Android |
-| System bars | — | hidden (immersive mode): the navigation bar — Back / Home / Recents or the gesture pill, the right edge in landscape — and the status bar; a swipe from the edge shows them for a moment, translucent over the editor, and they go again by themselves (`src/android/system_bars.rs`: API 30+ `WindowInsetsController.hide(systemBars)` with transient-by-swipe, before that the sticky immersive view flags; asked at start and again on focus regained / keyboard down, on the Java main thread). `RUSTUDIO_SYSTEM_BARS=1` keeps them. The camera hole's side stays letterboxed in landscape (the cutout mode isn't changed: the chrome doesn't pad by the cutout inset yet) |
+| System bars | — | hidden (immersive mode): the navigation bar — Back / Home / Recents or the gesture pill, the right edge in landscape — and the status bar; a swipe from the edge shows them for a moment, translucent over the editor, and they go again by themselves (`src/android/system_bars.rs`: API 30+ `WindowInsetsController.hide(systemBars)` with transient-by-swipe, before that the sticky immersive view flags; asked at start and again on focus regained / keyboard down, on the Java main thread). `ROSTUDIO_SYSTEM_BARS=1` keeps them. The camera hole's side stays letterboxed in landscape (the cutout mode isn't changed: the chrome doesn't pad by the cutout inset yet) |
 | Back button | — | closes what is open on top (Escape); in Play opens / closes the Roblox menu (Escape's job, as Back does in Roblox's app; its Leave ends the session, as the Stop button at the game's top right does); otherwise `moveTaskToBack` — the activity isn't destroyed (`src/android/lifecycle.rs`) |
-| Roblox menu and chat in Play | Esc and `/` | the top bar over the game view is upstream's Luau one (`players_chat_ui.luau`: `CoreGui.TopBarApp`, the Roblox button and the unibar pill with the menu and chat buttons, drawn as GUI and so hit by fingers like any button; the chat button opens the chat window with its box, the keyboard comes up for the box) when the CoreScripts are off, and Roblox's own TopBarApp / Chrome unibar when they run (Settings > rustudio > Play > CoreScripts). `SetCore("TopbarEnabled", false)` hides it; `GuiService.TopbarInset` is the bar's free area either way (`World::topbar_inset`, upstream's) |
+| Roblox menu and chat in Play | Esc and `/` | the top bar over the game view is upstream's Luau one (`players_chat_ui.luau`: `CoreGui.TopBarApp`, the Roblox button and the unibar pill with the menu and chat buttons, drawn as GUI and so hit by fingers like any button; the chat button opens the chat window with its box, the keyboard comes up for the box) when the CoreScripts are off, and Roblox's own TopBarApp / Chrome unibar when they run (Settings > rostudio > Play > CoreScripts). `SetCore("TopbarEnabled", false)` hides it; `GuiService.TopbarInset` is the bar's free area either way (`World::topbar_inset`, upstream's) |
 | Activity destroyed | — | `onDestroy` hook: close request, then `process::exit(0)`; `android_main` always leaves the process when the loop ends (`lifecycle.rs`): status 0 for a close, 2 for an eframe error, 101 for a panic (named in logcat with its crash report) |
-| "Open with rustudio" while it runs | Finder's hand-over (`macos::take_opened`) | a second instance of the activity per VIEW intent (`launchMode` `standard`), caught at the library's entry point: its file is copied in and queued for the editor's next frame, the editor's task comes to the front, the new activity finishes unseen (`src/android/intent.rs`). A place the last start died within 20 s of opening by itself isn't opened again by itself (`state/opening`, `storage.rs`) |
+| "Open with rostudio" while it runs | Finder's hand-over (`macos::take_opened`) | a second instance of the activity per VIEW intent (`launchMode` `standard`), caught at the library's entry point: its file is copied in and queued for the editor's next frame, the editor's task comes to the front, the new activity finishes unseen (`src/android/intent.rs`). A place the last start died within 20 s of opening by itself isn't opened again by itself (`state/opening`, `storage.rs`) |
 | UI zoom | 1.0 of the display's scale | first run: the zoom that fits ~1100 points across (0.8 … 1.6 of the density), then View > Zoom In / Out as saved |
-| A played game | the dock's 3D view, at the UI zoom (View > Play Fills the Screen off) | View > Play Fills the Screen on: the game alone over the window at zoom 1 (a point is a dp, Roblox's unit on Android) until it ends (`RUSTUDIO_PLAY_FULL`; "The game's canvas" below) |
+| A played game | the dock's 3D view, at the UI zoom (View > Play Fills the Screen off) | View > Play Fills the Screen on: the game alone over the window at zoom 1 (a point is a dp, Roblox's unit on Android) until it ends (`ROSTUDIO_PLAY_FULL`; "The game's canvas" below) |
 | GPU driver | the system's | the device's Vulkan driver, or on Snapdragon phones the Turnip (Mesa) driver shipped in the APK, swapped in before wgpu starts (`src/android/turnip.rs`; "Turnip driver" below) — on an Adreno 6xx with its bandwidth compression (UBWC) off, which restarted a Snapdragon 865 phone outright ("UBWC and the whole-device restarts" below); OpenGL ES as the fallback either way |
-| Graphics quality (File > Studio Settings > rustudio > Performance) | Manual at the full profile, 100% 3D resolution; Automatic from level 5 | weak-GPU mode (`gpu_caps.rs`: every Android device): Automatic from level 1 — no shadows, SSAO, clouds, bloom, DoF, probe or grass until the frame times allow — and 75% 3D resolution (`rustudio_settings::choice_default`); "Frame time on a phone" below. View > GPU Driver names the adapter and holds the Mesa driver switch |
-| Logging | stderr | logcat tag `rustudio` (`log` → android_logger), stdout/stderr forwarded by android-activity |
-| Crash reports | `~/.cache/rustudio/crash/` | `Android/data/com.logosforgestudios.rustudio/files/crash/<timestamp>-<pid>.txt` on the shared volume (`adb pull`, or a PC over USB; the private cache folder needed root). Same `crates/rustudio-core/src/crash.rs`: panic hook + signal handlers chain to debuggerd; the next start names the report in Output and logcat (`rustudio crashed last time: panic in thread … at file:line — message`). A report ends with the last 24 notes (`crash::note`): the GPU errors wgpu reported, a lost device, so it says what led up to it |
-| GPU device lost, GPU out of memory | wgpu's default: a panic | The device gets an uncaptured-error handler and a device-lost callback (`android/mod.rs install_gpu_error_handler`): errors go to logcat and the report notes, the frame goes on. The vendored egui-wgpu (upstream's `renderer.rs` `upload_failed`, since 0.3.3-alpha.2) skips a frame whose index/vertex upload the device refuses instead of panicking (`renderer.rs:984 Failed to create staging buffer for index data` — what a reset Adreno driver looked like). A lost device, or out-of-memory errors every frame for 5 s, ends the run in order (`gpu_watch`): the open place is written to `Android/data/com.logosforgestudios.rustudio/files/recovery/<name>-<stamp>.rbxl`, a report says so for the next start, and the activity is relaunched (`jni::relaunch`) |
-| Studio content download | ureq + rustls (ring) | the same, three packages at a time; Play can use the content once the packages are in (the retired textures and View Selector follow in the background). Without a network at start (ConnectivityManager, INTERNET capability — not VALIDATED, which some networks never get) it starts when one comes. A `network check: …` line in Output (and logcat) at every start says how Roblox's servers are reached, phase by phase — DNS, a TCP connect to the first IPv4 and the first IPv6 address, an HTTPS GET — with the time each took; `rustudio --network-check` prints the same on a desktop. Every agent resolves a host IPv4 first (`rustudio_account::http`): a network that advertises an IPv6 that doesn't route — some phones' Wi-Fi and mobile networks — otherwise cost every new connection a connect timeout, and the app "worked, but very slowly". Connects time out after 10 s; one agent (connection pool) per purpose for the process, so an asset doesn't pay DNS, TCP and TLS twice over |
-| Login keyring | `keyring` 4 (Secret Service / Keychain / Credential Manager) | `keyring-core` + `android-native-keyring-store` (SharedPreferences + Android Keystore) behind the same `Entry` API (`crates/rustudio-account/src/store.rs`) |
-| TLS roots (`rustudio-account` MessagingService socket) | OS store (`rustls-native-certs`) | Mozilla's (`webpki-roots`, enabled alongside): Android's CA store isn't in a form `rustls-native-certs` reads; `ureq` already used `webpki-roots` |
+| Graphics quality (File > Studio Settings > rostudio > Performance) | Manual at the full profile, 100% 3D resolution; Automatic from level 5 | weak-GPU mode (`gpu_caps.rs`: every Android device): Automatic from level 1 — no shadows, SSAO, clouds, bloom, DoF, probe or grass until the frame times allow — and 75% 3D resolution (`rostudio_settings::choice_default`); "Frame time on a phone" below. View > GPU Driver names the adapter and holds the Mesa driver switch |
+| Logging | stderr | logcat tag `rostudio` (`log` → android_logger), stdout/stderr forwarded by android-activity |
+| Crash reports | `~/.cache/rostudio/crash/` | `Android/data/com.logosforge.studios.rostudio/files/crash/<timestamp>-<pid>.txt` on the shared volume (`adb pull`, or a PC over USB; the private cache folder needed root). Same `crates/rostudio-core/src/crash.rs`: panic hook + signal handlers chain to debuggerd; the next start names the report in Output and logcat (`rostudio crashed last time: panic in thread … at file:line — message`). A report ends with the last 24 notes (`crash::note`): the GPU errors wgpu reported, a lost device, so it says what led up to it |
+| GPU device lost, GPU out of memory | wgpu's default: a panic | The device gets an uncaptured-error handler and a device-lost callback (`android/mod.rs install_gpu_error_handler`): errors go to logcat and the report notes, the frame goes on. The vendored egui-wgpu (upstream's `renderer.rs` `upload_failed`, since 0.3.3-alpha.2) skips a frame whose index/vertex upload the device refuses instead of panicking (`renderer.rs:984 Failed to create staging buffer for index data` — what a reset Adreno driver looked like). A lost device, or out-of-memory errors every frame for 5 s, ends the run in order (`gpu_watch`): the open place is written to `Android/data/com.logosforge.studios.rostudio/files/recovery/<name>-<stamp>.rbxl`, a report says so for the next start, and the activity is relaunched (`jni::relaunch`) |
+| Studio content download | ureq + rustls (ring) | the same, three packages at a time; Play can use the content once the packages are in (the retired textures and View Selector follow in the background). Without a network at start (ConnectivityManager, INTERNET capability — not VALIDATED, which some networks never get) it starts when one comes. A `network check: …` line in Output (and logcat) at every start says how Roblox's servers are reached, phase by phase — DNS, a TCP connect to the first IPv4 and the first IPv6 address, an HTTPS GET — with the time each took; `rostudio --network-check` prints the same on a desktop. Every agent resolves a host IPv4 first (`rostudio_account::http`): a network that advertises an IPv6 that doesn't route — some phones' Wi-Fi and mobile networks — otherwise cost every new connection a connect timeout, and the app "worked, but very slowly". Connects time out after 10 s; one agent (connection pool) per purpose for the process, so an asset doesn't pay DNS, TCP and TLS twice over |
+| Login keyring | `keyring` 4 (Secret Service / Keychain / Credential Manager) | `keyring-core` + `android-native-keyring-store` (SharedPreferences + Android Keystore) behind the same `Entry` API (`crates/rostudio-account/src/store.rs`) |
+| TLS roots (`rostudio-account` MessagingService socket) | OS store (`rustls-native-certs`) | Mozilla's (`webpki-roots`, enabled alongside): Android's CA store isn't in a form `rustls-native-certs` reads; `ureq` already used `webpki-roots` |
 
 ## Audit: desktop-only code
 
@@ -207,7 +207,7 @@ Gated with `#[cfg(not(target_os = "android"))]` (would not compile):
 | `rfd` (Cargo.toml) and the rfd code in `src/file_dialog.rs` | rfd 0.15 has no Android backend | `file_dialog::Request` + `android::storage::Picker` |
 | the rfd dialogs plugins open (`src/plugin_host/prompts.rs`: PromptImportFile, ImportFbxRig, PromptSaveSelection, ExportPlace / ExportSelection; 0.2.0) | as above | the same `Request`, drawn as the in-app picker by `prompts::ui` each frame (one file per prompt; the harness's `plugin-prompt:` answers work unchanged) |
 | the `xdg-open` / `open` / `cmd start` spawns in `src/toolbox/ui.rs::open_url` and `src/plugin_store/ui.rs::open_plugins_folder` (0.2.0) | no such programs in an app sandbox | an ACTION_VIEW Intent (`android::jni::open_url`); the Plugins folder's path is reported in the Plugins panel instead of opened |
-| `libc::getloadavg` in `crates/rustudio-core/src/platform.rs::load_average` | Bionic has it only from API 29; the symbol is absent from the libc crate's Android bindings | returns "?" |
+| `libc::getloadavg` in `crates/rostudio-core/src/platform.rs::load_average` | Bionic has it only from API 29; the symbol is absent from the libc crate's Android bindings | returns "?" |
 | `eframe` features `wayland`, `x11` | desktop window systems | `android-native-activity` (target-specific dependency tables in Cargo.toml) |
 
 Desktop-only by behaviour (compile fine, never active on Android, left
@@ -215,9 +215,9 @@ ungated so the shared code paths stay one):
 
 - `src/hypr.rs` (Hyprland IPC through `hyprctl`), `src/layout_store.rs`
   window geometry — no `HYPRLAND_INSTANCE_SIGNATURE`, nothing happens.
-- `crates/rustudio-engine/src/mouse_lock.rs` — pointer lock / confine logic over egui types; no
+- `crates/rostudio-engine/src/mouse_lock.rs` — pointer lock / confine logic over egui types; no
   pointer on a touch screen, so the Default/LockCenter paths are no-ops.
-- `crates/rustudio-player/src/play.rs` gamepad scan of `/dev/input/by-id` — the folder isn't
+- `crates/rostudio-player/src/play.rs` gamepad scan of `/dev/input/by-id` — the folder isn't
   readable in an app sandbox; gamepads will come through winit / `AInputEvent`
   in a later step.
 - `src/app.rs` and `src/selftest/fidelity.rs` self-relaunch with
@@ -226,13 +226,13 @@ ungated so the shared code paths stay one):
 - `src/lib.rs` `rerun_headless` / `restore_parent_fds` — already
   `cfg(target_os = "linux")` only.
 - `src/macos.rs`, `windows-sys` — already cfg'd by OS.
-- `crates/rustudio-account` `keyring` 4 — not built for Android (no store
+- `crates/rostudio-account` `keyring` 4 — not built for Android (no store
   there: every `Entry::new` failed, which broke the session check and the
   Quick Sign-in flow on the first device runs). `store.rs` has a
   `keyring` shim module over `keyring-core` with
   `android-native-keyring-store` as the default store, so `session.rs` and
   `store.rs` compile unchanged.
-- `crates/rustudio-engine/src/domains/media_video.rs` `dlopen` of libvpx / libopus — Android has
+- `crates/rostudio-engine/src/domains/media_video.rs` `dlopen` of libvpx / libopus — Android has
   no system copies; the loaders fail gracefully (no video decoding).
 
 ## Audit: Roblox services on a device
@@ -256,7 +256,7 @@ provides or still has to.
 | `Player:GetMouse()`, `Mouse` while playing | desktop pointer | **to do**: the first touch stands in (as Roblox does) |
 | `VRService`, gamepads | stubs | unchanged |
 
-## Fingers (`crates/rustudio-engine/src/touch_input.rs`)
+## Fingers (`crates/rostudio-engine/src/touch_input.rs`)
 
 egui-winit makes the first finger the mouse pointer with the left button
 down, which is wrong for most of the editor: a finger laid on an Explorer
@@ -281,7 +281,7 @@ A lift leaves the pointer where it was for the rest of its frame: the
 `PointerGone` goes to egui at the start of the next one. egui clears
 `latest_pos` — what `Response::hover_pos` reads — at a `PointerGone` in
 the frame it comes, and the GUI input shared by the game's ScreenGuis in
-Play, the plugin widgets and plugins' CoreGui (`crates/rustudio-engine/src/gui_input.rs`
+Play, the plugin widgets and plugins' CoreGui (`crates/rostudio-engine/src/gui_input.rs`
 `input`) takes a press or a release only where the pointer hovers, so a
 tap whose press, release and `PointerGone` came in one frame was no click
 on any GuiButton: nothing in a plugin widget answered a tap, nor TopbarPlus
@@ -325,7 +325,7 @@ fingers that land on the view go to the game raw:
    End / Cancel with its position); Play ending or the window losing
    focus cancels them all.
 2. `viewport.rs` hands the frame's `GameTouch`es to `Gui::touch_input`
-   (`crates/rustudio-engine/src/gui_input.rs`): hit-tests each against the game's ScreenGuis,
+   (`crates/rostudio-engine/src/gui_input.rs`): hit-tests each against the game's ScreenGuis,
    fires the GuiObjects' `MouseEnter / Moved / Leave`, `InputBegan /
    Changed / Ended` (a `GuiArg::Touch` → the finger's InputObject),
    `MouseButton1Down / Up / Click`, `Activated` (Active buttons only; an
@@ -340,7 +340,7 @@ fingers that land on the view go to the game raw:
    finger at once, against it, limited by `ScrollingDirection`), and
    when it lifts moving the canvas keeps its speed and slows down
    (`GuiEvent::Fling`; `play_game.rs scroll_fling` + the glide step,
-   `mech::GUI_TOUCH_FLING_*`, rustudio's own curve); a finger that
+   `mech::GUI_TOUCH_FLING_*`, rostudio's own curve); a finger that
    scrolled past the tap slop doesn't click the button it landed on.
    Whether the camera turns too is `Active`'s, as in Roblox: a
    ScrollingFrame with `Active = false` scrolls and lets the finger
@@ -349,13 +349,13 @@ fingers that land on the view go to the game raw:
    `Active = false`. The unit test is gui_input.rs
    `a_finger_drags_a_scrolling_frame_and_does_not_click_through_it`.
 3. `play_game.rs game_viewport` runs the gestures over them
-   (`crates/rustudio-player/src/touch_gestures.rs`: tap, tap in world, long press, pan, pinch,
+   (`crates/rostudio-player/src/touch_gestures.rs`: tap, tap in world, long press, pan, pinch,
    rotate, swipe; `mech::TOUCH_*`), makes an unprocessed tap in the world
    the game's click (the Mouse's `Button1Down / Up`, ClickDetectors,
    tools) and the latest finger the game's `Pointer` while no mouse is
    there.
 4. `play.rs` dispatches each `TouchOut` to `__rs_touch_event` and each
-   gesture to `__rs_touch_gesture` (`crates/rustudio-engine/src/library.luau`) after the GUI's
+   gesture to `__rs_touch_gesture` (`crates/rostudio-engine/src/library.luau`) after the GUI's
    events — on the gameplay worker since 0.3.3 (`play_worker.rs`: the
    presentation's `Input::take` carries the frame's fingers and gestures
    over with its keys and GUI events, `Input::apply` queues them for the
@@ -377,10 +377,10 @@ fingers that land on the view go to the game raw:
    the ContextActionService bindings and fires UserInputService's events
    (`gameProcessedEvent` when the GUI or a bound action took it).
 
-`device_prop` (`crates/rustudio-engine/src/runtime_ext.rs`) answers `TouchEnabled`,
+`device_prop` (`crates/rostudio-engine/src/runtime_ext.rs`) answers `TouchEnabled`,
 `TouchScreenEnabled`, `PreferredInput = Touch`, `MouseEnabled =
 KeyboardEnabled = false` on a touch screen and `AccelerometerEnabled /
-GyroscopeEnabled` from the device's sensors (`crates/rustudio-engine/src/device_sensors.rs` over
+GyroscopeEnabled` from the device's sensors (`crates/rostudio-engine/src/device_sensors.rs` over
 `src/android/sensors.rs`: `GetDeviceAcceleration / Gravity / Rotation`
 and the `Device*Changed` events, in g and as a CFrame, the sensors on
 from the first script that asks). `UserInputService:GetLastInputType()`
@@ -392,13 +392,13 @@ as it starts to pick its controls, so the thumbstick and `TouchGui`'s
 buttons next to that JumpButton when the server's join-time settings
 arrive (LBG's `SetSettings`: with Keyboard as the first answer the
 JumpButton only appeared at the first touch, and the game's Dash / M1 /
-Block buttons only with the next spawn's re-send). `RUSTUDIO_TOUCH=0` (the
-`debug.rustudio.env` property) puts the editor's stick and jump back
+Block buttons only with the next spawn's re-send). `ROSTUDIO_TOUCH=0` (the
+`debug.rostudio.env` property) puts the editor's stick and jump back
 (the keyboard-and-mouse reading of fingers) on a device; `=1` turns the
 game's touch on on a desktop with a touch screen.
 
 **The game's canvas: View > Play Fills the Screen** (on by default on
-Android; `RUSTUDIO_PLAY_FULL=1` / `0` sets it, saved with the layout).
+Android; `ROSTUDIO_PLAY_FULL=1` / `0` sets it, saved with the layout).
 While a game is played it alone covers the window, at the display's own
 scale — egui zoom 1, so a point is a density-independent pixel, Roblox's
 GUI unit on Android — and the menu bar, ribbon, status bar, dock and
@@ -524,7 +524,7 @@ Paste and Select all for an egui field, Paste and Copy for a Roblox
 TextBox (a game's in Play, a plugin widget's), fed to egui as the events
 the shortcuts would be (`Event::Cut` / `Copy` / `Paste(text)` / Ctrl+A)
 through `raw_input_hook` on the next frame. egui's `TextEdit` answers
-them; a TextBox gets them in `Gui::keyboard` (crates/rustudio-engine/src/gui_input.rs): Paste
+them; a TextBox gets them in `Gui::keyboard` (crates/rostudio-engine/src/gui_input.rs): Paste
 types the clipboard's text in (a single-line box gets line breaks as
 spaces), Copy copies the box's text. The `Editor::shortcuts` Copy / Cut /
 Paste actions (objects, in the Explorer) stand back while a TextBox has
@@ -570,13 +570,13 @@ is left half delivered. Once a place opens, the layer is on.
 Roblox's default character (the R15 body with its face and dynamic head),
 its `Animate` and `Health` scripts, and the PlayerModule whose
 CameraModule follows the character and whose ControlModule moves it all
-come from Studio's own content, which rustudio has none of in the APK: at
+come from Studio's own content, which rostudio has none of in the APK: at
 its first start the editor downloads it from Roblox's CDN (about 70 MB
 compressed, 14 packages plus a hundred or so retired textures fetched one
-by one; `crates/rustudio-core/src/studio_content.rs`; an install from an
+by one; `crates/rostudio-core/src/studio_content.rs`; an install from an
 earlier build fetches the packages listed since at the next start) into the app's files folder
-(`…/files/rustudio/studio`). That takes a few minutes on a phone. Until
-it is there, Play spawns rustudio's stand-in character — plain blocks, no
+(`…/files/rostudio/studio`). That takes a few minutes on a phone. Until
+it is there, Play spawns rostudio's stand-in character — plain blocks, no
 face, no animation — and no camera or movement script follows it unless
 the place brings its own: a place with a `PlayerModule` of its own in
 StarterPlayerScripts (LBG's fork, with its shift lock, camera and touch
@@ -599,21 +599,21 @@ The renderer and its quality system are upstream's, unchanged on Android
 (the port's own graphics system — a 1–10 quality bar with its tables, a
 lite shader, a motion scale with EASU + RCAS, frame reuse, a frame-rate
 cap, a perf log — was dropped when the port was rebased onto
-0.3.3-alpha.2, which brought its own: `crates/rustudio-render/src/quality.rs`,
+0.3.3-alpha.2, which brought its own: `crates/rostudio-render/src/quality.rs`,
 `gpu_caps.rs`, `gpu_timing.rs`, the Performance page of File > Studio
-Settings > rustudio, and the MicroProfiler). What a phone gets from it:
+Settings > rostudio, and the MicroProfiler). What a phone gets from it:
 
 - **Weak-GPU mode on every Android device** (`gpu_caps.rs` `weak_reason`:
   software adapters, OpenGL and old Intel graphics on a computer; a
   phone's GPU is a tiler with a tenth of a desktop card's bandwidth and a
   thermal budget). Graphics quality defaults to Automatic
-  (`rustudio_settings::choice_default`) and Automatic starts at its lowest
+  (`rostudio_settings::choice_default`) and Automatic starts at its lowest
   level (`quality::WEAK_START_LEVEL`: no SSAO, no sun or light shadows,
   no clouds, depth of field, bloom or scene probe, no grass) and climbs as
   the frame times allow (Studio's Windows profile, `quality::TARGET_MS`).
-  `RUSTUDIO_LOWEND=0` turns the mode off for a run, `=1` forces it on a
-  computer; `RUSTUDIO_AUTO_QUALITY_LEVEL=N` pins Automatic's level (1–21)
-  and `RUSTUDIO_QUALITY_TRACE=1` logs each step.
+  `ROSTUDIO_LOWEND=0` turns the mode off for a run, `=1` forces it on a
+  computer; `ROSTUDIO_AUTO_QUALITY_LEVEL=N` pins Automatic's level (1–21)
+  and `ROSTUDIO_QUALITY_TRACE=1` logs each step.
 - **The start, and the black window before the first frame**: the
   renderer is built in `App::new` (`Game::new` → `Renderer::with_caps`:
   the shader module, the post, bloom and depth-of-field passes, the sun
@@ -624,7 +624,7 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
   the 4x shader can't run, as on OpenGL 4.3) and, since 0.4.0, a worker
   thread makes the 1x set meanwhile for a session likely to draw with it
   (weak-GPU mode, Automatic quality, Low detail;
-  `RUSTUDIO_NO_PIPELINE_PREBUILD=1` turns the worker off); on a phone the
+  `ROSTUDIO_NO_PIPELINE_PREBUILD=1` turns the worker off); on a phone the
   quality level draws one sample a pixel (`quality.rs` `samples`, levels
   1–16), so the port builds nothing at start, takes the worker's 1x set
   at the first frame (or builds it there), and pays for the
@@ -633,12 +633,12 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
   (`RustStdoutStderr`) times the pieces: `[startup] renderer built in N
   ms`, `[startup] viewport pipelines for 1 sample(s) a pixel built in N
   ms`, `[startup] first frame built in N ms, M ms after the engine's
-  start` (`RUSTUDIO_STARTUP_TRACE=1` prints them on a desktop); the
+  start` (`ROSTUDIO_STARTUP_TRACE=1` prints them on a desktop); the
   activity's own start to `android_main` is the system's share.
   The driver's share of those pipelines is paid once per driver now:
   the device is made with wgpu's `PIPELINE_CACHE` feature where the
   adapter has it (Vulkan), every pipeline descriptor names the
-  process's cache (`crates/rustudio-render/src/pipeline_cache.rs`:
+  process's cache (`crates/rostudio-render/src/pipeline_cache.rs`:
   `init` in `Game::new`, `current()` in the descriptors), and its blob
   — the `VkPipelineCache` data, the compiled shaders inside it — is
   written to `<asset cache>/pipelines/wgpu_pipeline_cache_vulkan_<vendor>_<device>.bin`
@@ -652,19 +652,19 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
   a Turnip swap) starts empty. Turnip and PanVK keep their disk shader
   cache besides (`MESA_SHADER_CACHE_DIR`, the Turnip section), so they
   gained less from this than the vendor drivers, which keep nothing
-  between processes. `RUSTUDIO_NO_PIPELINE_CACHE=1` turns it off.
+  between processes. `ROSTUDIO_NO_PIPELINE_CACHE=1` turns it off.
 - **Play's start** (the "game loads slowly" of the second phone report)
   is timed the same way: `[startup] Play started in N ms: runtimes made
   A, server DataModel copied B, client DataModel replicated C, physics
   built D, globals bound E, server queries warmed F, server scripts
   started G, player added H, …; K scripts compiled (X KB, C from the
   bytecode cache, M --!native) in T ms` — the "play: …" marks of
-  `start_play` (`crates/rustudio-core/src/load_trace.rs` `play_step`)
+  `start_play` (`crates/rostudio-core/src/load_trace.rs` `play_step`)
   and the compiler's share (`runtime.rs compile_script` →
   `load_trace::note_compile`) — and once more eight seconds in
   (`[startup] 8 s into Play; K scripts compiled …`: modules compile as
   they are required, so most of a big game's compiling comes after the
-  start line). `RUSTUDIO_LOAD_TRACE=1` (through `debug.rustudio.env`)
+  start line). `ROSTUDIO_LOAD_TRACE=1` (through `debug.rostudio.env`)
   prints the full `LOADTRACE` trail instead: the place read and parsed,
   every frame over 100 ms with its biggest bench sections, the asset
   queues as they change. What is known of the cost without a trace:
@@ -673,12 +673,12 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
   interpreted for their first frames and `runtime.rs native_drain`
   builds them 3 ms a frame once Play runs, logged as `[startup] native
   code for N --!native script(s) (X KB) built in T ms over F frame(s)`;
-  `RUSTUDIO_NATIVE_NOW=1` builds at the load as before, and the
+  `ROSTUDIO_NATIVE_NOW=1` builds at the load as before, and the
   bytecode disk cache keeps the compiled form of every script over 4 KB
   across launches, so a second launch compiles next to nothing —
-  `RUSTUDIO_NO_NATIVE=1`
+  `ROSTUDIO_NO_NATIVE=1`
   interprets them instead); the bytecode cache
-  (`crates/rustudio-engine/src/bytecode_cache.rs`) kept bytecode on
+  (`crates/rostudio-engine/src/bytecode_cache.rs`) kept bytecode on
   disk only for sources over 256 KB, so a phone compiled the 80 scripts
   between 16 KB and 256 KB (5 MB) again at every launch — on Android
   everything over 16 KB goes to disk now (`MIN_DISK`), and the memory
@@ -699,25 +699,25 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
   activity runs eframe's loop; the swapchain is vsync (`AutoVsync`:
   `offscreen::present_mode`, as the standalone player's) and the display
   sets the rate. Each row has an
-  environment switch (`RUSTUDIO_PERF_QUALITY`, `RUSTUDIO_PERF_RESOLUTION`,
-  `RUSTUDIO_PERF_DETAIL`, `RUSTUDIO_PERF_SSAO`, `RUSTUDIO_PERF_SHADOWS`,
-  `RUSTUDIO_PERF_GRASS`, `RUSTUDIO_PERF_BLOOM`, `RUSTUDIO_PERF_FPS`,
-  `RUSTUDIO_PERF_PRESENT`, `RUSTUDIO_PERF_IDLE`; the values are the
-  dialog's ids, `rustudio_settings.rs` `OPTS`) that wins over the saved
+  environment switch (`ROSTUDIO_PERF_QUALITY`, `ROSTUDIO_PERF_RESOLUTION`,
+  `ROSTUDIO_PERF_DETAIL`, `ROSTUDIO_PERF_SSAO`, `ROSTUDIO_PERF_SHADOWS`,
+  `ROSTUDIO_PERF_GRASS`, `ROSTUDIO_PERF_BLOOM`, `ROSTUDIO_PERF_FPS`,
+  `ROSTUDIO_PERF_PRESENT`, `ROSTUDIO_PERF_IDLE`; the values are the
+  dialog's ids, `rostudio_settings.rs` `OPTS`) that wins over the saved
   choice for the run.
 - **View > GPU Driver** (`src/graphics_settings.rs`) names the adapter,
   backend and driver the 3D view runs on (Vulkan is the one wanted; a GL
   fallback is slow), says when weak-GPU mode is on and why, and on Android
   holds the Mesa driver switch ("Turnip driver" below).
-- **Measuring**: the status bar's fps (`RustudioApp::ui`) counts the
+- **Measuring**: the status bar's fps (`RoStudioApp::ui`) counts the
   frames that followed the frame before at once — asked for, or brought by
   a touch — and leaves out the first after a pause (a still editor at 5
   frames a second is idle, not slow). The MicroProfiler (View >
   MicroProfiler; docs/PROFILING.md) is the same window as on a desktop and
-  reads `.rsprof` captures; `RUSTUDIO_GPU_TIMING=1` adds the GPU time per
+  reads `.rsprof` captures; `ROSTUDIO_GPU_TIMING=1` adds the GPU time per
   pass group from timestamp queries where the driver has them inside
   encoders (`gpu_timing.rs`; Adreno and Mali do, through Turnip and PanVK
-  too). And "debug build" in the start-up line (`rustudio … starting`) is
+  too). And "debug build" in the start-up line (`rostudio … starting`) is
   the answer before any of that: the debug APK runs the editor at
   opt-level 1 with debug assertions in every crate, several times slower
   than the release APK.
@@ -725,26 +725,26 @@ Settings > rustudio, and the MicroProfiler). What a phone gets from it:
 Switches for a device, which has no shell environment to launch from:
 
 ```
-adb shell setprop debug.rustudio.env "RUSTUDIO_PERF_SSAO=off RUSTUDIO_PERF_RESOLUTION=50"
+adb shell setprop debug.rostudio.env "ROSTUDIO_PERF_SSAO=off ROSTUDIO_PERF_RESOLUTION=50"
 ```
 
-then relaunch (`setprop debug.rustudio.env ""` clears). Space-separated
-`RUSTUDIO_*=value` pairs, 91 characters at most (`android::export_env`):
-the `RUSTUDIO_PERF_*` rows above, `RUSTUDIO_LOWEND`,
-`RUSTUDIO_AUTO_QUALITY_LEVEL`, `RUSTUDIO_QUALITY_TRACE`,
-`RUSTUDIO_GPU_TIMING`, `RUSTUDIO_FRAME_LATENCY` (swapchain images less
-one, 1 to 3; below), `RUSTUDIO_PRESENT_MODE` (`fifo`, `relaxed`,
+then relaunch (`setprop debug.rostudio.env ""` clears). Space-separated
+`ROSTUDIO_*=value` pairs, 91 characters at most (`android::export_env`):
+the `ROSTUDIO_PERF_*` rows above, `ROSTUDIO_LOWEND`,
+`ROSTUDIO_AUTO_QUALITY_LEVEL`, `ROSTUDIO_QUALITY_TRACE`,
+`ROSTUDIO_GPU_TIMING`, `ROSTUDIO_FRAME_LATENCY` (swapchain images less
+one, 1 to 3; below), `ROSTUDIO_PRESENT_MODE` (`fifo`, `relaxed`,
 `mailbox`, `immediate`, `vsync`, `novsync`; a mode the surface lacks falls
-back to FIFO), `RUSTUDIO_NO_PERF_HINT` (no ADPF hint session for the
-frame thread; below), `RUSTUDIO_TURNIP` (0|1|force), `RUSTUDIO_GPU_TURBO`
-(1), `RUSTUDIO_TU_DEBUG` (Turnip's flags; "Turnip driver" below),
-`RUSTUDIO_SYSTEM_BARS` (1: the navigation and status bars stay, instead of
+back to FIFO), `ROSTUDIO_NO_PERF_HINT` (no ADPF hint session for the
+frame thread; below), `ROSTUDIO_TURNIP` (0|1|force), `ROSTUDIO_GPU_TURBO`
+(1), `ROSTUDIO_TU_DEBUG` (Turnip's flags; "Turnip driver" below),
+`ROSTUDIO_SYSTEM_BARS` (1: the navigation and status bars stay, instead of
 immersive mode).
 
 ### The frame's pacing on Android
 
 - **Three swapchain images** (`offscreen::frame_latency`,
-  crates/rustudio-player; `RUSTUDIO_FRAME_LATENCY` 1 to 3 overrides):
+  crates/rostudio-player; `ROSTUDIO_FRAME_LATENCY` 1 to 3 overrides):
   egui's low-latency default asks for one frame of latency, two images.
   Android's compositor keeps the image on screen until it has latched the
   next one, so with two images every frame first waits for that — a vsync
@@ -759,12 +759,12 @@ immersive mode).
   eframe loop hasn't, and an unpaced Mailbox loop on a phone draws as
   fast as the GPU allows, heat and battery for frames the display never
   shows (the standalone player keeps vsync for the same reason).
-  `RUSTUDIO_PRESENT_MODE=mailbox` for a measurement. The display's
+  `ROSTUDIO_PRESENT_MODE=mailbox` for a measurement. The display's
   refresh rate (`Display.getRefreshRate`, `app.rs display_refresh_hz`: a
   phone that switches between 60 and 120 Hz says which it is on) is the
   governor hint's budget.
 - **The CPU governor told the frame budget** (`src/android/perf_hint.rs`;
-  `RUSTUDIO_NO_PERF_HINT` turns it off): Android's performance hints
+  `ROSTUDIO_NO_PERF_HINT` turns it off): Android's performance hints
   (ADPF, `PerformanceHintManager`, API 31+). A frame loop that works for
   8 ms and then waits 25 ms for the display looks idle to the governor,
   which keeps the big core at its lowest clock — the 8 ms become 15, the
@@ -801,18 +801,18 @@ again while nothing in it changed, a lite shader for the lowest levels
 arrays, half-size sun shadow tiles at the low levels, one `vkQueueSubmit`
 a frame through egui's paint callback, a per-frame perf line in logcat.
 The measurements that motivated each are in the port's previous patch,
-the one against 0.3.2 (its `crates/rustudio-render/src/graphics.rs` and
+the one against 0.3.2 (its `crates/rostudio-render/src/graphics.rs` and
 this file's "Graphics quality" section there).
 
 ## Luau native code (`--!native`): `vendor/luau0-src`, `.cargo/config.toml`
 
 Upstream turned Luau's code generator on (mlua's `luau-jit`,
-crates/rustudio-engine/Cargo.toml): a `--!native` module and an
+crates/rostudio-engine/Cargo.toml): a `--!native` module and an
 `@native` function run as machine code, as in Roblox, which has native
 code on Android and iOS too; every other chunk stays interpreted
 (`luau_codegen_compile_native`, vendor mlua `state/raw.rs`).
-`RUSTUDIO_NO_NATIVE=1` turns it off — on a phone `adb shell setprop
-debug.rustudio.env "RUSTUDIO_NO_NATIVE=1"`, then relaunch. The phone
+`ROSTUDIO_NO_NATIVE=1` turns it off — on a phone `adb shell setprop
+debug.rostudio.env "ROSTUDIO_NO_NATIVE=1"`, then relaunch. The phone
 build keeps it, which took three things a Rust-linked Android library
 doesn't get by itself. None of them shows on a desktop, and `cargo
 check` of the Android target is blind to all three (it links nothing):
@@ -825,7 +825,7 @@ check` of the Android target is blind to all three (it links nothing):
   `libclang_rt.builtins-aarch64-android.a`, so the reference stayed
   undefined — a shared library links anyway — and the first APK of the
   rebased port died in `NativeActivity.onCreate`: `dlopen failed: cannot
-  locate symbol "__clear_cache" referenced by librustudio_android.so`.
+  locate symbol "__clear_cache" referenced by librostudio_android.so`.
   `CodeAllocator.cpp flushInstructionCache` now does the maintenance
   inline on Android (compiler-rt's own sequence for AArch64: `dc cvau`
   over the data cache lines, `ic ivau` over the instruction cache lines,
@@ -838,7 +838,7 @@ check` of the Android target is blind to all three (it links nothing):
   libc++_shared.so included (`llvm-readelf --dyn-syms` shows no
   `_Unwind_*` there), so with the shared libc++ an exception thrown by
   its `__cxa_throw` is unwound by *its* copy, which has never heard of
-  the tables Luau handed to the copy inside librustudio_android.so: the
+  the tables Luau handed to the copy inside librostudio_android.so: the
   first `error()` under a `--!native` function would have ended in
   `std::terminate`. The Android targets therefore link libc++ statically
   (`.cargo/config.toml` `[env]`: `CXXSTDLIB_aarch64_linux_android =
@@ -854,7 +854,7 @@ check` of the Android target is blind to all three (it links nothing):
   nothing out of a static archive — native code would silently stay off
   if nothing else dragged that member of libunwind.a in. The Android
   build defines `LUAU_ENABLE_REGISTER_FRAME` (luau0-src `lib.rs`), and
-  `crates/rustudio-android/build.rs` links the library with
+  `crates/rostudio-android/build.rs` links the library with
   `-Wl,--no-undefined`: a symbol that no NEEDED library provides is a
   build error now, not a logcat line after an install.
 
@@ -863,10 +863,10 @@ faster than the same code without the directive (the Script Profiler, or
 `os.clock()` around it), and `pcall(function() error("x") end)` inside a
 `--!native` function must return `false, "x"` — an abort there would
 mean the unwinder above isn't the one that threw. Without a device:
-`llvm-nm -D --undefined-only librustudio_android.so` lists what dlopen
+`llvm-nm -D --undefined-only librostudio_android.so` lists what dlopen
 will look up (nothing named `__clear_cache`), `llvm-readelf -d … | grep
 NEEDED` the libraries it may look in (no libc++_shared.so), and `llvm-nm
-librustudio_android.so | grep -E ' (__register_frame|__cxa_throw|_Unwind_RaiseException)$'`
+librostudio_android.so | grep -E ' (__register_frame|__cxa_throw|_Unwind_RaiseException)$'`
 must show all three defined (`t`/`T`) inside the library.
 
 ## Turnip driver (Snapdragon) and PanVK (Mali): `src/android/turnip.rs`
@@ -906,22 +906,22 @@ the script; `android.yml`'s `TURNIP_ZIP_URL` / `ADRENOTOOLS_ZIP_URL` /
   three digits for a 6xx, so an SoC number such as SM8250 can't pass
   for an 8xx) give an Adreno 6xx `TU_DEBUG=noconform,noubwc,nolrz` —
   the UBWC whole-device restarts, "Turnip's own switches" below — when
-  nothing set `TU_DEBUG` before it ran; rustudio does, so it switches
+  nothing set `TU_DEBUG` before it ran; rostudio does, so it switches
   UBWC off there through the switches file itself, and takes the build
   for parity. It has
   the `driver.cpp` rewrite of 4d4d482 (2026-11-17), which looks for the system's Vulkan loader
   under the vendor paths too (`/system/lib64`, `/system/vendor/lib64`,
   `/vendor/lib64`, `/odm/lib64`, `/product/lib64`, `/system_ext/lib64`:
   what HyperOS devices need), lets its own initialisation be switched
-  off (`ADRENOTOOLS_DISABLE=1`, which rustudio sets before loading it;
+  off (`ADRENOTOOLS_DISABLE=1`, which rostudio sets before loading it;
   with it on, the shim hooks only `vkGetInstanceProcAddr` /
   `vkGetDeviceProcAddr` of the system loader and sends the system's own
   callers — hwui, WebView, anything under `/system`, `/vendor`, `/apex`
   — on to the vendor's driver), carries a working PanVK (Mali) path of
   its own (`init_panvk_driver`, which opens the same
-  `libvulkan_panfrost.so` name and shares Turnip's init; rustudio opens
+  `libvulkan_panfrost.so` name and shares Turnip's init; rostudio opens
   the file through `adrenotools_open_libvulkan` itself, "PanVK" below),
-  tells a Mali the way rustudio does (`/dev/kgsl-3d0` first, then
+  tells a Mali the way rostudio does (`/dev/kgsl-3d0` first, then
   `/dev/mali0`, `ro.hardware.vulkan` / `egl`, the kbase sysfs, the
   device tree) and defaults Mesa's own WSI to mailbox presentation
   (`MESA_VK_WSI_PRESENT_MODE`; the Android swapchain is the system
@@ -937,7 +937,7 @@ the script; `android.yml`'s `TURNIP_ZIP_URL` / `ADRENOTOOLS_ZIP_URL` /
   object still in use (a GPU fault in the kernel, a KGSL panic, a
   reboot); the `adrenotools_set_turbo(false)` its init did on every
   start, a `KGSL_PROP_PWRCTRL` ioctl that some Adreno kernels crash on,
-  is gone (turbo is only on request now, `RUSTUDIO_GPU_TURBO` below);
+  is gone (turbo is only on request now, `ROSTUDIO_GPU_TURBO` below);
   the GSL alloc / free hooks and the pending GPU mapping are under a
   mutex (Vulkan calls them from several threads); handle leaks and an
   unaligned `MAP_FIXED` are fixed. `libadrenotools.so` and
@@ -953,7 +953,7 @@ the script; `android.yml`'s `TURNIP_ZIP_URL` / `ADRENOTOOLS_ZIP_URL` /
   <https://github.com/TouseefX/libadrenotools-native/releases/download/V0.7/libadrenotools-arm64-v8a.zip>,
   is the last one; with it HyperOS keeps the device's driver, as below,
   and its own initialisation, which has no off switch, is run by
-  rustudio and not relied on). The app reads which build it has off the
+  rostudio and not relied on). The app reads which build it has off the
   file (`turnip::Shim`: the `/vendor/lib64/libvulkan.so` and
   `ADRENOTOOLS_DISABLE` strings) and logs it: `turnip: libadrenotools in
   this APK: vendor loader paths yes, own initialisation switchable off
@@ -984,12 +984,12 @@ the script; `android.yml`'s `TURNIP_ZIP_URL` / `ADRENOTOOLS_ZIP_URL` /
 Another build goes in with `TURNIP_ZIP=<url or file>` /
 `ADRENOTOOLS_ZIP=<url or file>` / `PANVK_ZIP=<url or file, zip or bare .so>`
 (a `*_SHA256` beside it is checked when given), or by dropping the `.so` files into
-`crates/rustudio-android/libs/arm64-v8a/` by hand (kept unless `FORCE=1`).
+`crates/rostudio-android/libs/arm64-v8a/` by hand (kept unless `FORCE=1`).
 
 **How the swap works.** `tools/android/fetch-turnip.sh` (run by the
 workflow for the arm64 APK; a manual run can point `turnip_zip` /
 `adrenotools_zip` at other zips or turn `turnip` off) puts the libraries
-into `crates/rustudio-android/libs/arm64-v8a/`, which `manifest.yaml`
+into `crates/rostudio-android/libs/arm64-v8a/`, which `manifest.yaml`
 lists as xbuild `runtime_libs`, so they land in the APK's `lib/arm64-v8a`
 and, since xbuild stores libraries compressed and the manifest doesn't
 say `extractNativeLibs=false`, the installer unpacks them into the app's
@@ -1025,7 +1025,7 @@ screen is up — `turnip::activate()`:
    files in the APK. Anything else keeps the device's driver, with one
    `turnip: not used — …` line in logcat (`turnip: device: …` before it
    lists everything the decision read), and the window doesn't offer the
-   switch. `RUSTUDIO_TURNIP=force` skips the GPU, model, HyperOS and
+   switch. `ROSTUDIO_TURNIP=force` skips the GPU, model, HyperOS and
    Android-version checks for a run (the driver is still the device's
    kind: PanVK on a Mali, Turnip elsewhere). For PanVK the checks are
    the Mali ones under "PanVK" below, then the same HyperOS, Android 12
@@ -1094,8 +1094,8 @@ functions only (hooking everything Vulkan was its earlier way and
 unsafe) and routes callers from the system's own libraries and UI
 threads back to the vendor's driver; but it needs the JavaVM, the
 Application context and a thread of its own to settle, and whether it
-is in place when wgpu loads is a race rustudio would have to wait out.
-The loader handle of rustudio's own and the pre-built wgpu objects need
+is in place when wgpu loads is a race rostudio would have to wait out.
+The loader handle of rostudio's own and the pre-built wgpu objects need
 none of it, so the patch is switched off (`ADRENOTOOLS_DISABLE=1`) where
 the shim honours that, and with an older shim run but not relied on
 (its leaked frame is settled by `settle_system_loader` when the editor
@@ -1104,9 +1104,9 @@ vendor's loader uniformly).
 
 **Switches.** View > GPU Driver has the checkbox (a marker
 file `files/turnip/off`; takes effect at the next start). From adb:
-`RUSTUDIO_TURNIP=0` keeps the device's driver, `=1` ignores the window's
+`ROSTUDIO_TURNIP=0` keeps the device's driver, `=1` ignores the window's
 choice and the failed-start marker, `=force` also skips the device checks
-(for a Snapdragon the properties don't name). `RUSTUDIO_GPU_TURBO=1`
+(for a Snapdragon the properties don't name). `ROSTUDIO_GPU_TURBO=1`
 asks libadrenotools for the GPU's top clocks (`adrenotools_set_turbo`, a
 KGSL property; thermal limits still apply; works with either driver) —
 with care: the `KGSL_PROP_PWRCTRL` ioctl behind it crashes some Adreno
@@ -1144,7 +1144,7 @@ Turnip on Adreno 6xx by itself, at no measurable cost there: 18.2
 against 19.5 ms of GPU time per frame). A Snapdragon 865 device here
 restarted the same way with the libadrenotools build that had the
 fork's reboot fixes of 2026-11-18 (the GSL free hook, the PWRCTRL
-ioctl) in, so those were not the whole story. rustudio puts `noubwc`
+ioctl) in, so those were not the whole story. rostudio puts `noubwc`
 in the switches file on an Adreno 6xx (`turnip::default_switches`:
 the file's first write, and once for a file written by an earlier
 build — `files/turnip/default-noubwc` beside it remembers, so unticking
@@ -1154,7 +1154,7 @@ so it is in force from the first frame of the next start. Adreno 7xx
 and up keep compression: no such report, and it is worth bandwidth
 there. libadrenotools-native 8c7d9f5's constructor defaults
 `TU_DEBUG=noconform,noubwc,nolrz` on a 6xx as well, but only when
-nothing set `TU_DEBUG` before it ran, which rustudio does
+nothing set `TU_DEBUG` before it ran, which rostudio does
 (`TU_DEBUG_BASE`); the switch here does not depend on it. The logcat line: `turnip: TU_DEBUG=…;
 switches (…/files/turnip/debug): dynamic,nolrz,noubwc` (and, the first
 time, `turnip: noubwc joins the switches on by default on this GPU
@@ -1184,13 +1184,13 @@ device: untick LRZ off, tick LRZ fast clear off — chunks staying means
 `nolrzfc` alone would do, which keeps most of LRZ's early rejection. To
 try LRZ with a newer Turnip build (`TURNIP_ZIP_URL`): untick it. The start-time `TU_DEBUG` is `turnip::TU_DEBUG_BASE`
 (the fork's list less `dynamic`; the names Mesa doesn't know are
-harmless), and `RUSTUDIO_TU_DEBUG=<flags>` replaces it for a run (the
+harmless), and `ROSTUDIO_TU_DEBUG=<flags>` replaces it for a run (the
 file's flags still add to it). A flag in `TU_DEBUG` can't be turned off
 at runtime (Mesa warns so in logcat). The fork's constructor sets more
 of Mesa's environment than `TU_DEBUG` (its `global_atomic_init`): among
 it `MESA_VK_WSI_PRESENT_MODE=mailbox`, which makes Mesa's WSI present in
 mailbox mode whatever the swapchain asks for — so under Turnip
-`RUSTUDIO_PRESENT_MODE` and wgpu's FIFO default don't apply, and frames
+`ROSTUDIO_PRESENT_MODE` and wgpu's FIFO default don't apply, and frames
 are rendered unthrottled and dropped rather than paced (the 120 fps
 measured below is the panel's rate); `tu_override_uncached_as_cache_coherent=true`
 (a driconf option: write-combined host-visible memory is served from the
@@ -1202,7 +1202,7 @@ no-op elsewhere); `MESA_SHADER_CACHE_MAX_SIZE=4G`; and
 and removed after the editor's second frame (`turnip::mark_healthy`); a
 start that dies in between leaves it, and the next start turns it into
 `failed`, keeps the device's driver and says so in logcat and in the
-window ("Try again" clears it; so does `RUSTUDIO_TURNIP=1`). When
+window ("Try again" clears it; so does `ROSTUDIO_TURNIP=1`). When
 libadrenotools' initialisation fails without crashing (the driver file
 missing, the hook not taking: its own lines are under the logcat tag
 `AdrenoToolsPatch`), `adrenotools_open_libvulkan` returns nothing or the
@@ -1219,19 +1219,19 @@ page-size device (Android 15+, some Pixels) needs libraries aligned for
 it, which these prebuilt ones may not be — the loader then refuses them
 and the device's driver stays.
 
-`adb shell setprop debug.rustudio.env "RUSTUDIO_TURNIP=0"` is the quick
+`adb shell setprop debug.rostudio.env "ROSTUDIO_TURNIP=0"` is the quick
 A/B against the vendor's driver; egui_wgpu's "Using wgpu adapter" line
 and View > GPU Driver name the adapter.
 
 *Something draws wrong* (geometry missing, flickering, a pass's result
 stale) — in this order, each a minute: (1) is it the driver? logcat
-(`adb logcat -s rustudio AdrenoToolsPatch mesa`) with
-`RUSTUDIO_QUALITY_TRACE=1` for `render quality N -> M` lines while it
+(`adb logcat -s rostudio AdrenoToolsPatch mesa`) with
+`ROSTUDIO_QUALITY_TRACE=1` for `render quality N -> M` lines while it
 happens — Automatic quality stepping down shortens the draw distance
 (500–1200 studs at levels 1–3, `quality.rs` `DRAW_DISTANCE`), and parts
 and terrain chunks wholly beyond it aren't drawn on either driver;
 Graphics quality Manual in the Performance settings, or
-`RUSTUDIO_AUTO_QUALITY_LEVEL=21`, tells. (2) `RUSTUDIO_TURNIP=0`: the same on
+`ROSTUDIO_AUTO_QUALITY_LEVEL=21`, tells. (2) `ROSTUDIO_TURNIP=0`: the same on
 the vendor's driver means the renderer, not Turnip. (3) Turnip's
 switches, top down, one at a time, watching the scene (LRZ off is already
 on by default; with a Turnip build that has it off, LRZ off fixing it
@@ -1278,9 +1278,9 @@ driver, an unreadable `gpuinfo` lets the probe decide. With the pinned
 shim (4d4d482) that is all: its own initialisation is switched off
 (`ADRENOTOOLS_DISABLE=1`), its constructor sets PanVK's environment
 (`PAN_I_WANT_A_BROKEN_VULKAN_DRIVER=1`, which the driver wants before it
-enumerates a device — rustudio sets it too, in case the shim's Mali
+enumerates a device — rostudio sets it too, in case the shim's Mali
 test and its own differ — `PAN_MESA_DEBUG=kbase` for Mesa's GL side,
-which nothing here loads, `PAN_VK_DEBUG=sync`, …), and rustudio's own
+which nothing here loads, `PAN_VK_DEBUG=sync`, …), and rostudio's own
 PanVK-backed loader is what wgpu gets. With an older shim that has no
 off switch (V0.7, 4a084a5) one more check: the device tree's model
 string (`/proc/device-tree/model`) must not say "Mali"
@@ -1314,18 +1314,18 @@ what the next start uses.
 
 Found on devices with the phase-1 APKs; the fixes are in the table above
 and here. What a report from a device should carry: `adb logcat -s
-rustudio` filtered to `soft keyboard` (each height change, the focus
+rostudio` filtered to `soft keyboard` (each height change, the focus
 release), `clipboard` (each copy put on the system clipboard, each read
 and its length, or "no clip"), `text menu` (open, cut, copy, paste,
 select all), `render quality` (each Automatic level change, with
-`RUSTUDIO_QUALITY_TRACE=1`) and `memory:` (the resident size each 256 MB
+`ROSTUDIO_QUALITY_TRACE=1`) and `memory:` (the resident size each 256 MB
 it grows, with the place being opened: `src/android/memory.rs`). For a
 crash: `adb logcat -b crash -d` (debuggerd's tombstone: the
 signal, an abort's message — `memory allocation of N bytes failed` for
 one out of memory — and every thread's stack) and `adb shell dumpsys
-activity exit-info com.logosforgestudios.rustudio` (the reason and the memory at the
+activity exit-info com.logosforge.studios.rostudio` (the reason and the memory at the
 end: `reason=2 (SIGNALED) status=6` is SIGABRT, `status=11` SIGSEGV,
-`reason=3 (LOW_MEMORY)` the system's killer). `crates/rustudio-core/src/crash.rs` no longer
+`reason=3 (LOW_MEMORY)` the system's killer). `crates/rostudio-core/src/crash.rs` no longer
 captures a backtrace in the fatal-signal handler on Android: it writes
 the note and hands the signal to debuggerd at once. The backtrace ran
 under a 5 s alarm and, in a process at several GB, the alarm won — the
@@ -1345,7 +1345,7 @@ also echoed to logcat at the next start.
   so an early lost redraw can't leave the splash up; `App::save` keeps the
   layout at eframe's save moments (the surface going away).
   The hook gets the `ANativeActivity` from the library's own entry point
-  (`rustudio_on_create`, named by `android.app.func_name` in
+  (`rostudio_on_create`, named by `android.app.func_name` in
   manifest.yaml), not from `AndroidApp::activity_as_ptr()`, which is the
   Java `Activity`'s JNI reference: the first phase-2 APK read that as the
   struct and crashed at start (`SIGSEGV` at a small address in
@@ -1355,7 +1355,7 @@ also echoed to logcat at the next start.
   builds. A first run now renders the view at 75% resolution in weak-GPU
   mode (Performance settings; "Frame time on a phone"), and `x build
   --release` (or the `profiling` profile) is the build to judge speed by;
-  `RUSTUDIO_PERF_RESOLUTION` overrides.
+  `ROSTUDIO_PERF_RESOLUTION` overrides.
 - **Clipboard.** egui-winit has no Android clipboard, and the soft
   keyboard has no Ctrl: the long-press menu on text fields
   (`android/text_menu.rs`) and the mirror in `android/clipboard.rs`.
@@ -1419,9 +1419,9 @@ also echoed to logcat at the next start.
   `onActivityResult`, so the system document picker can't hand a choice
   back; the in-app picker lists the app's own folder without any
   permission and offers a button for shared storage (All files access on
-  API 30+, the runtime permission below). "Open with rustudio" from a
+  API 30+, the runtime permission below). "Open with rostudio" from a
   Files app needs nothing.
-- **Panels didn't scroll, no camera on touch.** `crates/rustudio-engine/src/touch_input.rs`.
+- **Panels didn't scroll, no camera on touch.** `crates/rostudio-engine/src/touch_input.rs`.
 - **Start Page lists wouldn't scroll / taps misfired.** The finger layer
   ran there too, with no viewport to publish its zones, over a page that
   is plain egui; it is off until a place opens (see "Fingers").
@@ -1444,7 +1444,7 @@ also echoed to logcat at the next start.
   above has the renderer-side check). Not to be confused with Automatic
   quality stepping down and shortening the draw distance, which also
   drops far chunks — on either driver, logged as `render quality N -> M`
-  with `RUSTUDIO_QUALITY_TRACE=1`.
+  with `ROSTUDIO_QUALITY_TRACE=1`.
 
 - **Dead taps on GUI buttons, the keyboard flapping.** Not the Luau VM:
   the lift's `PointerGone` in the same frame as the release (see
@@ -1470,7 +1470,7 @@ also echoed to logcat at the next start.
   status:
   1. *A second activity.* The editor's activity had xbuild's default
      `launchMode` (`singleTop`); a VIEW intent from a file manager while
-     rustudio ran (its task in the background, or the intent without
+     rostudio ran (its task in the background, or the intent without
      `FLAG_ACTIVITY_NEW_TASK`) made Android create a second instance of
      the activity in the same process. `NativeActivity` ran the
      library's entry point for it, the glue started a second
@@ -1502,14 +1502,14 @@ also echoed to logcat at the next start.
      them.
   A Rust panic on the editor's thread read the same way: android-
   activity's glue catches a panic out of `android_main`, logs it
-  (logcat, not under the rustudio tag) and finishes the Activity
+  (logcat, not under the rostudio tag) and finishes the Activity
   gracefully, and the destroy hook then left the process with status 0.
   `android::run` catches the panic itself now: the panic message and
-  the crash report's path go to logcat under `rustudio` at error level,
+  the crash report's path go to logcat under `rostudio` at error level,
   and the process leaves with status 101 (an eframe error: status 2).
   The report (`crash::install`'s hook: message and backtrace) is echoed
   to Output and logcat at the next start. So, after any exit the
-  exit-info calls `EXIT_SELF`: relaunch, then `adb logcat -d -s rustudio
+  exit-info calls `EXIT_SELF`: relaunch, then `adb logcat -d -s rostudio
   RustStdoutStderr RustPanic | grep -B2 -A40 -iE "panic|second
   activity|leaving the process"`.
 - **Status 101 a few minutes into a large place** (S20 Ultra, 11-17,
@@ -1535,18 +1535,18 @@ also echoed to logcat at the next start.
      exit 101 for a frame that could have gone on without the one
      write. On Android the device now has an uncaptured-error handler
      (`android::install_gpu_error_handler`): the error's text goes to
-     logcat under `rustudio` (the first 20 in full, a count after that),
+     logcat under `rostudio` (the first 20 in full, a count after that),
      and the frame goes on. Desktop keeps wgpu's default (the panic names the
      bug while developing).
 - **Status 101 again (S20 Ultra, 11-18 06:07, pss 1.7 GB, LBG).** With
   the GPU error handler in, a 101 is a Rust panic proper (an index,
   an unwrap, a slice) on the editor's thread; which one, only its
   report says, and none came with that run. The report is now written
-  where a PC can read it — `Android/data/com.logosforgestudios.rustudio/files/
+  where a PC can read it — `Android/data/com.logosforge.studios.rostudio/files/
   crash/<timestamp>-<pid>.txt` (`crash::dir`), not the private cache
   folder — and the next start names it in Output and logcat
-  (`rustudio crashed last time: panic in thread 'main' at
-  src/x.rs:123 — message`). To report one: `adb logcat -d -s rustudio
+  (`rostudio crashed last time: panic in thread 'main' at
+  src/x.rs:123 — message`). To report one: `adb logcat -d -s rostudio
   RustPanic RustStdoutStderr` right after (the panic line and the
   report's path at error level), or relaunch and copy the Output line,
   or pull the file over USB.
@@ -1560,16 +1560,16 @@ also echoed to logcat at the next start.
   and `StarterPlayer.PlayerModule` only with the flag Enabled (LBG,
   Default, with its own fork of `PlayerModule` in StarterPlayerScripts:
   the fork kept, the engine's `PlayerScriptsLoader` added;
-  `crates/rustudio-core/src/default_scripts.rs`, docs/ENGINE-GAPS.md "A new place got the
+  `crates/rostudio-core/src/default_scripts.rs`, docs/ENGINE-GAPS.md "A new place got the
   Input Action System PlayerScripts"); (2) no menu or chat button over the game was upstream's state
   on every platform (Esc and `/` only) — the top bar above; (3) the
   shop rows and player list running off their frames were
   `UIListLayout.Wraps` (90 of the place's 250 lists), ignored upstream —
-  `crates/rustudio-engine/src/gui_walk.rs list_lines`; the glows behind its frames are
-  `UIShadow` (138), now drawn (`crates/rustudio-engine/src/gui_fx.rs shadow`).
+  `crates/rostudio-engine/src/gui_walk.rs list_lines`; the glows behind its frames are
+  `UIShadow` (138), now drawn (`crates/rostudio-engine/src/gui_fx.rs shadow`).
 - **Dead at start after the rebase onto v0.3.3-alpha.2 (11-20):
   `java.lang.UnsatisfiedLinkError: … dlopen failed: cannot locate symbol
-  "__clear_cache" referenced by librustudio_android.so` in
+  "__clear_cache" referenced by librostudio_android.so` in
   `NativeActivity.onCreate`, twice (the relaunch too).** Upstream's new
   Luau code generator (`luau-jit`): its instruction-cache flush is a
   call into compiler-rt's builtins on AArch64, which a Rust link has no
@@ -1586,7 +1586,7 @@ also echoed to logcat at the next start.
   presentation, which nothing drained any more, fed every finger it had
   ever seen to the gesture recognizer again each frame — a list and a
   frame time growing with every touch event, the likely "crash" (a
-  freeze the system ends leaves no rustudio log; the exit-info says
+  freeze the system ends leaves no rostudio log; the exit-info says
   `LOW_MEMORY` or an ANR). "Fingers in Play" step 4 has the fix and its
   test. (2) `ScreenInsets.TopbarSafeInsets` was laid out as
   CoreUISafeInsets; it is the top bar's free area now (`mech::
@@ -1595,7 +1595,7 @@ also echoed to logcat at the next start.
   on (`G.core_gui_on`). (3) Two viewport pipeline sets before the first
   frame — "Frame time on a phone", with the `[startup]` lines that now
   time a start. (4) The player-scripts policy was checked against the
-  DevForum (`crates/rustudio-core/src/default_scripts.rs`): a fork of
+  DevForum (`crates/rostudio-core/src/default_scripts.rs`): a fork of
   the old character `Sound` script now keeps Roblox's
   `RbxCharacterSounds` out, the rest already matched.
 - **The second report on that build (11-21): the baseplate "crash" gone,
@@ -1606,8 +1606,8 @@ also echoed to logcat at the next start.
   Roblox's RunService instance is *named* "Run Service", and LBG's
   character modules (`CharacterStorage.*.M1` / `FrontDash`, 15 of them)
   read `game["Run Service"]`; the module failed to load, so
-  `Controls:880` indexed nil with `FrontDash`. rustudio names services
-  by class (`doc.rs default_instance_name`, the table rustudio-net
+  `Controls:880` indexed nil with `FrontDash`. rostudio names services
+  by class (`doc.rs default_instance_name`, the table rostudio-net
   shares), so the DataModel's child lookup takes the Roblox name as an
   alias (`mech::service_class_for_name`, `runtime.rs find_named_child`:
   `game["Run Service"]`, `FindFirstChild`, `WaitForChild`). (2) `Unable
@@ -1634,7 +1634,7 @@ also echoed to logcat at the next start.
 1. ~~Touch for the game~~ ("Fingers in Play"). Left: GuiObject's own
    `TouchLongPress / Pan / Pinch / Rotate / Swipe`, `TouchDrag`.
 2. ~~Device properties and sensors~~ (`device_prop()`,
-   `crates/rustudio-engine/src/device_sensors.rs`).
+   `crates/rostudio-engine/src/device_sensors.rs`).
 3. Haptics (`HapticService`, `HapticEffect`) through `jni::vibrate*`.
 4. ~~Soft keyboard for a game's TextBoxes~~ (`OnScreenKeyboardVisible /
    Position / Size`, `ReturnPressedFromOnScreenKeyboard`, the view

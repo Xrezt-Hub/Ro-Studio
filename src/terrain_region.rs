@@ -224,7 +224,7 @@ impl Region {
 
     /// A TerrainRegion's cells back from its SmoothGrid and extents
     /// (ExtentsMax inclusive, as Studio saves it). A grid holding cells
-    /// from (0, 0, 0) outside the extents (rustudio's round 25 copies) is
+    /// from (0, 0, 0) outside the extents (rostudio's round 25 copies) is
     /// read as region cells.
     pub fn from_smooth_grid(bytes: &[u8], min: [i32; 3], max: [i32; 3]) -> Result<Region, String> {
         let v = Voxels::decode(bytes)?;
@@ -378,7 +378,7 @@ mod tests {
         assert_eq!(r.size, [4, 2, 4]);
         assert_eq!(r.get([0, 0, 0]).0, 10, "Snow first");
         assert_eq!(r.get([3, 1, 3]).0, 2, "Grass last");
-        // rustudio writes the same blob.
+        // rostudio writes the same blob.
         assert_eq!(Voxels::decode(&r.to_smooth_grid([10, 1, 20])).unwrap().encode(), v.encode());
     }
 }

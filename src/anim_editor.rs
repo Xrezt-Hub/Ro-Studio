@@ -15,10 +15,10 @@ use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use glam::{Mat3, Quat, Vec3};
 use rbx_dom_weak::types::{CFrame, Enum, Ref, Variant};
 use rbx_dom_weak::{ustr, InstanceBuilder};
-use rustudio_core::doc::Document;
-use rustudio_core::math::{v3, Xform};
-use rustudio_engine::rig::{write_pose, Rig};
-use rustudio_engine::ti;
+use rostudio_core::doc::Document;
+use rostudio_core::math::{v3, Xform};
+use rostudio_engine::rig::{write_pose, Rig};
+use rostudio_engine::ti;
 
 use crate::app::Editor;
 
@@ -76,9 +76,9 @@ struct PublishDialog {
     name: String,
     description: String,
     creator_group_id: Option<u64>,
-    groups: Vec<rustudio_account::cloud::GroupInfo>,
+    groups: Vec<rostudio_account::cloud::GroupInfo>,
     groups_loading: bool,
-    groups_rx: Option<Receiver<Result<Vec<rustudio_account::cloud::GroupInfo>, String>>>,
+    groups_rx: Option<Receiver<Result<Vec<rostudio_account::cloud::GroupInfo>, String>>>,
     status: PublishStatus,
     rx: Option<Receiver<Result<u64, String>>>,
 }
@@ -125,7 +125,7 @@ pub(crate) fn build_publish_dom(doc: &Document, refs: &[Ref]) -> Result<(rbx_dom
 }
 
 pub(crate) fn serialize_publish_dom(dom: &mut rbx_dom_weak::WeakDom, roots: &[Ref]) -> Result<Vec<u8>, String> {
-    rustudio_core::doc::sanitize_dom_for_serialization(dom, roots);
+    rostudio_core::doc::sanitize_dom_for_serialization(dom, roots);
     let mut bytes = Vec::new();
     rbx_binary::to_writer(&mut bytes, dom, roots)
         .map_err(|e| format!("Serialization failed: {e}"))?;
@@ -410,9 +410,9 @@ impl AnimEditorState {
         self.publish.is_some()
             || (!self.plugin_popup_dismissed
                 && matches!(
-                    rustudio_core::studio_content::download_ui_status(),
-                    rustudio_core::studio_content::DownloadUiStatus::Downloading(_)
-                        | rustudio_core::studio_content::DownloadUiStatus::OfflineError(_)
+                    rostudio_core::studio_content::download_ui_status(),
+                    rostudio_core::studio_content::DownloadUiStatus::Downloading(_)
+                        | rostudio_core::studio_content::DownloadUiStatus::OfflineError(_)
                 ))
     }
 
@@ -778,7 +778,7 @@ fn is_animatable_target(doc: &Document, r: Ref) -> bool {
     let Some(inst) = doc.dom.get_by_ref(r) else {
         return false;
     };
-    if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+    if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
         return true;
     }
     if inst.class == "Model" {
@@ -790,7 +790,7 @@ fn is_animatable_target(doc: &Document, r: Ref) -> bool {
             if is_anim_data_subtree_class(d.class.as_str()) {
                 continue;
             }
-            if rustudio_core::doc::is_a(d.class.as_str(), "BasePart") {
+            if rostudio_core::doc::is_a(d.class.as_str(), "BasePart") {
                 return true;
             }
             stack.extend_from_slice(d.children());
@@ -1077,7 +1077,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                     motor_stripped: stripped_name,
                 });
             };
-            if rustudio_core::doc::is_a(root_inst.class.as_str(), "BasePart") {
+            if rostudio_core::doc::is_a(root_inst.class.as_str(), "BasePart") {
                 if seen_refs.insert(rig_r) {
                     push_part(&mut out, rig_r, root_inst.name.clone(), String::new());
                 }
@@ -1089,7 +1089,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                     if is_anim_data_subtree_class(inst.class.as_str()) {
                         continue;
                     }
-                    if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart")
+                    if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart")
                         && seen_refs.insert(cur)
                     {
                         let p0 = doc
@@ -1110,7 +1110,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                             && doc.exists(pp)
                             && doc
                                 .class_of(pp)
-                                .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) =>
+                                .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) =>
                     {
                         Some(pp)
                     }
@@ -1136,7 +1136,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                     if is_anim_data_subtree_class(inst.class.as_str()) {
                         continue;
                     }
-                    if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart")
+                    if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart")
                         && seen_refs.insert(cur)
                     {
                         let p0 = doc
@@ -1175,7 +1175,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                 motor_stripped: stripped_name,
             });
         };
-        if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+        if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
             if seen_refs.insert(er) {
                 push_extra(&mut out, er, inst.name.clone(), String::new());
             }
@@ -1184,7 +1184,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                 Some(Variant::Ref(p))
                     if p.is_some()
                         && doc.exists(p)
-                        && doc.class_of(p).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) =>
+                        && doc.class_of(p).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) =>
                 {
                     Some(p)
                 }
@@ -1201,7 +1201,7 @@ fn rig_joints_with_extras(doc: &Document, rig_r: Ref, extra_parts: &[Ref]) -> Ve
                 while let Some(cur) = stack.pop() {
                     let Some(ci) = doc.dom.get_by_ref(cur) else { continue };
                     if is_anim_data_subtree_class(ci.class.as_str()) { continue; }
-                    if rustudio_core::doc::is_a(ci.class.as_str(), "BasePart") && seen_refs.insert(cur) {
+                    if rostudio_core::doc::is_a(ci.class.as_str(), "BasePart") && seen_refs.insert(cur) {
                         push_extra(&mut out, cur, ci.name.clone(), inst.name.clone());
                     }
                     for &ch in ci.children().iter().rev() {
@@ -2380,7 +2380,7 @@ fn detect_rig_floor_y(doc: &Document, rig_r: Ref, rest_root: Xform) -> f32 {
         if !is_anim_data_subtree_class(inst.class.as_str()) {
             stack.extend_from_slice(inst.children());
         }
-        if !rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+        if !rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
             continue;
         }
         if matches!(doc.prop(r, "CanCollide"), Some(Variant::Bool(false))) {
@@ -2436,7 +2436,7 @@ fn enforce_floor_contact(
             r != root_part
                 && doc
                     .class_of(r)
-                    .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+                    .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
         });
 
     let mut min_y = f32::INFINITY;
@@ -2446,7 +2446,7 @@ fn enforce_floor_contact(
         }
         if !doc
             .class_of(r)
-            .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+            .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
         {
             continue;
         }
@@ -2758,7 +2758,7 @@ fn reverse_clip_in_doc(doc: &mut Document, clip_r: Ref) -> bool {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Real Vector Icon Helpers (Tabler Icons via rustudio_engine::ti::paint)
+// Real Vector Icon Helpers (Tabler Icons via rostudio_engine::ti::paint)
 // ---------------------------------------------------------------------------
 
 /// Computes the responsive or user-resized left joint-tree column width for RuANIMATOR.
@@ -3164,7 +3164,7 @@ fn apply_pose_to_rig_with_joints(
             if j.is_bone || j.is_part || handled_motors.contains(&j.motor) {
                 continue;
             }
-            if let Some((p0, p1, c0, c1)) = rustudio_core::body::joint_frames(doc, j.motor) {
+            if let Some((p0, p1, c0, c1)) = rostudio_core::body::joint_frames(doc, j.motor) {
                 extra_joints.push((j.motor, j.motor_name.clone(), p0, p1, c0, c1));
             }
         }
@@ -3209,12 +3209,12 @@ fn apply_pose_to_rig_with_joints(
                     };
                     let xf = sanitize_xform(raw_xf);
                     doc.set_prop_live(mr, ustr("Transform"), Variant::CFrame(xf.to_cframe()));
-                    let p1_xf = rustudio_engine::ltypes::cf_mul(
-                        &rustudio_engine::ltypes::cf_mul(
-                            &rustudio_engine::ltypes::cf_mul(&p0_xf, &c0),
+                    let p1_xf = rostudio_engine::ltypes::cf_mul(
+                        &rostudio_engine::ltypes::cf_mul(
+                            &rostudio_engine::ltypes::cf_mul(&p0_xf, &c0),
                             &xf,
                         ),
-                        &rustudio_engine::ltypes::cf_inv(&c1),
+                        &rostudio_engine::ltypes::cf_inv(&c1),
                     );
                     world_parts.insert(p0, p0_xf);
                     world_parts.insert(p1, p1_xf);
@@ -3237,8 +3237,8 @@ fn apply_pose_to_rig_with_joints(
             while let Some(cur) = stack.pop() {
                 let Some(inst) = doc.dom.get_by_ref(cur) else { continue };
                 if is_anim_data_subtree_class(inst.class.as_str()) { continue; }
-                if inst.class == "WeldConstraint" && rustudio_core::body::joint_enabled(doc, cur) {
-                    if let Some((a, b)) = rustudio_core::body::joint_parts(doc, cur) {
+                if inst.class == "WeldConstraint" && rostudio_core::body::joint_enabled(doc, cur) {
+                    if let Some((a, b)) = rostudio_core::body::joint_parts(doc, cur) {
                         weld_edges.push((a, b));
                     }
                 }
@@ -3258,8 +3258,8 @@ fn apply_pose_to_rig_with_joints(
                     };
                     let held_rest = rest_map.get(&held).copied().unwrap_or_else(|| part_cframe(doc, held));
                     let free_rest = rest_map.get(&free).copied().unwrap_or_else(|| part_cframe(doc, free));
-                    let offset = rustudio_engine::ltypes::cf_mul(&rustudio_engine::ltypes::cf_inv(&held_rest), &free_rest);
-                    let free_xf = rustudio_engine::ltypes::cf_mul(&world_parts[&held], &offset);
+                    let offset = rostudio_engine::ltypes::cf_mul(&rostudio_engine::ltypes::cf_inv(&held_rest), &free_rest);
+                    let free_xf = rostudio_engine::ltypes::cf_mul(&world_parts[&held], &offset);
                     world_parts.insert(free, free_xf);
                     extra_solved.push((free, free_xf));
                     grew = true;
@@ -3332,7 +3332,7 @@ fn apply_pose_to_rig_with_joints(
             .find(|(r, _)| *r == j.part1)
             .map(|(_, cf)| Xform::from_cframe(cf))
             .unwrap_or_else(|| part_cframe(doc, j.part1));
-        let world_xf = rustudio_engine::ltypes::cf_mul(&rest_xf, &sanitize_xform(delta_xf));
+        let world_xf = rostudio_engine::ltypes::cf_mul(&rest_xf, &sanitize_xform(delta_xf));
         part_solved.push((j.part1, world_xf));
     }
     if !part_solved.is_empty() {
@@ -3641,7 +3641,7 @@ impl Editor {
                 .game
                 .doc
                 .class_of(rig_r)
-                .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+                .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
         {
             part_cframe(&self.game.doc, rig_r)
         } else {
@@ -3682,7 +3682,7 @@ impl Editor {
         };
         if has_motor || has_part {
             if let Some(root_inst) = self.game.doc.dom.get_by_ref(rig_r) {
-                if rustudio_core::doc::is_a(root_inst.class.as_str(), "BasePart") {
+                if rostudio_core::doc::is_a(root_inst.class.as_str(), "BasePart") {
                     record_part(rig_r);
                 }
                 let mut stack: Vec<Ref> = root_inst.children().to_vec();
@@ -3693,7 +3693,7 @@ impl Editor {
                     if is_anim_data_subtree_class(desc.class.as_str()) || desc.class == "Bone" {
                         continue;
                     }
-                    if rustudio_core::doc::is_a(desc.class.as_str(), "BasePart") {
+                    if rostudio_core::doc::is_a(desc.class.as_str(), "BasePart") {
                         record_part(cur);
                     }
                     stack.extend_from_slice(desc.children());
@@ -3732,7 +3732,7 @@ impl Editor {
     pub(crate) fn active_rig_joint_for_part(
         &self,
         part_r: Ref,
-    ) -> Option<(Ref, rustudio_engine::rig::Joint)> {
+    ) -> Option<(Ref, rostudio_engine::rig::Joint)> {
         if !self.ui.anim.anim_open {
             return None;
         }
@@ -3741,7 +3741,7 @@ impl Editor {
             return None;
         }
         thread_local! {
-            static RIG_JOINT_CACHE: std::cell::RefCell<Option<((u64, u64, Ref), Vec<rustudio_engine::rig::Joint>)>> =
+            static RIG_JOINT_CACHE: std::cell::RefCell<Option<((u64, u64, Ref), Vec<rostudio_engine::rig::Joint>)>> =
                 const { std::cell::RefCell::new(None) };
         }
         let key = (self.game.doc.id, self.game.doc.tree_revision, rig_r);
@@ -3779,13 +3779,13 @@ impl Editor {
                 .get(j.part0)
                 .map(|sp| sp.xf)
                 .unwrap_or_else(|| part_cframe(&self.game.doc, j.part0));
-            let base_pivot = rustudio_engine::ltypes::cf_mul(&p0, &j.c0);
+            let base_pivot = rostudio_engine::ltypes::cf_mul(&p0, &j.c0);
             let tr_pos = match self.game.doc.prop(j.motor, "Transform") {
                 Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf).pos,
                 _ => Vec3::ZERO,
             };
             let pivot = if tr_pos.length_squared() > 1e-8 {
-                rustudio_engine::ltypes::cf_mul(
+                rostudio_engine::ltypes::cf_mul(
                     &base_pivot,
                     &Xform {
                         pos: tr_pos,
@@ -3822,7 +3822,7 @@ impl Editor {
                     rot: Mat3::IDENTITY,
                 },
             };
-            let pivot = rustudio_engine::ltypes::cf_mul(&live_xf, &pivot_offset);
+            let pivot = rostudio_engine::ltypes::cf_mul(&live_xf, &pivot_offset);
             return Some((pivot.pos, pivot.rot));
         }
         None
@@ -3904,7 +3904,7 @@ impl Editor {
                     .get(j.part1)
                     .map(|sp| sp.xf)
                     .unwrap_or_else(|| part_cframe(&self.game.doc, j.part1));
-                let p0_c0 = rustudio_engine::ltypes::cf_mul(&p0_xf, &j.c0);
+                let p0_c0 = rostudio_engine::ltypes::cf_mul(&p0_xf, &j.c0);
                 self.ui.anim.ik_drag_anchor =
                     Some((j.motor, p0_c0, p1_xf.pos, start_transform, base_transforms));
             }
@@ -3931,7 +3931,7 @@ impl Editor {
             .unwrap_or_else(|| part_cframe(&self.game.doc, part_r));
         let cur_xf = part_cframe(&self.game.doc, part_r);
         let start_transform =
-            rustudio_engine::ltypes::cf_mul(&rustudio_engine::ltypes::cf_inv(&rest_xf), &cur_xf);
+            rostudio_engine::ltypes::cf_mul(&rostudio_engine::ltypes::cf_inv(&rest_xf), &cur_xf);
         Some((rig_r, part_r, part_r, p1_name, start_transform, Some((rest_xf, cur_xf))))
     }
 
@@ -3949,7 +3949,7 @@ impl Editor {
             .game
             .doc
             .class_of(motor)
-            .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+            .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
         {
             let rest_xf = self
                 .ui
@@ -3959,7 +3959,7 @@ impl Editor {
                 .find(|(r, _)| *r == motor)
                 .map(|(_, cf)| Xform::from_cframe(cf))
                 .unwrap_or_else(|| part_cframe(&self.game.doc, motor));
-            let world_xf = rustudio_engine::ltypes::cf_mul(&rest_xf, &safe_xf);
+            let world_xf = rostudio_engine::ltypes::cf_mul(&rest_xf, &safe_xf);
             write_pose(&mut self.game.doc, &[(motor, world_xf)], None);
             self.game.scene.sync(&mut self.game.doc);
             return;
@@ -4550,17 +4550,17 @@ impl Editor {
                 self.game
                     .doc
                     .set_prop_live(mr, tr_prop, Variant::CFrame(xf.to_cframe()));
-                if let Some((p0, p1, c0, c1)) = rustudio_core::body::joint_frames(&self.game.doc, mr) {
+                if let Some((p0, p1, c0, c1)) = rostudio_core::body::joint_frames(&self.game.doc, mr) {
                     let p0_xf = world_parts
                         .get(&p0)
                         .copied()
                         .unwrap_or_else(|| part_cframe(&self.game.doc, p0));
-                    let p1_xf = rustudio_engine::ltypes::cf_mul(
-                        &rustudio_engine::ltypes::cf_mul(
-                            &rustudio_engine::ltypes::cf_mul(&p0_xf, &c0),
+                    let p1_xf = rostudio_engine::ltypes::cf_mul(
+                        &rostudio_engine::ltypes::cf_mul(
+                            &rostudio_engine::ltypes::cf_mul(&p0_xf, &c0),
                             &xf,
                         ),
-                        &rustudio_engine::ltypes::cf_inv(&c1),
+                        &rostudio_engine::ltypes::cf_inv(&c1),
                     );
                     world_parts.insert(p1, p1_xf);
                     extra_solved.push((p1, p1_xf));
@@ -4600,7 +4600,7 @@ impl Editor {
                     .find(|(r, _)| *r == pr)
                     .map(|(_, cf)| Xform::from_cframe(cf))
                     .unwrap_or_else(|| part_cframe(&self.game.doc, pr));
-                let world_xf = rustudio_engine::ltypes::cf_mul(&rest_xf, &delta);
+                let world_xf = rostudio_engine::ltypes::cf_mul(&rest_xf, &delta);
                 part_writes.push((pr, world_xf));
             }
             write_pose(&mut self.game.doc, &part_writes, None);
@@ -4794,10 +4794,10 @@ impl Editor {
                 // => Transform = (Part0 * C0)^-1 * Part1 * C1
                 let p0 = part_cframe(&self.game.doc, j.part0);
                 let p1 = part_cframe(&self.game.doc, j.part1);
-                let p0_c0 = rustudio_engine::ltypes::cf_mul(&p0, &j.c0);
-                let inv_p0_c0 = rustudio_engine::ltypes::cf_inv(&p0_c0);
-                let transform = rustudio_engine::ltypes::cf_mul(
-                    &rustudio_engine::ltypes::cf_mul(&inv_p0_c0, &p1),
+                let p0_c0 = rostudio_engine::ltypes::cf_mul(&p0, &j.c0);
+                let inv_p0_c0 = rostudio_engine::ltypes::cf_inv(&p0_c0);
+                let transform = rostudio_engine::ltypes::cf_mul(
+                    &rostudio_engine::ltypes::cf_mul(&inv_p0_c0, &p1),
                     &j.c1,
                 );
                 if !undo_pushed {
@@ -4826,8 +4826,8 @@ impl Editor {
                     .map(|(_, cf)| Xform::from_cframe(cf))
                     .unwrap_or_else(|| part_cframe(&self.game.doc, part_r));
                 let cur_xf = part_cframe(&self.game.doc, part_r);
-                let delta = rustudio_engine::ltypes::cf_mul(
-                    &rustudio_engine::ltypes::cf_inv(&rest_xf),
+                let delta = rostudio_engine::ltypes::cf_mul(
+                    &rostudio_engine::ltypes::cf_inv(&rest_xf),
                     &cur_xf,
                 );
                 if !undo_pushed {
@@ -5177,9 +5177,9 @@ impl Editor {
         } else if let Some(session) = session {
             let (tx, rx) = mpsc::channel();
             std::thread::spawn(move || {
-                let api = rustudio_account::cloud::CloudApi::new(
+                let api = rostudio_account::cloud::CloudApi::new(
                     session,
-                    rustudio_account::cloud::Endpoints::default(),
+                    rostudio_account::cloud::Endpoints::default(),
                     None,
                 );
                 let res = api.groups().map_err(|e| e.0);
@@ -5193,7 +5193,7 @@ impl Editor {
             asset_type,
             target_refs: refs,
             name: default_name,
-            description: format!("Published from Rustudio ({asset_type})"),
+            description: format!("Published from RoStudio ({asset_type})"),
             creator_group_id: None,
             groups,
             groups_loading,
@@ -5207,8 +5207,8 @@ impl Editor {
         });
     }
 
-    fn current_account_session(&self) -> Option<rustudio_account::session::Session> {
-        if std::env::var_os("RUSTUDIO_NO_SESSION").is_some() {
+    fn current_account_session(&self) -> Option<rostudio_account::session::Session> {
+        if std::env::var_os("ROSTUDIO_NO_SESSION").is_some() {
             return None;
         }
         let shared = self.game.account.shared_client()?;
@@ -5266,9 +5266,9 @@ impl Editor {
 
         let repaint_ctx = ctx.clone();
         std::thread::spawn(move || {
-            let api = rustudio_account::cloud::CloudApi::new(
+            let api = rostudio_account::cloud::CloudApi::new(
                 session,
-                rustudio_account::cloud::Endpoints::default(),
+                rostudio_account::cloud::Endpoints::default(),
                 None,
             );
             if asset_type == "Model" {
@@ -5325,11 +5325,11 @@ impl Editor {
                 s.download_asset(id, None)
                     .map_err(|e| e.to_string())
                     .or_else(|_| {
-                        rustudio_core::assets::content_blocking(&format!("rbxassetid://{id}"))
+                        rostudio_core::assets::content_blocking(&format!("rbxassetid://{id}"))
                             .map(|b| (*b).clone())
                     })
             } else {
-                rustudio_core::assets::content_blocking(&format!("rbxassetid://{id}"))
+                rostudio_core::assets::content_blocking(&format!("rbxassetid://{id}"))
                     .map(|b| (*b).clone())
             };
             let _ = tx.send(res.map(|bytes| (id, bytes)));
@@ -5445,9 +5445,9 @@ impl Editor {
                         let (tx, rx) = mpsc::channel();
                         let repaint_ctx = ctx.clone();
                         std::thread::spawn(move || {
-                            let api = rustudio_account::cloud::CloudApi::new(
+                            let api = rostudio_account::cloud::CloudApi::new(
                                 session,
-                                rustudio_account::cloud::Endpoints::default(),
+                                rostudio_account::cloud::Endpoints::default(),
                                 None,
                             );
                             let res = api.groups().map_err(|e| e.0);
@@ -5679,7 +5679,7 @@ impl Editor {
             let w = (screen.width() * 0.86).clamp(320.0, 760.0);
             let h = (screen.height() * 0.44).clamp(240.0, 380.0);
             let resp = egui::Window::new("Animation Editor")
-                .id(egui::Id::new("rustudio_native_anim_editor"))
+                .id(egui::Id::new("rostudio_native_anim_editor"))
                 .open(&mut open)
                 .default_size(Vec2::new(w, h))
                 .default_pos(Pos2::new(
@@ -5708,7 +5708,7 @@ impl Editor {
                 self.ui.anim.focus_next = None;
             }
             let resp = egui::Window::new("Avatar Setup & Rig Inspector")
-                .id(egui::Id::new("rustudio_avatar_setup"))
+                .id(egui::Id::new("rostudio_avatar_setup"))
                 .open(&mut open)
                 .default_size(Vec2::new(360.0, 420.0))
                 .resizable(true)
@@ -5732,7 +5732,7 @@ impl Editor {
                 self.ui.anim.focus_next = None;
             }
             let resp = egui::Window::new("Accessory Fitter")
-                .id(egui::Id::new("rustudio_accessory_fitter"))
+                .id(egui::Id::new("rostudio_accessory_fitter"))
                 .open(&mut open)
                 .default_size(Vec2::new(380.0, 480.0))
                 .resizable(true)
@@ -5756,7 +5756,7 @@ impl Editor {
                 self.ui.anim.focus_next = None;
             }
             let resp = egui::Window::new("Layered Clothing / Wrap Inspector")
-                .id(egui::Id::new("rustudio_adaptive_wrap"))
+                .id(egui::Id::new("rostudio_adaptive_wrap"))
                 .open(&mut open)
                 .default_size(Vec2::new(380.0, 360.0))
                 .resizable(true)
@@ -5780,7 +5780,7 @@ impl Editor {
                 self.ui.anim.focus_next = None;
             }
             let resp = egui::Window::new("UGC Validation")
-                .id(egui::Id::new("rustudio_ugc_validation"))
+                .id(egui::Id::new("rostudio_ugc_validation"))
                 .open(&mut open)
                 .default_size(Vec2::new(380.0, 380.0))
                 .resizable(true)
@@ -5804,7 +5804,7 @@ impl Editor {
                 self.ui.anim.focus_next = None;
             }
             let resp = egui::Window::new("Attach Part to Limb / Part")
-                .id(egui::Id::new("rustudio_part_attacher"))
+                .id(egui::Id::new("rostudio_part_attacher"))
                 .open(&mut open)
                 .default_size(Vec2::new(360.0, 340.0))
                 .resizable(true)
@@ -6082,7 +6082,7 @@ impl Editor {
         let pal = anim_pal();
 
         egui::Window::new("Animator · Floating")
-            .id(egui::Id::new("rustudio_floating_moon_animator"))
+            .id(egui::Id::new("rostudio_floating_moon_animator"))
             .open(&mut open)
             .default_size(Vec2::new(w, h))
             .default_pos(Pos2::new(
@@ -6344,7 +6344,7 @@ impl Editor {
                 return None;
             }
             let inst = self.game.doc.dom.get_by_ref(r)?;
-            if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+            if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
                 Some(format!("{} [Part]", inst.name))
             } else if inst.class == "Model" {
                 Some(format!("{} [Model]", inst.name))
@@ -7310,11 +7310,11 @@ impl Editor {
     fn spawn_accessory_preview_dummy(&mut self, near_xz: Option<Vec3>) -> Option<Ref> {
         let ws = self.game.doc.workspace()?;
         let humanoid = InstanceBuilder::new("Humanoid").with_name("Humanoid");
-        let builder = rustudio_engine::rig::build_default(
+        let builder = rostudio_engine::rig::build_default(
             "AccessoryDummy",
-            rustudio_engine::rig::RigType::R15,
-            &rustudio_engine::rig::BodyColors::default(),
-            &rustudio_engine::rig::Scales::default(),
+            rostudio_engine::rig::RigType::R15,
+            &rostudio_engine::rig::BodyColors::default(),
+            &rostudio_engine::rig::Scales::default(),
             humanoid,
         );
         let rig_r = self.game.doc.insert(ws, builder);
@@ -7328,7 +7328,7 @@ impl Editor {
             .doc
             .dom
             .descendants_of(rig_r)
-            .filter(|i| rustudio_core::doc::is_a(&i.class, "BasePart"))
+            .filter(|i| rostudio_core::doc::is_a(&i.class, "BasePart"))
             .map(|i| i.referent())
             .collect();
         for p in parts {
@@ -7387,7 +7387,7 @@ impl Editor {
         // Check existing AccessoryWeld first
         let weld_r = handle_kids.iter().copied().find(|&c| {
             self.game.doc.dom.get_by_ref(c).is_some_and(|i| {
-                i.name == "AccessoryWeld" && rustudio_core::doc::is_a(&i.class, "JointInstance")
+                i.name == "AccessoryWeld" && rostudio_core::doc::is_a(&i.class, "JointInstance")
             })
         });
         if let Some(wr) = weld_r {
@@ -7466,7 +7466,7 @@ impl Editor {
                         .game
                         .doc
                         .class_of(c)
-                        .is_some_and(|cl| rustudio_core::doc::is_a(&cl, "BasePart"))
+                        .is_some_and(|cl| rostudio_core::doc::is_a(&cl, "BasePart"))
             })
             .collect();
 
@@ -7535,7 +7535,7 @@ impl Editor {
 
         // Set AccessoryType enum on Accessory
         if let Some(ty_val) =
-            rustudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
+            rostudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
         {
             self.game.doc.set_props(
                 "Set AccessoryType",
@@ -7586,8 +7586,8 @@ impl Editor {
             let c0 = part_cframe(&self.game.doc, handle_att);
             let c1 = part_cframe(&self.game.doc, body_att);
             let body_cf = part_cframe(&self.game.doc, body_part);
-            let placed = rustudio_core::math::cf_mul(
-                &rustudio_core::math::cf_mul(&body_cf, &c1),
+            let placed = rostudio_core::math::cf_mul(
+                &rostudio_core::math::cf_mul(&body_cf, &c1),
                 &c0.inverse(),
             );
 
@@ -7663,7 +7663,7 @@ impl Editor {
 
         let mut acc_builder = InstanceBuilder::new("Accessory").with_name(acc_name.clone());
         if let Some(ty_val) =
-            rustudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
+            rostudio_core::doc::enum_item_value("AccessoryType", slot.accessory_type)
         {
             acc_builder =
                 acc_builder.with_property("AccessoryType", Variant::Enum(Enum::from_u32(ty_val)));
@@ -7722,9 +7722,9 @@ impl Editor {
             };
             let handle_cf = part_cframe(&self.game.doc, hr);
             let body_cf = part_cframe(&self.game.doc, body_part);
-            let att_world = rustudio_core::math::cf_mul(&body_cf, &c1);
-            let new_c0 = rustudio_core::math::cf_mul(
-                &rustudio_core::math::cf_inv(&handle_cf),
+            let att_world = rostudio_core::math::cf_mul(&body_cf, &c1);
+            let new_c0 = rostudio_core::math::cf_mul(
+                &rostudio_core::math::cf_inv(&handle_cf),
                 &att_world,
             );
             let new_c0_val = Variant::CFrame(new_c0.to_cframe());
@@ -7779,8 +7779,8 @@ impl Editor {
         };
         let new_c0 = part_cframe(&self.game.doc, att_r);
         let body_cf = part_cframe(&self.game.doc, body_part);
-        let placed = rustudio_core::math::cf_mul(
-            &rustudio_core::math::cf_mul(&body_cf, &c1),
+        let placed = rostudio_core::math::cf_mul(
+            &rostudio_core::math::cf_mul(&body_cf, &c1),
             &new_c0.inverse(),
         );
         self.game
@@ -7852,7 +7852,7 @@ impl Editor {
             };
             (ap, "AttachmentPoint".into())
         };
-        let world = rustudio_core::math::cf_mul(&handle_cf, &local_cf);
+        let world = rostudio_core::math::cf_mul(&handle_cf, &local_cf);
         Some((world.pos, label))
     }
 
@@ -7891,7 +7891,7 @@ impl Editor {
                                     self.game
                                         .doc
                                         .class_of(r)
-                                        .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+                                        .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
                                 })
                                 .map(|r| part_cframe(&self.game.doc, r).pos + Vec3::new(3.0, 0.0, 0.0));
                             self.spawn_accessory_preview_dummy(near);
@@ -7928,7 +7928,7 @@ impl Editor {
                         .game
                         .doc
                         .class_of(sel)
-                        .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"));
+                        .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"));
                     if !is_bp {
                         return false;
                     }
@@ -8165,7 +8165,7 @@ impl Editor {
                                     changes.push((wr, ustr("C0"), ident_cf));
                                 }
                                 if let Some(hr) = handle_r {
-                                    let placed = rustudio_core::math::cf_mul(
+                                    let placed = rostudio_core::math::cf_mul(
                                         &part_cframe(&self.game.doc, bp),
                                         &c1,
                                     );
@@ -8251,8 +8251,8 @@ impl Editor {
                         }
                         if let Some(hr) = handle_r {
                             let body_cf = part_cframe(&self.game.doc, bp);
-                            let placed = rustudio_core::math::cf_mul(
-                                &rustudio_core::math::cf_mul(&body_cf, &c1),
+                            let placed = rostudio_core::math::cf_mul(
+                                &rostudio_core::math::cf_mul(&body_cf, &c1),
                                 &new_c0.inverse(),
                             );
                             changes.push((hr, ustr("CFrame"), Variant::CFrame(placed.to_cframe())));
@@ -8295,7 +8295,7 @@ impl Editor {
                             vec![(
                                 hr,
                                 ustr("Size"),
-                                Variant::Vector3(rustudio_core::math::rv3(sz)),
+                                Variant::Vector3(rostudio_core::math::rv3(sz)),
                             )],
                             Some(format!("acc_sz:{hr:?}")),
                         );
@@ -8637,7 +8637,7 @@ impl Editor {
 
         for d in self.game.doc.dom.descendants_of(tr) {
             let c = d.class.as_str();
-            if rustudio_core::doc::is_a(c, "BasePart") {
+            if rostudio_core::doc::is_a(c, "BasePart") {
                 part_count += 1;
                 let xf = part_cframe(&self.game.doc, d.referent());
                 let sz = match self.game.doc.prop(d.referent(), "Size") {
@@ -8806,14 +8806,14 @@ impl Editor {
         };
 
         egui::Window::new(title)
-            .id(egui::Id::new("rustudio_publish_asset_modal"))
+            .id(egui::Id::new("rostudio_publish_asset_modal"))
             .order(egui::Order::Foreground)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
-            if !rustudio_core::studio_content::builtin_plugins_installed() {
+            if !rostudio_core::studio_content::builtin_plugins_installed() {
                 if self.ui.anim.publish.as_ref().is_some_and(|d| d.asset_type == "Animation") {
                 egui::Frame::new()
                     .fill(anim_pal().card)
@@ -8828,7 +8828,7 @@ impl Editor {
                             );
                             if ui.small_button("Download Official").clicked() {
                                 self.ui.anim.plugin_popup_dismissed = false;
-                                rustudio_core::studio_content::retry_background_install();
+                                rostudio_core::studio_content::retry_background_install();
                             }
                         });
                     });
@@ -8952,7 +8952,7 @@ impl Editor {
 
 impl Editor {
     fn builtin_plugins_download_popup_ui(&mut self, ctx: &egui::Context) {
-        use rustudio_core::studio_content::{self, DownloadUiStatus};
+        use rostudio_core::studio_content::{self, DownloadUiStatus};
         if self.ui.anim.plugin_popup_dismissed {
             return;
         }
@@ -9000,7 +9000,7 @@ impl Editor {
                         );
                         ui.add_space(4.0);
                         ui.label(
-                            egui::RichText::new("Rustudio will use its built-in Animation Editor & Avatar tools for now. Connect to the internet and tap Retry to download the official plugins.")
+                            egui::RichText::new("RoStudio will use its built-in Animation Editor & Avatar tools for now. Connect to the internet and tap Retry to download the official plugins.")
                                 .small()
                                 .color(anim_pal().text_dim),
                         );
@@ -9069,7 +9069,7 @@ impl Editor {
                                     let kids: Vec<Ref> = self.game.doc.dom.get_by_ref(track).map(|i| i.children().to_vec()).unwrap_or_default();
                                     for (idx, kr) in kids.into_iter().enumerate() {
                                         let Some(Variant::CFrame(cf)) = self.game.doc.prop(kr, "Value") else { continue };
-                                        let xf = rustudio_core::math::Xform::from_cframe(&cf);
+                                        let xf = rostudio_core::math::Xform::from_cframe(&cf);
                                         let fwd = (-xf.rot.z_axis).normalize_or_zero();
                                         let yaw = (-fwd.x).atan2(-fwd.z);
                                         let pitch = fwd.y.clamp(-0.999, 0.999).asin();
@@ -9466,7 +9466,7 @@ impl Editor {
                 "kind": kind,
             });
             if !j.is_bone && !j.is_part {
-                if let Some((_, _, c0, c1)) = rustudio_core::body::joint_frames(&self.game.doc, j.motor) {
+                if let Some((_, _, c0, c1)) = rostudio_core::body::joint_frames(&self.game.doc, j.motor) {
                     let c0_deg = c0.orientation_deg();
                     let c1_deg = c1.orientation_deg();
                     obj["c0_pos"] = serde_json::json!([c0.pos.x, c0.pos.y, c0.pos.z]);
@@ -9480,7 +9480,7 @@ impl Editor {
                     .game
                     .doc
                     .class_of(j.part1)
-                    .is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))
+                    .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))
             {
                 let sz = part_size(&self.game.doc, j.part1);
                 obj["part_size"] = serde_json::json!([sz.x, sz.y, sz.z]);
@@ -10154,7 +10154,7 @@ impl Editor {
             }
         }
 
-        let ensure_pose = |doc: &mut rustudio_core::doc::Document, joint_name: &str| -> Ref {
+        let ensure_pose = |doc: &mut rostudio_core::doc::Document, joint_name: &str| -> Ref {
             for inst in doc.dom.descendants_of(kf_r) {
                 if inst.class.as_str() == "Pose" && inst.name == joint_name {
                     return inst.referent();
@@ -10205,7 +10205,7 @@ impl Editor {
                 rot_deg[0].to_radians(),
                 rot_deg[2].to_radians(),
             );
-            let xf = sanitize_xform(rustudio_core::math::Xform {
+            let xf = sanitize_xform(rostudio_core::math::Xform {
                 pos: glam::Vec3::new(pos[0], pos[1], pos[2]),
                 rot,
             });
@@ -10303,7 +10303,7 @@ impl Editor {
         let items: Vec<serde_json::Value> = attached
             .into_iter()
             .map(|(joint_r, p1_name, p0_name, kind)| {
-                let (p0_path, p1_path) = rustudio_core::body::joint_parts(&self.game.doc, joint_r)
+                let (p0_path, p1_path) = rostudio_core::body::joint_parts(&self.game.doc, joint_r)
                     .map(|(a, b)| (crate::mcp::tree::path(&self.game.doc, a), crate::mcp::tree::path(&self.game.doc, b)))
                     .unwrap_or_default();
                 let joint_name = self.game.doc.dom.get_by_ref(joint_r).map(|i| i.name.clone()).unwrap_or_default();
@@ -10343,7 +10343,7 @@ impl Editor {
                 self.game.doc.subtree(rig_r).into_iter().find(|&r| {
                     self.game.doc.dom.get_by_ref(r).is_some_and(|i| {
                         i.name.eq_ignore_ascii_case(target_part_spec)
-                            && rustudio_core::doc::is_a(i.class.as_str(), "BasePart")
+                            && rostudio_core::doc::is_a(i.class.as_str(), "BasePart")
                     })
                 })
             })
@@ -10393,7 +10393,7 @@ impl Editor {
         } else if let Some(ps) = part_spec {
             let resolved = crate::mcp::tree::resolve(&self.game.doc, ps).ok();
             for (jr, p1_name, p0_name, _) in attached {
-                let p1_ref = rustudio_core::body::joint_parts(&self.game.doc, jr).map(|(_, b)| b);
+                let p1_ref = rostudio_core::body::joint_parts(&self.game.doc, jr).map(|(_, b)| b);
                 let matches_ref = resolved.is_some() && (resolved == p1_ref || p1_ref.is_some_and(|p1| resolved.is_some_and(|rr| self.game.doc.is_ancestor(rr, p1))));
                 if matches_ref || p1_name.eq_ignore_ascii_case(ps) {
                     to_detach.push((jr, p1_name, p0_name));
@@ -10486,7 +10486,7 @@ impl Editor {
                 continue;
             }
             let is_part_or_model = self.game.doc.class_of(r).is_some_and(|c| {
-                rustudio_core::doc::is_a(&c, "BasePart") || c == "Model"
+                rostudio_core::doc::is_a(&c, "BasePart") || c == "Model"
             });
             if !is_part_or_model {
                 continue;
@@ -10759,7 +10759,7 @@ impl Editor {
                 continue;
             }
             let is_part_or_model = self.game.doc.class_of(r).is_some_and(|c| {
-                rustudio_core::doc::is_a(&c, "BasePart") || c == "Model"
+                rostudio_core::doc::is_a(&c, "BasePart") || c == "Model"
             });
             if is_part_or_model {
                 self.ui.anim.extra_part_refs.push(r);
@@ -10992,7 +10992,7 @@ impl Editor {
                 let mut props = Vec::new();
                 if let Some(p) = pose {
                     let rest = self.ui.anim.saved_part_cframes.iter().find(|(r, _)| *r == j.part1).map(|(_, cf)| Xform::from_cframe(cf)).unwrap_or_else(|| part_cframe(&self.game.doc, j.part1));
-                    let wf = rustudio_engine::ltypes::cf_mul(&rest, &p.xform);
+                    let wf = rostudio_engine::ltypes::cf_mul(&rest, &p.xform);
                     let (ax, ay, az) = wf.rot.to_euler(glam::EulerRot::YXZ);
                     props.push(format!("CFrame = CFrame.new({:.3}, {:.3}, {:.3}) * CFrame.Angles({:.4}, {:.4}, {:.4})", wf.pos.x, wf.pos.y, wf.pos.z, ay, ax, az));
                 }
@@ -11028,7 +11028,7 @@ impl Editor {
             InstanceBuilder::new("Script")
                 .with_name(format!("{cname}_PartPlayback"))
                 .with_property("Source", Variant::String(lines.join("\n")))
-                .with_property("ScriptGuid", Variant::String(rustudio_core::doc::new_script_guid())),
+                .with_property("ScriptGuid", Variant::String(rostudio_core::doc::new_script_guid())),
         );
         let _ = parent;
         self.game.doc.selection = vec![script_r];
@@ -11078,21 +11078,21 @@ impl Editor {
 
     fn resolve_attach_handle(&self, source_ref: Ref) -> Option<Ref> {
         let inst = self.game.doc.dom.get_by_ref(source_ref)?;
-        if rustudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
+        if rostudio_core::doc::is_a(inst.class.as_str(), "BasePart") {
             return Some(source_ref);
         }
         if let Some(Variant::Ref(pp)) = self.game.doc.prop(source_ref, "PrimaryPart") {
-            if pp.is_some() && self.game.doc.exists(pp) && self.game.doc.class_of(pp).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            if pp.is_some() && self.game.doc.exists(pp) && self.game.doc.class_of(pp).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                 return Some(pp);
             }
         }
         if let Some(h) = self.game.doc.find_named(source_ref, "Handle") {
-            if self.game.doc.class_of(h).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            if self.game.doc.class_of(h).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                 return Some(h);
             }
         }
         for d in self.game.doc.subtree(source_ref) {
-            if d != source_ref && self.game.doc.class_of(d).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            if d != source_ref && self.game.doc.class_of(d).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                 return Some(d);
             }
         }
@@ -11140,7 +11140,7 @@ impl Editor {
             let Some(inst) = self.game.doc.dom.get_by_ref(cur) else { continue };
             if is_anim_data_subtree_class(inst.class.as_str()) { continue; }
             if matches!(inst.class.as_str(), "Motor6D" | "WeldConstraint") {
-                if let Some((p0, p1)) = rustudio_core::body::joint_parts(&self.game.doc, cur) {
+                if let Some((p0, p1)) = rostudio_core::body::joint_parts(&self.game.doc, cur) {
                     let p0_name = self.game.doc.dom.get_by_ref(p0).map(|i| i.name.clone()).unwrap_or_default();
                     let p1_name = self.game.doc.dom.get_by_ref(p1).map(|i| i.name.clone()).unwrap_or_default();
                     if inst.class == "WeldConstraint" || !core_body.contains(&p1_name.as_str()) {
@@ -11182,13 +11182,13 @@ impl Editor {
         let (c0, c1) = match offset_mode {
             AttachOffsetMode::SnapToLimbGrip => {
                 let (l0, l1) = self.resolve_limb_grip_xform(target_part, handle_part, &target_name);
-                let desired_p1 = rustudio_engine::ltypes::cf_mul(&rustudio_engine::ltypes::cf_mul(&p0_xf, &l0), &rustudio_engine::ltypes::cf_inv(&l1));
-                let delta = rustudio_engine::ltypes::cf_mul(&desired_p1, &rustudio_engine::ltypes::cf_inv(&p1_xf));
+                let desired_p1 = rostudio_engine::ltypes::cf_mul(&rostudio_engine::ltypes::cf_mul(&p0_xf, &l0), &rostudio_engine::ltypes::cf_inv(&l1));
+                let delta = rostudio_engine::ltypes::cf_mul(&desired_p1, &rostudio_engine::ltypes::cf_inv(&p1_xf));
                 let mut changes = Vec::new();
                 for d in self.game.doc.subtree(source_ref) {
-                    if self.game.doc.class_of(d).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+                    if self.game.doc.class_of(d).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                         let xf = part_cframe(&self.game.doc, d);
-                        let moved = if d == handle_part { desired_p1 } else { rustudio_engine::ltypes::cf_mul(&delta, &xf) };
+                        let moved = if d == handle_part { desired_p1 } else { rostudio_engine::ltypes::cf_mul(&delta, &xf) };
                         changes.push((d, ustr("CFrame"), Variant::CFrame(moved.to_cframe())));
                     }
                 }
@@ -11196,7 +11196,7 @@ impl Editor {
                 (l0, l1)
             }
             AttachOffsetMode::KeepCurrentOffset => {
-                let c0 = rustudio_engine::ltypes::cf_mul(&rustudio_engine::ltypes::cf_inv(&p0_xf), &p1_xf);
+                let c0 = rostudio_engine::ltypes::cf_mul(&rostudio_engine::ltypes::cf_inv(&p0_xf), &p1_xf);
                 (c0, Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY })
             }
         };
@@ -11204,7 +11204,7 @@ impl Editor {
         let mut unanchor = Vec::new();
         let mut sub_parts = Vec::new();
         for d in self.game.doc.subtree(source_ref) {
-            if self.game.doc.class_of(d).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            if self.game.doc.class_of(d).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                 unanchor.push((d, ustr("Anchored"), Variant::Bool(false)));
                 if d != handle_part {
                     sub_parts.push(d);
@@ -11218,8 +11218,8 @@ impl Editor {
             for sp in sub_parts {
                 let already_joined = self.game.doc.dom.get_by_ref(handle_part).is_some_and(|hi| {
                     hi.children().iter().any(|&c| {
-                        self.game.doc.class_of(c).is_some_and(|k| rustudio_core::body::is_rigid_joint(&k))
-                            && rustudio_core::body::joint_parts(&self.game.doc, c)
+                        self.game.doc.class_of(c).is_some_and(|k| rostudio_core::body::is_rigid_joint(&k))
+                            && rostudio_core::body::joint_parts(&self.game.doc, c)
                                 .is_some_and(|(a, b)| (a == handle_part && b == sp) || (a == sp && b == handle_part))
                     })
                 });
@@ -11244,7 +11244,7 @@ impl Editor {
                 let mut to_remove = Vec::new();
                 for d in self.game.doc.subtree(rig_r) {
                     if self.game.doc.class_of(d).is_some_and(|k| k == "Motor6D") {
-                        if let Some((_, b)) = rustudio_core::body::joint_parts(&self.game.doc, d) {
+                        if let Some((_, b)) = rostudio_core::body::joint_parts(&self.game.doc, d) {
                             if b == handle_part {
                                 to_remove.push(d);
                             }
@@ -11296,7 +11296,7 @@ impl Editor {
         if self.ui.anim.active_pose_rig == Some(rig_r) {
             self.stop_anim_preview();
         }
-        let p1 = rustudio_core::body::joint_parts(&self.game.doc, joint_r).map(|(_, b)| b);
+        let p1 = rostudio_core::body::joint_parts(&self.game.doc, joint_r).map(|(_, b)| b);
         self.game.doc.remove(&[joint_r]);
         if reparent_to_workspace {
             if let (Some(part_r), Some(ws)) = (p1, self.game.doc.workspace()) {
@@ -11340,7 +11340,7 @@ impl Editor {
         let sel_candidate = self.game.doc.selection.iter().copied().find(|&r| {
             r != rig_r
                 && !self.game.doc.is_ancestor(rig_r, r)
-                && self.game.doc.class_of(r).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart") || matches!(c.as_str(), "Model" | "Tool" | "Accessory"))
+                && self.game.doc.class_of(r).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart") || matches!(c.as_str(), "Model" | "Tool" | "Accessory"))
         });
         if self.ui.anim.attach_source_ref.is_none_or(|r| !self.game.doc.exists(r)) {
             self.ui.anim.attach_source_ref = sel_candidate;
@@ -11368,7 +11368,7 @@ impl Editor {
                     self.ui.anim.attach_custom_part = None;
                 }
             }
-            if let Some(custom_p) = self.game.doc.selection.iter().copied().find(|&r| self.game.doc.class_of(r).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart"))) {
+            if let Some(custom_p) = self.game.doc.selection.iter().copied().find(|&r| self.game.doc.class_of(r).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"))) {
                 if ui.small_button("Pick Selected Target").clicked() {
                     self.ui.anim.attach_custom_part = Some(custom_p);
                 }
@@ -12648,7 +12648,7 @@ mod tests {
         let posed = apply_pose_to_rig_with_joints(&mut doc, orb, None, &eval, &muted, None, None, &saved);
         assert_eq!(posed, 1);
 
-        let expected = rustudio_engine::ltypes::cf_mul(&rest_xf, &delta_xf);
+        let expected = rostudio_engine::ltypes::cf_mul(&rest_xf, &delta_xf);
         let actual = part_cframe(&doc, orb);
         assert!(
             (actual.pos - expected.pos).length() < 1e-4,
@@ -12774,7 +12774,7 @@ mod tests {
     #[test]
     fn mcp_anim_inspect_rig_create_and_playback_workflow() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,
@@ -12924,7 +12924,7 @@ mod tests {
     #[test]
     fn mcp_anim_set_frame_poses_rewinds_non_looping_clip_on_play() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,
@@ -12978,7 +12978,7 @@ mod tests {
     #[test]
     fn ruanimator_undo_redo_restores_poses_keyframes_and_bounds_history() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,
@@ -13079,7 +13079,7 @@ mod tests {
     #[test]
     fn part_animation_property_tracks_interpolate_and_restore_on_stop() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,
@@ -13122,7 +13122,7 @@ mod tests {
     #[test]
     fn attach_motor6d_and_weld_to_hand_refreshes_joints_and_detaches() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,
@@ -13181,7 +13181,7 @@ mod tests {
     #[test]
     fn animated_part_and_motor_pivots_follow_moved_part() {
         let ctx = egui::Context::default();
-        let mut app = crate::app::RustudioApp::new_in(
+        let mut app = crate::app::RoStudioApp::new_in(
             &ctx,
             None,
             None,

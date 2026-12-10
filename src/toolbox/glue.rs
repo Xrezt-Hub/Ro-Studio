@@ -25,7 +25,7 @@ impl Editor {
             if let Some(c) = self.game.account.shared_client() {
                 let got = c.try_lock().ok().map(|g| g.as_ref().map(|c| (c.session.downloader(), c.user_id())));
                 if let Some(s) = got {
-                    self.toolbox.set_session(s.filter(|_| std::env::var_os("RUSTUDIO_NO_SESSION").is_none()));
+                    self.toolbox.set_session(s.filter(|_| std::env::var_os("ROSTUDIO_NO_SESSION").is_none()));
                 }
             } else {
                 self.toolbox.set_session(None);
@@ -130,7 +130,7 @@ impl Editor {
         // Questions first (Studio's dialogs), then the insert.
         if let Prepared::Model { scripts, .. } = &ready.prepared {
             let mine = ready.asset.creator.id != 0 && ready.asset.creator.id == self.toolbox.user_id && ready.asset.creator.kind != 2;
-            if *scripts > 0 && !mine && std::env::var_os("RUSTUDIO_TOOLBOX_NO_SCRIPT_PROMPT").is_none() {
+            if *scripts > 0 && !mine && std::env::var_os("ROSTUDIO_TOOLBOX_NO_SCRIPT_PROMPT").is_none() {
                 let count = *scripts;
                 self.toolbox.push_ask(Ask::Scripts { ready, count });
                 return;
@@ -298,7 +298,7 @@ impl Editor {
                             })
                             && !roots.iter().any(|r| {
                                 dom.descendants_of(*r).any(|d| {
-                                    rustudio_core::doc::is_a(d.class.as_str(), "BasePart")
+                                    rostudio_core::doc::is_a(d.class.as_str(), "BasePart")
                                 })
                             }));
                     if is_anim_asset && explicit.is_none() && tool_parent.is_none() {
@@ -367,7 +367,7 @@ impl Editor {
                                     })
                                 })
                                 && !dom.descendants_of(*r).skip(1).any(|d| {
-                                    rustudio_core::doc::is_a(d.class.as_str(), "BasePart")
+                                    rostudio_core::doc::is_a(d.class.as_str(), "BasePart")
                                         || matches!(d.class.as_str(), "Script" | "LocalScript" | "ModuleScript")
                                 })
                         });
@@ -406,7 +406,7 @@ impl Editor {
                             .filter(|r| {
                                 dom.get_by_ref(*r).is_some_and(|i| {
                                     let class = i.class.as_str();
-                                    !rustudio_core::doc::is_service(class) || class == "Workspace"
+                                    !rostudio_core::doc::is_service(class) || class == "Workspace"
                                 })
                             })
                             .collect();
@@ -1050,8 +1050,8 @@ impl Editor {
         if released || resp.dnd_release_payload::<ToolboxDrag>().is_some() {
             egui::DragAndDrop::clear_payload(ui.ctx());
             let face = part.and_then(|r| {
-                let xf = rustudio_render::scene::xform_of(&self.game.doc, r)?;
-                let size = rustudio_render::scene::vec3_of(self.game.doc.prop(r, "Size"))?;
+                let xf = rostudio_render::scene::xform_of(&self.game.doc, r)?;
+                let size = rostudio_render::scene::vec3_of(self.game.doc.prop(r, "Size"))?;
                 Some(insert::face_of(&xf, size, hit?))
             });
             self.toolbox_insert(payload.0, Target::Drop { at: hit, ray_origin: ray.origin, ray_dir: ray.dir, part, face });
@@ -1098,8 +1098,8 @@ impl Editor {
             let hit = self.ray_distance(&ray).filter(|t| *t <= 2048.0).map(|t| ray.origin + ray.dir * t);
             let part = self.pick(rect, p, true);
             let face = part.and_then(|r| {
-                let xf = rustudio_render::scene::xform_of(&self.game.doc, r)?;
-                let size = rustudio_render::scene::vec3_of(self.game.doc.prop(r, "Size"))?;
+                let xf = rostudio_render::scene::xform_of(&self.game.doc, r)?;
+                let size = rostudio_render::scene::vec3_of(self.game.doc.prop(r, "Size"))?;
                 Some(insert::face_of(&xf, size, hit?))
             });
             let Some(job) = self.toolbox_insert(id, Target::Drop { at: hit, ray_origin: ray.origin, ray_dir: ray.dir, part, face }) else { return false };
@@ -1224,7 +1224,7 @@ impl Editor {
                         continue;
                     }
                     stack.extend_from_slice(i.children());
-                    let part = rustudio_core::doc::is_a(i.class.as_str(), "BasePart");
+                    let part = rostudio_core::doc::is_a(i.class.as_str(), "BasePart");
                     for key in ["CFrame", "WorldPivotData", "WorldPivot"] {
                         let name = rbx_dom_weak::ustr(key);
                         let new = match i.properties.get(&name) {
@@ -1271,18 +1271,18 @@ impl Editor {
         let label = if let Some((decal, parent0, face0)) = &d.face {
             if let Some(i) = self.game.doc.dom.get_by_ref(*decal) {
                 if i.parent() != *parent0 {
-                    changes.push(rustudio_core::doc::Change::Parent { r: *decal, old: *parent0, new: i.parent() });
+                    changes.push(rostudio_core::doc::Change::Parent { r: *decal, old: *parent0, new: i.parent() });
                 }
                 let face = self.game.doc.dom.get_by_ref(*decal).and_then(|i| i.properties.get(&rbx_dom_weak::ustr("Face")).cloned());
                 if face != *face0 {
-                    changes.push(rustudio_core::doc::Change::Prop { r: *decal, name: rbx_dom_weak::ustr("Face"), old: face0.clone(), new: face });
+                    changes.push(rostudio_core::doc::Change::Prop { r: *decal, name: rbx_dom_weak::ustr("Face"), old: face0.clone(), new: face });
                 }
             }
             "Drag Face Instance"
         } else {
             for (r, name, old) in &d.moved {
                 let new = self.game.doc.dom.get_by_ref(*r).and_then(|i| i.properties.get(name).cloned());
-                changes.push(rustudio_core::doc::Change::Prop { r: *r, name: *name, old: old.clone(), new });
+                changes.push(rostudio_core::doc::Change::Prop { r: *r, name: *name, old: old.clone(), new });
             }
             "End Freeform Drag"
         };
@@ -1316,14 +1316,14 @@ impl Editor {
 }
 
 /// `insert_boxes` without the instances being dragged.
-fn insert_boxes_except(doc: &rustudio_core::doc::Document, root: Ref, skip: &std::collections::HashSet<Ref>) -> Vec<(Vec3, Vec3)> {
+fn insert_boxes_except(doc: &rostudio_core::doc::Document, root: Ref, skip: &std::collections::HashSet<Ref>) -> Vec<(Vec3, Vec3)> {
     let mut out = Vec::new();
     for i in doc.dom.descendants_of(root) {
-        if skip.contains(&i.referent()) || !rustudio_core::doc::is_a(i.class.as_str(), "BasePart") || i.class.as_str() == "Terrain" {
+        if skip.contains(&i.referent()) || !rostudio_core::doc::is_a(i.class.as_str(), "BasePart") || i.class.as_str() == "Terrain" {
             continue;
         }
         let r = i.referent();
-        let (Some(xf), Some(size)) = (rustudio_render::scene::xform_of(doc, r), rustudio_render::scene::vec3_of(doc.prop(r, "Size"))) else { continue };
+        let (Some(xf), Some(size)) = (rostudio_render::scene::xform_of(doc, r), rostudio_render::scene::vec3_of(doc.prop(r, "Size"))) else { continue };
         if matches!(doc.prop(r, "CanCollide"), Some(Variant::Bool(false))) {
             continue;
         }
@@ -1350,6 +1350,6 @@ fn variant_text(v: &Variant) -> String {
 }
 
 /// AABBs of the parts under `root` (what an insert must not overlap).
-fn insert_boxes(doc: &rustudio_core::doc::Document, root: Ref) -> Vec<(Vec3, Vec3)> {
+fn insert_boxes(doc: &rostudio_core::doc::Document, root: Ref) -> Vec<(Vec3, Vec3)> {
     insert_boxes_except(doc, root, &std::collections::HashSet::new())
 }

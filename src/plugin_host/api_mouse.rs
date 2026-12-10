@@ -83,18 +83,18 @@ pub fn prop_get(lua: &Lua, _r: Ref, class: &str, key: &str) -> mlua::Result<Opti
         "UnitRay" => {
             let ray = world(lua)?.input.mouse_ray;
             let dir = ray.1.normalize_or_zero();
-            Some(Value::UserData(lua.create_userdata(rustudio_engine::ltypes::LRay {
+            Some(Value::UserData(lua.create_userdata(rostudio_engine::ltypes::LRay {
                 origin: ray.0,
                 direction: dir,
             })?))
         }
         "Origin" => {
             let ray = world(lua)?.input.mouse_ray;
-            let xf = rustudio_core::math::Xform {
+            let xf = rostudio_core::math::Xform {
                 pos: ray.0,
                 rot: ray_look_rot(ray.1),
             };
-            Some(rustudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
+            Some(rostudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
         }
         "Hit" | "hit" => {
             let (ray, hit) = {
@@ -103,8 +103,8 @@ pub fn prop_get(lua: &Lua, _r: Ref, class: &str, key: &str) -> mlua::Result<Opti
             };
             let rot = ray_look_rot(ray.1);
             let pos = hit.map(|h| h.pos).unwrap_or_else(|| ray.0 + ray.1 * 1000.0);
-            let xf = rustudio_core::math::Xform { pos, rot };
-            Some(rustudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
+            let xf = rostudio_core::math::Xform { pos, rot };
+            Some(rostudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
         }
         _ => None,
     })

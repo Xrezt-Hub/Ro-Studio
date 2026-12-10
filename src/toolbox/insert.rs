@@ -29,7 +29,7 @@ use rbx_dom_weak::{InstanceBuilder, WeakDom};
 use super::api::{self, Failure, Http};
 use super::categories::Kind;
 use super::model::Asset;
-use rustudio_core::math::Xform;
+use rostudio_core::math::Xform;
 
 /// Where an insert goes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,7 +70,7 @@ pub struct DragIn {
     /// The inserted roots and everything under them as inserted (what a
     /// drag-out takes back: `Document::retract_inserted`).
     pub made: Vec<Ref>,
-    /// No plugin held the mouse on entering: rustudio's own dragger moves it.
+    /// No plugin held the mouse on entering: rostudio's own dragger moves it.
     pub builtin: bool,
     /// The built-in dragger's live changes: property values before the drag
     /// (recorded as one step at the release).
@@ -196,9 +196,9 @@ pub fn prepare(h: &dyn Http, job: u64, mut asset: Asset, target: Target, cancel:
         _ if asset.type_id == 4 => wrap_raw_mesh(asset.id, &asset.name),
         _ => {
             stage(1);
-            // Test seam: RUSTUDIO_TOOLBOX_INSERT_DELAY_MS holds the download
+            // Test seam: ROSTUDIO_TOOLBOX_INSERT_DELAY_MS holds the download
             // (cancellable) so a check can drag out while it is loading.
-            if let Some(ms) = std::env::var("RUSTUDIO_TOOLBOX_INSERT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
+            if let Some(ms) = std::env::var("ROSTUDIO_TOOLBOX_INSERT_DELAY_MS").ok().and_then(|v| v.parse::<u64>().ok()) {
                 let until = std::time::Instant::now() + std::time::Duration::from_millis(ms);
                 while std::time::Instant::now() < until {
                     if cancel() {
@@ -232,7 +232,7 @@ pub fn prepare(h: &dyn Http, job: u64, mut asset: Asset, target: Target, cancel:
                 kind = Kind::Audio;
                 Prepared::Sound
             } else {
-                let dom = rustudio_core::doc::Document::decode(&bytes).map_err(|e| Failure::Other(format!("The asset file can't be read: {e}")))?;
+                let dom = rostudio_core::doc::Document::decode(&bytes).map_err(|e| Failure::Other(format!("The asset file can't be read: {e}")))?;
                 let scripts = dom
                     .descendants()
                     .filter(|i| matches!(i.class.as_str(), "Script" | "LocalScript" | "ModuleScript"))
@@ -254,7 +254,7 @@ pub fn is_accessory_dom(dom: &WeakDom, roots: &[Ref]) -> bool {
     roots.iter().any(|&r| {
         dom.get_by_ref(r).is_some_and(|i| {
             matches!(i.class.as_str(), "Accessory" | "Hat" | "Accoutrement")
-                || rustudio_core::doc::is_a(i.class.as_str(), "Accoutrement")
+                || rostudio_core::doc::is_a(i.class.as_str(), "Accoutrement")
         })
     })
 }
@@ -279,7 +279,7 @@ pub fn selected_humanoid_model(dom: &WeakDom, selected: Option<Ref>) -> Option<R
 // ------------------------------------------------------------- placement
 
 fn is_part(class: &str) -> bool {
-    rustudio_core::doc::is_a(class, "BasePart") && class != "Terrain"
+    rostudio_core::doc::is_a(class, "BasePart") && class != "Terrain"
 }
 
 /// World AABB of the BaseParts under `roots` in `dom`.
@@ -298,8 +298,8 @@ pub fn aabb(dom: &WeakDom, roots: &[Ref]) -> Option<(Vec3, Vec3)> {
             // Skip dormant backup models stored inside Scripts (e.g. Nextbot Respawn scripts)
             // and 2D/ViewportFrame GUI subtrees so their coordinates don't inflate the world AABB.
             if matches!(class, "Script" | "LocalScript" | "ModuleScript" | "ViewportFrame")
-                || rustudio_core::doc::is_a(class, "GuiObject")
-                || rustudio_core::doc::is_a(class, "LayerCollector")
+                || rostudio_core::doc::is_a(class, "GuiObject")
+                || rostudio_core::doc::is_a(class, "LayerCollector")
             {
                 continue;
             }
@@ -472,9 +472,9 @@ pub enum Home {
 }
 
 pub fn home_of(class: &str, sub_types: &[String]) -> Home {
-    if rustudio_core::doc::is_a(class, "Sky")
-        || rustudio_core::doc::is_a(class, "Atmosphere")
-        || rustudio_core::doc::is_a(class, "PostEffect")
+    if rostudio_core::doc::is_a(class, "Sky")
+        || rostudio_core::doc::is_a(class, "Atmosphere")
+        || rostudio_core::doc::is_a(class, "PostEffect")
         || matches!(
             class,
             "Sky"
@@ -488,9 +488,9 @@ pub fn home_of(class: &str, sub_types: &[String]) -> Home {
         )
     {
         Home::Lighting
-    } else if rustudio_core::doc::is_a(class, "Clouds") || class == "Clouds" {
+    } else if rostudio_core::doc::is_a(class, "Clouds") || class == "Clouds" {
         Home::Terrain
-    } else if rustudio_core::doc::is_a(class, "MaterialVariant")
+    } else if rostudio_core::doc::is_a(class, "MaterialVariant")
         || class == "MaterialVariant"
         || sub_types.iter().any(|s| s == "MaterialPack")
     {
@@ -546,7 +546,7 @@ pub fn encode(dom: &WeakDom, refs: &[Ref]) -> Result<Vec<u8>, String> {
         }
         stack.extend_from_slice(inst.children());
     }
-    rustudio_core::doc::sanitize_dom_for_serialization(&mut tmp, &cloned_roots);
+    rostudio_core::doc::sanitize_dom_for_serialization(&mut tmp, &cloned_roots);
     let mut out = Vec::new();
     rbx_binary::to_writer(&mut out, &tmp, &cloned_roots).map_err(|e| e.to_string())?;
     Ok(out)

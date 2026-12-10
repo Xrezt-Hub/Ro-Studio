@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 
 use egui::Color32;
 use rbx_dom_weak::types::Ref;
-use rustudio_core::doc::Document;
+use rostudio_core::doc::Document;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AcKind {
@@ -1571,7 +1571,7 @@ fn resolve_chain(
                         cur = InferredType::Datatype("string".to_string());
                         continue;
                     }
-                    if let Some(api) = rustudio_core::api::get() {
+                    if let Some(api) = rostudio_core::api::get() {
                         if api.classes.get(seg.as_str()).is_some_and(|c| c.service) {
                             let svc_ref = doc.and_then(|d| d.find_child(d.dom.root_ref(), seg));
                             cur = InferredType::Instance { r: svc_ref, class: seg.clone() };
@@ -1580,7 +1580,7 @@ fn resolve_chain(
                     }
                 }
                 // Event property -> RBXScriptSignal (so `part.Touched:Connect` works!)
-                if let Some(api) = rustudio_core::api::get() {
+                if let Some(api) = rostudio_core::api::get() {
                     if class_has_event(api, &class, seg) {
                         cur = InferredType::Datatype("RBXScriptSignal".to_string());
                         continue;
@@ -1612,12 +1612,12 @@ fn resolve_chain(
     Some(cur)
 }
 
-fn class_has_event(api: &rustudio_core::api::Api, class: &str, member: &str) -> bool {
+fn class_has_event(api: &rostudio_core::api::Api, class: &str, member: &str) -> bool {
     let mut cur = Some(class);
     while let Some(c) = cur {
         let Some(desc) = api.classes.get(c) else { break };
         if let Some(m) = desc.members.get(member) {
-            return m.kind == rustudio_core::api::Kind::Event;
+            return m.kind == rostudio_core::api::Kind::Event;
         }
         cur = desc.superclass.as_deref();
     }
@@ -1632,7 +1632,7 @@ fn collect_class_members(
     sep: char,
     add: &mut dyn FnMut(&str, &str, AcKind, String),
 ) {
-    if let Some(api) = rustudio_core::api::get() {
+    if let Some(api) = rostudio_core::api::get() {
         let mut cur = Some(class);
         let mut visited = HashSet::new();
         while let Some(c) = cur {
@@ -1649,10 +1649,10 @@ fn collect_class_members(
                     continue;
                 }
                 let kind = match m.kind {
-                    rustudio_core::api::Kind::Property => AcKind::Property,
-                    rustudio_core::api::Kind::Function => AcKind::Method,
-                    rustudio_core::api::Kind::Event => AcKind::Event,
-                    rustudio_core::api::Kind::Callback => AcKind::Property,
+                    rostudio_core::api::Kind::Property => AcKind::Property,
+                    rostudio_core::api::Kind::Function => AcKind::Method,
+                    rostudio_core::api::Kind::Event => AcKind::Event,
+                    rostudio_core::api::Kind::Callback => AcKind::Property,
                 };
                 // On `:` prioritize methods; on `.` include properties, events, and callbacks
                 if sep == ':' && kind != AcKind::Method {
@@ -1674,7 +1674,7 @@ fn collect_class_members(
     }
 
     // Fallback: bundled rbx_reflection_database (properties only, guaranteed present even without api-dump.json)
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     let mut cur = Some(class);
     while let Some(c) = cur {
         let Some(desc) = db.classes.get(c) else { break };
@@ -1753,7 +1753,7 @@ pub fn build_completions(
 
         TriggerKind::StringArg { func, receiver_chain } => {
             if matches!(func.as_str(), "GetService" | "FindService") {
-                if let Some(api) = rustudio_core::api::get() {
+                if let Some(api) = rostudio_core::api::get() {
                     for cname in &api.class_order {
                         if api.classes.get(cname).is_some_and(|c| c.service) {
                             add(cname, cname, AcKind::Service, "Service".to_string());
@@ -1773,7 +1773,7 @@ pub fn build_completions(
                     add(svc, svc, AcKind::Service, "Service".to_string());
                 }
             } else if func == "new" && receiver_chain.last().map(|s| s.as_str()) == Some("Instance") {
-                if let Some(api) = rustudio_core::api::get() {
+                if let Some(api) = rostudio_core::api::get() {
                     for cname in &api.class_order {
                         if api.classes.get(cname).is_some_and(|c| c.creatable) {
                             add(cname, cname, AcKind::Class, "Class".to_string());
@@ -1784,7 +1784,7 @@ pub fn build_completions(
                 func.as_str(),
                 "IsA" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestorOfClass"
             ) {
-                if let Some(api) = rustudio_core::api::get() {
+                if let Some(api) = rostudio_core::api::get() {
                     for cname in &api.class_order {
                         add(cname, cname, AcKind::Class, "Class".to_string());
                     }
@@ -1817,18 +1817,18 @@ pub fn build_completions(
                     }
                 }
                 Some(InferredType::Enum(None)) if *sep == '.' => {
-                    if let Some(api) = rustudio_core::api::get() {
+                    if let Some(api) = rostudio_core::api::get() {
                         for ename in api.enums.keys() {
                             add(ename, ename, AcKind::Enum, "Enum".to_string());
                         }
                     } else {
-                        for ename in rustudio_core::doc::db().enums.keys() {
+                        for ename in rostudio_core::doc::db().enums.keys() {
                             add(ename.as_ref(), ename.as_ref(), AcKind::Enum, "Enum".to_string());
                         }
                     }
                 }
                 Some(InferredType::Enum(Some(enum_name))) if *sep == '.' => {
-                    if let Some(api) = rustudio_core::api::get() {
+                    if let Some(api) = rostudio_core::api::get() {
                         if let Some(items) = api.enums.get(&enum_name) {
                             for (item_name, val) in items {
                                 add(
@@ -1839,7 +1839,7 @@ pub fn build_completions(
                                 );
                             }
                         }
-                    } else if let Some(ed) = rustudio_core::doc::db().enums.get(enum_name.as_str()) {
+                    } else if let Some(ed) = rostudio_core::doc::db().enums.get(enum_name.as_str()) {
                         for (item_name, val) in &ed.items {
                             add(
                                 item_name.as_ref(),
@@ -2429,7 +2429,7 @@ pub fn analyze_script_with_options(
     opts: AnalysisOptions,
 ) -> Vec<ScriptDiagnostic> {
     let mut out = Vec::new();
-    if let Some((line, msg)) = rustudio_engine::runtime::check_syntax(src, path) {
+    if let Some((line, msg)) = rostudio_engine::runtime::check_syntax(src, path) {
         out.push(ScriptDiagnostic {
             line: line.max(1),
             code: "E001",

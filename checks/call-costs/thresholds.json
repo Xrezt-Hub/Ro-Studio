@@ -1,5 +1,5 @@
 {
- "note": "Ceilings in instructions per call (RUSTUDIO_INSTR_CLOCK=1), about 1.6x what the build of 2026-11-14 gives; see README.md.",
+ "note": "Ceilings in instructions per call (ROSTUDIO_INSTR_CLOCK=1), about 1.6x what the build of 2026-11-14 gives; see README.md.",
  "instructions_per_call": {
   "Raycast ex-actor 36 down": 56000,
   "Raycast nil 36 down": 49000,

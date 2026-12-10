@@ -578,7 +578,7 @@ fn mesh_part_in(lua: &Lua, main: Option<Ref>, p: Piece) -> mlua::Result<Ref> {
         static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         N.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
     };
-    let id = format!("rbxtemp://rustudio/geometry/mesh/{n}");
+    let id = format!("rbxtemp://rostudio/geometry/mesh/{n}");
     crate::assets::register_generated(&id, p.blob.clone());
     let mut w = world(lua)?;
     let d = w.dm();
@@ -635,7 +635,7 @@ fn bake(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
 /// shape). As Studio (measured): a MeshPart keeping the part's CFrame, its
 /// geometry off-centre in it, Size its extents in the part's frame; option
 /// keys as CSG's, others "Key 'X' is not a valid option.". (Studio crashes
-/// on an empty or non-CFrame list; rustudio errors with the messages its
+/// on an empty or non-CFrame list; rostudio errors with the messages its
 /// program carries.)
 fn sweep(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
     let part = opt_inst(&arg(args, 0)).ok_or_else(|| rt_err("Argument 1 missing or nil"))?;

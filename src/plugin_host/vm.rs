@@ -30,8 +30,8 @@ use mlua::{Lua, Table, Value};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
 
-use rustudio_core::core_scripts::Bytecode;
-use rustudio_engine::runtime::{world, RunMode, Runtime};
+use rostudio_core::core_scripts::Bytecode;
+use rostudio_engine::runtime::{world, RunMode, Runtime};
 
 use super::PluginId;
 
@@ -237,7 +237,7 @@ pub fn script_env(lua: &Lua, r: Ref, env: &Table) -> mlua::Result<()> {
         return Ok(());
     }
     if let Some(root) = plugin_root_of(lua, r) {
-        env.raw_set("plugin", rustudio_engine::runtime::inst_value(lua, root)?)?;
+        env.raw_set("plugin", rostudio_engine::runtime::inst_value(lua, root)?)?;
     }
     Ok(())
 }
@@ -245,7 +245,7 @@ pub fn script_env(lua: &Lua, r: Ref, env: &Table) -> mlua::Result<()> {
 /// printidentity's asset id for the running plugin thread: the plugin of
 /// the nearest Lua function's `script` (-2, a local plugin's, otherwise).
 pub fn running_asset_id(lua: &Lua) -> i64 {
-    let Some(script) = rustudio_engine::runtime::running_script(lua) else { return -2 };
+    let Some(script) = rostudio_engine::runtime::running_script(lua) else { return -2 };
     let Some(root) = plugin_root_of(lua, script) else { return -2 };
     lua.app_data_ref::<PluginVm>()
         .and_then(|v| v.by_root(root).map(|p| p.asset_id))
@@ -253,14 +253,14 @@ pub fn running_asset_id(lua: &Lua) -> i64 {
 }
 
 /// Warns once per VM that a plugin API member has no behaviour in
-/// rustudio yet (hook points), in Output.
+/// rostudio yet (hook points), in Output.
 pub fn todo(lua: &Lua, what: &str) {
     let first = vm(lua).is_some_and(|mut v| v.warned.insert(what.to_string()));
     if first {
         if let Ok(mut w) = world(lua) {
             w.output.push((
                 crate::app::Level::Warn,
-                format!("rustudio: {what} is not implemented for plugins yet"),
+                format!("rostudio: {what} is not implemented for plugins yet"),
             ));
         }
     }
@@ -285,10 +285,10 @@ pub fn make_owned(lua: &Lua, owner: Ref, class: &str, props: Vec<(&str, Variant)
     Ok(r)
 }
 
-/// Emits a diagnostic plugin trace line when `RUSTUDIO_PLUGIN_TRACE` is set.
+/// Emits a diagnostic plugin trace line when `ROSTUDIO_PLUGIN_TRACE` is set.
 fn plugin_trace_ui(plugin: PluginId, target: Ref, kind: &UiKind) {
     static TRACE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *TRACE_ENABLED.get_or_init(|| std::env::var_os("RUSTUDIO_PLUGIN_TRACE").is_some()) {
+    if *TRACE_ENABLED.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_TRACE").is_some()) {
         eprintln!("[plugin-trace] record_ui plugin={plugin:?} ref={target:?} kind={kind:?}");
     }
 }
@@ -455,7 +455,7 @@ fn load_inner(
                 continue;
             }
             // RunContext: Legacy 0, Server 1, Client 2, Plugin 3.
-            match rustudio_render::scene::enum_u32(d.prop(r, "RunContext")).unwrap_or(0) {
+            match rostudio_render::scene::enum_u32(d.prop(r, "RunContext")).unwrap_or(0) {
                 0 => now.push(r),
                 3 => later.push(r),
                 _ => {}
@@ -571,7 +571,7 @@ pub fn unload(rt: &Runtime, id: PluginId) {
     }
     rt.stop_code_of(&code);
     // Its WebStreamClients' connections end with it.
-    rustudio_engine::runtime::domains::services::close_streams_of(lua, &code);
+    rostudio_engine::runtime::domains::services::close_streams_of(lua, &code);
     for r in p.owned.iter().chain(p.mouse.iter()) {
         let parented = world(lua).is_ok_and(|w| w.d().dom.get_by_ref(*r).is_some_and(|i| i.parent().is_some()));
         if parented {

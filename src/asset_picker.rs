@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use rbx_dom_weak::types::Ref;
-use rustudio_account::cloud::{CloudApi, Endpoints};
-use rustudio_account::session::Session;
+use rostudio_account::cloud::{CloudApi, Endpoints};
+use rostudio_account::session::Session;
 
 #[cfg(target_os = "android")]
 use crate::file_dialog::Kind as FileDialogKind;
@@ -1362,7 +1362,7 @@ impl AssetPicker {
         let mut want_browse = false;
 
         egui::Window::new(format!("Asset Picker - {}", target.prop_name))
-            .id(egui::Id::new("rustudio_asset_picker_window"))
+            .id(egui::Id::new("rostudio_asset_picker_window"))
             .open(&mut open)
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .fixed_size(win_size)

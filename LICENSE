@@ -1,0 +1,13 @@
+Ro-Studio — Proprietary License
+Copyright (c) 2026 GoyDevv / LogosForge Studios. All Rights Reserved.
+
+This software and associated documentation files ("Ro-Studio") are proprietary
+and confidential. Unauthorized copying, redistribution, modification, or
+commercial use without express written permission from LogosForge Studios
+is strictly prohibited.
+
+Third-Party Notices:
+- Pre-fork MIT baseline components retain their original MIT license in LICENSE-MIT.
+- Bundled Plus Jakarta Sans and Great Vibes fonts are licensed under SIL OFL-1.1 (assets/fonts/OFL.txt).
+- Tabler UI icons are licensed under MIT.
+- External Rust crate dependencies retain their respective permissive/MPL-2.0 licenses.

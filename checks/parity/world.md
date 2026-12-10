@@ -13,7 +13,7 @@ from api-dump.json: ProjectionType, OrthographicMode, ResamplerMode…).
 Probe: `checks/parity/world/server.luau` (141 checks, every expected value
 measured in Studio 0.705 in an offline Studio; 141/141 pass):
 
-    gamescope --backend headless -- env RUSTUDIO_NO_AUDIO=1 ./target/release/rustudio \
+    gamescope --backend headless -- env ROSTUDIO_NO_AUDIO=1 ./target/release/rostudio \
       tools/fidelity/corpus/control.rbxlx --play --screenshot /tmp/w.png --shot-after 20 \
       --luau server checks/parity/world/server.luau@3 --log /tmp/w.log
     grep WORLD /tmp/w.log
@@ -68,7 +68,7 @@ Movers
   goal; setting Position (even to nearly the same value) re-arms it.
   BodyPosition holds its part's weight (rests ≤0.0006 stud off), and its
   approach rate is mass-independent (λ = v/d: P 1e4 D 1250 → 2.47/s;
-  P×4 → 9.88; D×4 → 0.154; P 1000 D 100 → 11.1). rustudio now holds the
+  P×4 → 9.88; D×4 → 0.154; P 1000 D 100 → 11.1). rostudio now holds the
   weight (no m·g/P sag); the exact P/D response curve is not fitted (no
   single model fits those four runs) — left.
 - RocketPropulsion: defaults MaxSpeed 30, MaxThrust 4000, MaxTorque
@@ -107,7 +107,7 @@ Camera
   than scriptable." / "Interpolation time must be positive.";
   InterpolationFinished fires at the end; a newer Interpolate replaces a
   running one silently. Studio's path curves about the focus and its final
-  Focus lands elsewhere (ends looking at focus): rustudio's path is a
+  Focus lands elsewhere (ends looking at focus): rostudio's path is a
   straight lerp/slerp to lookAt(cframe.Position, focus) — differs mid-way.
 - OrthographicMode Vertical, OrthographicSize 300, ProjectionType
   Perspective, ViewStretch 1 (kept; the renderer doesn't draw orthographic
@@ -132,7 +132,7 @@ Sensors
   per face moving into the air: −n·1.2·ρ·(v·n)²·area (matches 14.1859 for
   a 4×1 face at 50 stud/s, y = 500). Force/Torque/CenterOfPressure are 0
   with FluidForces at Default. BuoyancyForce/Torque: "not a valid member"
-  in this Studio build (rustudio errors the same way).
+  in this Studio build (rostudio errors the same way).
 - PhysicsActivitySensor can't be created by scripts (InternalTest).
 
 Misc
@@ -155,7 +155,7 @@ Misc
   (default padding 1e-6); non-part: "All objects passed to
   ArePartsTouchingOthers must be BaseParts, got a Workspace.".
 - JoinToOutsiders created no joints for overlapping (not face-touching)
-  parts; rustudio welds face-touching ones (All) / joinable surfaces
+  parts; rostudio welds face-touching ones (All) / joinable surfaces
   (Surface).
 
 ## DragDetector drags (2026-11-08)
@@ -167,7 +167,7 @@ events + server), `physics::live` drag goals (Physical). Harness:
 `checks/parity/world/drag_server.luau` + `drag_client.luau`, the layout
 of the Studio session (ten 3-stud cubes, one per style / response).
 
-    gamescope --backend headless -- env RUSTUDIO_NO_AUDIO=1 ./target/release/rustudio \
+    gamescope --backend headless -- env ROSTUDIO_NO_AUDIO=1 ./target/release/rostudio \
       tools/fidelity/corpus/control.rbxlx --play --screenshot /tmp/d.png --shot-after 14 \
       --luau server checks/parity/world/drag_server.luau@2 \
       --luau client checks/parity/world/drag_client.luau@4 \
@@ -185,7 +185,7 @@ not even hover):
   direction × 2048. hitFrame: at the hit, Y = surface normal (front face
   → Euler (90,0,0); top → identity).
 - DragFrame: the server resets it before DragStart and sets it before each
-  DragContinue (the client reads it one event late; rustudio replicates
+  DragContinue (the client reads it one event late; rostudio replicates
   within the frame, so its client is current).
 - TranslatePlane (ray ∩ plane through the hit, normal Axis), TranslateLine
   (closest point on the Axis line through the hit; 2.071 computed vs
@@ -203,23 +203,23 @@ not even hover):
   the returned CFrame is the DragFrame. Min/MaxDragTranslation clamp per
   axis (±1 → (1,1,−1)).
 - PermissionPolicy Scriptable returning false: the server fires nothing,
-  the client still fires all three events (rustudio: same).
+  the client still fires all three events (rostudio: same).
 - Geometric unanchored: Anchored = true before the server's DragStart,
   restored before its DragEnd. Physical (unanchored): pulled from the grab
   point — the part yaws (≈12°), stays on the floor, ≈1.2 stud/s toward a
-  0.64-stud goal, stops dead on release; rustudio's spring (rate
+  0.64-stud goal, stops dead on release; rostudio's spring (rate
   Responsiveness, MaxForce, floor carries the weight) matches the shape,
   not the exact speed. Custom: DragFrame only.
 - Defaults: MaxForce 1e7, MaxTorque 1e4, Responsiveness 10, Orientation
   (0,180,90) → Axis +Y, SecondaryAxis +X, Trackball factors 1.
 
-rustudio's probe reproduces every case above (event arity and order,
+rostudio's probe reproduces every case above (event arity and order,
 DragFrame formulas, style/constraint/permission functions, limits, anchor
 restore, physical response on the floor).
 
 ## Rendering: wireframes, beam offsets, orthographic cameras (2026-11-08)
 
-Screenshots (headless, client `--luau`, `RUSTUDIO_NO_GUI=1`) against
+Screenshots (headless, client `--luau`, `ROSTUDIO_NO_GUI=1`) against
 Studio's viewport shots of the same scenes: `wireframe.luau`,
 `beam_client.luau`, `ortho_client.luau` in checks/parity/world/.
 
@@ -230,12 +230,12 @@ Studio's viewport shots of the same scenes: `wireframe.luau`,
   for green), depth-tested unless AlwaysOnTop; Thickness 5 looks the
   same; AddText at CFrame × p — the Adornee is ignored for text —
   monospace, baseline-left on the point; Clear removes everything;
-  AddLines drops an odd last point. rustudio: lines through the line
+  AddLines drops an odd last point. rostudio: lines through the line
   pipeline (alpha flags: no grid fade / nearest depth for AlwaysOnTop),
   text by the viewport painter (egui's monospace is a little larger).
 - Beam:SetTextureOffset (explosion.png, Stretch, TextureLength 1): 0.25
   moves the texture a quarter of the beam toward Attachment0 (the rest
-  wraps in at Attachment1), 0.5 cuts it into halves. rustudio sets the
+  wraps in at Attachment1), 0.5 cuts it into halves. rostudio sets the
   scroll phase to −offset at the call (TextureSpeed carries on).
 - Orthographic: Studio gates ProjectionType / OrthographicSize /
   OrthographicMode / ViewStretch behind the feature flag
@@ -249,7 +249,7 @@ Studio's viewport shots of the same scenes: `wireframe.luau`,
   horizontal scale; ViewportPointToRay starts on the camera plane along
   LookVector; WorldToViewportPoint's Z is the depth as in perspective;
   nothing behind the camera plane draws and there is no sky (black).
-  rustudio follows the flag-on Studio (live Roblox ships the API): the
+  rostudio follows the flag-on Studio (live Roblox ships the API): the
   probe gives extent 20.000, depths 12.497 / 15.073 and the ray direction
   (0, −0.25766, −0.96624) as Studio, and the same image (black below).
 
@@ -263,12 +263,12 @@ parts at distances from the character, every 0.1 s):
   50 at 16.7 s (another run 27.5 s), 60 ≈ 20.6 s, 100 at 30.8 s, 120 at
   35.2 s, 1000 by 152 s. The growth adapts to the client's connection
   (runs differ, ownership even falls back to the server for a moment);
-  rustudio grows it a steady 4 studs/s and gives each loose assembly to
+  rostudio grows it a steady 4 studs/s and gives each loose assembly to
   the closest player within its radius (world_part.rs `auto_owner`).
 - SimulationRadius isn't readable from a LocalScript (the command bar
   reads it: 102.5 … 1000).
 - The client reads AssemblyAngularVelocity, GetVelocityAtPosition and
-  GetNumAwakeParts from the replicated simulation: rustudio mirrors the
+  GetNumAwakeParts from the replicated simulation: rostudio mirrors the
   server's physics stats to the client document each frame
   (physics::live::mirror), so both sides read the same (13.39 rad/s on
   both after ApplyAngularImpulse(0, 50, 0) on a 2-stud cube).
@@ -287,7 +287,7 @@ AxisChanged; W / A move nothing, Space doesn't get off. A platform inside
 the character model, walked onto: Studio crashed (twice, two fresh
 Studios). The mount makes the controller object, sets the
 humanoid's state and fires Equipped(humanoid, controller) when both are
-children of one Model (else the error above). rustudio: the same mount
+children of one Model (else the error above). rostudio: the same mount
 (server step), Equipped / equipped with a SkateboardController in the
 same-model case; Steer / Throttle stay 0 and AxisChanged /
 MoveStateChanged / Unequipped don't fire — Studio crashes before any of
@@ -302,7 +302,7 @@ that can be measured. Probe: `checks/parity/world/skate_server.luau`.
   Studio's runs instead: a first-order, mass-independent approach at
   λ = 386·P / max(D, 196)², weight held, force capped per axis by
   MaxForce. Probe `checks/parity/world/bodyposition_server.luau`, gap at
-  0.25 s, Studio → rustudio: base (P 1e4, D 1250) 5.155 → 5.359 (rate
+  0.25 s, Studio → rostudio: base (P 1e4, D 1250) 5.155 → 5.359 (rate
   2.47 → 2.58/s), P×4 1.656 → 0.581 (Studio engages later), D×4 rate
   0.154 → 0.15, P 1e3 D 100 0.587 → 0.548, heavy cube at the default
   MaxForce falls 13.79 / 24.26 / 42.79 → 13.35 / 23.37 / 40.08.
@@ -312,7 +312,7 @@ that can be measured. Probe: `checks/parity/world/skate_server.luau`.
 
 - PVInstance.Origin / "Pivot Offset", Workspace.SignalBehavior,
   FluidForceSensor.BuoyancyForce/Torque: NotScriptable or absent in Studio
-  — reading them errors "not a valid member" there and in rustudio, so the
+  — reading them errors "not a valid member" there and in rostudio, so the
   coverage probe can't count them.
 - TerrainIterate/Modify/WriteOperation CommitBlock / GetBlock / Ready:
   only reachable through the *_beta APIs, which Studio refuses.
@@ -324,7 +324,7 @@ that can be measured. Probe: `checks/parity/world/skate_server.luau`.
 - Camera:Interpolate's curved path and RocketPropulsion's thrust / turn   law: approximations.
 - Physical DragDetector response: same shape as Studio (yaw, floor, stop
   on release), speed not fitted exactly.
-- Ownership radius growth: Studio adapts it to the connection; rustudio
+- Ownership radius growth: Studio adapts it to the connection; rostudio
   grows it 4 studs/s.
 - Workspace.PersistentLoaded, Model persistent players: streaming only;
   Studio (no streaming) never fires it.

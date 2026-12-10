@@ -3,7 +3,7 @@
 //! through Motor6D C0/C1/Transform, accessories attached by matching
 //! attachment names, and a simple procedural walk / idle / jump animation.
 //!
-//! The default body is rustudio's own blocky design made of plain parts;
+//! The default body is rostudio's own blocky design made of plain parts;
 //! sizes and joint positions are estimates (see docs/MECHANICS.md).
 
 use std::collections::HashMap;
@@ -803,7 +803,7 @@ fn limb_of(name: &str) -> Option<Limb> {
 
 /// Inserts a character Model under `parent`: Roblox's own default body from
 /// the Studio install when there is one (real body-part meshes, cages,
-/// attachments and joints), else rustudio's blocky stand-in. `humanoid`
+/// attachments and joints), else rostudio's blocky stand-in. `humanoid`
 /// replaces the file's Humanoid (it carries StarterPlayer's settings); the
 /// file's HipHeight and RigType are kept.
 pub fn insert_character(
@@ -1731,7 +1731,7 @@ pub fn joint_upgrade(doc: &Document) -> bool {
 /// of the `JointRotation` attachments (Part0 side, Part1 side) it uses
 /// instead of the rig attachments. MaxFrictionTorque is Studio's value for
 /// its default body (it depends on the body's masses; it only acts when a
-/// ball socket is simulated, and rustudio's joints are kinematic while
+/// ball socket is simulated, and rostudio's joints are kinematic while
 /// alive and disabled on death, as Studio's are).
 pub struct UpgradeSpec {
     pub upper: f32,

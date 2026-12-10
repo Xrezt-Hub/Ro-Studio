@@ -18,7 +18,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
     ctx.set("begin",lua.create_function(|lua,(kind,user,universe):(String,u64,u64)| {
         http::background(lua,move |session,scope| {
-            use rustudio_account::web_social::{NotificationAction,Read};
+            use rostudio_account::web_social::{NotificationAction,Read};
             let result=match kind.as_str() {
                 "prompt"=>NotificationAction::Prompt {universe}.execute(&session),
                 "follow"=>NotificationAction::Follow {user,universe}.execute(&session),
@@ -28,7 +28,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
             result.map_err(|e|e.to_string())
         })
     })?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.prompts").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.prompts").call(ctx)?;
     let methods:Table=module.get("methods")?;
     let target:Table=lua.globals().get("__rs_lua_methods")?;
     for entry in methods.pairs::<String,mlua::Function>() {

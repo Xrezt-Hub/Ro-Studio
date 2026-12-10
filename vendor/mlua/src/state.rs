@@ -1322,7 +1322,7 @@ impl Lua {
         unsafe { (*lua.extra.get()).enable_jit = enable };
     }
 
-    /// rustudio: generates native code for a loaded function's `--!native`
+    /// rostudio: generates native code for a loaded function's `--!native`
     /// protos now (its load skipped them while JIT was off: runtime.rs
     /// compile_script defers the big games' native builds to the frames
     /// after Play starts). A function compiled already, or without native
@@ -2497,10 +2497,10 @@ impl Lua {
         rawlua
     }
 
-    /// rustudio: runs `f` with this Lua's current thread set to `state`, as
+    /// rostudio: runs `f` with this Lua's current thread set to `state`, as
     /// mlua does around its own callbacks, so that `current_thread`,
     /// `inspect_stack` and the API calls `f` makes see the Lua thread that
-    /// called a raw C function (rustudio's direct Instance bridge).
+    /// called a raw C function (rostudio's direct Instance bridge).
     ///
     /// # Safety
     /// `state` must be a running thread of this Lua (the one whose C
@@ -2518,10 +2518,10 @@ impl Lua {
         f()
     }
 
-    /// rustudio: pushes `data` onto `state`'s stack as a new userdata of
+    /// rostudio: pushes `data` onto `state`'s stack as a new userdata of
     /// its type, made as `create_userdata` makes it (same storage, same
     /// metatable) but without a registry reference, for raw C functions
-    /// that return a value (rustudio's datatype fast paths). Returns false,
+    /// that return a value (rostudio's datatype fast paths). Returns false,
     /// pushing nothing, when mlua has not made the type's metatable yet.
     ///
     /// # Safety
@@ -2544,7 +2544,7 @@ impl Lua {
         Ok(true)
     }
 
-    /// rustudio: the type of the userdata at `idx` of `state` when it is an
+    /// rostudio: the type of the userdata at `idx` of `state` when it is an
     /// mlua userdata this Lua made.
     ///
     /// # Safety
@@ -2554,7 +2554,7 @@ impl Lua {
         self.lock().rs_userdata_type_at(state, idx)
     }
 
-    /// rustudio: a copy of the `T` userdata at `idx`, which
+    /// rostudio: a copy of the `T` userdata at `idx`, which
     /// `userdata_type_at` said is a `T`; None while it is mutably borrowed.
     ///
     /// # Safety
@@ -2565,7 +2565,7 @@ impl Lua {
         (*ud).try_borrow_scoped(|v| *v).ok()
     }
 
-    /// rustudio: a copy of the `T` userdata at `idx` of `state`, read in
+    /// rostudio: a copy of the `T` userdata at `idx` of `state`, read in
     /// place (no reference into the registry); None when the value there
     /// is not a `T` made by this Lua, or is mutably borrowed.
     ///

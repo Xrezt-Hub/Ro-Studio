@@ -1,6 +1,6 @@
 # Data domain parity (2026-11-07)
 
-Current status (2026-11-08): login-session DataStore, OrderedDataStore, Studio-scope MemoryStore and CSM Messaging backends have passed real headless rustudio Play round-trips against the explicitly authorized scratch universe 10000000007. Local MemoryStore quotas are implemented and tested. Credentials are never logged. Earlier sections below record superseded findings chronologically; final sections contain the current validation and remaining limitations.
+Current status (2026-11-08): login-session DataStore, OrderedDataStore, Studio-scope MemoryStore and CSM Messaging backends have passed real headless rostudio Play round-trips against the explicitly authorized scratch universe 10000000007. Local MemoryStore quotas are implemented and tested. Credentials are never logged. Earlier sections below record superseded findings chronologically; final sections contain the current validation and remaining limitations.
 
 ## Direct Studio observations
 
@@ -45,10 +45,10 @@ traffic. No endpoint protocol is inferred from these strings.
   This is a finite fetched-result helper, not an HTTP cursor implementation.
   Unregistered pages are deliberately not reported as successful empty results.
 - Moved legacy in-memory DataStores from library.luau into data_local.rs.
-  They now require explicit `RUSTUDIO_LOCAL_DATASTORE=1`, including when
+  They now require explicit `ROSTUDIO_LOCAL_DATASTORE=1`, including when
   running unpublished test places. Normal unpublished mode keeps the observed
-  Studio error. Published places report the explicitly rustudio-specific
-  `rustudio: session DataStore backend is not implemented` error rather than
+  Studio error. Published places report the explicitly rostudio-specific
+  `rostudio: session DataStore backend is not implemented` error rather than
   silently accepting writes into memory. This error is **not** Studio parity.
   Local mode remains a development helper, not a claim of DataStore parity.
 
@@ -116,7 +116,7 @@ src/domains/mod.rs. No other agent's files were repaired. To validate the owned
 code despite that blocker, a temporary /tmp rustc test harness imports the
 actual data.rs unchanged and links the existing mlua/rbx_dom_weak libraries;
 only World/class lookup and Instance conversion are shimmed. Its three focused
-unit tests all pass under RUSTUDIO_NO_AUDIO=1 gamescope --backend headless.
+unit tests all pass under ROSTUDIO_NO_AUDIO=1 gamescope --backend headless.
 This validates the helper and local-mode behavior, not runtime dispatch or
 scheduler integration. A final integrated cargo check/test remains required.
 
@@ -132,7 +132,7 @@ Recovered actual function entries and formats:
 - obtains a universe configuration URL via, using
   `/v1/universes/%s/configuration`; reads the explicit boolean
   `isStudioAccessToApisAllowed` and treats missing/nonboolean as false.
-  Added a session-only, mockable access-check module in rustudio-account.
+  Added a session-only, mockable access-check module in rostudio-account.
 - Persistence-v2 builders: version-at-time query
   `datastore={}&objectKey={}&versionCurrentTime={}`;
  increment suffix `/increment` with
@@ -166,7 +166,7 @@ unknown session age, not hardcoded defaults or implemented budget behavior.
 ## Follow-up step 2: MemoryStore
 
 Added actual local implementations for all 21 MemoryStore methods, enabled only
-with RUSTUDIO_LOCAL_DATASTORE=1. Handles are real engine Instances. Separate
+with ROSTUDIO_LOCAL_DATASTORE=1. Handles are real engine Instances. Separate
 namespaces exist for queues, sorted maps, hash maps and counters. Map operations
 copy values, enforce expiry, and retry update transforms when the old entry
 changed during the callback. Sorted maps order numeric sort keys before string
@@ -221,7 +221,7 @@ validation and yielded indefinitely rather than producing a success. The same
 happened to a valid subscription. Server/edit checking preserves the directly
 observed edit error `MessagingService can only be executed by game server`.
 
-That function creates and connects a persistent CSM client (calls, ), rather than a simple stateless REST publish. Neither the offline runtime probes nor an account with zero owned universes can establish successful subscription/authentication/renewal and message wire frames. Published CSM support is genuinely blocked on that missing contract; normal valid calls currently produce an explicitly rustudio-specific unimplemented transport error after yielding. This is not claimed as Studio backend parity.
+That function creates and connects a persistent CSM client (calls, ), rather than a simple stateless REST publish. Neither the offline runtime probes nor an account with zero owned universes can establish successful subscription/authentication/renewal and message wire frames. Published CSM support is genuinely blocked on that missing contract; normal valid calls currently produce an explicitly rostudio-specific unimplemented transport error after yielding. This is not claimed as Studio backend parity.
 
 Local unit coverage includes multiple listeners, disconnects, per-listener and
 caller payload isolation, timestamp presence, 1024/1025-byte boundary, unsupported
@@ -326,7 +326,7 @@ passing tests in the actual compiled application crate. A ninth test exercises
 real runtime dispatch, scheduler yielding, Instance handles, Pages and event
 connections together. It currently fails before entering any data code because
 Runtime::new installs avatar_aes.luau, whose line 19 indexes `game` before
-bind_globals defines it (`rustudio.avatar:19: attempt to index nil with
+bind_globals defines it (`rostudio.avatar:19: attempt to index nil with
 'GetService'`). No avatar file was changed. This integration test remains as a
 repro for that independent startup defect; it must be rerun after its owner
 fixes initialization order. The three account access-check mock tests pass.
@@ -383,7 +383,7 @@ properties. API error codes/reasons are mapped to Studio's 502 message, missing
 keys/versions return nil, and retryable failures honor AutomaticRetry with the
 observed five-retry limit and Retry-After. Explicit unpublished mode still errors;
 explicit local mode remains isolated. Access is checked over the login session
-before writes. The harness RUSTUDIO_PLACE_CONTEXT now resolves its universe and
+before writes. The harness ROSTUDIO_PLACE_CONTEXT now resolves its universe and
 binds the real Play DataModel ids before scripts start, without publishing.
 
 Studio GetFVariable and controlled budget probes establish legacy initial pools
@@ -398,15 +398,15 @@ repeated changes warn. Implemented single-precision token arithmetic, refill,
 rate overrides, request charging and yielding queues with Studio's overflow
 messages. Source: getter assembly and direct before/after API probes.
 
-Validation now includes a **real rustudio release Play run** under gamescope
-headless, with RUSTUDIO_PLACE_CONTEXT=10000000000008. The harness script runs
+Validation now includes a **real rostudio release Play run** under gamescope
+headless, with ROSTUDIO_PLACE_CONTEXT=10000000000008. The harness script runs
 inside task.spawn because yielding APIs need a scheduler coroutine. Its output
-contains `SCRATCH ROUNDTRIP PASSED rustudio_rt_1794126895`. It exercised Set,
+contains `SCRATCH ROUNDTRIP PASSED rostudio_rt_1794126895`. It exercised Set,
 cached and uncached Get, conditional Update, metadata/userIds, current-version
 Get, GetVersionAtTime, ListVersions, ListKeys across empty cursor pages,
 ListDataStores, Increment, Remove, RemoveVersion and OrderedDataStore sorted
-round trips. Evidence: /tmp/rustudio-data-play.log and
-/tmp/rustudio-data-roundtrip.png. The earlier unit fixture incorrectly expected
+round trips. Evidence: /tmp/rostudio-data-play.log and
+/tmp/rostudio-data-roundtrip.png. The earlier unit fixture incorrectly expected
 an overwritten version to remain available; the live backend returned code 12.
 The fixture now uses versions returned by the actual listing/current record.
 
@@ -434,13 +434,13 @@ Authorization: all probes below use universe 10000000007 / place 10000000000008 
 
 MemoryStore calls use login-session context headers and `https://apis.roblox.com/ums-service/studio/{hash-map|sorted-map|queue}/v1/`. Map item GET/POST/DELETE uses universeId/name/key query fields. POST JSON uses data, expires (milliseconds), optional sortKey; update adds expect (USN), clientApiName HashMap.Update / SortedMap.Update. A 409 reply contains the new data/USN for the next transform. Controlled offline conflicts confirmed 101 callback invocations without failure; no invented fixed retry cap. Hash listing scans /keys with count/cursor/clientApiName, then POSTs /values for returned keys. Empty nonterminal pages are legitimate. Sorted /item/range POST uses ascending/count/lowerBound/upperBound objects. Queue /add JSON uses data/priority/expires; /read uses count/allOrNothing/waitTimeout/invisibilityTimeout query milliseconds; /remove uses receipt id. Size routes return {size}. Native SetAsync returns false for creation (201), true for replacement (200). UMS error codes 0..20 were measured through an offline response fixture and are mapped explicitly; server correlationId is appended as Studio's `RequestId:`. Live validation confirmed empty/129-byte keys and >32KB value errors. DistributedCounter is disabled in this Studio build, with its observed gate retained.
 
-The headless rustudio Play probe passed hash Set/Get/Update/List/Remove, sorted Set/Get/Update/Size/Range/Remove, and queue Add/Read/Size/Remove against the real scratch UMS backend (`/tmp/rustudio-memory-play.log`: MEMORY SCRATCH ROUNDTRIP PASSED). The first combined run used a binary predating CSM integration; subsequent startup testing caught an eager HttpService lookup. All CSM service acquisition is now lazy so domain installation can precede `game` binding.
+The headless rostudio Play probe passed hash Set/Get/Update/List/Remove, sorted Set/Get/Update/Size/Range/Remove, and queue Add/Read/Size/Remove against the real scratch UMS backend (`/tmp/rostudio-memory-play.log`: MEMORY SCRATCH ROUNDTRIP PASSED). The first combined run used a binary predating CSM integration; subsequent startup testing caught an eager HttpService lookup. All CSM service acquisition is now lazy so domain installation can precede `game` binding.
 
 Messaging Studio is real, not session-local: WebSocket `wss://csm.roblox.com/v1/router/?id=&universeId=...`, cookie session, `X-Roblox-ChannelType: Test`, place/universe context. Native accessKey and Roblox-Job-Signature are empty in this path. SignalR handshake is {protocol:"json",version:1} plus record separator 0x1e. Invocations are type 1, target Subscribe / Publish / Unsubscribe, monotonically increasing string invocationId. Subscribe arguments [topic,0]; Publish [topic,JSON-string-envelope,0], envelope Data/Sent/TraceId/TracingEnabled. Completions are type 3, result status Ok; deliveries are target Message with [topic,envelope]. No API/Open Cloud keys. A focused account test connected, subscribed, published scratch-only, and received the exact message back from the real backend. Engine integration uses a background socket worker, scheduler polling and real RBXScriptConnections through BindableEvent delivery. Disconnecting the final connection unsubscribes. Local mode retains isolated delivery.
 
 Quota references: https://create.roblox.com/docs/cloud-services/memory-stores (current official limits). Native flags measured: MemoryStoreLocalThrottlingInitialBudget=30, MaxBudget=120, PerPlayerPerMinuteBudget=120, MemoryStoresUseLocalThrottlerSeconds=120, MemoryStoreEnableStudioStartupLocalThrottlingForTest=false. Game-level documented limits are 64KB + 1.2KB per user, 1000 + 120 per concurrent user request units/minute; sorted/queue 1M items/100MB; item values 32KB. These guide the explicit local emulator, not a replacement for actual backend enforcement.
 
-Final phase-2 validation: lazy CSM acquisition passed `cargo test --release data_runtime_integration` (1 passed). Headless real Play `/tmp/rustudio-memory-play3.log` logged both MEMORY SCRATCH ROUNDTRIP PASSED and MESSAGING SCRATCH ROUNDTRIP PASSED. Temporary scratch route fixtures and relay were removed/stopped; own Studio slot 6 closed without saving.
+Final phase-2 validation: lazy CSM acquisition passed `cargo test --release data_runtime_integration` (1 passed). Headless real Play `/tmp/rostudio-memory-play3.log` logged both MEMORY SCRATCH ROUNDTRIP PASSED and MESSAGING SCRATCH ROUNDTRIP PASSED. Temporary scratch route fixtures and relay were removed/stopped; own Studio slot 6 closed without saving.
 
 ## Explicit local MemoryStore quotas (phase 3)
 
@@ -495,4 +495,4 @@ Headless release --api-coverage: scoped functions 3 → 60/74, generic-probe pro
 | QueueService | 0 → 1 / 1 | 0 → 0 / 0 | 0 / 0 |
 | StandardQueue | 0 → 0 / 3 | 0 → 0 / 0 | 0 / 0 |
 
-Final release Play validation: /tmp/rustudio-data-final-play.log logged SCRATCH ROUNDTRIP PASSED rustudio_rt_1794130271 with initial/update/removal OnUpdate assertions, ordered batch reads, ordered CAS update, metadata/userIds, versions/time lookup, listings and removals. Combined UMS/CSM Play previously passed in /tmp/rustudio-memory-play3.log. The focused data suite passed 14/14; three account access mocks and the real scratch CSM transport test also passed. Final cargo check passed after a transient independently owned runtime.rs parse error was fixed by its owner. No live target except the authorized scratch universe was written, and no place was published.
+Final release Play validation: /tmp/rostudio-data-final-play.log logged SCRATCH ROUNDTRIP PASSED rostudio_rt_1794130271 with initial/update/removal OnUpdate assertions, ordered batch reads, ordered CAS update, metadata/userIds, versions/time lookup, listings and removals. Combined UMS/CSM Play previously passed in /tmp/rostudio-memory-play3.log. The focused data suite passed 14/14; three account access mocks and the real scratch CSM transport test also passed. Final cargo check passed after a transient independently owned runtime.rs parse error was fixed by its owner. No live target except the authorized scratch universe was written, and no place was published.

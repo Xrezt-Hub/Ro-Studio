@@ -101,20 +101,20 @@ struct Transport {
 }
 pub fn install_backend(lua:&Lua,local:bool)->mlua::Result<()> {
     if local{return Ok(())}
-    let remote:Table=lua.named_registry_value("rustudio_messaging_remote")?;
-    let wire:Table=lua.named_registry_value("rustudio_data_wire")?;
+    let remote:Table=lua.named_registry_value("rostudio_messaging_remote")?;
+    let wire:Table=lua.named_registry_value("rostudio_data_wire")?;
     let submit=lua.create_function(|lua,(target,args):(String,String)|{
         let args:serde_json::Value=serde_json::from_str(&args).map_err(mlua::Error::external)?;
         if lua.app_data_ref::<Transport>().is_none(){
             use rbx_dom_weak::types::Variant;
             let w=lua.app_data_ref::<crate::runtime::World>().unwrap();let d=w.d();let root=d.dom.root_ref();
             let id=|n|match d.prop(root,n){Some(Variant::Int64(v))=>v.max(0)as u64,Some(Variant::Int32(v))=>v.max(0)as u64,_=>0};
-            let context=rustudio_account::data::Context{place:id("PlaceId"),universe:id("GameId"),players:0};drop(w);
+            let context=rostudio_account::data::Context{place:id("PlaceId"),universe:id("GameId"),players:0};drop(w);
             let(tx,commands)=mpsc::channel::<(u64,String,serde_json::Value)>();let(events,rx)=mpsc::channel();
             std::thread::spawn(move||{
                 let run=||->Result<(),String>{
                     let session=super::store::session()?;
-                    let mut socket=rustudio_account::data::messaging::Connection::connect(&session,context).map_err(|e|e.to_string())?;
+                    let mut socket=rostudio_account::data::messaging::Connection::connect(&session,context).map_err(|e|e.to_string())?;
                     socket.timeout(std::time::Duration::from_millis(100));let mut pending=HashMap::new();let mut heartbeat=std::time::Instant::now();
                     loop {
                         if heartbeat.elapsed().as_secs()>=15 {socket.keepalive().map_err(|e|e.to_string())?;heartbeat=std::time::Instant::now();}
@@ -147,7 +147,7 @@ pub fn install_backend(lua:&Lua,local:bool)->mlua::Result<()> {
         let state=lua.app_data_ref::<Transport>();let frames:Vec<_>=state.as_ref().map(|s|s.rx.try_iter().collect()).unwrap_or_default();
         serde_json::to_string(&frames).map_err(mlua::Error::external)
     })?;
-    lua.load(REMOTE_SOURCE).set_name("=rustudio.data.csm").call::<()>((remote,wire,submit,poll))
+    lua.load(REMOTE_SOURCE).set_name("=rostudio.data.csm").call::<()>((remote,wire,submit,poll))
 }
 const REMOTE_SOURCE:&str=r###"
 local remote,wire,submit,poll=...

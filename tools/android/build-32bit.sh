@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build 32-bit Android native libraries (armeabi-v7a, x86) for rustudio-android.
+# Build 32-bit Android native libraries (armeabi-v7a, x86) for rostudio-android.
 #
 # Usage:
 #   tools/android/build-32bit.sh [armeabi-v7a] [x86]
@@ -108,7 +108,7 @@ for abi in $ABIS; do
         rustup target add "$TARGET"
     fi
 
-    echo "==> Building rustudio-android for ${abi} (${TARGET}, API ${API})"
+    echo "==> Building rostudio-android for ${abi} (${TARGET}, API ${API})"
     eval "export CC_${TARGET_UNDERSCORE}=\"\$CC_BIN\""
     eval "export CXX_${TARGET_UNDERSCORE}=\"\$CXX_BIN\""
     eval "export AR_${TARGET_UNDERSCORE}=\"\$AR_BIN\""
@@ -116,9 +116,9 @@ for abi in $ABIS; do
     eval "export CXXSTDLIB_${TARGET_UNDERSCORE}=\"c++_static\""
     eval "export CARGO_TARGET_${TARGET_UPPER}_LINKER=\"\$CC_BIN\""
 
-    cargo build -p rustudio-android --target "$TARGET" --release
+    cargo build -p rostudio-android --target "$TARGET" --release
 
-    BUILT_SO="${REPO_ROOT}/target/${TARGET}/release/librustudio_android.so"
+    BUILT_SO="${REPO_ROOT}/target/${TARGET}/release/librostudio_android.so"
     if [ ! -s "$BUILT_SO" ]; then
         echo "error: expected built library missing or empty: ${BUILT_SO}" >&2
         exit 1
@@ -126,10 +126,10 @@ for abi in $ABIS; do
 
     DEST_DIR="${OUT_BASE}/${abi}"
     mkdir -p "$DEST_DIR"
-    cp "$BUILT_SO" "${DEST_DIR}/librustudio_android.so"
-    echo "==> Wrote ${DEST_DIR}/librustudio_android.so"
+    cp "$BUILT_SO" "${DEST_DIR}/librostudio_android.so"
+    echo "==> Wrote ${DEST_DIR}/librostudio_android.so"
 
-    INJECT_ARGS="${INJECT_ARGS} ${abi}=${DEST_DIR}/librustudio_android.so"
+    INJECT_ARGS="${INJECT_ARGS} ${abi}=${DEST_DIR}/librostudio_android.so"
 done
 
 if [ -n "${INPUT_APK:-}" ]; then

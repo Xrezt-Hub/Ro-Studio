@@ -11,7 +11,7 @@ pub fn install() {
         // The plugin API domain (src/plugin_host/api.rs).
         crate::plugin_host::api::install_domain();
         crate::studio_settings::install_hooks();
-        rustudio_core::telemetry::install_engine_tables(
+        rostudio_core::telemetry::install_engine_tables(
             crate::engine_tables::ENGINE_READS,
             crate::engine_tables::ENGINE_FIRES,
         );
@@ -28,8 +28,8 @@ pub fn new_runtime() -> Result<Runtime, String> {
 use std::collections::{HashMap, HashSet};
 
 use rbx_dom_weak::types::Ref;
-use rustudio_core::{doc::Document, log::LogLine};
-use rustudio_engine::{gui::GuiBox, runtime::{RunMode, Runtime, Side}};
+use rostudio_core::{doc::Document, log::LogLine};
+use rostudio_engine::{gui::GuiBox, runtime::{RunMode, Runtime, Side}};
 
 use crate::{
     app::{Editor, Harness},
@@ -59,9 +59,9 @@ impl GameHost for StudioGameHost<'_> {
 
     fn load_plugins(&mut self, runtime: &Runtime) {
         if let Some((args, _)) = &self.plugins.playtest {
-            if let Err(err) = rustudio_engine::runtime::domains::testing::set_test_args(&runtime.lua, args) {
+            if let Err(err) = rostudio_engine::runtime::domains::testing::set_test_args(&runtime.lua, args) {
                 if let Some(mut world) = runtime.world_mut() {
-                    world.output.push((rustudio_core::log::Level::Error, err.to_string()));
+                    world.output.push((rostudio_core::log::Level::Error, err.to_string()));
                 }
             }
         }
@@ -88,7 +88,7 @@ impl GameHost for StudioGameHost<'_> {
         if self.harness.run.ends_on_end_test() {
             self.harness.run.end_value = Some(value);
         } else {
-            rustudio_engine::runtime::domains::testing::report_test_run(&value, log);
+            rostudio_engine::runtime::domains::testing::report_test_run(&value, log);
         }
     }
 }
@@ -123,10 +123,10 @@ impl Editor {
         let teleport = self.game.teleport_to.as_ref().map(|t| t.place_id);
         let clear_output = teleport.is_none()
             && self.harness.plain()
-            && rustudio_core::rustudio_settings::studio_flag("Studio", "Clear Output On Start", true);
+            && rostudio_core::rostudio_settings::studio_flag("Studio", "Clear Output On Start", true);
         if let Some(place) = teleport {
             // Asset delivery answers for the place being played.
-            rustudio_account::session::set_place_context(place);
+            rostudio_account::session::set_place_context(place);
         }
         let live_ids = self.live_team_create_ids();
         self.game.keep_game_settings = self.harness.keeps_game_settings();
@@ -201,12 +201,12 @@ impl Editor {
     /// After a teleported session: asset delivery answers for the open place again.
     fn restore_place_context(&self) {
         if let Some(o) = self.game.doc.cloud.as_ref() {
-            rustudio_account::session::set_place_context(o.place_id);
+            rostudio_account::session::set_place_context(o.place_id);
         }
     }
 
     /// A play-testing teleport whose destination is ready: this session
-    /// ends and Play starts on the destination (rustudio-player play_teleport.rs).
+    /// ends and Play starts on the destination (rostudio-player play_teleport.rs).
     fn teleport_tick(&mut self) {
         if !self.game.poll_teleport() {
             return;
@@ -221,7 +221,7 @@ impl Editor {
     }
 
     /// Switches the active playtest viewport and Explorer binding to the chosen target.
-    pub fn show_play_target(&mut self, target: rustudio_player::PlayViewTarget) {
+    pub fn show_play_target(&mut self, target: rostudio_player::PlayViewTarget) {
         self.with_game_host(|game, host| game.show_play_target(target, host));
     }
 

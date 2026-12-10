@@ -12,15 +12,15 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
     })?)?;
     ctx.set("begin",lua.create_function(|lua,body:String| {
         let body=serde_json::from_str(&body).map_err(|e|rt_err(e.to_string()))?;
-        http::background(lua,move |session,_|rustudio_account::web_social::send_experience_invite(&session,body).map_err(|e|e.to_string()))
+        http::background(lua,move |session,_|rostudio_account::web_social::send_experience_invite(&session,body).map_err(|e|e.to_string()))
     })?)?;
     ctx.set("log",lua.create_function(|lua,message:String|{world(lua)?.output.push((Level::Error,message));Ok(())})?)?;
     ctx.set("link_begin",lua.create_function(|lua,body:String| {
         let body=serde_json::from_str(&body).map_err(|e|rt_err(e.to_string()))?;
-        http::background(lua,move |session,_|rustudio_account::web_social::create_expiring_share_link(&session,body).map_err(|e|e.to_string()))
+        http::background(lua,move |session,_|rostudio_account::web_social::create_expiring_share_link(&session,body).map_err(|e|e.to_string()))
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.social_prompts").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.social_prompts").call(ctx)?;
     let target:Table=lua.globals().get("__rs_lua_methods")?;
     for pair in module.get::<Table>("methods")?.pairs::<String,mlua::Function>() {
         let (name,value)=pair?;target.set(name,value)?;

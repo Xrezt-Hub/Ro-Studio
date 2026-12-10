@@ -163,7 +163,7 @@ pub struct Document {
     pub title: String,
     /// The place on Roblox this document is (opened from Roblox, round 27):
     /// Ctrl+S saves a new version there, Play reports its ids.
-    pub cloud: Option<rustudio_account::CloudOrigin>,
+    pub cloud: Option<rostudio_account::CloudOrigin>,
     undo: Vec<Command>,
     redo: Vec<Command>,
     /// Bumped on every change; the renderer and panels cache against it.
@@ -387,10 +387,10 @@ impl Document {
     fn from_dom(mut dom: WeakDom, kind: DocKind, path: Option<PathBuf>, title: String) -> Self {
         // Instances of a class share their common property values from here
         // on (rbx_dom_weak's PropMap): ~1 GB less on a 180 000 instance place.
-        // RUSTUDIO_NO_SHARE_PROPS=1 leaves every instance with its own
+        // ROSTUDIO_NO_SHARE_PROPS=1 leaves every instance with its own
         // values, to rule the sharing in or out of a property bug.
         static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*OFF.get_or_init(|| std::env::var_os("RUSTUDIO_NO_SHARE_PROPS").is_some()) {
+        if !*OFF.get_or_init(|| std::env::var_os("ROSTUDIO_NO_SHARE_PROPS").is_some()) {
             // (a place's worth: the full-size maps the file was read into
             // are free now, and go back to the system)
             if dom.share_properties() >= 10_000 {
@@ -639,7 +639,7 @@ impl Document {
     }
 
     /// A placeholder while the real document is lent to a script world: its two
-    /// roots take refs outside the creation counter (RUSTUDIO_DETERMINISTIC), since how
+    /// roots take refs outside the creation counter (ROSTUDIO_DETERMINISTIC), since how
     /// many a frame makes depends on the frame's work.
     pub fn placeholder() -> Self {
         rbx_dom_weak::with_scratch_refs(Self::empty)
@@ -2096,7 +2096,7 @@ pub fn content_twin(name: &str) -> Option<&'static str> {
         // scripts read Asset ("rbxassetid://…" in Studio, not "").
         "Asset" => "AudioContent",
         "AnimationId" => "AnimationContent",
-        // Sky (2026-11-05: Place B saves only these; rustudio
+        // Sky (2026-11-05: Place B saves only these; rostudio
         // drew the default sky instead of its own).
         "SkyboxBk" => "SkyboxBackContent",
         "SkyboxDn" => "SkyboxDownContent",

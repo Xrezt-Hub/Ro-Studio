@@ -576,7 +576,7 @@
    "group": "camera",
    "value": -15,
    "unit": "deg",
-   "source": "Studio (offline Studio) Play: CurrentCamera LookVector.Y −0.2599; matched by the CameraModule in rustudio"
+   "source": "Studio (offline Studio) Play: CurrentCamera LookVector.Y −0.2599; matched by the CameraModule in rostudio"
   },
   {
    "name": "game wheel input per notch",
@@ -887,7 +887,7 @@
    "name": "studs atlas",
    "group": "materials",
    "value": "PlatformContent/pc/textures/studs.dds: 4 bands (studs, weld, inlet, universal) of 2 × 8 studs",
-   "source": "Studio install; an offline Studio screenshot at the same view: studs face 125 vs rustudio 126, weld 103 vs 110"
+   "source": "Studio install; an offline Studio screenshot at the same view: studs face 125 vs rostudio 126, weld 103 vs 110"
   },
   {
    "name": "terrain default colours",
@@ -930,7 +930,7 @@
   {
    "name": "asset cache",
    "group": "assets",
-   "value": "~/.cache/rustudio/assets/{id}_v{version}.bin",
+   "value": "~/.cache/rostudio/assets/{id}_v{version}.bin",
    "estimated": true
   },
   {
@@ -1687,52 +1687,52 @@
    "name": "texture anisotropy",
    "group": "lighting",
    "value": 8,
-   "source": "rustudio: mipmapped trilinear textures (Studio shows tiled floors averaged, no sparkle)"
+   "source": "rostudio: mipmapped trilinear textures (Studio shows tiled floors averaged, no sparkle)"
   },
   {
    "name": "shadow map texels",
    "group": "lighting",
    "value": 2048,
-   "source": "rustudio"
+   "source": "rostudio"
   },
   {
    "name": "shadow extent",
    "group": "lighting",
    "value": 128,
    "unit": "studs",
-   "source": "rustudio"
+   "source": "rostudio"
   },
   {
    "name": "sky visibility cell",
    "group": "lighting",
    "value": 4,
    "unit": "studs",
-   "source": "rustudio (Studio lighting voxels are 4 studs)"
+   "source": "rostudio (Studio lighting voxels are 4 studs)"
   },
   {
    "name": "lighting self-test tolerance",
    "group": "lighting",
    "value": 8,
    "unit": "levels",
-   "source": "rustudio self-test lighting-* steps"
+   "source": "rostudio self-test lighting-* steps"
   },
   {
    "name": "Place A lobby lighting",
    "group": "lighting",
    "value": "Future, Brightness 0.35, Ambient (8,9,14), Outdoor (12,15,24), ClockTime 7.75, EnvDiffuse 0.08, EnvSpec 0.3, Retro, LightingStyle Soft, 131 spot + 48 point lights",
-   "source": "Place A lobby in Studio (offline Studio) and rustudio, run_luau probe"
+   "source": "Place A lobby in Studio (offline Studio) and rostudio, run_luau probe"
   },
   {
    "name": "Place A match lighting",
    "group": "lighting",
    "value": "Brightness 1.4, Ambient (48,48,56), Outdoor (84,86,100), ClockTime 20.3, EnvDiffuse 0.5, Soft, Retro, ColorCorrection contrast 0.08 saturation -0.2, Atmosphere density 0.38",
-   "source": "rustudio Play probe of the Map 1 match (Lighting set by Place A scripts)"
+   "source": "rostudio Play probe of the Map 1 match (Lighting set by Place A scripts)"
   },
   {
    "name": "Place A play fps",
    "group": "lighting",
    "value": "265 fps measured (1% low 185)",
-   "source": "rustudio self-test perf step, place-a-latest.rbxl 4751 parts, load average 5.8 on 16 cores"
+   "source": "rostudio self-test perf step, place-a-latest.rbxl 4751 parts, load average 5.8 on 16 cores"
   },
   {
    "name": "light angle max",
@@ -1888,7 +1888,7 @@
    "group": "account",
    "value": 600,
    "unit": "octal",
-   "source": "docs/AUTH.md: ~/.config/rustudio/roblox-cookie, mode 600"
+   "source": "docs/AUTH.md: ~/.config/rostudio/roblox-cookie, mode 600"
   },
   {
    "name": "WrapLayer Puffiness min",
@@ -1986,7 +1986,7 @@
    "group": "character",
    "value": 0.05,
    "unit": "studs",
-   "source": "rustudio's controller skin; the rig is lowered by it so the root rests at Studio's 3.1924 (tools/fidelity restingHeight)"
+   "source": "rostudio's controller skin; the rig is lowered by it so the root rests at Studio's 3.1924 (tools/fidelity restingHeight)"
   },
   {
    "name": "Studio physics step rate",
@@ -2027,7 +2027,7 @@
    "value": 0.5,
    "unit": "px",
    "estimated": true,
-   "source": "rustudio's own bound (round 20): affine interpolation within 0.5 px of perspective-correct; no Studio value found to match (how Studio rasterises SurfaceGuis wasn't decoded)"
+   "source": "rostudio's own bound (round 20): affine interpolation within 0.5 px of perspective-correct; no Studio value found to match (how Studio rasterises SurfaceGuis wasn't decoded)"
   },
   {
    "name": "terrain occupancy byte",
@@ -2088,7 +2088,7 @@
    "group": "terrain",
    "value": 6,
    "unit": "studs along the normal",
-   "source": "SmoothCluster VS VARYING4 = (pos + 6 n) in light-grid space; rustudio has no light grid"
+   "source": "SmoothCluster VS VARYING4 = (pos + 6 n) in light-grid space; rostudio has no light grid"
   },
   {
    "name": "tone curve by Technology",
@@ -2147,7 +2147,7 @@
    "value": 30,
    "unit": "applications/s",
    "estimated": true,
-   "source": "rustudio's own (round 21 Terrain Editor), not measured in Studio"
+   "source": "rostudio's own (round 21 Terrain Editor), not measured in Studio"
   },
   {
    "name": "floor rays",
@@ -2201,7 +2201,7 @@
   {
    "name": "wall slide",
    "group": "movement",
-   "value": "the body turns flush to the wall and slides at 9.93 instead of 11.31 studs/s at 45 degrees (rustudio: slide - 0.122 x the speed into the wall)",
+   "value": "the body turns flush to the wall and slides at 9.93 instead of 11.31 studs/s at 45 degrees (rostudio: slide - 0.122 x the speed into the wall)",
    "estimated": true,
    "source": "tools/fidelity movement_probe (round 22): wall_slide (one lane; the friction factor is fitted)"
   },
@@ -2283,13 +2283,13 @@
    "name": "JSONEncode empty table",
    "group": "scripts",
    "value": "[]",
-   "source": "Roblox HttpService:JSONEncode (Studio's probe output: events [] where rustudio printed {})"
+   "source": "Roblox HttpService:JSONEncode (Studio's probe output: events [] where rostudio printed {})"
   },
   {
    "name": "asset id whitespace",
    "group": "assets",
    "value": "content ids are trimmed: Place B's 'http://www.roblox.com/asset/?id=125882923   ' loads like the bare id",
-   "source": "Studio loads Place B's padded MeshIds (asset report: they were 'not requested' in rustudio)"
+   "source": "Studio loads Place B's padded MeshIds (asset report: they were 'not requested' in rostudio)"
   },
   {
    "name": "unloaded mesh",
@@ -2301,7 +2301,7 @@
    "name": "MeshPart children",
    "group": "assets",
    "value": "a SpecialMesh under a MeshPart doesn't replace the MeshPart's own mesh",
-   "source": "Place B: an empty SpecialMesh child wiped a MeshPart's MeshId in rustudio; Studio shows the MeshPart's mesh"
+   "source": "Place B: an empty SpecialMesh child wiped a MeshPart's MeshId in rostudio; Studio shows the MeshPart's mesh"
   },
   {
    "name": "CharacterMesh",
@@ -2312,7 +2312,7 @@
   {
    "name": "asset download sign-in",
    "group": "assets",
-   "value": "Roblox's asset delivery now answers 'Authentication required' for most assets to anonymous sessions; rustudio says so once in Output",
+   "value": "Roblox's asset delivery now answers 'Authentication required' for most assets to anonymous sessions; rostudio says so once in Output",
    "source": "AssetStore fetch errors with an expired session (round 23: 478 Place B assets)"
   },
   {

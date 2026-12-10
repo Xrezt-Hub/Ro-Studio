@@ -37,7 +37,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     let module: Table = lua
         .load(SOURCE)
-        .set_name("=rustudio.web_social.recommendation_logs")
+        .set_name("=rostudio.web_social.recommendation_logs")
         .call(ctx)?;
     let target: Table = lua.globals().get("__rs_lua_methods")?;
     for pair in module.pairs::<String, mlua::Function>() {

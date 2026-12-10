@@ -34,8 +34,8 @@ use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::ustr;
 
 use crate::app::Editor;
-use rustudio_core::math::{Ray, Xform};
-use rustudio_render::render::MeshKind;
+use rostudio_core::math::{Ray, Xform};
+use rostudio_render::render::MeshKind;
 
 #[derive(Clone)]
 pub struct PartDrag {
@@ -543,7 +543,7 @@ impl FreeDrag {
         let (mut sx, mut sz) = (None, None);
         if let (Some((cpos, cfwd, fov)), Some(ts)) = (opts.soft, tsize) {
             let centre = l + rt * (self.bbox.offset - self.dragged);
-            let thr = 0.02 * fov.to_radians().sin() * (hit - cpos).dot(cfwd) * crate::studio_settings::studio("DraggerSoftSnapMarginFactor", rustudio_core::mech::SOFT_SNAP_MARGIN as f64) as f32;
+            let thr = 0.02 * fov.to_radians().sin() * (hit - cpos).dot(cfwd) * crate::studio_settings::studio("DraggerSoftSnapMarginFactor", rostudio_core::mech::SOFT_SNAP_MARGIN as f64) as f32;
             let sgn = |v: f32| if v > 0.0 { 1.0 } else if v < 0.0 { -1.0 } else { 0.0 };
             let (dx, _) = soft_snap_interval(centre.x, size.x * 0.5, sgn(l.x) * 0.5 * ts.x, ts.x * 0.5);
             if dx.abs() < thr {
@@ -689,7 +689,7 @@ impl XformMul for Xform {
 // ------------------------------------------------------------- editor
 
 impl Editor {
-    pub(crate) fn solid_of(&self, sp: &rustudio_render::scene::ScenePart) -> Solid {
+    pub(crate) fn solid_of(&self, sp: &rostudio_render::scene::ScenePart) -> Solid {
         Solid { xf: sp.xf, size: sp.size, kind: sp.draw.mesh }
     }
 
@@ -1025,10 +1025,10 @@ impl Editor {
 /// Parts joined rigidly (JointInstances: Weld, Motor6D, Snap…, and enabled
 /// WeldConstraints) to any of `start`: the assembly Studio's IK dragger
 /// carries along.
-pub(crate) fn rigid_assembly(doc: &rustudio_core::doc::Document, start: &[Ref]) -> Vec<Ref> {
+pub(crate) fn rigid_assembly(doc: &rostudio_core::doc::Document, start: &[Ref]) -> Vec<Ref> {
     let mut links: std::collections::HashMap<Ref, Vec<Ref>> = std::collections::HashMap::new();
     for i in doc.dom.descendants() {
-        if !(rustudio_core::doc::is_a(&i.class, "JointInstance") || i.class == "WeldConstraint") {
+        if !(rostudio_core::doc::is_a(&i.class, "JointInstance") || i.class == "WeldConstraint") {
             continue;
         }
         if matches!(i.properties.get(&ustr("Enabled")), Some(Variant::Bool(false))) {
@@ -1085,7 +1085,7 @@ impl Editor {
                 !skip.contains(&sp.r)
                     && (bd.truncate() - a.xf.pos).length() <= ra + bd.w
                     && !matches!(self.game.doc.prop(sp.r, "CanCollide"), Some(Variant::Bool(false)))
-                    && solids_overlap(&a, &self.solid_of(sp), rustudio_core::mech::COLLISION_OVERLAP)
+                    && solids_overlap(&a, &self.solid_of(sp), rostudio_core::mech::COLLISION_OVERLAP)
             })
         })
     }
@@ -1131,7 +1131,7 @@ impl Editor {
                 for k in 1..=n {
                     let v = from + (to - from) * (k as f32 / n as f32);
                     if self.phys_overlaps(&ph, at(v)) {
-                        ok = safe_amount(ok, v, rustudio_core::mech::COLLISION_EPS, |x| self.phys_overlaps(&ph, at(x)));
+                        ok = safe_amount(ok, v, rostudio_core::mech::COLLISION_EPS, |x| self.phys_overlaps(&ph, at(x)));
                         break;
                     }
                     ok = v;
@@ -1205,7 +1205,7 @@ pub(crate) fn safe_amount(last_good: f32, wanted: f32, eps: f32, overlaps: impl 
         return wanted;
     }
     let (mut a, mut b) = (last_good, wanted);
-    for _ in 0..rustudio_core::mech::COLLISION_STEPS {
+    for _ in 0..rostudio_core::mech::COLLISION_STEPS {
         if (a - b).abs() < eps {
             break;
         }
@@ -1235,7 +1235,7 @@ impl Editor {
             self.game.scene.parts.iter().zip(&self.game.scene.bounds).any(|(sp, bd)| {
                 !skip.contains(&sp.r)
                     && (bd.truncate() - xf.pos).length() <= ra + bd.w
-                    && solids_overlap(&a, &self.solid_of(sp), rustudio_core::mech::COLLISION_OVERLAP)
+                    && solids_overlap(&a, &self.solid_of(sp), rostudio_core::mech::COLLISION_OVERLAP)
             })
         })
     }
@@ -1298,10 +1298,10 @@ impl Editor {
 }
 
 /// Whether a joint or weld already connects `a` and `b`.
-fn joined(doc: &rustudio_core::doc::Document, a: Ref, b: Ref) -> bool {
+fn joined(doc: &rostudio_core::doc::Document, a: Ref, b: Ref) -> bool {
     [a, b].iter().any(|&p| {
         doc.dom.descendants_of(p).any(|i| {
-            (rustudio_core::doc::is_a(&i.class, "JointInstance") || i.class == "WeldConstraint")
+            (rostudio_core::doc::is_a(&i.class, "JointInstance") || i.class == "WeldConstraint")
                 && {
                     let get = |k: &str| match i.properties.get(&ustr(k)) {
                         Some(Variant::Ref(r)) => Some(*r),
@@ -1315,7 +1315,7 @@ fn joined(doc: &rustudio_core::doc::Document, a: Ref, b: Ref) -> bool {
 }
 
 /// JointPairs' isAHumanoidModel: no surface joints inside a character.
-fn in_humanoid_model(doc: &rustudio_core::doc::Document, r: Ref) -> bool {
+fn in_humanoid_model(doc: &rostudio_core::doc::Document, r: Ref) -> bool {
     let Some(parent) = doc.dom.get_by_ref(r).map(|i| i.parent()) else { return false };
     doc.class_of(parent).is_some_and(|c| c == "Model")
         && doc.dom.get_by_ref(parent).is_some_and(|m| {
@@ -1331,10 +1331,10 @@ pub(crate) fn scaled_size(
     uniform: bool,
 ) -> (Vec3, f32) {
     let extent =
-        (size[axis] + delta * if symmetric { 2.0 } else { 1.0 }).max(rustudio_core::mech::MIN_PART_SIZE);
+        (size[axis] + delta * if symmetric { 2.0 } else { 1.0 }).max(rostudio_core::mech::MIN_PART_SIZE);
     let mut result = size;
     if uniform {
-        let factor = (extent / size[axis]).max(rustudio_core::mech::MIN_PART_SIZE / size.min_element());
+        let factor = (extent / size[axis]).max(rostudio_core::mech::MIN_PART_SIZE / size.min_element());
         result *= factor;
     } else {
         result[axis] = extent;
@@ -1410,7 +1410,7 @@ mod tests {
 
 /// Editor pivot lookup mirrors Model:GetPivot: PrimaryPart (including its
 /// PivotOffset), authored WorldPivotData, then the world bounds of descendants.
-pub(crate) fn editor_model_pivot(doc: &rustudio_core::doc::Document, r: Ref) -> Option<Xform> {
+pub(crate) fn editor_model_pivot(doc: &rostudio_core::doc::Document, r: Ref) -> Option<Xform> {
     if doc.class_of(r)? != "Model" { return None; }
     if let Some(Variant::Ref(pp)) = doc.prop(r, "PrimaryPart") {
         if let Some(Variant::CFrame(cf)) = doc.prop(pp, "CFrame") {
@@ -1427,11 +1427,11 @@ pub(crate) fn editor_model_pivot(doc: &rustudio_core::doc::Document, r: Ref) -> 
     }
     let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
     for part in doc.dom.descendants_of(r) {
-        if !rustudio_core::doc::is_a(&part.class, "BasePart") { continue; }
+        if !rostudio_core::doc::is_a(&part.class, "BasePart") { continue; }
         let Some(Variant::CFrame(cf)) = doc.prop(part.referent(), "CFrame") else { continue };
         let xf = Xform::from_cframe(&cf);
         let size = match doc.prop(part.referent(), "Size") {
-            Some(Variant::Vector3(v)) => rustudio_core::math::v3(v), _ => Vec3::ONE,
+            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => Vec3::ONE,
         };
         let half = Vec3::new(half_extent(&xf,size,Vec3::X),half_extent(&xf,size,Vec3::Y),half_extent(&xf,size,Vec3::Z));
         lo = lo.min(xf.pos-half); hi = hi.max(xf.pos+half);
@@ -1442,7 +1442,7 @@ pub(crate) fn editor_model_pivot(doc: &rustudio_core::doc::Document, r: Ref) -> 
 #[derive(Clone, Debug)]
 pub(crate) struct PivotSnapshot { pub r: Ref, old: Option<Variant>, xf: Xform }
 
-pub(crate) fn selected_model_pivots(doc: &rustudio_core::doc::Document) -> Vec<PivotSnapshot> {
+pub(crate) fn selected_model_pivots(doc: &rostudio_core::doc::Document) -> Vec<PivotSnapshot> {
     let mut seen = HashSet::new();
     let mut result = Vec::new();
     for root in &doc.selection {
@@ -1456,7 +1456,7 @@ pub(crate) fn selected_model_pivots(doc: &rustudio_core::doc::Document) -> Vec<P
     }
     result
 }
-pub(crate) fn apply_model_pivots(doc: &mut rustudio_core::doc::Document, pivots: &[PivotSnapshot], delta: Xform) {
+pub(crate) fn apply_model_pivots(doc: &mut rostudio_core::doc::Document, pivots: &[PivotSnapshot], delta: Xform) {
     for p in pivots {
         let xf = Xform { pos: delta.apply(p.xf.pos), rot: delta.rot * p.xf.rot };
         doc.set_prop_live(p.r,ustr("WorldPivotData"),Variant::OptionalCFrame(Some(xf.to_cframe())));
@@ -1527,15 +1527,15 @@ pub(crate) fn round_turned(xf: Xform) -> Xform {
 /// and moves the selected Models' WorldPivots with them, as one undo step.
 /// Studio takes the box's frame from the last part of its list, which is
 /// sorted by heap address (a std::set in Studio), so effectively any
-/// part; rustudio uses the last selected part. Locked parts turn too, the
+/// part; rostudio uses the last selected part. Locked parts turn too, the
 /// grid is ignored, nothing is pushed out of overlaps.
-pub(crate) fn quarter_turn_selection(doc: &mut rustudio_core::doc::Document, parts: &[Ref], m: Mat3, tilt: bool) {
+pub(crate) fn quarter_turn_selection(doc: &mut rostudio_core::doc::Document, parts: &[Ref], m: Mat3, tilt: bool) {
     let boxes: Vec<(Ref, Xform, Vec3)> = parts
         .iter()
         .filter_map(|&r| {
             let Some(Variant::CFrame(cf)) = doc.prop(r, "CFrame") else { return None };
             let size = match doc.prop(r, "Size") {
-                Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                 _ => Vec3::ONE,
             };
             Some((r, Xform::from_cframe(&cf), size))
@@ -1558,7 +1558,7 @@ pub(crate) fn quarter_turn_selection(doc: &mut rustudio_core::doc::Document, par
     doc.record_props(if tilt { "SelectionTilt" } else { "SelectionRotate" }, changes);
 }
 
-pub(crate) fn pivot_changes(doc: &rustudio_core::doc::Document, pivots: &[PivotSnapshot]) -> Vec<(Ref,rbx_dom_weak::Ustr,Option<Variant>,Variant)> {
+pub(crate) fn pivot_changes(doc: &rostudio_core::doc::Document, pivots: &[PivotSnapshot]) -> Vec<(Ref,rbx_dom_weak::Ustr,Option<Variant>,Variant)> {
     pivots.iter().filter_map(|p| Some((p.r,ustr("WorldPivotData"),p.old.clone(),doc.prop(p.r,"WorldPivotData")?))).collect()
 }
 
@@ -1590,7 +1590,7 @@ mod quarter_turn_tests {
     #[test]
     fn studio_quarter_turns() {
         for &(name, sel, model, cam_pos, tilt, want) in CASES {
-            let mut doc = rustudio_core::doc::Document::empty();
+            let mut doc = rostudio_core::doc::Document::empty();
             let root = doc.dom.root_ref();
             let parent = if model {
                 doc.dom.insert(root, InstanceBuilder::new("Model").with_name("M").with_property("WorldPivotData", Variant::OptionalCFrame(Some(pivot().to_cframe()))))
@@ -1676,7 +1676,7 @@ mod quarter_turn_tests {
 /// afterwards ("M" = the Model's GetPivot()).
 #[cfg(test)]
 pub(crate) mod quarter_turn_cases {
-    use rustudio_core::math::Xform;
+    use rostudio_core::math::Xform;
     use glam::{Mat3, Vec3};
 
     pub type Cf = [f32; 12];
@@ -1735,7 +1735,7 @@ mod model_pivot_tests {
     use rbx_dom_weak::InstanceBuilder;
     #[test]
     fn studio_world_pivot_translation_and_undo() {
-        let mut doc = rustudio_core::doc::Document::empty();
+        let mut doc = rostudio_core::doc::Document::empty();
         let model = doc.dom.insert(doc.dom.root_ref(), InstanceBuilder::new("Model")
             .with_property("WorldPivotData", Variant::OptionalCFrame(Some(Xform { pos: Vec3::new(23.,5.,1.), rot: glam::Mat3::IDENTITY }.to_cframe()))));
         let part = doc.dom.insert(model, InstanceBuilder::new("Part")
@@ -1756,7 +1756,7 @@ mod model_pivot_tests {
 }
 
 /// Snapshot the copies at the duplication point without changing drag geometry.
-pub(crate) fn pivot_undo_baseline(doc: &rustudio_core::doc::Document, pivots: &[PivotSnapshot]) -> Vec<PivotSnapshot> {
+pub(crate) fn pivot_undo_baseline(doc: &rostudio_core::doc::Document, pivots: &[PivotSnapshot]) -> Vec<PivotSnapshot> {
     pivots.iter().cloned().map(|mut p| { p.old = doc.prop(p.r, "WorldPivotData"); p }).collect()
 }
 
@@ -1868,7 +1868,7 @@ pub(crate) mod studio_cases {
 mod studio_parity_tests {
     use super::*;
     use super::studio_cases::*;
-    use rustudio_render::camera::Camera;
+    use rostudio_render::camera::Camera;
     use egui::Vec2;
 
     const W: f32 = 862.0;
@@ -2002,19 +2002,19 @@ mod studio_parity_tests {
     fn studio_move_handle_collision() {
         let wall = block([8.0, 4.0, 0.0], [2.0, 8.0, 8.0]);
         let at = |x: f32| block([x, 2.0, 0.0], [4.0; 3]);
-        let hits = |x: f32| solids_overlap(&at(x), &wall, rustudio_core::mech::COLLISION_OVERLAP);
+        let hits = |x: f32| solids_overlap(&at(x), &wall, rostudio_core::mech::COLLISION_OVERLAP);
         // The mouse passes through intermediate points as Studio's did.
         let mut good = 0.0;
         for i in 1..=16 {
-            good = safe_amount(good, 7.98286 * i as f32 / 16.0, rustudio_core::mech::COLLISION_EPS, hits);
+            good = safe_amount(good, 7.98286 * i as f32 / 16.0, rostudio_core::mech::COLLISION_EPS, hits);
         }
         assert!((good - 5.00074).abs() < 0.001, "{good}");
         assert!(good <= 5.001);
         // Flush faces only touch; a jump past the wall is allowed.
         assert!(!hits(5.0) && hits(5.01));
-        assert_eq!(safe_amount(5.0, 12.0022, rustudio_core::mech::COLLISION_EPS, hits), 12.0022);
+        assert_eq!(safe_amount(5.0, 12.0022, rostudio_core::mech::COLLISION_EPS, hits), 12.0022);
         // The baseplate under the cube is touching, not overlapping.
-        assert!(!solids_overlap(&at(0.0), &block([0.0, -2.0, 0.0], [512.0, 4.0, 512.0]), rustudio_core::mech::COLLISION_OVERLAP));
+        assert!(!solids_overlap(&at(0.0), &block([0.0, -2.0, 0.0], [512.0, 4.0, 512.0]), rostudio_core::mech::COLLISION_OVERLAP));
     }
 
     /// The camera ray is Studio's ViewportPointToRay: the centre pixel looks
@@ -2080,7 +2080,7 @@ pub(crate) mod mode_cases {
     ];
 
     /// Camera:ViewportPointToRay(px).Direction in that Studio for the pixels
-    /// used (the measured drags are reproduced from these rays; rustudio's
+    /// used (the measured drags are reproduced from these rays; rostudio's
     /// own Camera::ray at 1506x842 differs, so the self-test turns them
     /// back into its view pixels with Camera::project).
     pub fn studio_ray(px: f32, py: f32) -> Option<Vec3> {
@@ -2095,8 +2095,8 @@ pub(crate) mod mode_cases {
         t.iter().find(|(p, _)| *p == (px, py)).map(|(_, d)| Vec3::from(*d))
     }
 
-    pub fn camera() -> rustudio_render::camera::Camera {
-        let mut c = rustudio_render::camera::Camera::default();
+    pub fn camera() -> rostudio_render::camera::Camera {
+        let mut c = rostudio_render::camera::Camera::default();
         c.pos = Vec3::new(0.0, 20.0, 20.0);
         let f = (Vec3::new(0.0, 0.0, -5.0) - c.pos).normalize();
         let r = f.cross(Vec3::Y).normalize();

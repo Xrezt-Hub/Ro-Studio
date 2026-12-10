@@ -1,17 +1,17 @@
-//! The Android app. `NativeActivity` loads `librustudio_android.so`
-//! (crates/rustudio-android), whose `android_main` calls [`run`] with the
+//! The Android app. `NativeActivity` loads `librostudio_android.so`
+//! (crates/rostudio-android), whose `android_main` calls [`run`] with the
 //! `AndroidApp` handle android-activity made for it; everything after that
-//! is the same `RustudioApp` as on a desktop, in eframe's Android backend.
+//! is the same `RoStudioApp` as on a desktop, in eframe's Android backend.
 //!
 //! What differs from a desktop and lives here:
 //!
-//! * The folders (crates/rustudio-core/src/android_dirs.rs, told to the core
+//! * The folders (crates/rostudio-core/src/android_dirs.rs, told to the core
 //!   crate by [`run`]): the app's own stand in for `~/.local/share` and
 //!   friends (`Context.getFilesDir()`, `getExternalFilesDir()`,
 //!   `getCacheDir()`), and `api-dump.json` is unpacked from the APK's
 //!   assets ([`assets`]).
 //! * Logging: `log` lines, and anything printed to stdout / stderr, go to
-//!   logcat under the tag `rustudio` ([`logcat`]).
+//!   logcat under the tag `rostudio` ([`logcat`]).
 //! * The lifecycle: eframe's wgpu backend drops the window and its surface
 //!   in `suspended()` and makes them again in `resumed()`, so the GPU
 //!   objects survive the activity going to the background; a rotation
@@ -68,19 +68,19 @@ pub fn app() -> Option<&'static AndroidApp> {
     APP.get()
 }
 
-/// The app's folders (crates/rustudio-core/src/android_dirs.rs), told to the
+/// The app's folders (crates/rostudio-core/src/android_dirs.rs), told to the
 /// core crate by [`run`] before any path is read.
-pub use rustudio_core::android_dirs::{cache_dir, config_dir, data_dir, files_dir, pictures_dir, resource_dir, state_dir};
+pub use rostudio_core::android_dirs::{cache_dir, config_dir, data_dir, files_dir, pictures_dir, resource_dir, state_dir};
 
 /// Hands the core crate the activity's folders (`getFilesDir()`,
 /// `getExternalFilesDir(null)`).
 fn init_dirs(app: &AndroidApp) {
-    let files = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp/rustudio"));
-    rustudio_core::android_dirs::init(files, app.external_data_path());
+    let files = app.internal_data_path().unwrap_or_else(|| PathBuf::from("/data/local/tmp/rostudio"));
+    rostudio_core::android_dirs::init(files, app.external_data_path());
 }
 
 /// Sets the environment the desktop code and the `dirs` crate read
-/// (rustudio-account's config / cache folders, `TMPDIR` for
+/// (rostudio-account's config / cache folders, `TMPDIR` for
 /// `std::env::temp_dir`), so nothing outside this module needs to know it
 /// runs on Android. HOME isn't set in an Android process.
 fn export_env() {
@@ -102,15 +102,15 @@ fn export_env() {
     set("XDG_DATA_HOME", &data_dir());
     set("TMPDIR", &cache.join("tmp"));
     let _ = std::fs::create_dir_all(cache.join("tmp"));
-    // The editor's RUSTUDIO_* switches, for a device that has no shell
+    // The editor's ROSTUDIO_* switches, for a device that has no shell
     // environment to launch from:
-    //   adb shell setprop debug.rustudio.env "RUSTUDIO_NO_NATIVE=1 RUSTUDIO_QUALITY_TRACE=1"
+    //   adb shell setprop debug.rostudio.env "ROSTUDIO_NO_NATIVE=1 ROSTUDIO_QUALITY_TRACE=1"
     // (space-separated KEY=VALUE pairs, 91 characters at most; read at
-    // start, so relaunch after; `setprop debug.rustudio.env ""` clears).
-    for pair in system_property("debug.rustudio.env").split_whitespace() {
+    // start, so relaunch after; `setprop debug.rostudio.env ""` clears).
+    for pair in system_property("debug.rostudio.env").split_whitespace() {
         if let Some((k, v)) = pair.split_once('=') {
-            if k.starts_with("RUSTUDIO_") {
-                log::info!("env from debug.rustudio.env: {k}={v}");
+            if k.starts_with("ROSTUDIO_") {
+                log::info!("env from debug.rostudio.env: {k}={v}");
                 // SAFETY: as above, before any other thread.
                 #[allow(unused_unsafe)]
                 unsafe {
@@ -144,7 +144,7 @@ pub(crate) fn system_property(name: &str) -> String {
 pub fn run(app: AndroidApp) {
     logcat::install();
     log::info!(
-        "rustudio {} starting (Android API {}; {} build, {} {})",
+        "rostudio {} starting (Android API {}; {} build, {} {})",
         env!("CARGO_PKG_VERSION"),
         AndroidApp::sdk_version(),
         if cfg!(debug_assertions) { "debug" } else { "release" },
@@ -166,11 +166,11 @@ pub fn run(app: AndroidApp) {
     crate::crash::sync_unexported_crashes_to_downloads();
     // The motion sensors behind UserInputService (sensors.rs), for the
     // engine's device_sensors.
-    rustudio_engine::device_sensors::install(sensors::source());
-    rustudio_engine::mouse_lock::install_capture(jni::set_pointer_capture);
-    rustudio_engine::mouse_lock::install_cursor_visible(|visible| ime_bridge::set_cursor_hidden(!visible));
+    rostudio_engine::device_sensors::install(sensors::source());
+    rostudio_engine::mouse_lock::install_capture(jni::set_pointer_capture);
+    rostudio_engine::mouse_lock::install_cursor_visible(|visible| ime_bridge::set_cursor_hidden(!visible));
     if jni::vibrator_info().present {
-        rustudio_engine::runtime::domains::gui_input::set_haptic_handler(|ms, strength| {
+        rostudio_engine::runtime::domains::gui_input::set_haptic_handler(|ms, strength| {
             let res = if ms == 0 || strength <= 0.0 {
                 jni::cancel_vibration()
             } else {
@@ -182,7 +182,7 @@ pub fn run(app: AndroidApp) {
         });
     }
     if let Ok(hw) = jni::hardware_input_devices() {
-        rustudio_engine::touch_input::set_hardware_kbm(hw.keyboard, hw.mouse);
+        rostudio_engine::touch_input::set_hardware_kbm(hw.keyboard, hw.mouse);
     }
     // The navigation and status bars out of the way (immersive mode), on
     // the main thread when it gets to it; the window grows to the screen.
@@ -198,18 +198,18 @@ pub fn run(app: AndroidApp) {
     crate::studio_hooks::install();
     // Native Android graphics driver only (Vulkan with GLES 3 fallback).
     // Third-party Mesa driver injection (Turnip/PanVK/libadrenotools) is disabled.
-    log::info!("rustudio: using native Android graphics driver (Vulkan / GLES 3 fallback)");
+    log::info!("rostudio: using native Android graphics driver (Vulkan / GLES 3 fallback)");
     if let Err(e) = assets::unpack(&app) {
         log::error!("assets: {e}");
     }
-    let _ = std::thread::Builder::new().name("rustudio-api-dump".into()).spawn(|| {
-        let _ = rustudio_core::api::get();
+    let _ = std::thread::Builder::new().name("rostudio-api-dump".into()).spawn(|| {
+        let _ = rostudio_core::api::get();
     });
     // os.clock counts from here; the Luau flags are process-global and set
     // before any VM exists.
-    let _ = rustudio_engine::runtime::process_start();
-    rustudio_engine::runtime::luau_flags();
-    rustudio_render::matpack::init_from_env();
+    let _ = rostudio_engine::runtime::process_start();
+    rostudio_engine::runtime::luau_flags();
+    rostudio_render::matpack::init_from_env();
     // Studio's built-in content (the CDN download, ~60 MB compressed) in the
     // background when it isn't there yet, as on a desktop; the editor works
     // without it meanwhile. Pure-Rust TLS (ureq + rustls/ring), no OpenSSL.
@@ -224,8 +224,8 @@ pub fn run(app: AndroidApp) {
     // still fetch automatically once connectivity returns.
     if !jni::network_available().unwrap_or(true) {
         log::warn!("no network yet: Studio content download waits for one");
-        if rustudio_core::studio_content::installed().is_none() {
-            rustudio_core::studio_content::set_offline_error(
+        if rostudio_core::studio_content::installed().is_none() {
+            rostudio_core::studio_content::set_offline_error(
                 "No internet connection detected. Connect to Wi-Fi or mobile data to download Roblox Studio's built-in assets (character rigs, player scripts, fonts, and textures).",
             );
         }
@@ -234,7 +234,7 @@ pub fn run(app: AndroidApp) {
                 std::thread::sleep(std::time::Duration::from_secs(10));
                 if jni::network_available().unwrap_or(true) {
                     log::info!("network is up: starting the Studio content download");
-                    rustudio_core::studio_content::spawn_background_install_if_missing();
+                    rostudio_core::studio_content::spawn_background_install_if_missing();
                     return;
                 }
             }
@@ -249,17 +249,17 @@ pub fn run(app: AndroidApp) {
     // Studio Settings: the user's, kept in the app's folder (as a plain
     // desktop run keeps them; src/studio_settings.rs).
     crate::studio_settings::init(true);
-    rustudio_core::rustudio_settings::init(true);
-    jni::set_display_cutout_mode(rustudio_core::rustudio_settings::display_cutout_mode() == "avoid");
+    rostudio_core::rostudio_settings::init(true);
+    jni::set_display_cutout_mode(rostudio_core::rostudio_settings::display_cutout_mode() == "avoid");
     // A place or model this activity was started with (VIEW intent,
     // content: URI): copied into the app's folder and opened.
     let open = storage::launch_file(&app);
 
-    let no_vsync = rustudio_core::rustudio_settings::performance_value("present") != "fifo";
+    let no_vsync = rostudio_core::rostudio_settings::performance_value("present") != "fifo";
     let wgpu_options = crate::offscreen::wgpu_options_with(no_vsync, crate::wgpu_setup);
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
-        viewport: egui::ViewportBuilder::default().with_title("rustudio").with_app_id("rustudio"),
+        viewport: egui::ViewportBuilder::default().with_title("rostudio").with_app_id("rostudio"),
         // Vulkan first, GLES 3 where there is no usable Vulkan driver
         // (offscreen::wgpu_options_with, with Turnip's objects where
         // crate::wgpu_setup made them); switches between AutoVsync and
@@ -278,16 +278,16 @@ pub fn run(app: AndroidApp) {
     // (EXIT_SELF) status=0` in `dumpsys activity exit-info` — a clean exit
     // to every tool — with the panic only in logcat. Now the report
     // (crash::install's hook wrote it) is named, the panic goes to logcat
-    // at error level under the rustudio tag, and the process leaves with
+    // at error level under the rostudio tag, and the process leaves with
     // status 101 (Rust's for a panic), so the exit-info tells a crash
     // from a close.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         eframe::run_native(
-            "rustudio",
+            "rostudio",
             options,
             Box::new(move |cc| {
                 lifecycle::note_context(&cc.egui_ctx);
-                let mut app = crate::app::RustudioApp::new(cc, open, crate::app::Harness::interactive(), false);
+                let mut app = crate::app::RoStudioApp::new(cc, open, crate::app::Harness::interactive(), false);
                 touch::setup(&mut app, &cc.egui_ctx);
                 Ok(Box::new(app))
             }),
@@ -300,10 +300,10 @@ pub fn run(app: AndroidApp) {
         Ok(Err(e)) => {
             // (eframe gave up: a surface or device it couldn't make)
             log::error!("eframe: {e}");
-            log::error!("rustudio: the editor's loop ended with an error, leaving the process");
+            log::error!("rostudio: the editor's loop ended with an error, leaving the process");
             crate::crash::record_fatal_message("eframe Error", &format!("{e}"));
             crate::crash::begin_shutdown();
-            rustudio_core::crash::begin_shutdown();
+            rostudio_core::crash::begin_shutdown();
             unsafe { libc::_exit(2) };
         }
         Err(payload) => {
@@ -312,12 +312,12 @@ pub fn run(app: AndroidApp) {
                 .map(|s| s.to_string())
                 .or_else(|| payload.downcast_ref::<String>().cloned())
                 .unwrap_or_else(|| "<non-string panic payload>".into());
-            log::error!("rustudio: panic on the editor's thread: {msg}");
-            if let Some(p) = rustudio_core::crash::last_report() {
-                log::error!("rustudio: crash report {} (echoed to Output and logcat at the next start)", p.display());
+            log::error!("rostudio: panic on the editor's thread: {msg}");
+            if let Some(p) = rostudio_core::crash::last_report() {
+                log::error!("rostudio: crash report {} (echoed to Output and logcat at the next start)", p.display());
             }
             crate::crash::begin_shutdown();
-            rustudio_core::crash::begin_shutdown();
+            rostudio_core::crash::begin_shutdown();
             unsafe { libc::_exit(101) };
         }
     }
@@ -326,8 +326,8 @@ pub fn run(app: AndroidApp) {
     // activity, and android-activity may run android_main again in the same
     // process otherwise.
     crate::crash::begin_shutdown();
-    rustudio_core::crash::begin_shutdown();
-    log::info!("rustudio: editor closed, leaving the process cleanly");
+    rostudio_core::crash::begin_shutdown();
+    log::info!("rostudio: editor closed, leaving the process cleanly");
     unsafe { libc::_exit(0) };
 }
 
@@ -338,30 +338,30 @@ pub fn run(app: AndroidApp) {
 /// fatal by default") — in the editor loop that is the exit 101 the
 /// crash report names, for a frame that could have gone on without the
 /// one copy or draw the error refused. Here the device gets a handler:
-/// the error's text goes to logcat (`rustudio` tag; the first
+/// the error's text goes to logcat (`rostudio` tag; the first
 /// [`GPU_ERRORS_LOGGED`] in full, a count after that, so a per-frame
 /// error can't fill the log), [`gpu_errors`] counts them for the perf
 /// log, and the run goes on with the device's driver as it is. Device
 /// loss and out-of-memory are reported the same way; the frames after
 /// them show what they show (the renderer's own buffer and texture
 /// bounds are checked before the calls, render.rs `MaterialArrays`).
-/// Replaces the handlers `rustudio_render::gpu_health::watch` set for the
+/// Replaces the handlers `rostudio_render::gpu_health::watch` set for the
 /// device (an Output warning for the first error; a panic at the next
 /// frame once the device is lost): here the run saves and restarts instead
 /// (`gpu_watch`).
 pub fn install_gpu_error_handler(device: &egui_wgpu::wgpu::Device) {
     device.on_uncaptured_error(std::sync::Arc::new(|e: egui_wgpu::wgpu::Error| {
-        rustudio_render::gpu_health::record_uncaptured(&e);
+        rostudio_render::gpu_health::record_uncaptured(&e);
         let n = GPU_ERRORS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         if matches!(e, egui_wgpu::wgpu::Error::OutOfMemory { .. }) {
             GPU_OOM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if n <= GPU_ERRORS_LOGGED {
-            log::error!("rustudio: wgpu error {n} (the frame goes on): {e}");
-            rustudio_core::crash::note(format!("wgpu error {n}: {e}"));
+            log::error!("rostudio: wgpu error {n} (the frame goes on): {e}");
+            rostudio_core::crash::note(format!("wgpu error {n}: {e}"));
         } else if n == GPU_ERRORS_LOGGED + 1 {
-            log::error!("rustudio: wgpu error {n}: {e} — further ones are counted, not logged");
-            rustudio_core::crash::note(format!("wgpu error {n}: {e} (further ones counted)"));
+            log::error!("rostudio: wgpu error {n}: {e} — further ones are counted, not logged");
+            rostudio_core::crash::note(format!("wgpu error {n}: {e} (further ones counted)"));
         }
     }));
     // The driver reset the GPU (a hang, a fault, the system reclaiming it):
@@ -371,10 +371,10 @@ pub fn install_gpu_error_handler(device: &egui_wgpu::wgpu::Device) {
             return;
         }
         let line = format!(
-            "rustudio: the GPU device is lost ({reason:?}: {message}); nothing more can be drawn with it — the open place is saved to the recovery folder and rustudio restarts"
+            "rostudio: the GPU device is lost ({reason:?}: {message}); nothing more can be drawn with it — the open place is saved to the recovery folder and rostudio restarts"
         );
         log::error!("{line}");
-        rustudio_core::crash::note(line);
+        rostudio_core::crash::note(line);
         GPU_LOST.store(true, std::sync::atomic::Ordering::Release);
     });
 }
@@ -445,7 +445,7 @@ pub fn gpu_watch(ed: &mut crate::app::Editor) -> bool {
     let open = !(ed.start.visible && ed.game.doc.id == ed.start.doc_id);
     let doc = ed.game.play_saved_doc().unwrap_or(&ed.game.doc);
     let saved = if open {
-        let dir = rustudio_core::android_dirs::data_dir().join("recovery");
+        let dir = rostudio_core::android_dirs::data_dir().join("recovery");
         let _ = std::fs::create_dir_all(&dir);
         let mut name: String = doc
             .title
@@ -464,13 +464,13 @@ pub fn gpu_watch(ed: &mut crate::app::Editor) -> bool {
     } else {
         "No place was open".to_string()
     };
-    let line = format!("rustudio: {why}; nothing more can be drawn. {saved}. rustudio restarts; open the saved copy from Recent or the recovery folder.");
+    let line = format!("rostudio: {why}; nothing more can be drawn. {saved}. rostudio restarts; open the saved copy from Recent or the recovery folder.");
     log::error!("{line}");
     eprintln!("{line}");
-    let _ = rustudio_core::crash::write_event(&why, &line);
+    let _ = rostudio_core::crash::write_event(&why, &line);
     crate::crash::record_fatal_message("GPU Watchdog", &line);
     if let Err(e) = jni::relaunch() {
-        log::error!("rustudio: relaunch: {e}");
+        log::error!("rostudio: relaunch: {e}");
     }
     // (the report and the save are on disk; the relaunch intent is queued)
     std::thread::sleep(std::time::Duration::from_millis(300));
@@ -497,11 +497,11 @@ pub mod touch {
 
     /// (The 3D view's first-run quality is Automatic from the lowest
     /// level, in weak-GPU mode, at 75% 3D resolution: gpu_caps.rs
-    /// `weak_reason`, rustudio_settings.rs `choice_default`.)
-    pub fn setup(app: &mut crate::app::RustudioApp, ctx: &egui::Context) {
+    /// `weak_reason`, rostudio_settings.rs `choice_default`.)
+    pub fn setup(app: &mut crate::app::RoStudioApp, ctx: &egui::Context) {
         let saved = crate::layout_store::load();
         // (the window's size isn't known until the first frame: auto_zoom)
-        let explicit_scale = rustudio_core::rustudio_settings::ui_scale();
+        let explicit_scale = rostudio_core::rostudio_settings::ui_scale();
         app.ed.auto_zoom = explicit_scale.is_none() && saved.as_ref().and_then(|l| l.zoom).is_none();
         ctx.options_mut(|o| {
             // A finger lands less precisely than a pointer: a press that
@@ -530,15 +530,15 @@ pub mod touch {
         static KBM_POLLER: std::sync::Once = std::sync::Once::new();
         KBM_POLLER.call_once(|| {
             let _ = std::thread::Builder::new()
-                .name("rustudio-kbm-poll".into())
+                .name("rostudio-kbm-poll".into())
                 .spawn(|| loop {
                     if let Ok(hw) = super::jni::hardware_input_devices() {
-                        rustudio_engine::touch_input::set_hardware_kbm(hw.keyboard, hw.mouse);
+                        rostudio_engine::touch_input::set_hardware_kbm(hw.keyboard, hw.mouse);
                     }
                     std::thread::sleep(std::time::Duration::from_secs(3));
                 });
         });
-        if let Some(scale) = rustudio_core::rustudio_settings::ui_scale() {
+        if let Some(scale) = rostudio_core::rostudio_settings::ui_scale() {
             ed.ui.zoom = scale;
             ed.auto_zoom = false;
             return;
@@ -561,9 +561,9 @@ pub mod touch {
 }
 
 /// Roblox's small client-version page and its asset CDN, reached phase by
-/// phase (`rustudio_account::http::probe`) on a thread of its own; the
+/// phase (`rostudio_account::http::probe`) on a thread of its own; the
 /// lines go to Output (through the Studio content messages) and to logcat.
-/// `adb logcat -s rustudio` after a start shows where a slow network's
+/// `adb logcat -s rostudio` after a start shows where a slow network's
 /// time goes.
 fn network_check() {
     let _ = std::thread::Builder::new().name("network-check".into()).spawn(|| {
@@ -571,12 +571,12 @@ fn network_check() {
             "https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64",
             "https://assetdelivery.roblox.com/v1/asset/?id=1",
         ] {
-            let (err, line) = match rustudio_account::http::probe(url) {
+            let (err, line) = match rostudio_account::http::probe(url) {
                 Ok(s) => (false, format!("network check: {s}")),
                 Err(e) => (true, format!("network check: {e}; nothing from Roblox — sign-in, assets, Studio content — can work until this does")),
             };
             if err { log::warn!("{line}") } else { log::info!("{line}") }
-            rustudio_core::studio_content::note(err, line);
+            rostudio_core::studio_content::note(err, line);
         }
     });
 }

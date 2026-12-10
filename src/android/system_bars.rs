@@ -22,7 +22,7 @@
 //! advice, the keyboard one API 26–29's sticky flags losing the
 //! navigation bar after the IME).
 //!
-//! `RUSTUDIO_SYSTEM_BARS=1` (`debug.rustudio.env`) keeps the bars, as
+//! `ROSTUDIO_SYSTEM_BARS=1` (`debug.rostudio.env`) keeps the bars, as
 //! before. The display cutout is left as it was: the window stays out of
 //! the camera hole's side in landscape (`layoutInDisplayCutoutMode`
 //! default), since the editor's chrome doesn't pad itself by the cutout
@@ -46,10 +46,10 @@ static DECIDED: AtomicBool = AtomicBool::new(false);
 
 fn wanted() -> bool {
     if !DECIDED.swap(true, Ordering::SeqCst) {
-        let keep = std::env::var("RUSTUDIO_SYSTEM_BARS").is_ok_and(|v| v == "1");
+        let keep = std::env::var("ROSTUDIO_SYSTEM_BARS").is_ok_and(|v| v == "1");
         KEEP.store(keep, Ordering::SeqCst);
         if keep {
-            log::info!("system bars kept (RUSTUDIO_SYSTEM_BARS=1)");
+            log::info!("system bars kept (ROSTUDIO_SYSTEM_BARS=1)");
         }
     }
     !KEEP.load(Ordering::SeqCst)

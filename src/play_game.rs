@@ -126,7 +126,7 @@ pub struct GameState {
     pub last_activity: f64,
     idled_at: f64,
     warned: HashSet<String>,
-    /// Audio::play starts per sound key (RUSTUDIO_AUDIO_LOG measurement).
+    /// Audio::play starts per sound key (ROSTUDIO_AUDIO_LOG measurement).
     pub audio_starts: HashMap<u64, u32>,
     /// The same per SoundId, and how often each id was fetched (self-test).
     pub audio_starts_by_id: HashMap<String, u32>,
@@ -266,7 +266,7 @@ pub fn touch_input_object(
 pub fn fire_gui_events(rt: &Runtime, events: Vec<crate::gui::GuiEvent>, gui_service: Option<Ref>) {
     use crate::gui::{GuiArg, GuiEvent};
     let lua = &rt.lua;
-    let debug = std::env::var_os("RUSTUDIO_GUI_DEBUG").is_some();
+    let debug = std::env::var_os("ROSTUDIO_GUI_DEBUG").is_some();
     crate::runtime::domains::gui_input::focus_now(lua);
     for ev in events {
         if debug
@@ -428,7 +428,7 @@ fn scroll_by(rt: &crate::runtime::Runtime, r: Ref, d: [f32; 2]) {
 /// CanvasPosition takes whole pixels as Studio reports them, and lands
 /// exactly on the target. The scroll range is read again each frame: a
 /// canvas that shrank mid-glide pulls the target in, and the canvas never
-/// goes past either end (rustudio's rule; no Studio capture of a resize
+/// goes past either end (rostudio's rule; no Studio capture of a resize
 /// mid-glide).
 pub fn step_smooth_scrolls(rt: &crate::runtime::Runtime, dt: f32) {
     let lua = &rt.lua;
@@ -488,8 +488,8 @@ fn f32_prop(d: &Document, r: Ref, name: &str, default: f32) -> f32 {
     f32_of(d.prop(r, name)).unwrap_or(default)
 }
 
-/// Source of the stand-in ChatService module (rustudio's own code).
-const CHAT_SERVICE_STUB: &str = r#"-- rustudio stand-in for the chat system's ChatService module.
+/// Source of the stand-in ChatService module (rostudio's own code).
+const CHAT_SERVICE_STUB: &str = r#"-- rostudio stand-in for the chat system's ChatService module.
 -- The calls exist so scripts that wait for it keep running; messages go to Output.
 local Players = game:GetService("Players")
 local ChatService = {}
@@ -1825,7 +1825,7 @@ impl Editor {
         }
     }
 
-    /// RUSTUDIO_AUDIO_LOG=FILE: one line per Audio::play start (key, sound id,
+    /// ROSTUDIO_AUDIO_LOG=FILE: one line per Audio::play start (key, sound id,
     /// frame, how many times this key has started), to tell a caller that
     /// re-triggers from a mixer that repeats.
     fn log_audio_start(&mut self, key: u64, id: &str) {
@@ -1836,7 +1836,7 @@ impl Editor {
         *n += 1;
         let n = *n;
         let live = s.game.audio.as_ref().map_or(0, |a| a.playing_count());
-        if let Some(path) = std::env::var_os("RUSTUDIO_AUDIO_LOG") {
+        if let Some(path) = std::env::var_os("ROSTUDIO_AUDIO_LOG") {
             use std::io::Write;
             if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
                 let _ = writeln!(f, "start key={key:016x} id={id} frame={frame} t={:.3} count={n} live={live}", s.time);

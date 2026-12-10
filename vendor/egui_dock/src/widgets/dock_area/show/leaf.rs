@@ -1176,13 +1176,13 @@ impl<Tab> DockArea<'_, Tab> {
         fade: Option<&Style>,
     ) -> (Response, Option<Response>, Option<Response>, Option<Response>) {
         let style = fade.unwrap_or_else(|| self.style.as_ref().unwrap());
-        // rustudio: smooth zero-lag active/inactive tab transition (0.14s lerp; 0 idle repaints).
+        // rostudio: smooth zero-lag active/inactive tab transition (0.14s lerp; 0 idle repaints).
         // Inactive sibling tabs fade & compact with no action buttons; when selected or when the
         // active tab closes, the newly active tab smoothly pops up to full height, opacity, and width.
         let is_selected = active || is_being_dragged;
         let active_t = ui
             .ctx()
-            .animate_bool_with_time(id.with("rustudio_tab_active_anim"), is_selected, 0.14);
+            .animate_bool_with_time(id.with("rostudio_tab_active_anim"), is_selected, 0.14);
         let show_actions = is_selected;
 
         let galley = label.into_galley(ui, None, f32::INFINITY, TextStyle::Button);
@@ -1200,7 +1200,7 @@ impl<Tab> DockArea<'_, Tab> {
         };
         let close_button_size = if show_close_button { base_btn * active_t } else { 0.0 };
 
-        // rustudio: minimize & pop-out buttons sit just left of the close button.
+        // rostudio: minimize & pop-out buttons sit just left of the close button.
         let min_button_size = if show_minimize_button { side_btn * active_t } else { 0.0 };
         let pop_button_size = if pop_out.is_some() { side_btn * active_t } else { 0.0 };
 
@@ -1287,7 +1287,7 @@ impl<Tab> DockArea<'_, Tab> {
         ui.painter()
             .add(TextShape::new(text_pos, galley, text_color));
 
-        // rustudio: minimize button (horizontal bar) left of pop-out (hidden on inactive tabs).
+        // rostudio: minimize button (horizontal bar) left of pop-out (hidden on inactive tabs).
         let min_response = (show_minimize_button && show_actions && min_button_size >= 6.0).then(|| {
             let mut min_rect = tab_rect;
             min_rect.set_left(text_rect.right());
@@ -1315,7 +1315,7 @@ impl<Tab> DockArea<'_, Tab> {
             min_response
         });
 
-        // rustudio: the pop-out button (a box with an arrow leaving it).
+        // rostudio: the pop-out button (a box with an arrow leaving it).
         let pop_response = pop_out.filter(|_| show_actions && pop_button_size >= 6.0).map(|(tip, back)| {
             let mut pop_rect = tab_rect;
             pop_rect.set_left(text_rect.right() + min_button_size);

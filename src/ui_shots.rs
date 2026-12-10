@@ -1,4 +1,4 @@
-//! `--ui-shots DIR`: pictures of rustudio's chrome for the side-by-side
+//! `--ui-shots DIR`: pictures of rostudio's chrome for the side-by-side
 //! comparison with Studio (checks/ui; tools/ui_compare.py makes the pairs):
 //! each ribbon tab, each menu opened by a click on its title, the Explorer,
 //! the test drop-down and the account menu. Each is DIR/<name>.png (the whole
@@ -27,7 +27,7 @@ enum Show {
     Editor(&'static str),
     /// The Terrain Editor panel with this tool picked.
     Terrain(crate::terrain_editor::Tool),
-    /// RUSTUDIO_UI_SHOTS=plugins (src/plugin_host/ui_ribbon.rs): the
+    /// ROSTUDIO_UI_SHOTS=plugins (src/plugin_host/ui_ribbon.rs): the
     /// Plugins tab once its icons have loaded, a toolbar button's tooltip,
     /// an open PluginMenu:ShowAsync popup, Customize Shortcuts.
     PluginsTab,
@@ -44,17 +44,17 @@ pub struct UiShots {
     queue: Vec<Event>,
     asked: bool,
     rects: serde_json::Map<String, serde_json::Value>,
-    view_baseline: Option<(rustudio_render::camera::Camera, Vec<rbx_dom_weak::types::Ref>)>,
+    view_baseline: Option<(rostudio_render::camera::Camera, Vec<rbx_dom_weak::types::Ref>)>,
     pub done: bool,
 }
 
 impl UiShots {
     pub fn new(dir: PathBuf) -> Self {
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref()==Ok("live") {
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref()==Ok("live") {
             let _=std::fs::create_dir_all(&dir);
             return UiShots {dir,shots:vec![("live-collaborators".into(),Show::LiveCollaborators),("live-script-draft".into(),Show::LiveDraft)],i:0,t:0,queue:Vec::new(),asked:false,rects:Default::default(),view_baseline: None, done:false};
         }
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("views") {
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("views") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = [("top", glam::Vec3::Y), ("front", -glam::Vec3::Z),
                 ("right", glam::Vec3::X), ("bottom", -glam::Vec3::Y),
@@ -63,9 +63,9 @@ impl UiShots {
             return UiShots { dir, shots, i:0, t:0, queue:Vec::new(), asked:false,
                 rects:Default::default(), view_baseline:None, done:false };
         }
-        // RUSTUDIO_UI_SHOTS=props: the Properties panel for the objects
+        // ROSTUDIO_UI_SHOTS=props: the Properties panel for the objects
         // Studio's were captured with (run with a tall --window).
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("props") {
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("props") {
             let shots = ["Part", "Model", "Script", "ScreenGui", "Lighting"]
                 .into_iter()
                 .map(|n| (format!("props-{n}"), Show::Props(n)))
@@ -73,14 +73,14 @@ impl UiShots {
             let _ = std::fs::create_dir_all(&dir);
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
-        // RUSTUDIO_UI_SHOTS=editors: the Properties editors (round 18).
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("editors") {
+        // ROSTUDIO_UI_SHOTS=editors: the Properties editors (round 18).
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("editors") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = ["brickcolor", "color", "slider", "material-enum", "ribbon-material", "ribbon-color"].into_iter().map(|n| (format!("edit-{n}"), Show::Editor(n))).collect();
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
-        // RUSTUDIO_UI_SHOTS=terrain: the Terrain Editor with Draw, then Generate.
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("terrain") {
+        // ROSTUDIO_UI_SHOTS=terrain: the Terrain Editor with Draw, then Generate.
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("terrain") {
             let _ = std::fs::create_dir_all(&dir);
             use crate::terrain_editor::Tool;
             let shots = [
@@ -103,8 +103,8 @@ impl UiShots {
                 .collect();
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
-        // RUSTUDIO_UI_SHOTS=plugins: plugin toolbars, menus, shortcuts.
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("plugins") {
+        // ROSTUDIO_UI_SHOTS=plugins: plugin toolbars, menus, shortcuts.
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("plugins") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = vec![
                 ("plugins-tab".to_string(), Show::PluginsTab),
@@ -115,8 +115,8 @@ impl UiShots {
             ];
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
         }
-        // RUSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
-        if std::env::var("RUSTUDIO_UI_SHOTS").as_deref() == Ok("output") {
+        // ROSTUDIO_UI_SHOTS=output: the Output after Studio's test script.
+        if std::env::var("ROSTUDIO_UI_SHOTS").as_deref() == Ok("output") {
             let _ = std::fs::create_dir_all(&dir);
             let shots = vec![("output-run-ts".to_string(), Show::OutputRun)];
             return UiShots { dir, shots, i: 0, t: 0, queue: Vec::new(), asked: false, rects: Default::default(), view_baseline: None, done: false };
@@ -277,10 +277,10 @@ impl Editor {
             (0,Show::LiveCollaborators)=>self.cloud.live_collaborators_open=true,
             (0,Show::LiveDraft)=>{
                 self.cloud.live_collaborators_open=false;
-                let reference=self.game.doc.dom.descendants().find(|i|i.class.as_str()=="ModuleScript" && i.name=="rustudio_script_probe" && self.game.doc.dom.get_by_ref(i.parent()).is_some_and(|p|p.name=="rustudio_tc_test")).map(|i|i.referent());
+                let reference=self.game.doc.dom.descendants().find(|i|i.class.as_str()=="ModuleScript" && i.name=="rostudio_script_probe" && self.game.doc.dom.get_by_ref(i.parent()).is_some_and(|p|p.name=="rostudio_tc_test")).map(|i|i.referent());
                 if let Some(reference)=reference {
                     self.open_script.push(reference);
-                    self.game.doc.set_props("Test local script draft",vec![(reference,"Source".into(),rbx_dom_weak::types::Variant::String("-- rustudio private draft UI probe\nreturn 6\n".into()))],None);
+                    self.game.doc.set_props("Test local script draft",vec![(reference,"Source".into(),rbx_dom_weak::types::Variant::String("-- rostudio private draft UI probe\nreturn 6\n".into()))],None);
                 } else {self.error("The marked live script UI probe is unavailable");}
             }
 
@@ -353,7 +353,7 @@ impl Editor {
             (0, Show::Shortcuts) => self.plugin_bar.shortcuts.open = true,
             (0, Show::PluginTip) => {
                 self.ui.tab = RibbonTab::Plugins;
-                std::env::set_var("RUSTUDIO_PLUGIN_TIPS", "1");
+                std::env::set_var("ROSTUDIO_PLUGIN_TIPS", "1");
             }
             (2..=7, Show::PluginTip) => {
                 if let Some((_, r)) = self.plugin_bar.rects.first() {
@@ -371,7 +371,7 @@ impl Editor {
                     self.terrain_action("generate");
                     self.poll_terrain_job(true);
                     self.terrain_ed.selection = Some(crate::terrain_editor::RegionBox::from_studs([0.0, 16.0, 0.0], [40.0, 32.0, 32.0]));
-                    self.game.cam.mode = rustudio_render::camera::CameraMode::Fly;
+                    self.game.cam.mode = rostudio_render::camera::CameraMode::Fly;
                     self.game.cam.basis = None;
                     self.game.cam.pos = glam::Vec3::new(50.0, 75.0, 90.0);
                     self.game.cam.focus = glam::Vec3::ZERO;
@@ -442,7 +442,7 @@ impl Editor {
             s.queue.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
             s.queue.push(Event::Key { key: egui::Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE });
             if matches!(show,Show::LiveDraft) {
-                let reference=self.game.doc.dom.descendants().find(|i|i.class.as_str()=="ModuleScript" && i.name=="rustudio_script_probe" && self.game.doc.dom.get_by_ref(i.parent()).is_some_and(|p|p.name=="rustudio_tc_test")).map(|i|i.referent());
+                let reference=self.game.doc.dom.descendants().find(|i|i.class.as_str()=="ModuleScript" && i.name=="rostudio_script_probe" && self.game.doc.dom.get_by_ref(i.parent()).is_some_and(|p|p.name=="rostudio_tc_test")).map(|i|i.referent());
                 if let Some(reference)=reference {self.discard_live_draft(reference);self.game.doc.mark_saved_at(self.game.doc.revision);}
             }
             s.i += 1;

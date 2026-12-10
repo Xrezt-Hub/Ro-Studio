@@ -17,12 +17,12 @@ const COLS: usize = 5;
 /// Part materials, in Studio's enum order (no terrain-only ones, no Air /
 /// Water).
 fn part_materials() -> Vec<(String, u32)> {
-    let mut v: Vec<(String, u32)> = rustudio_core::doc::db()
+    let mut v: Vec<(String, u32)> = rostudio_core::doc::db()
         .enums
         .get("Material")
         .map(|e| e.items.iter().map(|(k, v)| (k.to_string(), *v)).collect())
         .unwrap_or_default();
-    v.retain(|(k, n)| rustudio_render::matpack::entry(*n, false).is_some() && !matches!(k.as_str(), "Air" | "Water"));
+    v.retain(|(k, n)| rostudio_render::matpack::entry(*n, false).is_some() && !matches!(k.as_str(), "Air" | "Water"));
     v.sort_by_key(|(_, n)| *n);
     v
 }
@@ -30,16 +30,16 @@ fn part_materials() -> Vec<(String, u32)> {
 /// A material's tile image: its pack's colour map scaled down (cached in
 /// egui's memory), or None while the pack loads / when it has none.
 fn thumb(ctx: &egui::Context, material: u32, use2022: bool) -> Option<egui::TextureHandle> {
-    let key = egui::Id::new(("mat_thumb", material, use2022, rustudio_render::matpack::generation()));
+    let key = egui::Id::new(("mat_thumb", material, use2022, rostudio_render::matpack::generation()));
     if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)) {
         return Some(t);
     }
-    let e = rustudio_render::matpack::entry(material, use2022)?;
+    let e = rostudio_render::matpack::entry(material, use2022)?;
     // (the preview only: the full maps are not kept for a tile image)
-    let rustudio_render::matpack::Lookup::Ready(m) = rustudio_render::matpack::pack_preview(e.pack, e.color) else {
+    let rostudio_render::matpack::Lookup::Ready(m) = rostudio_render::matpack::pack_preview(e.pack, e.color) else {
         return None;
     };
-    let src = rustudio_render::matpack::PREVIEW_SIZE as usize;
+    let src = rostudio_render::matpack::PREVIEW_SIZE as usize;
     if m.preview.len() < src * src * 4 {
         return None;
     }
@@ -77,9 +77,9 @@ impl Editor {
     }
 
     /// Ribbon "Material": Roblox's built-in MaterialPicker plugin when chosen,
-    /// otherwise rustudio's native drop-down grid of part materials.
+    /// otherwise rostudio's native drop-down grid of part materials.
     pub fn material_quick_button(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
-        if self.builtin_tools.use_roblox(rustudio_core::rustudio_settings::BuiltinTool::MaterialPicker) {
+        if self.builtin_tools.use_roblox(rostudio_core::rostudio_settings::BuiltinTool::MaterialPicker) {
             let active = self.action_state("material").1 == Some(true);
             let r = self.rb(ui, "texture", "Material", "material", active, act);
             self.ui_rects.insert("home.material", r);
@@ -93,7 +93,7 @@ impl Editor {
             return;
         }
         let ctx = ui.ctx().clone();
-        let use2022 = rustudio_render::scene::use_2022_materials(&self.game.doc);
+        let use2022 = rostudio_render::scene::use_2022_materials(&self.game.doc);
         let pal = theme::current();
         let cur = self.selection_material();
         let mats = part_materials();
@@ -116,10 +116,10 @@ impl Editor {
                                 p.image(tex.id(), img_r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
                             }
                             None => {
-                                if rustudio_render::matpack::entry(*n, use2022).is_some_and(|e| e.pack != 0) && rustudio_render::matpack::enabled() {
+                                if rostudio_render::matpack::entry(*n, use2022).is_some_and(|e| e.pack != 0) && rostudio_render::matpack::enabled() {
                                     loading = true;
                                 }
-                                let c = rustudio_render::matpack::entry(*n, use2022).map(|e| rustudio_render::matpack::rgb(e.color)).unwrap_or([200; 3]);
+                                let c = rostudio_render::matpack::entry(*n, use2022).map(|e| rostudio_render::matpack::rgb(e.color)).unwrap_or([200; 3]);
                                 // Flat materials: the default part grey times the table colour.
                                 let f = |c: u8| ((c as f32 / 255.0) * 163.0) as u8;
                                 p.rect_filled(img_r, 0.0, Color32::from_rgb(f(c[0]), f(c[1]), f(c[2])));
@@ -191,7 +191,7 @@ impl Editor {
             BrickPick::None => self.props.ribbon_brick = Some(pop),
             BrickPick::Close => {}
             BrickPick::Picked(b) => {
-                let rgb = rustudio_render::scene::brick_rgb(b);
+                let rgb = rostudio_render::scene::brick_rgb(b);
                 let edits = parts
                     .into_iter()
                     .map(|r| (r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))))
@@ -199,7 +199,7 @@ impl Editor {
                 self.game.doc.set_props("Set Color", edits, None);
             }
             BrickPick::MoreColors => {
-                let rgb = current.map(rustudio_render::scene::brick_rgb).unwrap_or([163, 162, 165]);
+                let rgb = current.map(rostudio_render::scene::brick_rgb).unwrap_or([163, 162, 165]);
                 self.open_color_dialog("Color", rgb);
             }
         }

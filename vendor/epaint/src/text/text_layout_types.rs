@@ -521,7 +521,7 @@ pub struct TextFormat {
     /// and normal text in e.g. a button.
     pub valign: Align,
 
-    /// rustudio: when set, size each face (including fallbacks) and round
+    /// rostudio: when set, size each face (including fallbacks) and round
     /// per-glyph advances using Roblox Studio's FreeType `REAL_DIM` + `hhea`
     /// + `(trunc(text_size) + 1)` formula, and trim trailing break-whitespace
     /// on soft-wrapped rows.
@@ -879,7 +879,7 @@ pub struct RowVisuals {
     /// The glyph vertices comes after backgrounds (if any), but before any underlines and strikethrough.
     pub glyph_vertex_range: Range<usize>,
 
-    /// rustudio: starting vertex indices (each 4 vertices) of color glyphs (COLR/CPAL)
+    /// rostudio: starting vertex indices (each 4 vertices) of color glyphs (COLR/CPAL)
     /// in `mesh`, so `override_text_color` doesn't tint them to a flat color.
     /// Empty when the row has no color glyphs.
     #[cfg_attr(feature = "serde", serde(default))]
@@ -942,11 +942,11 @@ pub struct Glyph {
     /// Which is our first vertex in [`RowVisuals::mesh`].
     pub first_vertex: u32,
 
-    /// rustudio: UAX #9 bidi embedding level (0 = LTR, odd = RTL).
+    /// rostudio: UAX #9 bidi embedding level (0 = LTR, odd = RTL).
     #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) bidi_level: u8,
 
-    /// rustudio: shaped run id within the paragraph, for per-row L2 visual reordering.
+    /// rostudio: shaped run id within the paragraph, for per-row L2 visual reordering.
     #[cfg_attr(feature = "serde", serde(default))]
     pub(crate) bidi_run: u32,
 }

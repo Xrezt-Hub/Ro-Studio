@@ -45,7 +45,7 @@ fn has_icon(class: &str) -> bool {
 }
 
 fn is_class(name: &str) -> bool {
-    rustudio_core::doc::db().classes.contains_key(name) || rustudio_core::api::get().is_some_and(|a| a.classes.contains_key(name))
+    rostudio_core::doc::db().classes.contains_key(name) || rostudio_core::api::get().is_some_and(|a| a.classes.contains_key(name))
 }
 
 /// Files PromptImportFile handed out: File instance → its path.
@@ -60,7 +60,7 @@ fn files(lua: &Lua) -> mlua::AppDataRefMut<'_, Files> {
 }
 
 fn vector2(lua: &Lua, x: f32, y: f32) -> mlua::Result<Value> {
-    Ok(Value::UserData(lua.create_userdata(rustudio_engine::ltypes::LVector2(glam::Vec2::new(x, y)))?))
+    Ok(Value::UserData(lua.create_userdata(rostudio_engine::ltypes::LVector2(glam::Vec2::new(x, y)))?))
 }
 
 pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) -> Option<mlua::Result<MultiValue>> {
@@ -94,7 +94,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
             // and meshes a plugin previews with it).
             let id = format!("rbxtemp://{}", this_id(this));
             if let Ok(b) = std::fs::read(&path) {
-                rustudio_core::assets::register_generated(&id, b);
+                rostudio_core::assets::register_generated(&id, b);
             }
             ret1(lstr(lua, &id)?)
         })(),
@@ -127,7 +127,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
     Some(r)
 }
 
-fn ray_sphere_hit(ray: &rustudio_core::math::Ray, center: glam::Vec3, radius: f32) -> Option<(f32, glam::Vec3)> {
+fn ray_sphere_hit(ray: &rostudio_core::math::Ray, center: glam::Vec3, radius: f32) -> Option<(f32, glam::Vec3)> {
     let oc = ray.origin - center;
     let b = oc.dot(ray.dir);
     let c = oc.length_squared() - radius * radius;
@@ -148,8 +148,8 @@ fn ray_sphere_hit(ray: &rustudio_core::math::Ray, center: glam::Vec3, radius: f3
 }
 
 fn ray_obb_hit(
-    ray: &rustudio_core::math::Ray,
-    xf: &rustudio_core::math::Xform,
+    ray: &rostudio_core::math::Ray,
+    xf: &rostudio_core::math::Xform,
     size: glam::Vec3,
 ) -> Option<(f32, glam::Vec3)> {
     let inv = xf.rot.transpose();
@@ -192,8 +192,8 @@ fn ray_obb_hit(
 }
 
 fn ray_cylinder_z_hit(
-    ray: &rustudio_core::math::Ray,
-    xf: &rustudio_core::math::Xform,
+    ray: &rostudio_core::math::Ray,
+    xf: &rostudio_core::math::Xform,
     radius: f32,
     inner_radius: f32,
     height: f32,
@@ -255,10 +255,10 @@ fn ray_cylinder_z_hit(
 }
 
 fn resolve_gizmo_adornee(
-    doc: &rustudio_core::doc::Document,
+    doc: &rostudio_core::doc::Document,
     r: Ref,
     inst: &rbx_dom_weak::Instance,
-) -> Option<(rustudio_core::math::Xform, glam::Vec3)> {
+) -> Option<(rostudio_core::math::Xform, glam::Vec3)> {
     let target_ref = match doc.prop(r, "Adornee") {
         Some(Variant::Ref(a)) if doc.exists(a) => Some(a),
         _ => {
@@ -269,7 +269,7 @@ fn resolve_gizmo_adornee(
     let target_cls = doc.class_of(target_ref)?;
     if target_cls == "Terrain" {
         return Some((
-            rustudio_core::math::Xform {
+            rostudio_core::math::Xform {
                 pos: glam::Vec3::ZERO,
                 rot: glam::Mat3::IDENTITY,
             },
@@ -277,20 +277,20 @@ fn resolve_gizmo_adornee(
         ));
     }
     if target_cls == "Bone" {
-        return Some((rustudio_core::attachment::world(doc, target_ref, true)?, glam::Vec3::ZERO));
+        return Some((rostudio_core::attachment::world(doc, target_ref, true)?, glam::Vec3::ZERO));
     }
-    if rustudio_core::doc::is_a(&target_cls, "Attachment") {
-        return Some((rustudio_core::attachment::world(doc, target_ref, false)?, glam::Vec3::ZERO));
+    if rostudio_core::doc::is_a(&target_cls, "Attachment") {
+        return Some((rostudio_core::attachment::world(doc, target_ref, false)?, glam::Vec3::ZERO));
     }
     if target_cls == "Model" {
         let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
         for sub in doc.subtree(target_ref) {
-            if doc.class_of(sub).is_some_and(|c| rustudio_core::doc::is_a(&c, "BasePart")) {
+            if doc.class_of(sub).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
                 if let (Some(Variant::CFrame(c)), Some(Variant::Vector3(s))) =
                     (doc.prop(sub, "CFrame"), doc.prop(sub, "Size"))
                 {
-                    let x = rustudio_core::math::Xform::from_cframe(&c);
-                    let sv = rustudio_core::math::v3(s);
+                    let x = rostudio_core::math::Xform::from_cframe(&c);
+                    let sv = rostudio_core::math::v3(s);
                     let e = x.rot.x_axis.abs() * sv.x * 0.5
                         + x.rot.y_axis.abs() * sv.y * 0.5
                         + x.rot.z_axis.abs() * sv.z * 0.5;
@@ -301,7 +301,7 @@ fn resolve_gizmo_adornee(
         }
         if lo.x <= hi.x {
             return Some((
-                rustudio_core::math::Xform {
+                rostudio_core::math::Xform {
                     pos: (lo + hi) * 0.5,
                     rot: glam::Mat3::IDENTITY,
                 },
@@ -311,9 +311,9 @@ fn resolve_gizmo_adornee(
         return None;
     }
     if let Some(Variant::CFrame(cf)) = doc.prop(target_ref, "CFrame") {
-        let ad_xf = rustudio_core::math::Xform::from_cframe(&cf);
+        let ad_xf = rostudio_core::math::Xform::from_cframe(&cf);
         let ad_size = match doc.prop(target_ref, "Size") {
-            Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
             _ => glam::Vec3::ZERO,
         };
         return Some((ad_xf, ad_size));
@@ -323,21 +323,21 @@ fn resolve_gizmo_adornee(
 
 fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
     require_args(args, 2)?;
-    let origin = opt_ud::<rustudio_engine::ltypes::LVector3>(&argv(args, 1))
+    let origin = opt_ud::<rostudio_engine::ltypes::LVector3>(&argv(args, 1))
         .map(|v| v.0)
         .ok_or_else(|| rt_err("Unable to cast value to Vector3"))?;
-    let direction = opt_ud::<rustudio_engine::ltypes::LVector3>(&argv(args, 2))
+    let direction = opt_ud::<rostudio_engine::ltypes::LVector3>(&argv(args, 2))
         .map(|v| v.0)
         .ok_or_else(|| rt_err("Unable to cast value to Vector3"))?;
     let max_dist = direction.length();
     if !max_dist.is_finite() || max_dist <= 1e-6 || !origin.is_finite() {
         return ret1(Value::Nil);
     }
-    let ray = rustudio_core::math::Ray {
+    let ray = rostudio_core::math::Ray {
         origin,
         dir: direction / max_dist,
     };
-    let params = rustudio_engine::ltypes::raycast_params(&argv(args, 3));
+    let params = rostudio_engine::ltypes::raycast_params(&argv(args, 3));
     let (filter_refs, filter_include) = match &params {
         Some(p) => (p.filter.iter().filter_map(opt_inst).collect::<Vec<_>>(), p.is_include()),
         None => (Vec::new(), false),
@@ -445,25 +445,25 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
                                 }
                                 _ => {
                                     let rel = match doc.prop(r, "SizeRelativeOffset") {
-                                        Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                                        Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                                         _ => glam::Vec3::ZERO,
                                     };
                                     let local = match doc.prop(r, "CFrame") {
-                                        Some(Variant::CFrame(lcf)) => rustudio_core::math::Xform::from_cframe(&lcf),
-                                        _ => rustudio_core::math::Xform {
+                                        Some(Variant::CFrame(lcf)) => rostudio_core::math::Xform::from_cframe(&lcf),
+                                        _ => rostudio_core::math::Xform {
                                             pos: glam::Vec3::ZERO,
                                             rot: glam::Mat3::IDENTITY,
                                         },
                                     };
-                                    let off_xf = rustudio_core::math::Xform {
+                                    let off_xf = rostudio_core::math::Xform {
                                         pos: ad_xf.apply(ad_size * rel * 0.5),
                                         rot: ad_xf.rot,
                                     };
-                                    let base = rustudio_core::math::cf_mul(&off_xf, &local);
+                                    let base = rostudio_core::math::cf_mul(&off_xf, &local);
                                     match cls {
                                         "BoxHandleAdornment" => {
                                             let sz = match doc.prop(r, "Size") {
-                                                Some(Variant::Vector3(v)) => rustudio_core::math::v3(v),
+                                                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                                                 _ => glam::Vec3::ONE,
                                             };
                                             ray_obb_hit(&ray, &base, sz)
@@ -481,7 +481,7 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
                                         "ConeHandleAdornment" => {
                                             let radius = num_prop(r, "Radius", 1.0).max(0.01);
                                             let height = num_prop(r, "Height", 2.0).max(0.01);
-                                            let center_xf = rustudio_core::math::Xform {
+                                            let center_xf = rostudio_core::math::Xform {
                                                 pos: base.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
                                                 rot: base.rot,
                                             };
@@ -490,7 +490,7 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
                                         "LineHandleAdornment" => {
                                             let len = num_prop(r, "Length", 5.0).max(0.01);
                                             let thick = (num_prop(r, "Thickness", 1.0) * 0.05).max(0.15);
-                                            let center_xf = rustudio_core::math::Xform {
+                                            let center_xf = rostudio_core::math::Xform {
                                                 pos: base.apply(glam::Vec3::new(0.0, 0.0, -len * 0.5)),
                                                 rot: base.rot,
                                             };
@@ -506,7 +506,7 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
                                         "PyramidHandleAdornment" => {
                                             let size = num_prop(r, "Size", 1.0).max(0.01);
                                             let height = num_prop(r, "Height", 1.0).max(0.01);
-                                            let center_xf = rustudio_core::math::Xform {
+                                            let center_xf = rostudio_core::math::Xform {
                                                 pos: base.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
                                                 rot: base.rot,
                                             };
@@ -533,8 +533,8 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
     let Some((hit_ref, hit_dist, hit_normal, name)) = best else {
         return ret1(Value::Nil);
     };
-    let material = rustudio_engine::ltypes::LEnumItem::from_name("Material", "Plastic");
-    let res = rustudio_engine::ltypes::LRaycastResult {
+    let material = rostudio_engine::ltypes::LEnumItem::from_name("Material", "Plastic");
+    let res = rostudio_engine::ltypes::LRaycastResult {
         instance: inst_value(lua, hit_ref)?,
         name,
         position: ray.at(hit_dist),
@@ -614,7 +614,7 @@ fn filters(v: &Value) -> mlua::Result<Vec<String>> {
 fn prompt_open(lua: &Lua, (kind, a, b): (String, Value, Value)) -> mlua::Result<(Option<u64>, Option<String>)> {
     match prompt_open_inner(lua, (kind, a, b)) {
         Ok(id) => Ok((Some(id), None)),
-        Err(e) => Ok((None, Some(rustudio_engine::runtime::describe_error(&e)))),
+        Err(e) => Ok((None, Some(rostudio_engine::runtime::describe_error(&e)))),
     }
 }
 
@@ -634,7 +634,7 @@ fn prompt_open_inner(_lua: &Lua, (kind, a, b): (String, Value, Value)) -> mlua::
                 Value::String(s) => s.to_string_lossy(),
                 v => return Err(rt_err(format!("Unable to cast {} to string", v.type_name()))),
             };
-            if rustudio_engine::ltypes::LEnumItem::from_name("AssetType", &t).is_none() {
+            if rostudio_engine::ltypes::LEnumItem::from_name("AssetType", &t).is_none() {
                 return Err(rt_err("Requested asset type is not supported."));
             }
             PromptKind::ExistingAssetId { asset_type: t }
@@ -694,7 +694,7 @@ fn prompt_poll(lua: &Lua, (id, kind, a_arg, extra): (u64, String, Value, Value))
             if let Some(p) = paths.into_iter().next() {
                 let sel: Vec<Ref> = world(lua)?.d().selection.clone();
                 if let Err(e) = world(lua)?.d().save_selection_to(&sel, &p) {
-                    world(lua)?.output.push((rustudio_core::log::Level::Error, format!("Save failed: {e}")));
+                    world(lua)?.output.push((rostudio_core::log::Level::Error, format!("Save failed: {e}")));
                 }
             }
             vec![Value::Boolean(true)]
@@ -709,7 +709,7 @@ fn prompt_poll(lua: &Lua, (id, kind, a_arg, extra): (u64, String, Value, Value))
 }
 
 /// ImportFbxAnimation: the file's animation as a KeyframeSequence in
-/// Workspace (crates/rustudio-core/src/fbx_anim.rs, api_fbx_anim.rs). After the pick, a rig
+/// Workspace (crates/rostudio-core/src/fbx_anim.rs, api_fbx_anim.rs). After the pick, a rig
 /// that isn't a Model is refused (Studio, measured with a Part); any file
 /// Studio can't read gives "Import failed".
 fn import_anim(lua: &Lua, path: &std::path::Path, rig: &Value, is_r15: &Value) -> Result<Value, String> {
@@ -719,8 +719,8 @@ fn import_anim(lua: &Lua, path: &std::path::Path, rig: &Value, is_r15: &Value) -
         return Err("A Model rig must be passed as the first argument".into());
     }
     let r15 = !matches!(is_r15, Value::Boolean(false));
-    let bytes = std::fs::read(path).map_err(|_| rustudio_core::fbx_anim::IMPORT_FAILED.to_string())?;
-    let clip = rustudio_core::fbx_anim::read(&bytes, r15)?;
+    let bytes = std::fs::read(path).map_err(|_| rostudio_core::fbx_anim::IMPORT_FAILED.to_string())?;
+    let clip = rostudio_core::fbx_anim::read(&bytes, r15)?;
     let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
     let r = super::fbx_anim::build(lua, &clip, &stem, r15)?;
     let v = inst_value(lua, r).map_err(|e| e.to_string())?;
@@ -734,15 +734,15 @@ fn import_anim(lua: &Lua, path: &std::path::Path, rig: &Value, is_r15: &Value) -
     Ok(v)
 }
 
-/// ImportFbxRig: the file's meshes as a parentless Model (rustudio's FBX
-/// importer, crates/rustudio-core/src/fbx.rs).
+/// ImportFbxRig: the file's meshes as a parentless Model (rostudio's FBX
+/// importer, crates/rostudio-core/src/fbx.rs).
 fn import_3d(lua: &Lua, path: &std::path::Path, rig: bool, _extra: &Value) -> Result<Value, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
-    if !rustudio_core::fbx::is_fbx(&bytes) {
+    if !rostudio_core::fbx::is_fbx(&bytes) {
         return Err("Unsupported file format".into());
     }
     if !rig {
-        return Err("rustudio: ImportFbxRig reads rigs only".into());
+        return Err("rostudio: ImportFbxRig reads rigs only".into());
     }
     let id = {
         use std::hash::{Hash, Hasher};
@@ -750,7 +750,7 @@ fn import_3d(lua: &Lua, path: &std::path::Path, rig: bool, _extra: &Value) -> Re
         bytes.hash(&mut h);
         h.finish() >> 8
     };
-    let r = rustudio_engine::runtime::ext::load_fbx(lua, id, &bytes).map_err(|e| e.to_string())?;
+    let r = rostudio_engine::runtime::ext::load_fbx(lua, id, &bytes).map_err(|e| e.to_string())?;
     if let Ok(mut w) = world(lua) {
         let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         if let Some(i) = w.dm().dom.get_by_ref_mut(r) {
@@ -795,5 +795,5 @@ M.PromptSaveSelectionAsync = M.PromptSaveSelection
 pub fn install(lua: &Lua) -> mlua::Result<()> {
     let open = lua.create_function(prompt_open)?;
     let poll = lua.create_function(prompt_poll)?;
-    lua.load(LUA_CODE).set_name("=rustudio.plugin.prompts").call::<()>((open, poll))
+    lua.load(LUA_CODE).set_name("=rostudio.plugin.prompts").call::<()>((open, poll))
 }

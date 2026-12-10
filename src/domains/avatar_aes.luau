@@ -7,9 +7,9 @@
 --
 -- Prompts: Studio fires an internal event that its AvatarEditorPrompts
 -- CoreScript turns into a dialog; the dialog's buttons call back into the
--- engine, which does the account write and fires Prompt…Completed. rustudio
+-- engine, which does the account write and fires Prompt…Completed. rostudio
 -- has no CoreScripts, so the dialog is built here (in the LocalPlayer's
--- PlayerGui, the GUI rustudio draws). Its confirm button never writes to the
+-- PlayerGui, the GUI rostudio draws). Its confirm button never writes to the
 -- account: the result is reported, nothing is saved, favourited, renamed or
 -- deleted on Roblox. PromptAllowInventoryReadAccess's Allow grants read
 -- access for this session, which GetInventory / GetOutfits require.
@@ -96,7 +96,7 @@ local function cast(v, i, want)
 end
 
 -- Whether v is an item of `enum` (compared by name: an Enum's identity isn't
--- stable across lookups in rustudio).
+-- stable across lookups in rostudio).
 local function is_item(v, enum)
 	return typeof(v) == "EnumItem" and tostring(v.EnumType) == tostring(enum)
 end
@@ -313,7 +313,7 @@ M.PromptSaveAvatar = function(self, desc, rig)
 	local c = clone_desc("PromptSaveAvatar", desc)
 	rig = enumarg(rig, 2, Enum.HumanoidRigType)
 	start_prompt("PromptSaveAvatar")
-	dialog("Save Avatar", "Save this " .. rig.Name .. " avatar as your Roblox avatar? (rustudio never changes your avatar.)", "Save", nil, function(ok)
+	dialog("Save Avatar", "Save this " .. rig.Name .. " avatar as your Roblox avatar? (rostudio never changes your avatar.)", "Save", nil, function(ok)
 		end_prompt("PromptSaveAvatar", "PromptSaveAvatarCompleted", ok and R.Success or R.PermissionDenied, ok and c or nil)
 	end)
 end
@@ -337,7 +337,7 @@ M.PromptCreateOutfit = function(self, desc, rig, options, outfitType)
 		end
 	end
 	start_prompt("PromptCreateOutfit")
-	dialog("Create Outfit", "Create a new outfit from this avatar? (rustudio never creates outfits.)", "Create", "Outfit name", function(ok)
+	dialog("Create Outfit", "Create a new outfit from this avatar? (rostudio never creates outfits.)", "Create", "Outfit name", function(ok)
 		c:Destroy()
 		if ok then
 			end_prompt("PromptCreateOutfit", "PromptCreateOutfitCompleted", R.Success, nil)
@@ -361,9 +361,9 @@ local function outfit_prompt(name, event, title, body, confirm, field)
 		end)
 	end
 end
-M.PromptDeleteOutfit = outfit_prompt("PromptDeleteOutfit", "PromptDeleteOutfitCompleted", "Delete Outfit", "Delete this outfit? (rustudio never deletes outfits.)", "Delete")
-M.PromptRenameOutfit = outfit_prompt("PromptRenameOutfit", "PromptRenameOutfitCompleted", "Rename Outfit", "Rename this outfit? (rustudio never renames outfits.)", "Rename", "New name")
-M.PromptUpdateOutfit = outfit_prompt("PromptUpdateOutfit", "PromptUpdateOutfitCompleted", "Update Outfit", "Update this outfit to the current avatar? (rustudio never changes outfits.)", "Update")
+M.PromptDeleteOutfit = outfit_prompt("PromptDeleteOutfit", "PromptDeleteOutfitCompleted", "Delete Outfit", "Delete this outfit? (rostudio never deletes outfits.)", "Delete")
+M.PromptRenameOutfit = outfit_prompt("PromptRenameOutfit", "PromptRenameOutfitCompleted", "Rename Outfit", "Rename this outfit? (rostudio never renames outfits.)", "Rename", "New name")
+M.PromptUpdateOutfit = outfit_prompt("PromptUpdateOutfit", "PromptUpdateOutfitCompleted", "Update Outfit", "Update this outfit to the current avatar? (rostudio never changes outfits.)", "Update")
 
 M.PromptSetFavorite = function(self, itemId, itemType, shouldFavorite)
 	itemId = cast(itemId, 1, "int64")
@@ -371,7 +371,7 @@ M.PromptSetFavorite = function(self, itemId, itemType, shouldFavorite)
 	argcheck(shouldFavorite, 3)
 	start_prompt("PromptSetFavorite")
 	local verb = shouldFavorite and "Favorite" or "Unfavorite"
-	dialog(verb .. " Item", verb .. " this " .. itemType.Name:lower() .. "? (rustudio never changes your favorites.)", verb, nil, function(ok)
+	dialog(verb .. " Item", verb .. " this " .. itemType.Name:lower() .. "? (rostudio never changes your favorites.)", verb, nil, function(ok)
 		end_prompt("PromptSetFavorite", "PromptSetFavoriteCompleted", ok and R.Success or R.PermissionDenied)
 	end)
 end
@@ -837,7 +837,7 @@ M.PrepareAvatarForPreviewAsync = function(self, model)
 end
 
 local function acs_prompt(name, title, body, done)
-	dialog(title, body .. " (rustudio never publishes or buys anything.)", "Create", nil, done)
+	dialog(title, body .. " (rostudio never publishes or buys anything.)", "Create", nil, done)
 end
 
 M.PromptCreateAvatarAsync = function(self, tokenId, player, desc)

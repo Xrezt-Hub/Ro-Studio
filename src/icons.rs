@@ -1,15 +1,15 @@
-//! Rustudio logo, bundled primitive artwork, and Tabler class glyphs.
+//! RoStudio logo, bundled primitive artwork, and Tabler class glyphs.
 
 use egui::{Painter, Rect, Sense, Vec2};
 
 /// The same embedded artwork is used in the chrome and native window icon.
-const LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rustudio-256.png");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rostudio-256.png");
 
 /// Rare splash-screen logo Easter egg (lazily decoded only when triggered).
-const RARE_SPLASH_LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rustudio-splash-rare.png");
+const RARE_SPLASH_LOGO_PNG: &[u8] = include_bytes!("../assets/icons/rostudio-splash-rare.png");
 
 pub fn paint_logo(p: &Painter, r: Rect) {
-    let id = egui::Id::new("rustudio-app-icon");
+    let id = egui::Id::new("rostudio-app-icon");
     let texture = p
         .ctx()
         .data_mut(|data| data.get_temp::<egui::TextureHandle>(id))
@@ -18,7 +18,7 @@ pub fn paint_logo(p: &Painter, r: Rect) {
             let image = egui::ColorImage::from_rgba_unmultiplied([64, 64], &rgba);
             let texture =
                 p.ctx()
-                    .load_texture("rustudio-app-icon", image, egui::TextureOptions::LINEAR);
+                    .load_texture("rostudio-app-icon", image, egui::TextureOptions::LINEAR);
             p.ctx()
                 .data_mut(|data| data.insert_temp(id, texture.clone()));
             texture
@@ -42,7 +42,7 @@ pub fn logo(ui: &mut egui::Ui, size: f32) {
 pub fn rare_splash_logo(ui: &mut egui::Ui, size: f32) {
     let (r, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
     let p = ui.painter();
-    let id = egui::Id::new("rustudio-rare-splash-icon");
+    let id = egui::Id::new("rostudio-rare-splash-icon");
     let texture = p
         .ctx()
         .data_mut(|data| data.get_temp::<egui::TextureHandle>(id))
@@ -55,7 +55,7 @@ pub fn rare_splash_logo(ui: &mut egui::Ui, size: f32) {
                 rgba.as_raw(),
             );
             let texture = p.ctx().load_texture(
-                "rustudio-rare-splash-icon",
+                "rostudio-rare-splash-icon",
                 image,
                 egui::TextureOptions::LINEAR,
             );
@@ -74,7 +74,7 @@ pub fn rare_splash_logo(ui: &mut egui::Ui, size: f32) {
 /// RGBA pixels of the logo for the window icon.
 pub fn logo_rgba(size: u32) -> Vec<u8> {
     let image = image::load_from_memory(LOGO_PNG)
-        .expect("embedded Rustudio icon must be a valid PNG")
+        .expect("embedded RoStudio icon must be a valid PNG")
         .to_rgba8();
     image::imageops::resize(&image, size, size, image::imageops::FilterType::Lanczos3).into_raw()
 }
@@ -84,7 +84,7 @@ pub fn logo_rgba(size: u32) -> Vec<u8> {
 pub fn paint_class_icon(p: &Painter, r: Rect, class: &str) {
     if paint_part_icon(p, r, class, None) { return; }
     let (name, color) = crate::class_icons::icon_for(class);
-    rustudio_engine::ti::paint(p, r.expand(1.0), name, color);
+    rostudio_engine::ti::paint(p, r.expand(1.0), name, color);
 }
 
 pub fn class_icon(ui: &mut egui::Ui, class: &str, size: f32) {

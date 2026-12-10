@@ -94,7 +94,7 @@ pub fn studio_headers(mut h: Vec<(String, String)>, place_id: i64) -> Vec<(Strin
 pub fn start(req: Request) -> u64 {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     std::thread::Builder::new()
-        .name("rustudio-http".into())
+        .name("rostudio-http".into())
         .spawn(move || {
             let r = run(req);
             done().lock().unwrap().insert(id, r);

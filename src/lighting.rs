@@ -13,11 +13,11 @@ use crate::mech;
 use crate::render::{mat_cols, Globals, LightRaw};
 use crate::scene::{enum_u32, f32_of, vec3_of, xform_of};
 
-/// RUSTUDIO_SHADE_DEBUG: one view (`albedo`), or views by run time
+/// ROSTUDIO_SHADE_DEBUG: one view (`albedo`), or views by run time
 /// (`light@80,local@85,sun@90`: each from that many seconds after start).
 fn shade_debug() -> Option<String> {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let v = std::env::var("RUSTUDIO_SHADE_DEBUG").ok()?;
+    let v = std::env::var("ROSTUDIO_SHADE_DEBUG").ok()?;
     if !v.contains('@') {
         return Some(v);
     }
@@ -32,13 +32,13 @@ fn shade_debug() -> Option<String> {
     cur
 }
 
-/// RUSTUDIO_LIGHT_OVERRIDE (lighting checks): `Brightness=0;Ambient=128,128,128;nolocal;nopost;noatmos`
+/// ROSTUDIO_LIGHT_OVERRIDE (lighting checks): `Brightness=0;Ambient=128,128,128;nolocal;nopost;noatmos`
 /// overrides Lighting properties (numbers, or colours as 0–255 r,g,b) and
 /// drops local lights / post effects / the Atmosphere, in any mode.
 fn light_overrides() -> &'static Vec<(String, String)> {
     static O: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
     O.get_or_init(|| {
-        std::env::var("RUSTUDIO_LIGHT_OVERRIDE")
+        std::env::var("ROSTUDIO_LIGHT_OVERRIDE")
             .unwrap_or_default()
             .split(';')
             .filter(|t| !t.is_empty())
@@ -423,7 +423,7 @@ pub fn globals(
     };
     // Studio's default sky swaps to its night faces after dark, so the haze
     // it lights dims with them (Haze 1.9 at 02:48: (3, 5, 5) on screen with
-    // the default sky, (62, 77, 108) with a custom one); rustudio keeps the
+    // the default sky, (62, 77, 108) with a custom one); rostudio keeps the
     // day faces and dims them by sky_tint, so the haze follows sky_tint too.
     let default_sky = sky_faces(d)[0].starts_with("rbxasset://textures/sky/sky512");
     // AdvSky's irradiance stays in the source sky frame.
@@ -499,7 +499,7 @@ pub fn globals(
         sun_casc: [[[0.0; 4]; 4]; 4],
         sun_sphere: [[0.0; 4]; 4],
         sun_rect: [[0.0; 4]; 4],
-        // z: RUSTUDIO_SHADE_DEBUG=normals|albedo shows those instead of light.
+        // z: ROSTUDIO_SHADE_DEBUG=normals|albedo shows those instead of light.
         sky_rot: [
             if stars { 1.0 } else { 0.0 },
             fx.blur,
@@ -522,7 +522,7 @@ pub fn globals(
             // at dusk and go dark at night as in Studio (they were drawn at
             // full day brightness at any ClockTime, so a game's
             // graveyard night, ClockTime 2.8, kept the afternoon sky). 0 =
-            // Studio's default sky, dimmed by sky_tint (rustudio's stand-in
+            // Studio's default sky, dimmed by sky_tint (rostudio's stand-in
             // for its night faces) instead.
             if default_sky { 0.0 } else { 1.0 },
         ],
@@ -551,7 +551,7 @@ pub fn globals(
             [0.5 * f / aspect, 0.5 * f, mech::NEAR, if cam.ortho.is_some() { 0.0 } else { 1.0 }]
         },
         // w: 1 dims the drawn skybox by the tint (Studio's default sky, whose
-        // night faces rustudio stands in for); a custom Sky's faces take
+        // night faces rostudio stands in for); a custom Sky's faces take
         // Studio's time-of-day levels in the shader instead (sky_rot.w).
         sky_tint: sky_tint(sun.y).extend(if default_sky { 1.0 } else { 0.0 }).to_array(),
         lightgrid: [0.0; 4],
@@ -580,7 +580,7 @@ pub fn globals(
         dof: fx.dof.unwrap_or([0.0; 4]),
 
     };
-    if std::env::var_os("RUSTUDIO_GLOBALS_DEBUG").is_some() {
+    if std::env::var_os("ROSTUDIO_GLOBALS_DEBUG").is_some() {
         static LAST: std::sync::Mutex<Vec<(u32, std::time::Instant)>> = std::sync::Mutex::new(Vec::new());
         let mut last = LAST.lock().unwrap();
         let key = (clock * 100.0) as u32 ^ (tech << 24);
@@ -851,7 +851,7 @@ impl LightCache {
                 }
             }
         }
-        if std::env::var_os("RUSTUDIO_LIGHT_DEBUG").is_some() {
+        if std::env::var_os("ROSTUDIO_LIGHT_DEBUG").is_some() {
             for (dist, l) in out.iter().take(8) {
                 eprintln!("light d={dist:.1} {:?}", l);
             }

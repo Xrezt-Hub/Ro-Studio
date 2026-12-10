@@ -262,7 +262,7 @@ pub struct FontTweak {
     /// Default: `4.0`.
     pub tab_size: f32,
 
-    /// rustudio: when used as a fallback face, scale this face by
+    /// rostudio: when used as a fallback face, scale this face by
     /// `primary_row_height_per_em / fallback_row_height_per_em` so its line
     /// height matches the primary face (Roblox Studio fallback sizing).
     #[cfg_attr(feature = "serde", serde(default))]
@@ -635,7 +635,7 @@ pub(super) struct CachedFamily {
     /// not on variation coordinates).
     pub face_cache: ahash::HashMap<char, FontFaceKey>,
 
-    /// rustudio: cache for emoji-presentation lookup (`char → color face`).
+    /// rostudio: cache for emoji-presentation lookup (`char → color face`).
     pub color_face_cache: ahash::HashMap<char, FontFaceKey>,
 }
 
@@ -704,7 +704,7 @@ impl CachedFamily {
         None
     }
 
-    /// rustudio: walk the fallback chain preferring a color-glyph (COLR/CPAL)
+    /// rostudio: walk the fallback chain preferring a color-glyph (COLR/CPAL)
     /// face that supports `c` (for emoji presentation sequences like `1️⃣`, `❤️`).
     pub(crate) fn find_color_face_for_char(
         &self,
@@ -772,7 +772,7 @@ impl Fonts {
         self.galley_cache.flush_cache();
     }
 
-    /// rustudio: lay text out for its size only. Glyphs are not rasterized
+    /// rostudio: lay text out for its size only. Glyphs are not rasterized
     /// into the atlas, so galleys from these fonts have the same layout
     /// (positions, sizes, rows) but nothing to paint. For trial layouts
     /// that are measured and thrown away (TextScaled's size search).
@@ -1015,18 +1015,18 @@ impl FontsImpl {
     /// This call is expensive, so only create one [`FontsImpl`] and then reuse it.
     pub fn new(options: TextOptions, definitions: FontDefinitions) -> Self {
         let texture_width = options.max_texture_side.at_most(16 * 1024);
-        // rustudio: start with about 8M texels (a power-of-two height, so
+        // rostudio: start with about 8M texels (a power-of-two height, so
         // glyph UVs and their texel footprint are exactly what a doubled
         // small atlas gives). Each doubling changes every glyph's normalized
-        // UV, so rustudio re-lays out every GUI it keeps: a game's signs
+        // UV, so rostudio re-lays out every GUI it keeps: a game's signs
         // doubled the atlas 32 -> 2048 six times in a Play session.
         let initial_height = (8 * 1024 * 1024 / texture_width.max(1))
             .next_power_of_two()
             .clamp(32, texture_width.max(32));
-        // (RUSTUDIO_ATLAS_START_ROWS: a test switch that starts it shorter,
+        // (ROSTUDIO_ATLAS_START_ROWS: a test switch that starts it shorter,
         // so captures go through the atlas growing taller)
         #[cfg(not(target_arch = "wasm32"))]
-        let initial_height = std::env::var("RUSTUDIO_ATLAS_START_ROWS")
+        let initial_height = std::env::var("ROSTUDIO_ATLAS_START_ROWS")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|h| h.is_power_of_two() && *h >= 32)
@@ -1120,7 +1120,7 @@ struct GalleyCache {
     /// Frame counter used to do garbage collection on the cache
     generation: u32,
     cache: nohash_hasher::IntMap<u64, CachedGalley>,
-    /// rustudio: shaped text kept across wrap widths (`text_layout::ShapedCache`).
+    /// rostudio: shaped text kept across wrap widths (`text_layout::ShapedCache`).
     shaped: super::text_layout::ShapedCache,
 }
 

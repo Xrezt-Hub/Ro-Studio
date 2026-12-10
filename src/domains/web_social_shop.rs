@@ -9,10 +9,10 @@ pub fn install(lua:&Lua)->mlua::Result<()> {
     ctx.set("peer",lua.create_function(|lua,()|Ok(world(lua)?.has_peer))?)?;
     ctx.set("log",lua.create_function(|lua,text:String|{world(lua)?.output.push((Level::Warn,text));Ok(())})?)?;
     ctx.set("begin",lua.create_function(|lua,(universe,key):(u64,String)| {
-        http::background(lua,move|session,scope|rustudio_account::web_social::Read::ShopWidgets{universe,request:key}.fetch_in(&session,&scope).map_err(|e|e.to_string()))
+        http::background(lua,move|session,scope|rostudio_account::web_social::Read::ShopWidgets{universe,request:key}.fetch_in(&session,&scope).map_err(|e|e.to_string()))
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
-    let module:Table=lua.load(SOURCE).set_name("=rustudio.web_social.shop").call(ctx)?;
+    let module:Table=lua.load(SOURCE).set_name("=rostudio.web_social.shop").call(ctx)?;
     lua.globals().get::<Table>("__rs_lua_methods")?.set("OpenShop",module.get::<mlua::Function>("open")?)?;
     lua.set_named_registry_value("web_social.shop",module)
 }

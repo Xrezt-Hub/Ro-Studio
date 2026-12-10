@@ -54,7 +54,7 @@ local function stack_text(level)
 	while true do
 		local src, line, fname = debug.info(l, "sln")
 		if src == nil then break end
-		if src ~= "[C]" and not string.find(src, "rustudio.", 1, true) then
+		if src ~= "[C]" and not string.find(src, "rostudio.", 1, true) then
 			src = string.gsub(src, "^[=@]", "")
 			if fname and fname ~= "" then
 				table.insert(lines, string.format("Script '%s', Line %d - function %s", src, line, fname))

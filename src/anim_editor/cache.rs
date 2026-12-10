@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use egui::{Color32, Pos2};
 use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::Ref;
-use rustudio_core::math::Xform;
+use rostudio_core::math::Xform;
 
 use super::{
     evaluate_easing, sanitize_xform, slerp_xform, time_to_frame, KeyframeData, PoseEasingDirection,

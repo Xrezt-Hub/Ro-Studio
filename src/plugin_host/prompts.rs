@@ -217,7 +217,7 @@ thread_local! {
     static PICKERS: RefCell<Vec<(u64, String, String)>> = const { RefCell::new(Vec::new()) };
     /// Open Asset Configuration windows (SaveSelectedToRoblox).
     static CONFIGS: RefCell<Vec<AssetConfig>> = const { RefCell::new(Vec::new()) };
-    /// Android: the file dialogs open, rustudio's own picker drawn by `ui`
+    /// Android: the file dialogs open, rostudio's own picker drawn by `ui`
     /// (rfd has no backend there, file_dialog.rs).
     #[cfg(target_os = "android")]
     static FILE_PICKS: RefCell<Vec<(u64, crate::android::storage::Picker, Option<ObjJob>)>> = const { RefCell::new(Vec::new()) };
@@ -244,7 +244,7 @@ pub fn open_url_later(url: String) {
 pub fn model_upload(title: &str, description: &str, user_id: u64) -> (&'static str, String, serde_json::Value) {
     (
         "POST",
-        rustudio_account::plugins::USER_AUTH_ASSETS_URL.to_string(),
+        rostudio_account::plugins::USER_AUTH_ASSETS_URL.to_string(),
         serde_json::json!({
             "assetType": "Model",
             "displayName": title,
@@ -256,7 +256,7 @@ pub fn model_upload(title: &str, description: &str, user_id: u64) -> (&'static s
 
 /// The Asset Configuration windows: Save uploads the selection on a worker
 /// thread (only from a person's click: harness answers never upload).
-fn asset_config_ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
+fn asset_config_ui(ctx: &egui::Context, doc: &rostudio_core::doc::Document) {
     CONFIGS.with(|c| {
         let mut close = Vec::new();
         for cfg in c.borrow_mut().iter_mut() {
@@ -330,7 +330,7 @@ fn asset_config_ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
 /// The upload itself (multipart `request` + `fileContent`, then the
 /// operation is polled). Not run by any check: it publishes to the account.
 pub(crate) fn encode_save_to_roblox_rbxm(
-    doc: &rustudio_core::doc::Document,
+    doc: &rostudio_core::doc::Document,
     refs: &[rbx_dom_weak::types::Ref],
 ) -> Result<Vec<u8>, String> {
     let (mut dom, roots) = crate::studio_panels::anim_editor::build_publish_dom(doc, refs)?;
@@ -345,11 +345,11 @@ fn upload_model_dom(
     is_anim: bool,
 ) -> Result<u64, String> {
     let (mut dom, roots) = cloned?;
-    let config = rustudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
-    let c = rustudio_account::Client::open(config).map_err(|e| e.describe())?;
-    let api = rustudio_account::cloud::CloudApi::new(
+    let config = rostudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
+    let c = rostudio_account::Client::open(config).map_err(|e| e.describe())?;
+    let api = rostudio_account::cloud::CloudApi::new(
         c.session,
-        rustudio_account::cloud::Endpoints::default(),
+        rostudio_account::cloud::Endpoints::default(),
         None,
     );
     if !is_anim {
@@ -367,10 +367,10 @@ fn upload_model_dom(
 
 /// Shows the dialogs plugins opened (call once a frame with the UI's
 /// context; `doc` answers ExportPlace / ExportSelection). File dialogs are
-/// native (rfd), awaited off the UI thread (on Android rustudio's own
+/// native (rfd), awaited off the UI thread (on Android rostudio's own
 /// picker, drawn here); the asset-id picker is a window like Studio's
 /// Asset Configuration.
-pub fn ui(ctx: &egui::Context, doc: &rustudio_core::doc::Document) {
+pub fn ui(ctx: &egui::Context, doc: &rostudio_core::doc::Document) {
     use crate::file_dialog::Request;
     for (id, kind) in take_new() {
         match kind {
@@ -502,7 +502,7 @@ fn spawn(ctx: &egui::Context, id: u64, d: crate::file_dialog::Request, pick: Pic
     });
 }
 
-/// Opens the dialog `d` describes: rustudio's own picker over the app's
+/// Opens the dialog `d` describes: rostudio's own picker over the app's
 /// files folder, drawn by `ui` each frame (one file at a time: a
 /// several-files prompt gets the one chosen).
 #[cfg(target_os = "android")]
@@ -518,14 +518,14 @@ fn spawn(ctx: &egui::Context, id: u64, d: crate::file_dialog::Request, pick: Pic
 
 /// Wavefront OBJ of the parts under `refs` (each part as its box; a
 /// MeshPart / union as its bounding box).
-pub fn obj_text(doc: &rustudio_core::doc::Document, refs: &[rbx_dom_weak::types::Ref]) -> String {
+pub fn obj_text(doc: &rostudio_core::doc::Document, refs: &[rbx_dom_weak::types::Ref]) -> String {
     use rbx_dom_weak::types::Variant;
-    let mut out = String::from("# Exported by rustudio\n");
+    let mut out = String::from("# Exported by rostudio\n");
     let mut base = 1;
     let mut seen = std::collections::HashSet::new();
     for r in refs {
         for i in doc.dom.descendants_of(*r) {
-            if !seen.insert(i.referent()) || !rustudio_core::doc::is_a(i.class.as_str(), "BasePart") {
+            if !seen.insert(i.referent()) || !rostudio_core::doc::is_a(i.class.as_str(), "BasePart") {
                 continue;
             }
             let (Some(Variant::CFrame(cf)), Some(Variant::Vector3(size))) =
@@ -575,7 +575,7 @@ mod save_to_roblox_tests {
         dom.insert(folder, InstanceBuilder::new("PackageLink").with_name("NestedPackageLink"));
         dom.insert(folder, InstanceBuilder::new("Script").with_name("MainScript"));
 
-        let doc = rustudio_core::doc::Document::from_play_dom(dom, String::new());
+        let doc = rostudio_core::doc::Document::from_play_dom(dom, String::new());
         let bytes = encode_save_to_roblox_rbxm(&doc, &[model]).expect("encode model without PackageLink");
         let decoded = rbx_binary::from_reader(bytes.as_slice()).expect("decode serialized .rbxm");
 

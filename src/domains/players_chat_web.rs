@@ -17,7 +17,7 @@ pub enum Poll {
     Failed(String),
 }
 
-type Job = Box<dyn FnOnce(&rustudio_account::Client) -> Result<J, String> + Send>;
+type Job = Box<dyn FnOnce(&rostudio_account::Client) -> Result<J, String> + Send>;
 
 static STATE: Mutex<Option<HashMap<String, Option<Result<J, String>>>>> = Mutex::new(None);
 
@@ -71,7 +71,7 @@ fn status_text(code: u16) -> String {
     format!("HTTP {code} ({reason})")
 }
 
-pub fn get_json(c: &rustudio_account::Client, url: &str) -> Result<J, String> {
+pub fn get_json(c: &rostudio_account::Client, url: &str) -> Result<J, String> {
     let (status, body) = c.session.get(url).map_err(|e| e.to_string())?;
     if status != 200 {
         return Err(status_text(status));
@@ -79,7 +79,7 @@ pub fn get_json(c: &rustudio_account::Client, url: &str) -> Result<J, String> {
     serde_json::from_str(&body).map_err(|_| "Invalid response received".to_string())
 }
 
-pub fn post_json(c: &rustudio_account::Client, url: &str, body: &J) -> Result<J, String> {
+pub fn post_json(c: &rostudio_account::Client, url: &str, body: &J) -> Result<J, String> {
     let bytes = serde_json::to_vec(body).map_err(|e| e.to_string())?;
     let (status, text) = c
         .session

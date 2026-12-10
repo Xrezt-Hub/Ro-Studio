@@ -1,12 +1,12 @@
 //! Studio-side services and plugin objects a script may hold: StudioService,
-//! DraggerService, Plugin (GridSize, CollisionEnabled) read rustudio's
+//! DraggerService, Plugin (GridSize, CollisionEnabled) read rostudio's
 //! editor settings the way Studio's read its toolbar (measured in Studio
 //! with move snapping on at 1 stud and rotate snapping off: GridSize 1,
 //! RotateIncrement 0, LinearSnapEnabled true / 1, AngleSnapEnabled false /
 //! 45); a script's writes to DraggerService stay on the service and don't
 //! move the editor's settings (as in Studio, where they don't change
 //! StudioService.GridSize either). Collaborator answers what Team Create
-//! replicated. LiveSyncService: nothing is ever file-synced in rustudio.
+//! replicated. LiveSyncService: nothing is ever file-synced in rostudio.
 //! Studio.LocalAssetsFolder can't be read (QDir), as in Studio.
 
 use std::sync::RwLock;
@@ -246,7 +246,7 @@ pub fn call(
         // The signed-in user's id (0 signed out), as plugin:GetStudioUserId.
         "GetUserId" if class == "StudioService" => ret1(Value::Number(crate::plugin_host::settings::user_id() as f64)),
         // The widget's close callback (called when the widget closes; no
-        // plugin widget ever closes in rustudio's play session).
+        // plugin widget ever closes in rostudio's play session).
         "BindToClose" if crate::doc::is_a(class, "PluginGui") => (|| {
             let f = arg(args, 1);
             if !matches!(f, Value::Nil | Value::Function(_)) {

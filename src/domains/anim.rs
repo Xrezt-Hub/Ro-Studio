@@ -478,7 +478,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     let (call, props, writes): (Function, Function, Function) = lua
         .load(include_str!("anim_lib.luau"))
-        .set_name("=rustudio.anim")
+        .set_name("=rostudio.anim")
         .call((create, fire, setbin))?;
     lua.set_named_registry_value("rs_anim_call", call)?;
     lua.set_named_registry_value("rs_anim_props", props)?;

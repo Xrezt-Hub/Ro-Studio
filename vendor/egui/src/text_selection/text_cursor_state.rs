@@ -63,7 +63,7 @@ impl TextCursorState {
         galley: &Galley,
         is_being_dragged: bool,
     ) -> bool {
-        // rustudio patch: double/triple click select on the second/third
+        // rostudio patch: double/triple click select on the second/third
         // *press* (as Windows/Studio do), not on release, and a drag after a
         // double/triple press extends by whole words/lines.
         let text = galley.text();
@@ -121,10 +121,10 @@ impl TextCursorState {
 }
 
 fn click_mode_id(widget: crate::Id) -> crate::Id {
-    widget.with("rustudio_click_mode")
+    widget.with("rostudio_click_mode")
 }
 
-/// rustudio patch: while dragging after a double/triple press on `widget`,
+/// rostudio patch: while dragging after a double/triple press on `widget`,
 /// the selection grown by whole words/lines from the pressed word/line to
 /// the one under `cursor`. `None` for a plain (character) drag.
 pub(crate) fn click_mode_drag_range(
@@ -156,7 +156,7 @@ fn sorted(r: CCursorRange) -> (CCursor, CCursor) {
     }
 }
 
-/// rustudio patch: count quick primary presses near the same spot
+/// rostudio patch: count quick primary presses near the same spot
 /// (1 = caret, 2 = word, 3 = line), once per frame so several text widgets
 /// asking in the same frame (or a discarded pass re-running it) agree.
 fn press_count(ui: &Ui) -> u8 {
@@ -167,7 +167,7 @@ fn press_count(ui: &Ui) -> u8 {
         pos: Option<crate::Pos2>,
         count: u8,
     }
-    let id = crate::Id::new("rustudio_text_press_count");
+    let id = crate::Id::new("rostudio_text_press_count");
     let pass = ui.ctx().cumulative_frame_nr();
     let (time, pos, delay) = ui.input(|i| {
         (i.time, i.pointer.interact_pos(), 0.4)
@@ -191,7 +191,7 @@ fn press_count(ui: &Ui) -> u8 {
 }
 
 fn select_word_at(text: &str, ccursor: CCursor) -> CCursorRange {
-    // rustudio patch: the run of same-class characters under the pointer
+    // rostudio patch: the run of same-class characters under the pointer
     // (word chars, spaces, or one punctuation mark), never spilling into the
     // previous word when the pointer sits on a word's first letter.
     let chars: Vec<char> = text.chars().collect();

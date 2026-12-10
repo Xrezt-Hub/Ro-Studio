@@ -1,4 +1,4 @@
-//! A second activity in the running process: "Open with rustudio" from a
+//! A second activity in the running process: "Open with rostudio" from a
 //! file manager (or a share sheet) while the editor is up.
 //!
 //! The editor is one `NativeActivity` (manifest.yaml, `launchMode`
@@ -12,7 +12,7 @@
 //! `android_main` ran [`super::run`] into that failure and left the whole
 //! process — `reason=1 (EXIT_SELF) status=0` in `dumpsys activity
 //! exit-info`, in the foreground, with the editor and its place gone: the
-//! "crash" seen when a place was opened from a Files app while rustudio
+//! "crash" seen when a place was opened from a Files app while rostudio
 //! was already running (and, with the activity's VIEW intent delivered
 //! again at the next launch, the same place again).
 //!
@@ -33,7 +33,7 @@
 
 use std::ffi::c_void;
 
-/// Called by the library's entry point (crates/rustudio-android) for every
+/// Called by the library's entry point (crates/rostudio-android) for every
 /// activity. True when `activity` is not the first of the process: it has
 /// been dealt with here and the entry point must not hand it to the glue.
 ///

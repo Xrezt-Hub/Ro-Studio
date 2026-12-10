@@ -19,7 +19,7 @@ use std::sync::Arc;
 
 use rbx_dom_weak::types::Ref;
 use rbx_dom_weak::{InstanceBuilder, WeakDom};
-use rustudio_core::core_scripts::Bytecode;
+use rostudio_core::core_scripts::Bytecode;
 
 /// A decoded plugin model: its instance tree plus any ProtectedString Luau
 /// bytecode extracted from `Source` properties (built-in plugins ship compiled
@@ -44,7 +44,7 @@ pub enum PluginSource {
     /// A Roblox Studio built-in plugin from
     /// `<Studio>/BuiltInPlugins/Optimized_Embedded_Signature/<Name>.rbxm`.
     BuiltIn(PathBuf),
-    /// A Rustudio-shipped Luau/Vide built-in plugin from `plugins/` (a single
+    /// A RoStudio-shipped Luau/Vide built-in plugin from `plugins/` (a single
     /// `.luau`/`.lua`/`.rbxm`/`.rbxmx` file or a plugin directory with
     /// `init.server.luau` / `init.luau` + `ModuleScript`s and shared `_packages/`).
     Bundled(PathBuf),
@@ -58,14 +58,14 @@ pub enum PluginSource {
 }
 
 impl PluginSource {
-    /// Whether this is a built-in plugin (Roblox Studio's or Rustudio's own
+    /// Whether this is a built-in plugin (Roblox Studio's or RoStudio's own
     /// bundled suite: higher security identity 6, RobloxPluginGuiService
     /// widgets, not copied into Play DataModels).
     pub fn is_builtin(&self) -> bool {
         matches!(self, PluginSource::BuiltIn(_) | PluginSource::Bundled(_) | PluginSource::Native(_))
     }
 
-    /// Whether this is a Rustudio-bundled Luau plugin.
+    /// Whether this is a RoStudio-bundled Luau plugin.
     pub fn is_bundled(&self) -> bool {
         matches!(self, PluginSource::Bundled(_))
     }
@@ -87,7 +87,7 @@ impl PluginSource {
                     .or_else(|| p.file_name())
                     .map(|f| f.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                format!("rustudio_{stem}")
+                format!("rostudio_{stem}")
             }
             PluginSource::Native(id) => id.clone(),
             PluginSource::Tree { name, .. } => name.clone(),
@@ -145,7 +145,7 @@ impl PluginSource {
 /// Decodes a Studio built-in plugin `.rbxm` (ProtectedString Luau bytecode
 /// sources, embedded HASH / SIGN signature chunks stripped).
 pub fn read_builtin_file(path: &Path) -> Result<PluginModel, String> {
-    let patch = rustudio_core::core_scripts::read(path)?;
+    let patch = rostudio_core::core_scripts::read(path)?;
     Ok(PluginModel {
         dom: Arc::new(patch.dom),
         bytecode: Arc::new(patch.bytecode),
@@ -205,11 +205,11 @@ fn decode_model_parts(bytes: &[u8]) -> Result<(WeakDom, HashMap<Ref, Bytecode>),
         }
     }
     if trimmed.starts_with(b"<roblox!") {
-        if let Ok(patch) = rustudio_core::core_scripts::decode(trimmed) {
+        if let Ok(patch) = rostudio_core::core_scripts::decode(trimmed) {
             return Ok((patch.dom, patch.bytecode));
         }
     }
-    let dom = rustudio_core::doc::Document::decode(bytes)?;
+    let dom = rostudio_core::doc::Document::decode(bytes)?;
     Ok((dom, HashMap::new()))
 }
 
@@ -312,16 +312,16 @@ const ENTRY_SCRIPT_CANDIDATES: &[&str] = &[
     "Main.server.lua",
 ];
 
-/// Resolves the on-disk directory containing Rustudio's bundled Luau plugin suite,
+/// Resolves the on-disk directory containing RoStudio's bundled Luau plugin suite,
 /// returning `None` gracefully when no suite directory is present.
-pub fn rustudio_suite_plugins_dir() -> Option<PathBuf> {
+pub fn rostudio_suite_plugins_dir() -> Option<PathBuf> {
     #[cfg(target_arch = "wasm32")]
     {
         return None;
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if let Some(override_dir) = std::env::var_os("RUSTUDIO_SUITE_PLUGINS_DIR") {
+        if let Some(override_dir) = std::env::var_os("ROSTUDIO_SUITE_PLUGINS_DIR") {
             let candidate = PathBuf::from(override_dir);
             if candidate.is_dir() {
                 return Some(candidate);
@@ -330,7 +330,7 @@ pub fn rustudio_suite_plugins_dir() -> Option<PathBuf> {
         if let Ok(exe_path) = std::env::current_exe() {
             let resolved = exe_path.canonicalize().unwrap_or(exe_path);
             if let Some(exe_dir) = resolved.parent() {
-                for rel in ["plugins", "../Resources/plugins", "../share/rustudio/plugins"] {
+                for rel in ["plugins", "../Resources/plugins", "../share/rostudio/plugins"] {
                     let candidate = exe_dir.join(rel);
                     if candidate.is_dir() {
                         return Some(candidate);
@@ -338,7 +338,7 @@ pub fn rustudio_suite_plugins_dir() -> Option<PathBuf> {
                 }
             }
         }
-        let user_data = rustudio_core::paths::data().join("rustudio").join("plugins");
+        let user_data = rostudio_core::paths::data().join("rostudio").join("plugins");
         if user_data.is_dir() {
             return Some(user_data);
         }

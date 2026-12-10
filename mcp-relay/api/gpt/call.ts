@@ -207,7 +207,7 @@ export default async function handler(
     res.status(503).json({
       ok: false,
       error:
-        "Rustudio is offline. Open Rustudio on your Android device and toggle MCP ON, then try again.",
+        "RoStudio is offline. Open RoStudio on your Android device and toggle MCP ON, then try again.",
     });
     return;
   }
@@ -220,7 +220,7 @@ export default async function handler(
       protocolVersion: "2025-03-26",
       capabilities: {},
       clientInfo: {
-        name: "rustudio-gpt-bridge",
+        name: "rostudio-gpt-bridge",
         version: "1.0.0",
       },
     },
@@ -263,7 +263,7 @@ export default async function handler(
         ok: false,
         error:
           initResp.rpc?.error?.message ??
-          `Rustudio MCP initialize failed with HTTP ${initResp.status}.`,
+          `RoStudio MCP initialize failed with HTTP ${initResp.status}.`,
       });
       return;
     }
@@ -302,7 +302,7 @@ export default async function handler(
       if (!listResp.rpc?.result) {
         res.status(502).json({
           ok: false,
-          error: `Unexpected response from Rustudio MCP (HTTP ${listResp.status}).`,
+          error: `Unexpected response from RoStudio MCP (HTTP ${listResp.status}).`,
         });
         return;
       }
@@ -346,7 +346,7 @@ export default async function handler(
       res.status(502).json({
         ok: false,
         toolName,
-        error: `Unexpected response from Rustudio MCP (HTTP ${callResp.status}).`,
+        error: `Unexpected response from RoStudio MCP (HTTP ${callResp.status}).`,
       });
       return;
     }
@@ -364,7 +364,7 @@ export default async function handler(
     const detail = err instanceof Error ? err.message : "Upstream request failed.";
     res.status(503).json({
       ok: false,
-      error: `Could not reach your Rustudio device (${detail}). Toggle MCP OFF and ON in Rustudio to reconnect.`,
+      error: `Could not reach your RoStudio device (${detail}). Toggle MCP OFF and ON in RoStudio to reconnect.`,
     });
   }
 }

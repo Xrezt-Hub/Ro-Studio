@@ -395,7 +395,7 @@ pub struct Gui {
     /// ViewportDirty bits.
     memo: rustc_hash::FxHashMap<Ref, walk::Memo>,
     memo_frames: u32,
-    /// RUSTUDIO_GUI_CACHE_VERIFY's second walk: no memo is used.
+    /// ROSTUDIO_GUI_CACHE_VERIFY's second walk: no memo is used.
     memo_off: bool,
     /// This frame's objects drawn from memos / walked (bench).
     memo_hits: u64,
@@ -406,7 +406,7 @@ pub struct Gui {
     /// document (an image still loading, a caret, particles, the 3D view
     /// behind a UIBlur…): that GUI is walked again next frame.
     no_cache: Option<&'static str>,
-    /// RUSTUDIO_GUI_CACHE_WHY: the mark that dropped a kept GUI.
+    /// ROSTUDIO_GUI_CACHE_WHY: the mark that dropped a kept GUI.
     cache_why: HashMap<Ref, String>,
     /// ViewportFrames the current walk drew.
     walk_vfs: Vec<Ref>,

@@ -335,7 +335,7 @@ fn handle(req: &Request, out: &mut TcpStream, tx: &Sender<Job>, shared: &Arc<Mut
             out,
             "401 Unauthorized",
             &h,
-            br#"{"error":"rustudio MCP: missing or wrong token (Authorization: Bearer <token>; the MCP panel in rustudio's top bar shows it)"}"#,
+            br#"{"error":"rostudio MCP: missing or wrong token (Authorization: Bearer <token>; the MCP panel in rostudio's top bar shows it)"}"#,
         );
     }
     let session = req.header("mcp-session-id").map(String::from);
@@ -413,23 +413,23 @@ fn call_editor(tx: &Sender<Job>, shared: &Arc<Mutex<Shared>>, tool: &str, args: 
         if crate::android::jni::is_mcp_foreground_service_active() {
             if matches!(tool, "screenshot") {
                 return ToolResult::error(
-                    "Tool `screenshot` requires an active foreground GPU surface on Android; bring Rustudio to the foreground to capture screenshots.",
+                    "Tool `screenshot` requires an active foreground GPU surface on Android; bring RoStudio to the foreground to capture screenshots.",
                 );
             }
         } else {
             return ToolResult::error(
-                "Rustudio is backgrounded on Android; bring it to the foreground before calling MCP tools.",
+                "RoStudio is backgrounded on Android; bring it to the foreground before calling MCP tools.",
             );
         }
     }
     let (reply, rx) = channel();
     if tx.send(Job { tool: tool.to_string(), args, client: client.to_string(), reply }).is_err() {
-        return ToolResult::error("rustudio's MCP server stopped");
+        return ToolResult::error("rostudio's MCP server stopped");
     }
     if let Some(ctx) = shared.lock().unwrap().ctx.clone() {
         ctx.request_repaint();
     }
-    rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| ToolResult::error("rustudio didn't answer the call (the window closed, or its frame loop is stuck)"))
+    rx.recv_timeout(CALL_TIMEOUT).unwrap_or_else(|_| ToolResult::error("rostudio didn't answer the call (the window closed, or its frame loop is stuck)"))
 }
 
 pub struct Reply {
@@ -468,7 +468,7 @@ pub fn handle_message(msg: &J, info: &J, call: &mut dyn FnMut(&str, J) -> ToolRe
             let mut r = ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "rustudio", "title": "RuStudio", "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": "rostudio", "title": "RuStudio", "version": env!("CARGO_PKG_VERSION") },
                 "instructions": instructions(info),
             }));
             r.initialized = Some(client);
@@ -501,7 +501,7 @@ fn instructions(info: &J) -> String {
          screenshots, and a live Team Create session when one is open. Paths are GetFullName paths (\"Workspace.Map.Door\"). \
          Writes are undoable (undo). On a live Team Create place, writes reach every collaborator and script edits become \
          drafts to commit (team_create_commit_drafts), then team_create_wait. Tool groups the person turned off fail with a \
-         message saying so. For RuANIMATOR animations, ALWAYS use anim_inspect_rig -> anim_create -> anim_playback with local joint Euler angles (rot_deg) + optional local offset (pos), never world-space CFrames via create_instance. You also have full RuANIMATOR part/rig control: anim_list_attached_parts, anim_attach_part, anim_detach_part, anim_list_parts, anim_add_part, anim_remove_part, anim_set_part_keyframe, anim_delete_part_keyframe, anim_save_part_tracks, anim_configure (IK/split/reverse/mute/focus), and anim_history (undo/redo). session_info lists the other rustudio windows.",
+         message saying so. For RuANIMATOR animations, ALWAYS use anim_inspect_rig -> anim_create -> anim_playback with local joint Euler angles (rot_deg) + optional local offset (pos), never world-space CFrames via create_instance. You also have full RuANIMATOR part/rig control: anim_list_attached_parts, anim_attach_part, anim_detach_part, anim_list_parts, anim_add_part, anim_remove_part, anim_set_part_keyframe, anim_delete_part_keyframe, anim_save_part_tracks, anim_configure (IK/split/reverse/mute/focus), and anim_history (undo/redo). session_info lists the other rostudio windows.",
         info.get("pid").and_then(|p| p.as_u64()).unwrap_or(0)
     )
 }
@@ -524,7 +524,7 @@ mod tests {
         let r = rpc(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26", "clientInfo": { "name": "claude-code", "version": "2.0" } } }));
         let res = r.response.unwrap();
         assert_eq!(res["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(res["result"]["serverInfo"]["name"], "rustudio");
+        assert_eq!(res["result"]["serverInfo"]["name"], "rostudio");
         assert_eq!(r.initialized.as_deref(), Some("claude-code 2.0"));
         // An unknown version gets the newest.
         let r = rpc(json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "1999-01-01" } }));
@@ -592,7 +592,7 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 401"), "{head}");
         let (head, body) = post(Some("t0k"), r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"test"}}}"#);
         assert!(head.starts_with("HTTP/1.1 200") && head.contains("Mcp-Session-Id"), "{head}");
-        assert!(body.contains("rustudio"));
+        assert!(body.contains("rostudio"));
         assert_eq!(shared.lock().unwrap().connected().len(), 1);
         let (_, body) = post(Some("t0k"), r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"session_info"}}"#);
         assert!(body.contains("ran session_info"), "{body}");

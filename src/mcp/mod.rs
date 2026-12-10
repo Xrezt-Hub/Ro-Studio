@@ -3,7 +3,7 @@
 //! without restarting it.
 //!
 //! - **Transport** (server.rs): Streamable HTTP on 127.0.0.1, a bearer
-//!   token, one port per window (44755 and up). `rustudio mcp` (bridge.rs)
+//!   token, one port per window (44755 and up). `rostudio mcp` (bridge.rs)
 //!   is a stdio server that finds the open windows (sessions.rs) and
 //!   forwards to one, for clients that start their servers themselves.
 //! - **Tools** (tools.rs, exec.rs): the place tree, properties, scripts,
@@ -41,7 +41,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use rustudio_core::log::{Level, LogLine};
+use rostudio_core::log::{Level, LogLine};
 use serde_json::{json, Value as J};
 
 use server::{Job, Server, Shared, ToolResult};
@@ -135,7 +135,7 @@ impl OutputMirror {
 pub(crate) enum Op {
     /// Luau running; `side` None = the edit DataModel.
     /// `done`: the outcome and frames since (prints arrive a frame or two later).
-    Eval { side: Option<rustudio_engine::runtime::Side>, id: u64, out_from: u64, done: Option<(J, u32)> },
+    Eval { side: Option<rostudio_engine::runtime::Side>, id: u64, out_from: u64, done: Option<(J, u32)> },
     Shot { save: Option<PathBuf>, requested: bool, settled: bool, asked: Instant },
     Play { want: bool },
     Input { until: f32 },
@@ -172,7 +172,7 @@ pub struct Mcp {
     /// The person allowed every call until the window closes.
     pub allow_all: bool,
     started: bool,
-    /// `RUSTUDIO_MCP=<port>`: on for this run whatever the settings say.
+    /// `ROSTUDIO_MCP=<port>`: on for this run whatever the settings say.
     pub(crate) env_port: Option<u16>,
     session_file: Option<PathBuf>,
     session_json: String,
@@ -228,7 +228,7 @@ impl Mcp {
             return;
         }
         self.started = true;
-        let file = if keep || std::env::var_os("RUSTUDIO_MCP_SETTINGS").is_some() { settings::path() } else { None };
+        let file = if keep || std::env::var_os("ROSTUDIO_MCP_SETTINGS").is_some() { settings::path() } else { None };
         let needs_persist = file.as_ref().is_some_and(|f| {
             !f.exists()
                 || std::fs::read_to_string(f)
@@ -244,14 +244,14 @@ impl Mcp {
             }
         }
         self.settings_file = file;
-        self.env_port = std::env::var("RUSTUDIO_MCP").ok().and_then(|v| match v.trim() {
+        self.env_port = std::env::var("ROSTUDIO_MCP").ok().and_then(|v| match v.trim() {
             "" | "0" => None,
             "1" => Some(self.settings.port),
             p => p.parse().ok(),
         });
-        // RUSTUDIO_MCP_PANEL=1 | settings | connect | activity: the panel
+        // ROSTUDIO_MCP_PANEL=1 | settings | connect | activity: the panel
         // open from the start, on that page (screenshots).
-        if let Ok(v) = std::env::var("RUSTUDIO_MCP_PANEL") {
+        if let Ok(v) = std::env::var("ROSTUDIO_MCP_PANEL") {
             self.panel_open = !v.is_empty() && v != "0";
             self.tab = match v.as_str() {
                 "connect" => ui::Tab::Connect,
@@ -259,7 +259,7 @@ impl Mcp {
                 _ => ui::Tab::Settings,
             };
         }
-        if let Ok(t) = std::env::var("RUSTUDIO_MCP_TOKEN") {
+        if let Ok(t) = std::env::var("ROSTUDIO_MCP_TOKEN") {
             if !t.is_empty() {
                 self.settings.token = t;
             }
@@ -388,10 +388,10 @@ impl Mcp {
         self.shared.lock().unwrap().clients.clear();
         // Calls still queued or running get an answer.
         for p in self.pending.drain(..) {
-            let _ = p.reply.send(ToolResult::error("rustudio's MCP server was turned off"));
+            let _ = p.reply.send(ToolResult::error("rostudio's MCP server was turned off"));
         }
         for (job, _, _) in self.confirm.drain(..) {
-            let _ = job.reply.send(ToolResult::error("rustudio's MCP server was turned off"));
+            let _ = job.reply.send(ToolResult::error("rostudio's MCP server was turned off"));
         }
         if let Some(f) = self.session_file.take() {
             let _ = std::fs::remove_file(f);
@@ -513,7 +513,7 @@ impl crate::app::Editor {
         // Calls the person didn't answer in time.
         while self.mcp.confirm.front().is_some_and(|(_, _, at)| at.elapsed() > CONFIRM_TIMEOUT) {
             let (job, act, _) = self.mcp.confirm.pop_front().unwrap();
-            self.mcp_finish(job.reply, act, ToolResult::error("Nobody allowed this call in rustudio within 2 minutes (the MCP panel asks the person to allow writes)."));
+            self.mcp_finish(job.reply, act, ToolResult::error("Nobody allowed this call in rostudio within 2 minutes (the MCP panel asks the person to allow writes)."));
         }
         let pending = std::mem::take(&mut self.mcp.pending);
         for mut p in pending {
@@ -554,7 +554,7 @@ impl crate::app::Editor {
         if allow {
             self.mcp_run(job, act);
         } else {
-            self.mcp_finish(job.reply, act, ToolResult::error("The person in rustudio declined this call."));
+            self.mcp_finish(job.reply, act, ToolResult::error("The person in rostudio declined this call."));
         }
     }
 
@@ -566,7 +566,7 @@ impl crate::app::Editor {
     fn mcp_gate(&self, job: &Job) -> Result<bool, String> {
         let def = tools::find(&job.tool).ok_or_else(|| format!("Unknown tool {}", job.tool))?;
         let s = &self.mcp.settings;
-        let off = |g: Group| format!("The \"{}\" tool group is off in this rustudio window (top bar > MCP > Allowed tools).", g.label());
+        let off = |g: Group| format!("The \"{}\" tool group is off in this rostudio window (top bar > MCP > Allowed tools).", g.label());
         if !s.groups.allows(def.group) {
             return Err(off(def.group));
         }
@@ -620,7 +620,7 @@ impl crate::app::Editor {
     }
 
     pub(crate) fn mcp_mode(&self) -> &'static str {
-        use rustudio_engine::runtime::RunMode;
+        use rostudio_engine::runtime::RunMode;
         if self.game.is_starting_play() {
             return "starting";
         }

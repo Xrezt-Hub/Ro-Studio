@@ -189,7 +189,7 @@ impl Editor {
     /// frame, every drawn frame showed the root one frame of camera turn behind,
     /// plus whatever the world steps turned it by, e.g. Freefall's air yaw toward
     /// a strafe: 0.13 rad a 60 Hz frame, probe T24_shiftlock_strafe_*).
-    /// RUSTUDIO_SOLVER=studio: called right after the client's RenderStepped /
+    /// ROSTUDIO_SOLVER=studio: called right after the client's RenderStepped /
     /// PreRender (play.rs), with the Focus heading; the rapier path keeps the old
     /// call at the start of the next frame with the view camera's look.
     pub(super) fn hum_face_camera(&mut self) {
@@ -625,7 +625,7 @@ impl Editor {
             ceiling,
         };
         // Swimming: round 26's measured swim law (SWIM_* in mech.rs, Studio
-        // movement_probe water) on the body; rustudio's water has no
+        // movement_probe water) on the body; rostudio's water has no
         // buoyancy for the swim force Studio to work against.
         let swim = (hd.hum.state == State::Swimming).then(|| {
             if hd.swim_vy.is_none() {

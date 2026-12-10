@@ -66,7 +66,7 @@ pub struct Api {
 }
 
 fn dump_path() -> std::path::PathBuf {
-    std::env::var_os("RUSTUDIO_API_DUMP")
+    std::env::var_os("ROSTUDIO_API_DUMP")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| crate::paths::resource("api-dump.json"))
 }

@@ -3,7 +3,7 @@
 //!
 //! Strictly honest measurements:
 //! - GPU frame time is `Option<f32>` sourced from real timestamp queries
-//!   (`rustudio_render::gpu_timing::last_scene_ms()`). When the driver or
+//!   (`rostudio_render::gpu_timing::last_scene_ms()`). When the driver or
 //!   adapter does not expose timestamp queries, it displays
 //!   `"N/A (driver unsupported)"` and never fabricates numbers.
 //! - Memory usage (RSS MB) is sampled at most once per second from
@@ -98,10 +98,10 @@ impl PerfMetrics {
         self.maybe_refresh_memory();
     }
 
-    /// Records a frame and queries `rustudio_render::gpu_timing::last_scene_ms()`
+    /// Records a frame and queries `rostudio_render::gpu_timing::last_scene_ms()`
     /// for real GPU timing (remains `None` when unsupported or disabled).
     pub fn push_frame_with_gpu_timing(&mut self, dt_ms: f32, cpu_ms: f32) {
-        let gpu_ms = rustudio_render::gpu_timing::last_scene_ms();
+        let gpu_ms = rostudio_render::gpu_timing::last_scene_ms();
         self.push_frame(dt_ms, cpu_ms, gpu_ms);
     }
 
@@ -287,7 +287,7 @@ impl PerfOverlay {
         self.metrics.push_frame(dt_ms, cpu_ms, gpu_ms);
     }
 
-    /// Records a frame and reads real GPU timing from `rustudio_render::gpu_timing::last_scene_ms()`.
+    /// Records a frame and reads real GPU timing from `rostudio_render::gpu_timing::last_scene_ms()`.
     pub fn record_frame_auto_gpu(&mut self, dt_ms: f32, cpu_ms: f32) {
         self.metrics.push_frame_with_gpu_timing(dt_ms, cpu_ms);
     }
@@ -340,7 +340,7 @@ impl PerfOverlay {
             None => "N/A".to_string(),
         };
 
-        egui::Area::new(egui::Id::new("rustudio_perf_overlay"))
+        egui::Area::new(egui::Id::new("rostudio_perf_overlay"))
             .order(egui::Order::Foreground)
             .interactable(false)
             .fixed_pos(pos)

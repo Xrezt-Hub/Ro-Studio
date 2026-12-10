@@ -16,7 +16,7 @@
 //! that function) or for any member of a class listed in `ANY_KEY`, worked
 //! out once per (class, member) (runtime_routes.rs). A domain that answers
 //! a member it never spells out (a computed key, a table filled at run
-//! time) must list its class in `ANY_KEY`; `RUSTUDIO_ROUTE_CHECK=1`
+//! time) must list its class in `ANY_KEY`; `ROSTUDIO_ROUTE_CHECK=1`
 //! reports any skipped domain that would have answered.
 //! - `newindex(lua, r, class, key, &value) -> Result<bool>` (true = handled)
 //! - `write_acts(class, key) -> bool` (a plain property write has behaviour)
@@ -421,10 +421,10 @@ pub fn call_masked_check(
     None
 }
 
-/// `RUSTUDIO_ROUTE_CHECK=1`: every read also asks the domains its route
+/// `ROSTUDIO_ROUTE_CHECK=1`: every read also asks the domains its route
 /// skipped, and reports any that answers (a member a claim missed).
 pub fn route_check_on() -> bool {
-    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("RUSTUDIO_ROUTE_CHECK").is_some());
+    static ON: LazyLock<bool> = LazyLock::new(|| std::env::var_os("ROSTUDIO_ROUTE_CHECK").is_some());
     *ON
 }
 

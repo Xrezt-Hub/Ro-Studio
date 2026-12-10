@@ -9,7 +9,7 @@
 //! for beams and trails (TrailVSLightUnified); the GPU projects and lights
 //! them (world_gui.rs `fx_scene`: the light grid, the local lights and the
 //! sun, the terms of `SceneLight::at`, which stays as the reference and for
-//! RUSTUDIO_FX_LIGHT_CHECK). Colours are premultiplied and gamma-space like
+//! ROSTUDIO_FX_LIGHT_CHECK). Colours are premultiplied and gamma-space like
 //! egui's; LightEmission keeps the colour and scales the alpha by
 //! (1 − LightEmission), which under premultiplied blending is Studio's
 //! "additive" blend.
@@ -88,9 +88,9 @@ pub fn set_texture_offset(doc_id: u64, beam: Ref, offset: f32) {
 /// (ParticleLightingVS / FS: min(LightMap + Ambient + SkyAmbient ×
 /// skylight, cap) + Lamp0 × sun visibility, no N·L), and trails / beams per
 /// pixel at the point (TrailFSLight: the same, the sun also × the shadow
-/// map). rustudio reads the same terms on the GPU (world_gui.rs fx_scene,
+/// map). rostudio reads the same terms on the GPU (world_gui.rs fx_scene,
 /// from these values, the light-grid texture and the lights buffer; this
-/// CPU copy is the reference for tests and RUSTUDIO_FX_LIGHT_CHECK), per
+/// CPU copy is the reference for tests and ROSTUDIO_FX_LIGHT_CHECK), per
 /// particle and per strip row: Ambient, OutdoorAmbient × the roof map × the terrain's
 /// light grid, the sun × the roof map × the light grid (the voxel sun
 /// visibility Studio keeps in LightGridSkylight.y, estimated by the roof
@@ -553,10 +553,10 @@ impl Pose {
     }
 }
 
-/// RUSTUDIO_FX_POSE_CHECK: every kept pose is read again and compared.
+/// ROSTUDIO_FX_POSE_CHECK: every kept pose is read again and compared.
 fn pose_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_FX_POSE_CHECK").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FX_POSE_CHECK").is_some())
 }
 
 /// Where an effect is (read through the document's properties), kept until
@@ -1146,7 +1146,7 @@ struct View<'a> {
     light: &'a SceneLight,
     /// See-through parts this frame (dimming what's behind them).
     glass: &'a [Glass],
-    /// RUSTUDIO_FX_LIGHT_CHECK: the CPU's light goes along for comparison.
+    /// ROSTUDIO_FX_LIGHT_CHECK: the CPU's light goes along for comparison.
     check: bool,
     /// The frame's lists of glass in front of each effect (indices into
     /// `glass`), for the GPU (FxFrame::glass_idx).
@@ -1172,7 +1172,7 @@ impl View<'_> {
         [first as u32, n as u32]
     }
 
-    /// RUSTUDIO_FX_LIGHT_CHECK: the CPU's light × what shows through the
+    /// ROSTUDIO_FX_LIGHT_CHECK: the CPU's light × what shows through the
     /// glass in `list` (`glass_ids`), as the GPU should have it.
     fn check(&self, light: [f32; 3], list: [u32; 2], p: Vec3) -> [f32; 3] {
         let idx = self.glass_idx.borrow();
@@ -1310,7 +1310,7 @@ fn particles_draw(
     let max_size = c.size.0.iter().map(|k| (k.1 + k.2.abs()) * mech::FX_PARTICLE_HALF_SIZE).fold(0.0f32, f32::max);
     let centre = (lo + hi) * 0.5;
     let radius = (hi - lo).length() * 0.5 + max_size;
-    // (RUSTUDIO_FX_LIGHT_CHECK: the lights the CPU reference reads)
+    // (ROSTUDIO_FX_LIGHT_CHECK: the lights the CPU reference reads)
     let lights = if view.check && c.look.lit() {
         view.light.near(centre, radius + mech::FX_LIGHT_TOWARD_CAMERA)
     } else {
@@ -1752,11 +1752,11 @@ fn is_effect(d: &Document, r: Ref) -> bool {
     d.dom.get_by_ref(r).is_some_and(|i| CLASSES.contains(&i.class.as_str()))
 }
 
-/// RUSTUDIO_FX_LIGHT_CHECK: the CPU lights the effects too and the GPU
+/// ROSTUDIO_FX_LIGHT_CHECK: the CPU lights the effects too and the GPU
 /// paints magenta where its light differs (world_gui.rs fx_checked).
 fn light_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("RUSTUDIO_FX_LIGHT_CHECK").is_some())
+    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FX_LIGHT_CHECK").is_some())
 }
 
 /// What a frame needs from the viewport.
@@ -1848,7 +1848,7 @@ impl Effects {
     fn pose(poses: &mut FxHashMap<Ref, Pose>, pose_deps: &mut FxHashMap<Ref, FxHashSet<Ref>>, d: &Document, r: Ref, cfg: &Cfg) -> Pose {
         if let Some(p) = poses.get(&r) {
             if pose_check() {
-                // (RUSTUDIO_FX_POSE_CHECK: the kept pose against a fresh read)
+                // (ROSTUDIO_FX_POSE_CHECK: the kept pose against a fresh read)
                 let kept = *p;
                 poses.remove(&r);
                 let fresh = Self::pose(poses, pose_deps, d, r, cfg);
@@ -2215,7 +2215,7 @@ impl Effects {
             }
         }
         crate::bench::add("fx_particles", 0.0, n_particles as u64);
-        if std::env::var_os("RUSTUDIO_FX_TRACE").is_some() && (now / 5.0).floor() != ((now - dt as f64) / 5.0).floor() {
+        if std::env::var_os("ROSTUDIO_FX_TRACE").is_some() && (now / 5.0).floor() != ((now - dt as f64) / 5.0).floor() {
             eprintln!("[fx] sim_seconds={now:.2} live={n_particles} submitted={} sim={:.3}", mech::FX_PARTICLES_MAX - budget, t_sim);
         }
 

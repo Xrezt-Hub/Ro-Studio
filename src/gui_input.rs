@@ -15,21 +15,21 @@ use crate::scene::{vec3_of, xform_of};
 /// The GUI's debugging switches (read once).
 #[derive(Clone, Copy)]
 enum DebugEnv {
-    /// RUSTUDIO_GUI_CACHE_WHY: say why each GUI was walked.
+    /// ROSTUDIO_GUI_CACHE_WHY: say why each GUI was walked.
     Why,
-    /// RUSTUDIO_GUI_CACHE_VERIFY: walk kept GUIs anyway (and once more
+    /// ROSTUDIO_GUI_CACHE_VERIFY: walk kept GUIs anyway (and once more
     /// without memos) and compare.
     Verify,
-    /// RUSTUDIO_GUI_LAYOUT_VERIFY: compare the kept layout with a fresh one.
+    /// ROSTUDIO_GUI_LAYOUT_VERIFY: compare the kept layout with a fresh one.
     LayoutVerify,
-    /// RUSTUDIO_GUI_BLACK_BG: ScreenGuis over black (GUI-only captures).
+    /// ROSTUDIO_GUI_BLACK_BG: ScreenGuis over black (GUI-only captures).
     BlackBg,
 }
 
 fn debug_env(e: DebugEnv) -> bool {
     static ON: std::sync::OnceLock<[bool; 4]> = std::sync::OnceLock::new();
     ON.get_or_init(|| {
-        ["RUSTUDIO_GUI_CACHE_WHY", "RUSTUDIO_GUI_CACHE_VERIFY", "RUSTUDIO_GUI_LAYOUT_VERIFY", "RUSTUDIO_GUI_BLACK_BG"]
+        ["ROSTUDIO_GUI_CACHE_WHY", "ROSTUDIO_GUI_CACHE_VERIFY", "ROSTUDIO_GUI_LAYOUT_VERIFY", "ROSTUDIO_GUI_BLACK_BG"]
             .map(|n| std::env::var_os(n).is_some())
     })[e as usize]
 }
@@ -311,7 +311,7 @@ impl Gui {
         }
     }
 
-    /// RUSTUDIO_GUI_CACHE_VERIFY: GUI `g` walked again (`shapes` / `hits` on
+    /// ROSTUDIO_GUI_CACHE_VERIFY: GUI `g` walked again (`shapes` / `hits` on
     /// the screen, `citems` / `lhits` in its canvas) against what was kept.
     #[allow(clippy::too_many_arguments)]
     fn cache_verify(
@@ -638,7 +638,7 @@ impl Gui {
         );
         let mut out: Vec<Shape> = Vec::new();
         let mut drawn_roots: Vec<Ref> = Vec::with_capacity(roots.len());
-        // (RUSTUDIO_GUI_CACHE_WHY: say why each GUI was walked)
+        // (ROSTUDIO_GUI_CACHE_WHY: say why each GUI was walked)
         let why_on = debug_env(DebugEnv::Why);
         for root in roots {
             let g = root.gui;
@@ -695,7 +695,7 @@ impl Gui {
                 ]
                 .map(f32::to_bits)
             };
-            // (RUSTUDIO_GUI_CACHE_VERIFY: walk it anyway and compare)
+            // (ROSTUDIO_GUI_CACHE_VERIFY: walk it anyway and compare)
             let verify = debug_env(DebugEnv::Verify);
             let mut kept: Option<RootCache> = None;
             let mut reuse: Option<RootCache> = None;
@@ -1179,7 +1179,7 @@ impl Gui {
         self.drawn = out.len();
         let _paint = crate::bench::scope("gui_paint");
         let clipped = painter.with_clip_rect(rect);
-        // (RUSTUDIO_GUI_BLACK_BG: ScreenGuis over black, to compare GUI
+        // (ROSTUDIO_GUI_BLACK_BG: ScreenGuis over black, to compare GUI
         // captures without the 3D view's frame-to-frame differences)
         if debug_env(DebugEnv::BlackBg) {
             clipped.rect_filled(rect, 0.0, Color32::BLACK);

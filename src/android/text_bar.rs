@@ -13,7 +13,7 @@ use super::keyboard::{Keyboard, Want};
 /// The portrait helper bar's height, in points.
 pub const HEIGHT: f32 = 44.0;
 
-const ID: &str = "rustudio text bar";
+const ID: &str = "rostudio text bar";
 
 #[derive(Default)]
 pub struct TextBar {

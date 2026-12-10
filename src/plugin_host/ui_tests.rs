@@ -293,11 +293,11 @@ fn active_plugin_mouse_and_coregui_passthrough_with_3d_target() {
     // Simulate viewport pointer over the 3D part with CoreGui non-Active overlay present.
     let active_mouse = h.active_mouse().expect("PluginMouse");
     h.tick_with_pre(&mut doc, 1.0 / 60.0, true, false, |rt| {
-        if let Ok(mut w) = rustudio_engine::runtime::world(&rt.lua) {
+        if let Ok(mut w) = rostudio_engine::runtime::world(&rt.lua) {
             w.input.mouse_xy = [120.0, 80.0];
             w.input.mouse_ray = (glam::Vec3::new(0.0, 5.0, 10.0), glam::Vec3::NEG_Z);
             w.input.mouse_target = Some(part);
-            w.input.mouse_hit = Some(rustudio_core::math::Xform {
+            w.input.mouse_hit = Some(rostudio_core::math::Xform {
                 pos: glam::Vec3::new(0.0, 5.0, -4.0),
                 rot: glam::Mat3::IDENTITY,
             });
@@ -394,7 +394,7 @@ fn handles_and_archandles_adornments_connect_and_fire_drag_events() {
 #[test]
 fn plugin_touch_hits_3d_target_allows_sky_and_locked_baseplate_look() {
     let ctx = egui::Context::default();
-    let mut app = crate::app::RustudioApp::new_in(&ctx, None, Some(false), None, crate::app::Harness::interactive(), false);
+    let mut app = crate::app::RoStudioApp::new_in(&ctx, None, Some(false), None, crate::app::Harness::interactive(), false);
     let ed = &mut app.ed;
     let ws = ed.game.doc.workspace().unwrap();
     // Baseplate (Locked = true) sits under the camera; unlocked RigPart sits in front of it.
@@ -406,7 +406,7 @@ fn plugin_touch_hits_3d_target_allows_sky_and_locked_baseplate_look() {
             .with_property("Size", rbx_dom_weak::types::Vector3::new(100.0, 2.0, 100.0))
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(0.0, -5.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(0.0, -5.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     let _rig = ed.game.doc.dom.insert(
@@ -417,7 +417,7 @@ fn plugin_touch_hits_3d_target_allows_sky_and_locked_baseplate_look() {
             .with_property("Size", rbx_dom_weak::types::Vector3::new(4.0, 4.0, 4.0))
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(0.0, 2.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(0.0, 2.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     ed.game.cam.pos = glam::Vec3::new(0.0, 2.0, 14.0);
@@ -513,11 +513,11 @@ fn hidden_shortcut_textbox_suppresses_soft_keyboard_while_visible_textbox_allows
     );
 
     let view_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(800.0, 600.0));
-    let mut gui = rustudio_engine::gui::Gui::default();
-    gui.layout.insert(sink, rustudio_engine::gui::GuiBox { pos: [0.0, 0.0], size: [1.0, 1.0], ..Default::default() });
-    gui.layout.insert(hidden, rustudio_engine::gui::GuiBox { pos: [10.0, 10.0], size: [120.0, 28.0], ..Default::default() });
-    gui.layout.insert(offscreen, rustudio_engine::gui::GuiBox { pos: [-500.0, -500.0], size: [120.0, 28.0], ..Default::default() });
-    gui.layout.insert(visible, rustudio_engine::gui::GuiBox { pos: [40.0, 40.0], size: [120.0, 28.0], ..Default::default() });
+    let mut gui = rostudio_engine::gui::Gui::default();
+    gui.layout.insert(sink, rostudio_engine::gui::GuiBox { pos: [0.0, 0.0], size: [1.0, 1.0], ..Default::default() });
+    gui.layout.insert(hidden, rostudio_engine::gui::GuiBox { pos: [10.0, 10.0], size: [120.0, 28.0], ..Default::default() });
+    gui.layout.insert(offscreen, rostudio_engine::gui::GuiBox { pos: [-500.0, -500.0], size: [120.0, 28.0], ..Default::default() });
+    gui.layout.insert(visible, rostudio_engine::gui::GuiBox { pos: [40.0, 40.0], size: [120.0, 28.0], ..Default::default() });
 
     gui.focus = Some(sink);
     assert!(!gui.focused_textbox_wants_soft_keyboard(&doc, Some(view_rect)), "1x1 transparent sink must not pop up soft keyboard");
@@ -544,7 +544,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
             .with_property("Anchored", true)
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(0.0, 3.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(0.0, 3.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     let right_arm = doc.dom.insert(
@@ -554,7 +554,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
             .with_property("Anchored", false)
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(1.5, 3.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(1.5, 3.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     let sword = doc.dom.insert(
@@ -564,7 +564,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
             .with_property("Anchored", false)
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(1.5, 2.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(1.5, 2.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     let _shoulder = doc.dom.insert(
@@ -575,7 +575,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
             .with_property("Part1", right_arm)
             .with_property(
                 "C0",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(1.5, 0.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(1.5, 0.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             )
             .with_property("C1", rbx_dom_weak::types::CFrame::identity()),
     );
@@ -587,7 +587,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
             .with_property("Part1", sword)
             .with_property(
                 "C0",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(0.0, -1.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(0.0, -1.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             )
             .with_property("C1", rbx_dom_weak::types::CFrame::identity()),
     );
@@ -609,11 +609,11 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
     // After tick 1: Motor6D.C0 = (1.5, 2.5, 0) -> Right Arm at (1.5, 5.5, 0), Sword at (1.5, 4.5, 0).
     frames(&mut h, &mut doc, 1);
     let arm_pos_1 = match doc.prop(right_arm, "CFrame") {
-        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rustudio_core::math::v3(cf.position),
+        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rostudio_core::math::v3(cf.position),
         other => panic!("unexpected Right Arm CFrame: {other:?}"),
     };
     let sword_pos_1 = match doc.prop(sword, "CFrame") {
-        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rustudio_core::math::v3(cf.position),
+        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rostudio_core::math::v3(cf.position),
         other => panic!("unexpected Sword CFrame: {other:?}"),
     };
     assert!((arm_pos_1 - glam::Vec3::new(1.5, 5.5, 0.0)).length() < 1e-3, "Right Arm did not follow Motor6D.C0: {arm_pos_1:?}");
@@ -622,11 +622,11 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
     // After 5 more ticks (> 0.05s): Motor6D.Transform = (0, 1.0, 0) -> Right Arm at (1.5, 6.5, 0), Sword at (1.5, 5.5, 0).
     frames(&mut h, &mut doc, 5);
     let arm_pos_2 = match doc.prop(right_arm, "CFrame") {
-        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rustudio_core::math::v3(cf.position),
+        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rostudio_core::math::v3(cf.position),
         other => panic!("unexpected Right Arm CFrame: {other:?}"),
     };
     let sword_pos_2 = match doc.prop(sword, "CFrame") {
-        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rustudio_core::math::v3(cf.position),
+        Some(rbx_dom_weak::types::Variant::CFrame(cf)) => rostudio_core::math::v3(cf.position),
         other => panic!("unexpected Sword CFrame: {other:?}"),
     };
     assert!((arm_pos_2 - glam::Vec3::new(1.5, 6.5, 0.0)).length() < 1e-3, "Right Arm did not follow Motor6D.Transform: {arm_pos_2:?}");
@@ -636,7 +636,7 @@ fn plugin_motor6d_c0_and_transform_pose_part1_and_children_in_edit_mode() {
 #[test]
 fn plugin_touch_hits_3d_target_detects_offset_cone_handle_adornment() {
     let ctx = egui::Context::default();
-    let mut app = crate::app::RustudioApp::new_in(&ctx, None, Some(false), None, crate::app::Harness::interactive(), false);
+    let mut app = crate::app::RoStudioApp::new_in(&ctx, None, Some(false), None, crate::app::Harness::interactive(), false);
     let ed = &mut app.ed;
     let ws = ed.game.doc.workspace().unwrap();
     let anchor = ed.game.doc.dom.insert(
@@ -658,7 +658,7 @@ fn plugin_touch_hits_3d_target_detects_offset_cone_handle_adornment() {
             .with_property("Radius", 0.3f32)
             .with_property(
                 "CFrame",
-                rustudio_core::math::Xform { pos: glam::Vec3::new(0.0, 4.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                rostudio_core::math::Xform { pos: glam::Vec3::new(0.0, 4.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
             ),
     );
     ed.game.cam.pos = glam::Vec3::new(0.0, 2.0, 14.0);
@@ -689,8 +689,8 @@ fn atomic_settings_recover_from_corrupt_json_and_allow_toolbar_creation() {
     std::fs::write(&settings_file, r#"{ "theme": "dark", "broken":"#).unwrap();
 
     // Point settings at our isolated temp directory.
-    let prev = std::env::var_os("RUSTUDIO_PLUGIN_DATA");
-    unsafe { std::env::set_var("RUSTUDIO_PLUGIN_DATA", &tmp) };
+    let prev = std::env::var_os("ROSTUDIO_PLUGIN_DATA");
+    unsafe { std::env::set_var("ROSTUDIO_PLUGIN_DATA", &tmp) };
     let _ = settings::take_warnings();
 
     // Direct settings::get recovers gracefully and records a warning.
@@ -738,8 +738,8 @@ fn atomic_settings_recover_from_corrupt_json_and_allow_toolbar_creation() {
     assert!(leftovers.is_empty(), "atomic write must not leave temp files: {leftovers:?}");
 
     match prev {
-        Some(v) => unsafe { std::env::set_var("RUSTUDIO_PLUGIN_DATA", v) },
-        None => unsafe { std::env::remove_var("RUSTUDIO_PLUGIN_DATA") },
+        Some(v) => unsafe { std::env::set_var("ROSTUDIO_PLUGIN_DATA", v) },
+        None => unsafe { std::env::remove_var("ROSTUDIO_PLUGIN_DATA") },
     }
     let _ = std::fs::remove_dir_all(&tmp);
 }

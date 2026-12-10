@@ -1,6 +1,6 @@
-# egui-wgpu 0.36.2, as vendored by rustudio
+# egui-wgpu 0.36.2, as vendored by rostudio
 
-One change, in `src/renderer.rs`, each place marked `rustudio patch`:
+One change, in `src/renderer.rs`, each place marked `rostudio patch`:
 
 - `Renderer::update_buffers` no longer panics when `Queue::write_buffer_with`
   gives no staging buffer for the frame's index or vertex data (wgpu refuses

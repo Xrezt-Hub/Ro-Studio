@@ -1,4 +1,4 @@
-//! rustudio: large textures made and cleared ahead of need on another
+//! rostudio: large textures made and cleared ahead of need on another
 //! thread. Making a texture is cheap; on integrated GPUs the first use of a
 //! large one (the driver allocating and zeroing its memory) costs the
 //! submitting thread tens of milliseconds. A texture taken from here holds
@@ -103,7 +103,7 @@ pub fn take(key: Key) -> Option<wgpu::Texture> {
     if !p.served.contains(&key) {
         p.served.push(key);
     }
-    if std::env::var_os("RUSTUDIO_ATLAS_TRACE").is_some() {
+    if std::env::var_os("ROSTUDIO_ATLAS_TRACE").is_some() {
         eprintln!("[prewarm] took {}x{} ({} levels)", key.width, key.height, key.mip_levels);
     }
     Some(p.ready.swap_remove(i).1)

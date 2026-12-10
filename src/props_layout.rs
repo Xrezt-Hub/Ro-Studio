@@ -24,7 +24,7 @@ const CATEGORY_ORDER: &[&str] = &[
 
 /// Left out of Studio's panel although its data lists them (captured).
 fn left_out(class: &str, prop: &str) -> bool {
-    let is = |b: &str| rustudio_core::doc::is_a(class, b);
+    let is = |b: &str| rostudio_core::doc::is_a(class, b);
     matches!(prop, "PredictionMode" | "Capabilities" | "Sandboxed" | "ExtendLightRangeTo120" | "ExtentsCFrame" | "ExtentsSize" | "Pivot Offset")
         || (prop == "Rotation" && is("BasePart"))
         || (prop == "Disabled" && is("BaseScript"))
@@ -128,7 +128,7 @@ pub(crate) fn is_known_read_only_prop(class: &str, prop: &str) -> bool {
     ) {
         return true;
     }
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     let mut cur = Some(class);
     while let Some(c) = cur {
         if let Some(desc) = db.classes.get(c) {
@@ -144,8 +144,8 @@ pub(crate) fn is_known_read_only_prop(class: &str, prop: &str) -> bool {
 }
 
 fn fallback_rows_from_reflection(class: &str) -> Vec<Category> {
-    let db = rustudio_core::doc::db();
-    let is = |b: &str| rustudio_core::doc::is_a(class, b);
+    let db = rostudio_core::doc::db();
+    let is = |b: &str| rostudio_core::doc::is_a(class, b);
     let has_part_pivot = is("BasePart") && class != "Workspace" && class != "Terrain";
     let has_model_pivot = is("Model") && class != "Workspace" && class != "Terrain";
     let mut chain: Vec<&str> = Vec::new();
@@ -229,7 +229,7 @@ fn fallback_rows_from_reflection(class: &str) -> Vec<Category> {
 }
 
 pub fn rows(class: &str, can_collide: bool) -> Vec<Category> {
-    let Some(api) = rustudio_core::api::get() else {
+    let Some(api) = rostudio_core::api::get() else {
         return fallback_rows_from_reflection(class);
     };
     let mut chain: Vec<String> = Vec::new();
@@ -239,13 +239,13 @@ pub fn rows(class: &str, can_collide: bool) -> Vec<Category> {
         chain.push(c);
         cur = next;
     }
-    let is = |b: &str| rustudio_core::doc::is_a(class, b);
+    let is = |b: &str| rostudio_core::doc::is_a(class, b);
     let mut found: Vec<(String, String, Option<i32>, bool)> = Vec::new();
     for c in &chain {
         let Some(k) = api.classes.get(c) else { continue };
         for name in &k.order {
             let m = &k.members[name];
-            if m.kind != rustudio_core::api::Kind::Property || found.iter().any(|f| f.1 == *name) {
+            if m.kind != rostudio_core::api::Kind::Property || found.iter().any(|f| f.1 == *name) {
                 continue;
             }
             let shown_security = matches!(m.security.as_str(), "None" | "PluginSecurity")

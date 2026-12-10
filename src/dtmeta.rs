@@ -624,14 +624,14 @@ unsafe extern "C-unwind" fn namecall_fn(l: *mut ffi::lua_State) -> c_int {
 // implementation as before. The arithmetic is the implementation's own
 // (ltypes cf_mul / cf_inv / look_at_legacy, glam's euler / slerp).
 
-/// Whether the fast paths are on (RUSTUDIO_NO_DT_FAST=1 turns them off: the
+/// Whether the fast paths are on (ROSTUDIO_NO_DT_FAST=1 turns them off: the
 /// implementation answers everything, for comparisons).
 static DT_FAST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
 
 fn dt_fast() -> bool {
     static ENV: std::sync::Once = std::sync::Once::new();
     ENV.call_once(|| {
-        if std::env::var_os("RUSTUDIO_NO_DT_FAST").is_some() {
+        if std::env::var_os("ROSTUDIO_NO_DT_FAST").is_some() {
             DT_FAST.store(false, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -1430,7 +1430,7 @@ mod tests {
     fn type_names_of_mlua_targets() {
         assert_eq!(lua_type_of("LVector3"), "Vector3");
         assert_eq!(lua_type_of("f32"), "number");
-        assert_eq!(lua_type_of("rustudio::ltypes::LCFrame"), "CFrame");
+        assert_eq!(lua_type_of("rostudio::ltypes::LCFrame"), "CFrame");
         assert_eq!(lua_type_of("Length"), "Length");
     }
 }
@@ -1475,7 +1475,7 @@ return out
 /// Rebuilds every datatype metatable (`install`) and constructor table
 /// (`install_constructors`), once per VM.
 pub fn install_all(lua: &Lua) -> mlua::Result<()> {
-    let samples: Vec<Value> = lua.load(SAMPLES).set_name("=rustudio.dtmeta").eval()?;
+    let samples: Vec<Value> = lua.load(SAMPLES).set_name("=rostudio.dtmeta").eval()?;
     for v in samples {
         if let Value::UserData(ud) = v {
             install(lua, &ud)?;

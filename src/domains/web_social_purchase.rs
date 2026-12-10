@@ -31,7 +31,7 @@ pub(super) fn connection(lua: &Lua, disconnect: mlua::Function) -> mlua::Result<
         disconnect: Some(disconnect),
     })
 }
-const MARKER: &[u8] = b"\x01rustudio.web_social";
+const MARKER: &[u8] = b"\x01rostudio.web_social";
 pub fn is_engine_msg(args: &[Xfer]) -> bool {
     matches!(args.first(),Some(Xfer::Str(s)) if s==MARKER)
 }
@@ -157,7 +157,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     })?)?;
     ctx.set("subscription_begin",lua.create_function(|lua,()| {
         http::background(lua,|session,scope| {
-            rustudio_account::web_social::subscription_prompt_products(&session,&scope).map_err(|e|e.to_string())
+            rostudio_account::web_social::subscription_prompt_products(&session,&scope).map_err(|e|e.to_string())
         })
     })?)?;
     ctx.set("poll",lua.globals().get::<mlua::Function>("__ws_poll")?)?;
@@ -165,7 +165,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         .set("__ws_send", ctx.get::<mlua::Function>("send")?)?;
     let module: Table = lua
         .load(SOURCE)
-        .set_name("=rustudio.web_social.purchase")
+        .set_name("=rostudio.web_social.purchase")
         .call(ctx)?;
     let methods: Table = module.get("methods")?;
     let target: Table = lua.globals().get("__rs_lua_methods")?;
@@ -326,7 +326,7 @@ local function render(request)
     close.Activated:Connect(function()module.close(request.token)end)
     cancel.Activated:Connect(function()module.close(request.token)end)
     buy.Activated:Connect(function()module.confirm(request.token)end)
-    -- rustudio's renderer currently draws PlayerGui. The modal is engine-owned
+    -- rostudio's renderer currently draws PlayerGui. The modal is engine-owned
     -- and ResetOnSpawn=false, matching the CoreGui prompt lifetime.
     gui.Parent=request.player:FindFirstChild('PlayerGui') or game:GetService('CoreGui')
     request.gui=gui;request.label=label;request.buy=buy;request.cancel=cancel

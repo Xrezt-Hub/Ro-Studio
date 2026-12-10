@@ -5,8 +5,8 @@ use egui::{FontId, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::ustr;
-use rustudio_core::math::Xform;
-use rustudio_engine::ti;
+use rostudio_core::math::Xform;
+use rostudio_engine::ti;
 
 use crate::app::{Editor, Tool};
 
@@ -256,7 +256,7 @@ impl Editor {
                                     ui.set_min_height(pill_h);
 
                                     let (brand_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
-                                    rustudio_engine::ti::paint(ui.painter(), brand_r, "movie", MAT_LAVENDER);
+                                    rostudio_engine::ti::paint(ui.painter(), brand_r, "movie", MAT_LAVENDER);
 
                                     let is_rot = self.tool == Tool::Rotate;
                                     let is_mov = self.tool == Tool::Move;

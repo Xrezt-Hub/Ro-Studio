@@ -12,7 +12,7 @@ use egui::{Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use rbx_dom_weak::types::Ref;
 
 use crate::app::Editor;
-use rustudio_core::doc::{DocKind, Document};
+use rostudio_core::doc::{DocKind, Document};
 use crate::icons;
 
 const ROW_H: f32 = 20.0;
@@ -159,14 +159,14 @@ enum FilterTerm {
 /// Resolves a class name case-insensitively against the reflection database / API dump
 /// so `is:basepart` works just like `is:BasePart`.
 fn resolve_class_name(query: &str) -> String {
-    let db = rustudio_core::doc::db();
+    let db = rostudio_core::doc::db();
     if db.classes.contains_key(query) {
         return query.to_string();
     }
     if let Some(name) = db.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
         return name.to_string();
     }
-    if let Some(api) = rustudio_core::api::get() {
+    if let Some(api) = rostudio_core::api::get() {
         if let Some(name) = api.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
             return name.clone();
         }
@@ -241,7 +241,7 @@ fn parse_filter_query(raw: &str) -> Vec<FilterTerm> {
 fn matches_filter_term(inst: &rbx_dom_weak::Instance, term: &FilterTerm) -> bool {
     match term {
         FilterTerm::ClassName(q) => q.is_empty() || inst.class.to_lowercase().contains(q.as_str()),
-        FilterTerm::IsA(base) => base.is_empty() || rustudio_core::doc::is_a(inst.class.as_str(), base.as_str()),
+        FilterTerm::IsA(base) => base.is_empty() || rostudio_core::doc::is_a(inst.class.as_str(), base.as_str()),
         FilterTerm::Tag(q) => match inst.properties.get(&rbx_dom_weak::ustr("Tags")) {
             Some(rbx_types::Variant::Tags(tags)) => {
                 if q.is_empty() {
@@ -341,7 +341,7 @@ fn paint_checkbox(painter: &egui::Painter, rect: Rect, checked: bool) {
 
 impl Editor {
     pub fn explorer_ui(&mut self, ui: &mut egui::Ui) {
-        let _p = rustudio_core::bench::scope("explorer_build");
+        let _p = rostudio_core::bench::scope("explorer_build");
         let pal = crate::studio_ui::theme::current();
         // The keyboard belongs to the Explorer after a click in it.
         let panel = ui.max_rect();
@@ -353,9 +353,9 @@ impl Editor {
             .game
             .play
             .as_ref()
-            .is_some_and(|session| session.mode == rustudio_engine::runtime::RunMode::Play);
+            .is_some_and(|session| session.mode == rostudio_engine::runtime::RunMode::Play);
         if in_play_mode {
-            use rustudio_player::PlayViewTarget;
+            use rostudio_player::PlayViewTarget;
             let active_target = self.game.play_view_target().unwrap_or(PlayViewTarget::Client(0));
             let num_clients = self.game.play_client_count().max(1);
             let mut chosen_target = active_target;
@@ -460,7 +460,7 @@ impl Editor {
                     let x = ui.interact(x_rect, egui::Id::new("explorer_search_clear"), Sense::click());
                     let x = x.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Clear search");
                     let col = if x.hovered() { pal.text } else { pal.text_muted };
-                    rustudio_engine::ti::paint(ui.painter(), x_rect, "x", col);
+                    rostudio_engine::ti::paint(ui.painter(), x_rect, "x", col);
                     self.ui_rects.insert("explorer.search_clear", x_rect);
                     if x.clicked() {
                         self.explorer.filter.clear();
@@ -543,7 +543,7 @@ impl Editor {
                 rows.clone()
             }
             _ => {
-                let _p = rustudio_core::bench::scope("explorer_rebuild");
+                let _p = rostudio_core::bench::scope("explorer_rebuild");
                 let (rows, forced) = flatten(&self.game.doc, &self.explorer);
                 let rows = std::rc::Rc::new(rows);
                 let key = (
@@ -609,7 +609,7 @@ impl Editor {
             let sel_set: Option<HashSet<Ref>> = (self.game.doc.selection.len() > 8)
                 .then(|| self.game.doc.selection.iter().copied().collect());
             let show_plus = crate::studio_settings::flag("Studio", "Show plus button on hover in Explorer", true);
-            let touch_mode = cfg!(target_os = "android") || rustudio_core::rustudio_settings::mobile_floating_windows();
+            let touch_mode = cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows();
             for i in range {
                 let (r, depth) = rows[i];
                 let top = ui.cursor().min.y;
@@ -800,7 +800,7 @@ impl Editor {
         let tri_rect = Rect::from_center_size(Pos2::new(x0 + 6.0, rect.center().y), Vec2::splat(12.0));
         if has_children {
             let glyph = if expanded { "caret-down-filled" } else { "caret-right-filled" };
-            rustudio_engine::ti::paint(&painter, tri_rect, glyph, pal.text_muted);
+            rostudio_engine::ti::paint(&painter, tri_rect, glyph, pal.text_muted);
         }
         let icon_rect = Rect::from_center_size(Pos2::new(x0 + 22.0, rect.center().y), Vec2::splat(16.0));
         if !icons::paint_part_icon(&painter, icon_rect, &class, shape) {
@@ -831,7 +831,7 @@ impl Editor {
             if p.hovered() {
                 painter.rect_filled(plus_rect.expand(1.0), 4.0, pal.pill_hover);
             }
-            rustudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { pal.text } else { pal.text_muted });
+            rostudio_engine::ti::paint(&painter, plus_rect, "plus", if p.hovered() { pal.text } else { pal.text_muted });
             self.explorer.plus_rect = Some((r, plus_rect));
         }
 
@@ -1261,7 +1261,7 @@ impl Editor {
 /// contains at least one exportable 3D world part in `scene`.
 fn can_export_explorer_row(
     doc: &Document,
-    scene: &rustudio_render::scene::Scene,
+    scene: &rostudio_render::scene::Scene,
     selection: &[Ref],
     r: Ref,
     selected: bool,
@@ -1337,7 +1337,7 @@ pub fn format_luau_path(doc: &Document, r: Ref) -> String {
         return "game".to_string();
     }
     let (first_name, first_class) = chain[0];
-    let mut out = if rustudio_core::doc::is_service(first_class) {
+    let mut out = if rostudio_core::doc::is_service(first_class) {
         format!("game:GetService(\"{}\")", escape_luau_str(first_class))
     } else {
         format!("game:WaitForChild(\"{}\")", escape_luau_str(first_name))
@@ -1481,7 +1481,7 @@ mod tests {
         let mesh_part = doc.insert(folder_with_mesh, InstanceBuilder::new("MeshPart").with_name("Crate"));
         let empty_folder = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Empty"));
         let script = doc.insert(ws, InstanceBuilder::new("Script").with_name("Init"));
-        let mut scene = rustudio_render::scene::Scene::default();
+        let mut scene = rostudio_render::scene::Scene::default();
         scene.sync(&mut doc);
 
         assert!(can_export_explorer_row(&doc, &scene, &[], model, false, false));

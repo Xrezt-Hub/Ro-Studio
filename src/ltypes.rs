@@ -2280,7 +2280,7 @@ impl LRandom {
     fn from_entropy(lua: &mlua::Lua) -> Self {
         use std::sync::atomic::{AtomicU64, Ordering};
         static COUNTER: AtomicU64 = AtomicU64::new(0);
-        // RUSTUDIO_DETERMINISTIC (test runs): seeds by creation order only.
+        // ROSTUDIO_DETERMINISTIC (test runs): seeds by creation order only.
         let t = if rbx_dom_weak::deterministic() {
             0
         } else {

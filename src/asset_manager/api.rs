@@ -4,8 +4,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
-use rustudio_account::cloud::{CloudApi, CloudPlace, CreatePlaceOutcome, Endpoints, PlaceConfig, PlaceUpdate};
-use rustudio_account::session::Session;
+use rostudio_account::cloud::{CloudApi, CloudPlace, CreatePlaceOutcome, Endpoints, PlaceConfig, PlaceUpdate};
+use rostudio_account::session::Session;
 
 use super::{AssetEntry, AssetKind, ImportItem, ImportStatus};
 use crate::toolbox::api::{self as tb_api, Failure, Filters, Http, ListReq, Source};

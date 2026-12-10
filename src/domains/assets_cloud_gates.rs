@@ -139,7 +139,7 @@ M.InvokeAsync=function(self,version,method,args,headers)
     error('Unable to find version.',0)
 end
 
-"#).set_name("=rustudio.assets_cloud.gates").exec()
+"#).set_name("=rostudio.assets_cloud.gates").exec()
 }
 #[cfg(test)]
 mod tests {

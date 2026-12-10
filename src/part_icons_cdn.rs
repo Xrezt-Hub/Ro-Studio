@@ -90,7 +90,7 @@ const PART_ICON_ENDPOINTS: &[PartIconEndpoint] = &[
 pub fn default_cache_dir() -> PathBuf {
     dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
-        .join("rustudio")
+        .join("rostudio")
 }
 
 /// Validates and normalizes a part icon name to prevent path traversal.
@@ -195,7 +195,7 @@ fn build_http_agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_global(Some(Duration::from_secs(10)))
-        .user_agent(concat!("rustudio/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -312,7 +312,7 @@ mod tests {
     fn make_temp_cache_dir(label: &str) -> PathBuf {
         let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
-            "rustudio_part_icons_cdn_test_{label}_{}_{seq}",
+            "rostudio_part_icons_cdn_test_{label}_{}_{seq}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);

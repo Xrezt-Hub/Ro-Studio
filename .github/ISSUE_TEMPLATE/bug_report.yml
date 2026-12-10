@@ -1,15 +1,15 @@
 name: Bug Report
-description: Report an issue, glitch, crash, or unexpected behavior in rustudio on Android
+description: Report an issue, glitch, crash, or unexpected behavior in rostudio on Android
 title: "[Bug]: "
 labels: ["bug", "android"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for reporting an issue with **rustudio for Android**!
+        Thank you for reporting an issue with **rostudio for Android**!
         
         
-        Please read [CONTRIBUTING.md](https://github.com/GoyDevv/Rustudio-Android/blob/main/CONTRIBUTING.md) and [docs/ANDROID.md](https://github.com/GoyDevv/Rustudio-Android/blob/main/docs/ANDROID.md) before submitting.
+        Please read [CONTRIBUTING.md](https://github.com/GoyDevv/RoStudio-Android/blob/main/CONTRIBUTING.md) and [docs/ANDROID.md](https://github.com/GoyDevv/RoStudio-Android/blob/main/docs/ANDROID.md) before submitting.
   - type: textarea
     id: description
     attributes:
@@ -42,7 +42,7 @@ body:
       label: Steps to Reproduce
       description: Step-by-step instructions to reproduce the issue on Android.
       placeholder: |
-        1. Launch rustudio APK on device
+        1. Launch rostudio APK on device
         2. Open place '...'
         3. Tap on '...' or use virtual joystick / touch controls
         4. Observe crash / rendering glitch / UI touch issue
@@ -66,7 +66,7 @@ body:
     id: logs
     attributes:
       label: Logcat / Output Window Traces
-      description: Copy and paste relevant Android logcat lines (`adb logcat -s rustudio`) or Output panel messages.
+      description: Copy and paste relevant Android logcat lines (`adb logcat -s rostudio`) or Output panel messages.
       render: shell
   - type: textarea
     id: media

@@ -62,9 +62,9 @@ offline Studio in an offline Studio's MCP (own instance, empty place).
   1..#waypoints. A 0.5-stud slab across the path isn't an obstruction.
 - Studio rebuilds its navmesh asynchronously (a path computed right after
   creating parts in the same script can miss them; a later request sees
-  them). rustudio rasterises the current world per request.
+  them). rostudio rasterises the current world per request.
 - Blocked/Unblocked: Studio fired Unblocked(8) after removing a blocker; its
-  Blocked fired later than our 1 s window. rustudio re-checks computed paths
+  Blocked fired later than our 1 s window. rostudio re-checks computed paths
   every 0.5 s when the world changed and fires Blocked(i) / Unblocked(i) with
   the first obstructed waypoint.
 
@@ -100,7 +100,7 @@ so (Studio's corner around the wall end is at x ±1.49, z 16.4).
   the main part turned 30°). Both paths keep the main part's rotation
   (BasePart:UnionAsync centres on the geometry: 1.5,10.5,0.134).
   `UseOffCenterCoordinates` is not a script option (Studio rejects it).
-  rustudio: `mesh_bvh::union_offset` (the mesh's centre / extent; zero for
+  rostudio: `mesh_bvh::union_offset` (the mesh's centre / extent; zero for
   Studio's own unions, which the survey of Place D.rbxl and the Place B archives
   found always centred with extent = InitialSize) shifts the drawn mesh
   (scene.rs), the collider (physics.rs, kept on teleports) and the query
@@ -148,13 +148,13 @@ After: 0 missing for all of them; Path.Blocked / Unblocked exist and fire.
 - AgentCanClimb: tower 20 high, truss on its side: Walk to 2 studs before
   the truss (11,0), a Custom waypoint labelled "Climb" at the truss top
   (13.5,20), then walking on; NoPath without AgentCanClimb or with
-  Costs.Climb = math.huge. rustudio: (9.5,0) then (13.5,20) Climb.
+  Costs.Climb = math.huge. rostudio: (9.5,0) then (13.5,20) Climb.
 - Drops: coming down a ledge Studio walks to its edge and puts a Jump
   waypoint (label "Jump") at the landing; drops work to 100 studs (110:
   NoPath), need AgentCanJump and a finite Costs.Jump.
 - MeshParts / unions in paths: a 100-stud wall with a doorway cut by
   SubtractAsync is walked through with every CollisionFidelity, Box and Hull
-  included: Studio's navmesh follows the part's own geometry. rustudio
+  included: Studio's navmesh follows the part's own geometry. rostudio
   rasterises the mesh's triangles (entry / exit crossings per column).
   Before: the wall's box blocked (NoPath).
 - GenerateFragmentSites: random (two calls differ), 2 per axis by default
@@ -169,11 +169,11 @@ After: 0 missing for all of them; Path.Blocked / Unblocked exist and fire.
 - SweepPartAsync: a MeshPart at the part's CFrame, Size its extents in the
   part's frame (12,2,2; 2,2,12 with the part turned 90°), the geometry at
   the given CFrames in world space (bbox centre 5,0,0). An empty or
-  non-CFrame list crashes Studio (two instances died); rustudio raises the
+  non-CFrame list crashes Studio (two instances died); rostudio raises the
   messages in Studio's program instead.
 - BakeToMeshAsync: `BakeToMeshAsync is not a valid member of
   GeometryService "GeometryService"` in this Studio build (feature off);
-  rustudio raises the same on call (the member still indexes, as the API
+  rostudio raises the same on call (the member still indexes, as the API
   dump lists it).
 - CalculateConstraintsToPreserve: rows measured with welds, a
   NoCollisionConstraint, a rope and a lone attachment against a split
@@ -184,12 +184,12 @@ After: 0 missing for all of them; Path.Blocked / Unblocked exist and fire.
 
 - Path shapes match Studio's in structure (spacing, corners, jump and climb
   waypoints, labels, statuses, limits) but not to the stud: Studio's
-  Recast navmesh places corners differently (rustudio uses 1-stud cells).
-- Blocked fires when rustudio's 0.5 s re-check sees the obstruction; Studio
+  Recast navmesh places corners differently (rostudio uses 1-stud cells).
+- Blocked fires when rostudio's 0.5 s re-check sees the obstruction; Studio
   fires on its own navmesh rebuild schedule (it fired later than 1 s).
 - CSG triangle counts differ (BSP splits vs Studio's simplified mesh); CSG on
   a MeshPart needs its mesh loaded (else `… Missing child data. (error -6)`).
-- GenerateFragmentSites' points are random in Studio; rustudio matches the
+- GenerateFragmentSites' points are random in Studio; rostudio matches the
   counts and grouping, not the distribution (unmeasurable).
 - Default-fidelity colliders are V-HACD decompositions (collision.rs), which
   round a union's outer corners slightly more than Studio's.

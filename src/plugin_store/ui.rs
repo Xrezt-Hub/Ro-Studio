@@ -16,7 +16,7 @@ use egui::{Align, Color32, Layout, RichText, Sense, Vec2};
 use super::manager::PluginManager;
 use super::permissions::{self, Ask};
 use super::{PluginKind, PluginSource};
-use rustudio_core::assets::SharedClient;
+use rostudio_core::assets::SharedClient;
 use crate::studio_ui::theme;
 
 /// Kind of a Built-in Suite entry shown in Manage Plugins.
@@ -436,7 +436,7 @@ fn suite_row(ui: &mut egui::Ui, item: &SuiteItem, zebra: bool, actions: &mut Vec
         });
         if item.overridden_by_roblox {
             ui.label(
-                RichText::new("Using Roblox's built-in plugin (change in Studio Settings > rustudio)")
+                RichText::new("Using Roblox's built-in plugin (change in Studio Settings > rostudio)")
                     .small()
                     .color(pal.warning),
             );
@@ -461,7 +461,7 @@ fn header(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>
             _ => {}
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // "+": find plugins (Studio opens the Toolbox's Plugins; rustudio
+            // "+": find plugins (Studio opens the Toolbox's Plugins; rostudio
             // searches the Creator Store here).
             let plus = ui.add(egui::Button::new(RichText::new("+").strong().color(pal.text_on_accent).size(16.0)).fill(pal.accent).min_size(Vec2::new(28.0, 28.0)));
             if plus.on_hover_text("Find Plugins").clicked() {
@@ -479,7 +479,7 @@ fn header(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>
             }
             if ui
                 .small_button("Restore")
-                .on_hover_text("Restore local plugins from Download/Rustudio/Plugins/")
+                .on_hover_text("Restore local plugins from Download/RoStudio/Plugins/")
                 .clicked()
             {
                 match m.restore_local_plugins_from_backup() {
@@ -493,7 +493,7 @@ fn header(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>
             }
             if ui
                 .small_button("Backup")
-                .on_hover_text("Back up local plugins to Download/Rustudio/Plugins/")
+                .on_hover_text("Back up local plugins to Download/RoStudio/Plugins/")
                 .clicked()
             {
                 let msg = m.backup_all_local_plugins();
@@ -537,7 +537,7 @@ fn card(ui: &mut egui::Ui, m: &mut PluginManager, client: Option<SharedClient>, 
             }
             None => {
                 ui.painter().rect_filled(r, 2.0, pal.panel_alt);
-                rustudio_engine::ti::paint(ui.painter(), r.shrink(14.0), if p.kind == PluginKind::Local { "file" } else { "plug" }, pal.text_dim);
+                rostudio_engine::ti::paint(ui.painter(), r.shrink(14.0), if p.kind == PluginKind::Local { "file" } else { "plug" }, pal.text_dim);
             }
         }
         ui.add_space(14.0);
@@ -697,7 +697,7 @@ fn perm_summary(ui: &mut egui::Ui, m: &mut PluginManager, p: &PluginSource) {
         if !perms.http.is_empty() {
             let ok = perms.http.values().filter(|v| **v).count();
             ui.label(RichText::new("HTTP Requests").small());
-            ui.label(rustudio_engine::ti::text("check", 12.0));
+            ui.label(rostudio_engine::ti::text("check", 12.0));
             ui.label(RichText::new(ok.to_string()).small());
             ui.label(RichText::new("|").small().color(pal.text_dim));
         }
@@ -705,7 +705,7 @@ fn perm_summary(ui: &mut egui::Ui, m: &mut PluginManager, p: &PluginSource) {
             ui.label(RichText::new(if si { "Script Injection Allowed" } else { "Script Injection Denied" }).small());
             ui.label(RichText::new("|").small().color(pal.text_dim));
         }
-        if ui.small_button(rustudio_engine::ti::text("pencil", 12.0)).on_hover_text("Edit permissions").clicked() {
+        if ui.small_button(rostudio_engine::ti::text("pencil", 12.0)).on_hover_text("Edit permissions").clicked() {
             m.ui.perms_page = Some(p.id.clone());
         }
     });
@@ -909,7 +909,7 @@ fn import_window(ctx: &egui::Context, m: &mut PluginManager) {
     let pal = theme::current();
     let mut open = true;
     egui::Window::new("Import Plugins from Studio").order(egui::Order::Foreground).open(&mut open).collapsible(false).default_width(460.0).show(ctx, |ui| {
-        ui.label("Copies the local and installed plugins (and their settings) of a Roblox Studio install into rustudio. Studio's files are only read.");
+        ui.label("Copies the local and installed plugins (and their settings) of a Roblox Studio install into rostudio. Studio's files are only read.");
         ui.separator();
         let found = super::import::detect();
         if found.is_empty() {
@@ -1022,7 +1022,7 @@ fn publish_dialog(ctx: &egui::Context, m: &mut PluginManager, client: Option<Sha
     });
     if let Some(overwrite) = send {
         let d = m.ui.publish.take().unwrap();
-        let req = rustudio_account::plugins::PublishRequest { overwrite, name: d.name.trim().to_string(), description: d.description, group_id: None };
+        let req = rostudio_account::plugins::PublishRequest { overwrite, name: d.name.trim().to_string(), description: d.description, group_id: None };
         m.publish(client, req, d.rbxm);
     } else if close {
         m.ui.publish = None;
@@ -1038,7 +1038,7 @@ pub fn open_plugins_folder(m: &mut PluginManager) {
             #[cfg(not(target_os = "android"))]
             {
                 let opener = if cfg!(windows) { "explorer" } else if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-                if std::env::var_os("RUSTUDIO_NO_OPEN").is_none() {
+                if std::env::var_os("ROSTUDIO_NO_OPEN").is_none() {
                     let _ = std::process::Command::new(opener).arg(&d).spawn();
                 }
             }

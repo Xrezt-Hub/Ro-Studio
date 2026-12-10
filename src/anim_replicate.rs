@@ -12,7 +12,7 @@
 //! - AnimTrackWeight: f64 (written: the server time of the change), f32
 //!   target weight, f32 fade time
 //! - AnimTrackMetadata: u16 priority, u8 looped
-//! - AnimationId: Studio's is the asset number (int64); rustudio keeps the
+//! - AnimationId: Studio's is the asset number (int64); rostudio keeps the
 //!   whole content id string (local and rbxtemp ids have no number).
 //!
 //! Here the structs are stored as BinaryString values in those layouts.
@@ -240,7 +240,7 @@ pub fn sync(lua: &Lua, dirty: Vec<(Ref, usize)>) {
     let helper = {
         let mut m = lua.app_data_mut::<Mirrored>().expect("mirrored slots");
         if m.helper.is_none() {
-            m.helper = lua.load(HELPER).set_name("=rustudio.anim_replicate").eval::<Function>().ok();
+            m.helper = lua.load(HELPER).set_name("=rostudio.anim_replicate").eval::<Function>().ok();
         }
         m.helper.clone()
     };

@@ -7,15 +7,15 @@ periodic stalls (a timer that walks the whole place, a rebuild every few
 hundred ms), per-frame outline work and full-screen passes that run for
 nothing, without needing a real game.
 
-    check.py [--bin RUSTUDIO] [--place PLACE] [--instances N] [--seconds S]
+    check.py [--bin ROSTUDIO] [--place PLACE] [--instances N] [--seconds S]
              [--warmup S] [--ratio R] [--select-ratio R] [--see-share F]
              [--keep DIR] [--no-ui-only] [--no-gpu]
 
 Opens the place (default: make_place.py's synthetic 300k-instance place) in
 the editor with its full UI inside `gamescope --backend headless` (nothing on
 screen), then with `--no-ui --headless`, idles with the camera still
-(RUSTUDIO_BENCH_STILL=1) and counts the main thread's user-space
-instructions per frame (RUSTUDIO_BENCH_INSTR=1, OUT.frames.json). Fails if
+(ROSTUDIO_BENCH_STILL=1) and counts the main thread's user-space
+instructions per frame (ROSTUDIO_BENCH_INSTR=1, OUT.frames.json). Fails if
 any measured frame's instructions exceed RATIO x the median (default 2.5),
 and prints the spacing of the spikes (a steady spacing in ms is a timer, in
 frames an every-Nth-frame job) and the bench sections of the worst frame.
@@ -24,7 +24,7 @@ Instruction counts don't move with the machine's load, unlike frame times.
 The editor runs again with a part selected (a click) and with the pointer
 resting over one (hover): their median frame may cost at most SELECT_RATIO
 (default 1.3) x the unselected median (the selection's outline is kept, not
-rebuilt every frame). With GPU timestamps (RUSTUDIO_GPU_TIMING; skipped with
+rebuilt every frame). With GPU timestamps (ROSTUDIO_GPU_TIMING; skipped with
 --no-gpu or when the adapter has none), `--no-ui --headless` runs measure the
 see-through passes ("gpu: …see-through…" / "…resolve (encoded)…"): none on
 the place as made (nothing see-through), and at most SEE_SHARE (default 0.25)
@@ -53,9 +53,9 @@ AWAY = "-40,-40"
 
 
 def run(bin_, place, out, seconds, warmup, ui, extra=(), instr=True, env_extra=None):
-    env = dict(os.environ, RUSTUDIO_NO_AUDIO="1", RUSTUDIO_BENCH_STILL="1", RUSTUDIO_BENCH_WARMUP=str(warmup))
+    env = dict(os.environ, ROSTUDIO_NO_AUDIO="1", ROSTUDIO_BENCH_STILL="1", ROSTUDIO_BENCH_WARMUP=str(warmup))
     if instr:
-        env["RUSTUDIO_BENCH_INSTR"] = "1"
+        env["ROSTUDIO_BENCH_INSTR"] = "1"
     env.update(env_extra or {})
     args = [bin_, place, "--bench", out + ".json", "--seconds", str(seconds), "--log", out + ".log",
             "--camera", CAM, *extra]
@@ -139,7 +139,7 @@ def judge(name, frames, ratio):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bin", default=os.path.join(APP, "target", "release", "rustudio"))
+    ap.add_argument("--bin", default=os.path.join(APP, "target", "release", "rostudio"))
     ap.add_argument("--place")
     ap.add_argument("--instances", type=int, default=300_000)
     ap.add_argument("--seconds", type=float, default=20)
@@ -201,7 +201,7 @@ def main():
             ok &= judge("--no-ui --overlays, a part hovered", hov, a.ratio)
             ok &= judge_select("--no-ui --overlays, a part hovered", hov, median_instr(base), a.select_ratio)
         if not a.no_gpu:
-            gpu = {"RUSTUDIO_GPU_TIMING": "1"}
+            gpu = {"ROSTUDIO_GPU_TIMING": "1"}
             seconds = min(a.seconds, 10)
             out = os.path.join(tmp, "gpu")
             run(a.bin, place, out, seconds, a.warmup, False, instr=False, env_extra=gpu)

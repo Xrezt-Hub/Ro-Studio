@@ -12,7 +12,7 @@
 //! - Video: VideoPlayer / VideoFrame load the WebM (session download),
 //!   read its duration and frame size from the container, and keep time
 //!   (TimePosition, DidEnd / Ended, DidLoop) and their events. Frames are
-//!   not decoded (no VP8/VP9 decoder in rustudio), so VideoSampler can't be
+//!   not decoded (no VP8/VP9 decoder in rostudio), so VideoSampler can't be
 //!   made and VideoDisplay shows nothing.
 //! - VideoCaptureService mocks and VideoDeviceInput are InternalTest /
 //!   RobloxScript only in Studio: the same capability errors.

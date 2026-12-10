@@ -4,7 +4,7 @@
 //! (`pss=5.3GB`). While the app runs, [`tick`] reads the resident size
 //! (`/proc/self/statm`) once a second and logs each 256 MB it grows past
 //! (and each 512 MB it falls back under), with the place being opened, so
-//! `adb logcat -s rustudio` tells what the memory went into and when:
+//! `adb logcat -s rostudio` tells what the memory went into and when:
 //!
 //! ```text
 //! memory: 1280 MB resident (+256 MB in 2.1 s), opening Game.rbxl
@@ -117,7 +117,7 @@ pub fn log_trim(level: i32, critical: bool) {
 pub fn tick(doing: &str) {
     let now = Instant::now();
     if super::lifecycle::take_low_memory() {
-        rustudio_core::heap::trim();
+        rostudio_core::heap::trim();
         log::warn!(
             "memory: the system is low on memory at {} MB resident{}{}",
             resident_mb().unwrap_or(0),

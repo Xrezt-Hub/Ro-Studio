@@ -975,7 +975,7 @@ impl PolygonalFeatureMap for ConvexPolyhedron {
         out_feature.num_vertices = num_vertices as usize;
     }
 
-    /// rustudio: a face with more than 4 corners gives the 4 consecutive corners
+    /// rostudio: a face with more than 4 corners gives the 4 consecutive corners
     /// around `hint` (the contact's witness point on this shape), not its first
     /// 4. A feature holds 4 corners at most; the first 4 of a larger face often
     /// missed the place a small body rests on, the clipping then kept no point

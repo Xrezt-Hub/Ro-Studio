@@ -13,13 +13,13 @@ use egui::{Context, Event, UserData, ViewportId, ViewportIdMap, ViewportIdSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-// rustudio: whether the root window surface actually configured Mailbox
+// rostudio: whether the root window surface actually configured Mailbox
 // (false when the surface lacked Mailbox and fell back to Fifo, e.g. Metal
 // or OpenGL, so native_loop.rs doesn't double-pace Fifo with a software timer).
 static ROOT_SURFACE_MAILBOX: AtomicBool = AtomicBool::new(false);
 static RUNTIME_PRESENT_MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// rustudio: returns whether the root window's configured surface is actually
+/// rostudio: returns whether the root window's configured surface is actually
 /// presenting in `PresentMode::Mailbox` (as opposed to falling back to `Fifo`).
 pub fn root_surface_uses_mailbox() -> bool {
     ROOT_SURFACE_MAILBOX.load(Ordering::Relaxed)
@@ -52,7 +52,7 @@ fn runtime_present_mode() -> Option<wgpu::PresentMode> {
 struct SurfaceState {
     surface: wgpu::Surface<'static>,
     alpha_mode: wgpu::CompositeAlphaMode,
-    // rustudio: the surface's present modes, so a Mailbox request falls back
+    // rostudio: the surface's present modes, so a Mailbox request falls back
     // to Fifo where the surface has no mailbox (wgpu refuses a mode the
     // surface doesn't list unless it is one of the Auto modes).
     present_modes: Vec<wgpu::PresentMode>,
@@ -220,7 +220,7 @@ impl Painter {
         static SHOWN: std::sync::Once = std::sync::Once::new();
         SHOWN.call_once(|| {
             eprintln!(
-                "rustudio: present mode {present_mode:?} (surface offers {:?})",
+                "rostudio: present mode {present_mode:?} (surface offers {:?})",
                 surface_state.present_modes
             );
         });

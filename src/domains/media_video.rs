@@ -1,5 +1,5 @@
 //! Video for the media domain: a WebM (Matroska) demuxer, VP8 / VP9
-//! decoding through the system's libvpx (loaded with dlopen, so rustudio
+//! decoding through the system's libvpx (loaded with dlopen, so rostudio
 //! still starts without it: videos then load but show no frames), YUV →
 //! RGBA, and per-video worker threads that keep the frame for the current
 //! playback time in the EditableImage texture store (editable.rs
@@ -543,7 +543,7 @@ impl Stream {
         let key = Ref::new();
         let (tx, rx): (Sender<f64>, Receiver<f64>) = channel();
         std::thread::Builder::new()
-            .name("rustudio-video".into())
+            .name("rostudio-video".into())
             .spawn(move || {
                 let mut shown = f64::NAN;
                 while let Ok(mut t) = rx.recv() {
@@ -629,6 +629,6 @@ mod tests {
     }
 
     fn dirs_assets() -> Option<std::path::PathBuf> {
-        Some(crate::paths::data().join("rustudio/assets"))
+        Some(crate::paths::data().join("rostudio/assets"))
     }
 }
