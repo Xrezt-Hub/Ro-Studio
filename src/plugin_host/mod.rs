@@ -247,6 +247,9 @@ pub struct PluginHost {
     last_wake_selection: Vec<Ref>,
     pending_triggers: Vec<PendingTrigger>,
     native: native::NativePluginHost,
+    async_load_tx: std::sync::mpsc::Sender<(PluginId, Result<source::PluginModel, String>)>,
+    async_load_rx: std::sync::mpsc::Receiver<(PluginId, Result<source::PluginModel, String>)>,
+    async_loads_in_flight: usize,
 }
 
 #[derive(Default)]
@@ -279,6 +282,7 @@ impl Default for PluginHost {
         // (once: a check registered later, e.g. by a test, stays).
         static STORE_CHECKS: std::sync::Once = std::sync::Once::new();
         STORE_CHECKS.call_once(permissions::use_store_checks);
+        let (async_load_tx, async_load_rx) = std::sync::mpsc::channel();
         PluginHost {
             enabled: !disabled_by_env(),
             specs: Vec::new(),
@@ -300,6 +304,9 @@ impl Default for PluginHost {
             last_wake_selection: Vec::new(),
             pending_triggers: Vec::new(),
             native: native::NativePluginHost::default(),
+            async_load_tx,
+            async_load_rx,
+            async_loads_in_flight: 0,
         }
     }
 }
@@ -323,7 +330,10 @@ impl PluginHost {
     }
 
     pub fn needs_idle_tick(&self) -> bool {
-        !self.cmds.is_empty() || !self.pending_triggers.is_empty() || self.specs.iter().any(|s| s.running)
+        !self.cmds.is_empty()
+            || !self.pending_triggers.is_empty()
+            || self.async_loads_in_flight > 0
+            || self.specs.iter().any(|s| s.running)
     }
 
     pub fn wants_active_frame(&self) -> bool {
@@ -421,7 +431,11 @@ impl PluginHost {
 
     /// Nothing loaded and nothing queued: the editor skips the tick.
     pub fn is_idle(&self) -> bool {
-        self.specs.is_empty() && self.cmds.is_empty() && self.edit.is_none() && self.log.is_empty()
+        self.specs.is_empty()
+            && self.cmds.is_empty()
+            && self.edit.is_none()
+            && self.log.is_empty()
+            && self.async_loads_in_flight == 0
     }
 
     /// Turns all plugin loading off (--no-plugins): loaded ones unload at
@@ -458,6 +472,32 @@ impl PluginHost {
         let id = PluginId(self.next);
         self.next += 1;
         let name = source.plugin_name();
+        let run_async = !cfg!(test)
+            && !source.is_builtin()
+            && !matches!(source, PluginSource::Tree { .. });
+        if run_async {
+            let source_clone = source.clone();
+            self.specs.push(Spec {
+                id,
+                source,
+                name,
+                model: None,
+                errors: Vec::new(),
+                running: false,
+                deferred: None,
+            });
+            spawn_async_read_into(
+                &self.async_load_tx,
+                &mut self.async_loads_in_flight,
+                self.repaint_context.as_ref(),
+                id,
+                source_clone,
+            );
+            if let Some(ctx) = &self.repaint_context {
+                ctx.request_repaint();
+            }
+            return Ok(id);
+        }
         let (model, errors) = match source.read() {
             Ok(m) => (Some(m), Vec::new()),
             Err(e) => (None, vec![e]),
@@ -475,6 +515,28 @@ impl PluginHost {
             None => {
                 self.cmds.push(Cmd::Load(id));
                 Ok(id)
+            }
+        }
+    }
+
+    fn poll_async_loads(&mut self) {
+        while let Ok((id, res)) = self.async_load_rx.try_recv() {
+            self.async_loads_in_flight = self.async_loads_in_flight.saturating_sub(1);
+            let Some(s) = self.specs.iter_mut().find(|s| s.id == id) else {
+                continue;
+            };
+            match res {
+                Ok(m) => {
+                    s.model = Some(m);
+                    s.errors.clear();
+                    self.cmds.push(Cmd::Load(id));
+                }
+                Err(e) => {
+                    let name = s.name.clone();
+                    s.model = None;
+                    s.errors.push(e.clone());
+                    self.log.push((Level::Error, format!("Plugin {name} failed to load: {e}")));
+                }
             }
         }
     }
@@ -1102,6 +1164,7 @@ impl PluginHost {
         realtime: bool,
         pre: impl FnOnce(&Runtime),
     ) {
+        self.poll_async_loads();
         if self.specs.is_empty() && self.cmds.is_empty() && self.edit.is_none() {
             return;
         }
@@ -1137,7 +1200,10 @@ impl PluginHost {
         } else if !self.last_wake_selection.is_empty() {
             self.last_wake_selection.clear();
         }
-        if self.edit.is_none() && self.cmds.is_empty() && self.specs.iter().all(|s| s.deferred.is_some()) {
+        if self.edit.is_none()
+            && self.cmds.is_empty()
+            && self.specs.iter().all(|s| s.deferred.is_some() || s.model.is_none())
+        {
             return;
         }
         let was_clean = !doc.dirty();
@@ -1152,11 +1218,18 @@ impl PluginHost {
             for s in &mut self.specs {
                 s.running = false;
             }
-            let ids: Vec<PluginId> = self.specs.iter().filter(|s| s.deferred.is_none()).map(|s| s.id).collect();
+            let ids: Vec<PluginId> = self
+                .specs
+                .iter()
+                .filter(|s| s.deferred.is_none() && (s.model.is_some() || s.source.is_builtin()))
+                .map(|s| s.id)
+                .collect();
             let mut cmds: Vec<Cmd> = ids.into_iter().map(Cmd::Load).collect();
             cmds.append(&mut self.cmds);
             self.cmds = cmds;
-            if self.cmds.is_empty() && self.specs.iter().all(|s| s.deferred.is_some()) {
+            if self.cmds.is_empty()
+                && self.specs.iter().all(|s| s.deferred.is_some() || s.model.is_none())
+            {
                 return;
             }
         }
@@ -1178,7 +1251,10 @@ impl PluginHost {
                 }
                 self.cmds = rest;
             }
-            if self.specs.is_empty() || (self.cmds.is_empty() && self.specs.iter().all(|s| s.deferred.is_some())) {
+            if self.specs.is_empty()
+                || (self.cmds.is_empty()
+                    && self.specs.iter().all(|s| s.deferred.is_some() || s.model.is_none()))
+            {
                 self.cmds.clear();
                 return;
             }
@@ -1214,6 +1290,9 @@ impl PluginHost {
         let log = &mut self.log;
         let deferred_rev = &mut self.deferred_rev;
         let pending_triggers = &mut self.pending_triggers;
+        let async_load_tx = &self.async_load_tx;
+        let async_loads_in_flight = &mut self.async_loads_in_flight;
+        let repaint_context = self.repaint_context.as_ref();
         let e = self.edit.as_mut().expect("edit vm");
         let Some(mut w) = e.world.take() else { return };
         let _ch = rostudio_engine::gui::share_channel(1);
@@ -1254,22 +1333,40 @@ impl PluginHost {
                 Cmd::Reload(id) => {
                     vm::unload(&e.rt, id);
                     unloaded_any = true;
+                    let mut spawned_async = false;
                     if let Some(s) = specs.iter_mut().find(|s| s.id == id) {
                         if s.deferred.take().is_some() {
                             *deferred_rev = deferred_rev.wrapping_add(1);
                         }
                         s.running = false;
                         s.errors.clear();
-                        match s.source.read() {
-                            Ok(m) => s.model = Some(m),
-                            Err(err) => {
-                                log.push((Level::Error, format!("Plugin {} failed to load: {err}", s.name)));
-                                s.errors.push(err);
-                                s.model = None;
+                        let run_async = !cfg!(test)
+                            && !s.source.is_builtin()
+                            && !matches!(s.source, PluginSource::Tree { .. });
+                        if run_async {
+                            s.model = None;
+                            spawn_async_read_into(
+                                async_load_tx,
+                                async_loads_in_flight,
+                                repaint_context,
+                                id,
+                                s.source.clone(),
+                            );
+                            spawned_async = true;
+                        } else {
+                            match s.source.read() {
+                                Ok(m) => s.model = Some(m),
+                                Err(err) => {
+                                    log.push((Level::Error, format!("Plugin {} failed to load: {err}", s.name)));
+                                    s.errors.push(err);
+                                    s.model = None;
+                                }
                             }
                         }
                     }
-                    loaded_any |= run_load(&e.rt, specs, id, log);
+                    if !spawned_async {
+                        loaded_any |= run_load(&e.rt, specs, id, log);
+                    }
                 }
                 Cmd::Trigger(t) => {
                     if let Some(target) = resolve_deferred_trigger(&e.rt, specs, &t) {
@@ -1686,6 +1783,35 @@ fn edit_loadstring(rt: &Runtime) -> mlua::Result<()> {
     shared.raw_set("loadstring", f.clone())?;
     lua.globals().raw_set("loadstring", f)?;
     Ok(())
+}
+
+fn spawn_async_read_into(
+    tx: &std::sync::mpsc::Sender<(PluginId, Result<source::PluginModel, String>)>,
+    in_flight: &mut usize,
+    repaint_context: Option<&egui::Context>,
+    id: PluginId,
+    source: PluginSource,
+) {
+    *in_flight += 1;
+    let tx_clone = tx.clone();
+    let ctx = repaint_context.cloned();
+    let fallback_source = source.clone();
+    let spawn_res = std::thread::Builder::new()
+        .name(format!("plugin-read-{}", id.0))
+        .spawn(move || {
+            let res = source.read();
+            let _ = tx_clone.send((id, res));
+            if let Some(ctx) = ctx {
+                ctx.request_repaint();
+            }
+        });
+    if spawn_res.is_err() {
+        let res = fallback_source.read();
+        let _ = tx.send((id, res));
+        if let Some(ctx) = repaint_context {
+            ctx.request_repaint();
+        }
+    }
 }
 
 fn new_vm(mode: RunMode) -> Result<(Runtime, World), String> {

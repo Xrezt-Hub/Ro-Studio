@@ -1085,7 +1085,21 @@ impl PluginManager {
             }
         };
         if matches!(target_ext, "rbxm" | "rbxmx") {
-            super::check_model_bytes(&bytes)?;
+            if bytes.is_empty() || head.is_empty() {
+                return Err("empty plugin file".into());
+            }
+            let valid_header = match target_ext {
+                "rbxm" => head.starts_with(b"<roblox!"),
+                "rbxmx" => {
+                    head.starts_with(b"<roblox")
+                        || head.starts_with(b"<?xml")
+                        || head.starts_with(b"<!--")
+                }
+                _ => true,
+            };
+            if !valid_header {
+                return Err(format!("not a valid .{target_ext} Roblox model file"));
+            }
         }
         self.store.ensure_plugins_dir().map_err(|e| format!("Plugins folder: {e}"))?;
         let stem = src_path

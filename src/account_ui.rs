@@ -167,7 +167,10 @@ impl Editor {
             .movable(false)
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .fixed_size(Vec2::new(dialog_w, 0.0))
+            .default_width(dialog_w)
+            .min_width(dialog_w)
+            .max_width(dialog_w)
+            .default_height(max_h)
             .max_height(max_h)
             .frame(frame)
             .show(ctx, |ui| {

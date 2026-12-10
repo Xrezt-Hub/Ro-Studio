@@ -528,6 +528,10 @@ impl PluginUi {
         self.core.pointer_over_sink()
     }
 
+    pub(crate) fn has_active_adorn_interaction(&self) -> bool {
+        self.handle_press || rostudio_engine::gui::share().adorn_hot
+    }
+
     /// True when a scroll wheel at `p` lands on a CoreGui object that consumes scroll/pointer input.
     pub(crate) fn core_sinks_wheel_at(&self, p: Pos2) -> bool {
         self.core.sinks_wheel_at(p)
@@ -1677,8 +1681,7 @@ impl Editor {
             || (adorn_hot && pointer.is_some())
             || (exclusive && pointer.is_some());
         let mut defer_b1_up = false;
-        if active && pointer.is_some() && !over_gui {
-            let q = &mut self.plugin_ui.queue;
+        if pointer.is_some() && !over_gui {
             let (presses, moved) = ctx.input(|i| {
                 let p: Vec<(egui::PointerButton, bool)> = i
                     .events
@@ -1693,12 +1696,15 @@ impl Editor {
             // A press on a handle is the handle's: the PluginMouse gets no
             // Button1Down, only the Button1Up (captures/studio-core.txt).
             let handle = adorn_handles;
-            if moved || pos_changed {
-                q.push(In::Mouse("Move", None));
-                self.plugin_ui.last_mouse_moved = true;
-            } else if self.plugin_ui.last_mouse_moved {
-                q.push(In::Mouse("Idle", None));
-                self.plugin_ui.last_mouse_moved = false;
+            if active {
+                let q = &mut self.plugin_ui.queue;
+                if moved || pos_changed {
+                    q.push(In::Mouse("Move", None));
+                    self.plugin_ui.last_mouse_moved = true;
+                } else if self.plugin_ui.last_mouse_moved {
+                    q.push(In::Mouse("Idle", None));
+                    self.plugin_ui.last_mouse_moved = false;
+                }
             }
             let mut saw_b1_down = false;
             for (b, down) in presses {
@@ -1715,26 +1721,34 @@ impl Editor {
                 }
                 if handle && down && i == 0 {
                     self.plugin_ui.handle_press = true;
+                    ctx.request_repaint();
                 } else if !down && i == 0 && std::mem::take(&mut self.plugin_ui.handle_press) {
                     // (after the handle's MouseButton1Up, which its step fires)
-                    self.plugin_ui.late.push(In::Mouse(ev, None));
+                    if active {
+                        self.plugin_ui.late.push(In::Mouse(ev, None));
+                    }
+                    ctx.request_repaint();
                 } else if !down && i == 0 && saw_b1_down {
                     // Quick tap queued both Button1Down and Button1Up in the same
                     // frame: defer Button1Up by 1 frame so stateful RenderStepped/
                     // Heartbeat brush/stamp plugins observe Button1Down active.
                     self.plugin_ui.view_buttons[0] = true;
                     self.plugin_ui.deferred_b1_up_pending = true;
-                    self.plugin_ui.next_frame_queue.push(In::Mouse(ev, None));
+                    if active {
+                        self.plugin_ui.next_frame_queue.push(In::Mouse(ev, None));
+                    }
                     defer_b1_up = true;
                     ctx.request_repaint();
                 } else {
                     if down && i == 0 {
                         saw_b1_down = true;
                     }
-                    self.plugin_ui.queue.push(In::Mouse(ev, None));
+                    if active {
+                        self.plugin_ui.queue.push(In::Mouse(ev, None));
+                    }
                     ctx.request_repaint();
                 }
-                if exclusive {
+                if active && exclusive {
                     // exclusive mouse: the editor's selection tool leaves it
                     took = true;
                 }
@@ -1742,25 +1756,27 @@ impl Editor {
             let primary_down = ctx.input(|i| i.pointer.primary_down());
             self.plugin_ui
                 .reconcile_deferred_b1_up_active(defer_b1_up, primary_down);
-            let wheel: f32 = ctx.input(|i| {
-                i.raw
-                    .events
-                    .iter()
-                    .filter_map(|e| match e {
-                        egui::Event::MouseWheel { delta, .. } => Some(delta.y),
-                        _ => None,
-                    })
-                    .sum()
-            });
-            if !wheel_over_gui {
-                if wheel > 0.0 {
-                    self.plugin_ui.queue.push(In::Mouse("WheelForward", None));
-                } else if wheel < 0.0 {
-                    self.plugin_ui.queue.push(In::Mouse("WheelBackward", None));
+            if active {
+                let wheel: f32 = ctx.input(|i| {
+                    i.raw
+                        .events
+                        .iter()
+                        .filter_map(|e| match e {
+                            egui::Event::MouseWheel { delta, .. } => Some(delta.y),
+                            _ => None,
+                        })
+                        .sum()
+                });
+                if !wheel_over_gui {
+                    if wheel > 0.0 {
+                        self.plugin_ui.queue.push(In::Mouse("WheelForward", None));
+                    } else if wheel < 0.0 {
+                        self.plugin_ui.queue.push(In::Mouse("WheelBackward", None));
+                    }
                 }
-            }
-            if exclusive && ctx.input(|i| i.pointer.primary_down()) {
-                took = true;
+                if exclusive && primary_down {
+                    took = true;
+                }
             }
         }
         // The active plugin's PluginMouse.Icon over the view (Studio draws
@@ -1859,7 +1875,7 @@ impl Editor {
             };
             push_buttons(ctx, btn_q, deferred, gp, xy);
         }
-        if !(active && pointer.is_some() && !over_gui) {
+        if !(pointer.is_some() && !over_gui) {
             // (a release outside still ends a press the mouse had)
             let buttons_down = ctx.input(|inp| [inp.pointer.primary_down(), inp.pointer.secondary_down()]);
             self.plugin_ui

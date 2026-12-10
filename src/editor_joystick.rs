@@ -9,8 +9,8 @@ use rostudio_render::camera::Camera;
 use serde::{Deserialize, Serialize};
 
 pub const HOLD_HIDE_SHOW_DELAY: Duration = Duration::from_millis(600);
-pub const HOLD_HIDE_DURATION: Duration = Duration::from_secs(10);
-pub const HOLD_HIDE_SLOP_PT: f32 = 14.0;
+pub const HOLD_HIDE_DURATION: Duration = Duration::from_secs(5);
+pub const HOLD_HIDE_SLOP_PT: f32 = 28.0;
 
 pub const SIZE_RANGE: std::ops::RangeInclusive<f32> = 24.0..=96.0;
 pub const OPACITY_RANGE: std::ops::RangeInclusive<f32> = 0.25..=1.0;
@@ -1199,7 +1199,7 @@ pub fn paint_hold_to_hide_overlay(
     painter: &Painter,
     center: Pos2,
     arc_radius: f32,
-    anchor_rect: Rect,
+    _anchor_rect: Rect,
     progress: f32,
     remaining_secs: u32,
 ) {
@@ -1228,30 +1228,51 @@ pub fn paint_hold_to_hide_overlay(
     ));
 
     let label = format!("Hold to hide ({remaining_secs}s)");
-    let font = FontId::proportional(11.5);
+    let font = FontId::new(13.5, egui::FontFamily::Name("bold".into()));
     let galley = painter.layout_no_wrap(label, font, pal.text);
-    let pad = EguiVec2::new(8.0, 4.0);
-    let pill_sz = galley.size() + pad * 2.0;
-    let clip = painter.clip_rect();
-    let mut pill_pos = Pos2::new(
-        (anchor_rect.center().x - pill_sz.x * 0.5).clamp(
-            clip.min.x + 6.0,
-            (clip.max.x - pill_sz.x - 6.0).max(clip.min.x + 6.0),
-        ),
-        anchor_rect.min.y - pill_sz.y - 8.0,
+    let text_sz = galley.size();
+    let pad_x = 16.0;
+    let pad_y = 10.0;
+    let bar_gap = 7.0;
+    let bar_h = 4.0;
+    let content_w = text_sz.x.max(150.0);
+    let pill_sz = EguiVec2::new(
+        content_w + pad_x * 2.0,
+        pad_y + text_sz.y + bar_gap + bar_h + pad_y,
     );
-    if pill_pos.y < clip.min.y + 6.0 {
-        pill_pos.y = (anchor_rect.max.y + 8.0).min(clip.max.y - pill_sz.y - 6.0);
-    }
+    let clip = painter.clip_rect();
+    let margin = 8.0;
+    let max_x = (clip.max.x - pill_sz.x - margin).max(clip.min.x + margin);
+    let max_y = (clip.max.y - pill_sz.y - margin).max(clip.min.y + margin);
+    let pill_pos = Pos2::new(
+        (clip.center().x - pill_sz.x * 0.5).clamp(clip.min.x + margin, max_x),
+        (clip.center().y - pill_sz.y * 0.5).clamp(clip.min.y + margin, max_y),
+    );
     let pill_rect = Rect::from_min_size(pill_pos, pill_sz);
-    painter.rect_filled(pill_rect, 6.0, with_a(pal.popup_bg, 230));
+    painter.rect_filled(pill_rect, 10.0, with_a(pal.popup_bg, 242));
     painter.rect_stroke(
         pill_rect,
-        6.0,
-        Stroke::new(1.0, with_a(pal.joystick_accent, 180)),
+        10.0,
+        Stroke::new(1.0, with_a(pal.border, 230)),
         StrokeKind::Inside,
     );
-    painter.galley(pill_rect.min + pad, galley, pal.text);
+    let text_pos = Pos2::new(
+        pill_rect.center().x - text_sz.x * 0.5,
+        pill_rect.min.y + pad_y,
+    );
+    painter.galley(text_pos, galley, pal.text);
+
+    let bar_rect = Rect::from_min_size(
+        Pos2::new(pill_rect.min.x + pad_x, text_pos.y + text_sz.y + bar_gap),
+        EguiVec2::new(content_w, bar_h),
+    );
+    let bar_radius = bar_h * 0.5;
+    painter.rect_filled(bar_rect, bar_radius, with_a(pal.border, 190));
+    let fill_w = (content_w * progress).clamp(0.0, content_w);
+    if fill_w > 0.5 {
+        let fill_rect = Rect::from_min_size(bar_rect.min, EguiVec2::new(fill_w, bar_h));
+        painter.rect_filled(fill_rect, bar_radius, with_a(pal.joystick_accent, 245));
+    }
 }
 
 #[derive(Clone, Debug, Default)]

@@ -202,17 +202,91 @@ pub fn paint_shimmer_progress_bar(
     }
 }
 
+/// Cycle period (seconds) between subtle metallic sheen sweeps on the cursive wordmark.
+const WORDMARK_SHEEN_CYCLE_SECS: f64 = 4.5;
+/// Active duration (seconds) of each luminous sheen sweep.
+const WORDMARK_SHEEN_SWEEP_SECS: f64 = 1.1;
+
+/// Paints a pre-laid-out cursive `Galley` with a lightweight, zero-allocation metallic
+/// white sheen band that glides across the text every ~4.5s over ~1.1s.
+///
+/// When `schedule_repaint` is `true`, uses gentle `request_repaint_after` intervals
+/// (50ms / ~20fps during the active sweep and up to 500ms between sweeps) so static
+/// screens animate smoothly while costing ~0% GPU/CPU in the 3D editor.
+fn paint_cursive_galley_with_sheen(
+    ui: &Ui,
+    text_pos: Pos2,
+    galley: std::sync::Arc<egui::Galley>,
+    base_color: Color32,
+    alpha: f32,
+    schedule_repaint: bool,
+) {
+    let painter = ui.painter();
+    let galley_size = galley.size();
+    let t = ui.input(|i| i.time);
+    let phase = t.rem_euclid(WORDMARK_SHEEN_CYCLE_SECS);
+
+    // Slightly soften near-white base ink into brushed silver-platinum so the
+    // pure-white metallic glint band reads clearly on AMOLED screens.
+    let base_tint = Color32::from_rgba_unmultiplied(
+        (f32::from(base_color.r()) * 0.78) as u8,
+        (f32::from(base_color.g()) * 0.80) as u8,
+        (f32::from(base_color.b()) * 0.86) as u8,
+        base_color.a(),
+    );
+
+    if phase < WORDMARK_SHEEN_SWEEP_SECS {
+        let u = (phase / WORDMARK_SHEEN_SWEEP_SECS) as f32;
+        let envelope = (u * std::f32::consts::PI).sin();
+        let eased_u = u * u * (3.0 - 2.0 * u);
+
+        painter.galley_with_override_text_color(
+            text_pos,
+            std::sync::Arc::clone(&galley),
+            base_tint,
+        );
+
+        let text_rect = Rect::from_min_size(text_pos, galley_size).expand2(Vec2::new(6.0, 4.0));
+        let band_w = (galley_size.x * 0.32).clamp(20.0, 64.0);
+        let travel = text_rect.width() + band_w;
+        let band_x = text_rect.min.x - band_w + eased_u * travel;
+        let band_rect = Rect::from_min_size(
+            Pos2::new(band_x, text_rect.min.y),
+            Vec2::new(band_w, text_rect.height()),
+        )
+        .intersect(text_rect)
+        .intersect(painter.clip_rect());
+
+        if band_rect.is_positive() {
+            let sheen_alpha = (envelope * 0.98 * alpha).clamp(0.0, 1.0);
+            if sheen_alpha > 0.01 {
+                let sheen_col = scale_alpha(Color32::WHITE, sheen_alpha);
+                let clipped = painter.with_clip_rect(band_rect);
+                clipped.galley_with_override_text_color(text_pos, galley, sheen_col);
+            }
+        }
+
+        if schedule_repaint {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(50));
+        }
+    } else {
+        painter.galley_with_override_text_color(text_pos, galley, base_tint);
+        if schedule_repaint {
+            let wait_ms = ((WORDMARK_SHEEN_CYCLE_SECS - phase) * 1000.0).max(50.0) as u64;
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(wait_ms));
+        }
+    }
+}
+
 /// Renders the calligraphic brand title (e.g. `"Ro-Studio"`) in the bundled OFL-1.1
 /// cursive script font paired with a crisp geometric sans subtitle underneath.
 pub fn paint_cursive_brand_title(ui: &mut Ui, title: &str, subtitle: &str) {
     let pal = theme::current();
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
-        ui.label(
-            RichText::new(title)
-                .font(theme::cursive_font(32.0))
-                .color(pal.text),
-        );
+        paint_cursive_wordmark(ui, title, 32.0);
         if !subtitle.is_empty() {
             ui.label(
                 RichText::new(subtitle)
@@ -227,11 +301,14 @@ pub fn paint_cursive_brand_title(ui: &mut Ui, title: &str, subtitle: &str) {
 /// top studio bars without inflating landscape chrome height.
 pub fn paint_cursive_wordmark(ui: &mut Ui, title: &str, size: f32) -> Response {
     let pal = theme::current();
-    ui.label(
-        RichText::new(title)
-            .font(theme::cursive_font(size))
-            .color(pal.text),
-    )
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_owned(), theme::cursive_font(size), pal.text);
+    let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        paint_cursive_galley_with_sheen(ui, rect.min, galley, pal.text, 1.0, true);
+    }
+    response
 }
 
 /// Wraps `add_contents` in an Obsidian AMOLED rounded card (`#121319` fill, `1px` `#232531`
@@ -588,7 +665,14 @@ pub fn paint_loading_screen_with_alpha(
                                     title_rect.min.x + 2.0,
                                     title_rect.center().y - galley.size().y * 0.5,
                                 );
-                                p.galley(text_pos, galley, title_col);
+                                paint_cursive_galley_with_sheen(
+                                    ui,
+                                    text_pos,
+                                    galley,
+                                    title_col,
+                                    alpha,
+                                    false,
+                                );
 
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let dot = if pct >= 1.0 { pal.success } else { pal.accent };

@@ -2147,6 +2147,9 @@ impl Editor {
                 });
                 direct_drag.extend(modal_drags);
                 if !modal_open {
+                    if native_view_selector {
+                        direct_drag.push(selector);
+                    }
                     let vp_area = (visible.width() * visible.height()).max(1.0);
                     if self.ui.show_gui && !self.clean_view {
                         direct_drag.extend(
@@ -3838,7 +3841,7 @@ impl Editor {
                 let (held_orig, since) = ui.ctx().data_mut(|d| {
                     let entry = d.get_temp::<(Pos2, std::time::Instant)>(hold_id);
                     match entry {
-                        Some((o, t)) if o.distance(orig) <= 2.0 => (o, t),
+                        Some((o, t)) if o.distance(orig) <= crate::editor_joystick::HOLD_HIDE_SLOP_PT => (o, t),
                         _ => {
                             let now = std::time::Instant::now();
                             d.insert_temp(hold_id, (orig, now));

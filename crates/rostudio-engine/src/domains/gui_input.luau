@@ -1871,7 +1871,18 @@ local function step_adorns()
     local ray_same = lr and lr[1] == o.X and lr[2] == o.Y and lr[3] == o.Z
         and lr[4] == d.X and lr[5] == d.Y and lr[6] == d.Z
     ADORN_H.last_ray = { o.X, o.Y, o.Z, d.X, d.Y, d.Z }
-    if not press and not ray_same then
+    local edges = G.mouse_edges()
+    local b1, _, _, touch_down = G.buttons()
+    local down_now = b1 or touch_down
+    if not down_now then
+        for _, e in edges do
+            if e.button == 1 and e.down and not e.gui then
+                down_now = true
+                break
+            end
+        end
+    end
+    if not press and (not ray_same or (down_now and not hover_a)) then
         local best, best_err, ba, bp
         for a in tracked.Adorn do
             if a.Parent and (a:IsA("HandlesBase") or G.adorn_interactive(a)) then
@@ -1960,7 +1971,7 @@ local function step_adorns()
         if press.a.Parent then ADORN_H.adorn_fire(press.a, "MouseButton1Up", press.part) end
         press = nil
     end
-    for _, e in G.mouse_edges() do
+    for _, e in edges do
         if e.button == 1 then
             if e.down and not e.gui and hover_a and not press then begin()
             elseif not e.down and press then finish() end

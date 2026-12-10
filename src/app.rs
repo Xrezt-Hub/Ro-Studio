@@ -5683,19 +5683,27 @@ impl eframe::App for RoStudioApp {
         if self.ed.game.play_game_input() && ctx.memory(|m| m.focused().is_none()) {
             rostudio_player::keys::PhysicalKeys::keep_tab_for_game(raw);
         }
-        if raw.events.iter().any(|e| {
-            matches!(
-                e,
-                egui::Event::PointerMoved(_)
-                    | egui::Event::MouseMoved(_)
-                    | egui::Event::PointerButton { .. }
-                    | egui::Event::MouseWheel { .. }
-                    | egui::Event::Touch { .. }
-                    | egui::Event::Key { .. }
-                    | egui::Event::Text(_)
-                    | egui::Event::Paste(_)
-            )
-        }) {
+        let plugin_receiving_input = self.plugin_widget_hovered_or_focused
+            || self.ed.plugin_ui.has_queued_input()
+            || self.ed.plugin_ui.has_text_focus()
+            || self.ed.plugin_ui.core_pointer_over_sink()
+            || self.ed.plugin_ui.has_active_adorn_interaction()
+            || self.ed.plugins.active_plugin().is_some();
+        if plugin_receiving_input
+            && raw.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                        | egui::Event::Key { .. }
+                        | egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                )
+            })
+        {
             self.last_plugin_input = Some(Instant::now());
         }
         self.ed.game.phys.ingest(raw);
@@ -5758,6 +5766,8 @@ const PLUGIN_ACTIVE_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 const PLUGIN_WIDGET_OPEN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 /// Background idle fallback when no plugin widgets are open and no input arrived recently.
 const PLUGIN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Throttled plugin tick cadence while dragging a floating window or dock tab.
+const PLUGIN_WINDOW_DRAG_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// Keep 60 Hz plugin responsiveness briefly after pointer, keyboard, scroll, or touch input.
 const PLUGIN_RECENT_INPUT_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
 /// 60 Hz cadence for playtest stepping when the surface is occluded or minimized.
@@ -5840,16 +5850,20 @@ impl RoStudioApp {
     }
 
     fn plugin_tick_interval(&self, now: Instant, active_audio: bool) -> std::time::Duration {
+        let plugin_active = self.ed.plugins.active_plugin().is_some();
+        let recent_input =
+            (self.any_plugin_widget_open || plugin_active) && self.plugin_has_recent_input(now);
         let responsive = self.ed.plugin_ui.has_queued_input()
             || self.plugin_widget_hovered_or_focused
             || self.ed.plugin_ui.has_text_focus()
             || self.ed.plugin_ui.core_pointer_over_sink()
+            || self.ed.plugin_ui.has_active_adorn_interaction()
             || self.ed.plugin_ui.has_open_animation_widget()
             || self.ed.plugins.wants_active_frame()
-            || self.plugin_has_recent_input(now);
+            || recent_input;
         if responsive {
             PLUGIN_ACTIVE_INTERVAL
-        } else if active_audio || self.any_plugin_widget_open {
+        } else if active_audio || self.any_plugin_widget_open || plugin_active {
             PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
         } else {
             PLUGIN_IDLE_INTERVAL
@@ -5883,24 +5897,29 @@ impl RoStudioApp {
         let ed = &self.ed;
         if !ed.place_loading() && !ed.on_start_page() && ed.plugins.needs_idle_tick() {
             let now = frame_start.unwrap_or_else(Instant::now);
-            let recent_input = self.plugin_has_recent_input(now);
+            let plugin_active = ed.plugins.active_plugin().is_some();
+            let recent_input =
+                (self.any_plugin_widget_open || plugin_active) && self.plugin_has_recent_input(now);
             let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
                 || ed.plugins.wants_active_frame()
                 || ed.plugin_ui.has_queued_input()
                 || self.plugin_widget_hovered_or_focused
                 || ed.plugin_ui.has_text_focus()
                 || ed.plugin_ui.core_pointer_over_sink()
-                || (self.any_plugin_widget_open && recent_input);
+                || ed.plugin_ui.has_active_adorn_interaction()
+                || recent_input;
             if active_plugin_ui {
                 ctx.request_repaint();
-            } else {
-                let idle_cap = if self.any_plugin_widget_open {
-                    PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
-                } else if recent_input {
-                    PLUGIN_ACTIVE_INTERVAL
+            } else if !self.any_plugin_widget_open && !plugin_active {
+                let elapsed = frame_start.map(|s| s.elapsed()).unwrap_or_default();
+                let remain = PLUGIN_IDLE_INTERVAL.saturating_sub(elapsed);
+                if remain.is_zero() {
+                    ctx.request_repaint();
                 } else {
-                    PLUGIN_IDLE_INTERVAL
-                };
+                    ctx.request_repaint_after(remain);
+                }
+            } else {
+                let idle_cap = PLUGIN_WIDGET_OPEN_IDLE_INTERVAL;
                 let wait = ed
                     .plugins
                     .next_idle_wake()
@@ -6215,12 +6234,39 @@ impl RoStudioApp {
         if !self.play_fills_screen() {
             if ctx.input(|i| i.viewport().visible() != Some(false)) && !self.ed.on_start_page() {
                 let sep_dragged_tick = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
-                if (!sep_dragged_tick && !std::mem::take(&mut self.plugins_ticked_between_frames)) || self.ed.plugin_ui.has_queued_input() {
+                let window_or_tab_drag = ctx.dragged_id().is_some()
+                    && self.ed.drag.is_none()
+                    && !self.ed.plugin_ui.has_queued_input()
+                    && !self.ed.plugin_ui.core_pointer_over_sink()
+                    && !self.ed.plugin_ui.has_active_adorn_interaction()
+                    && {
+                        let drag_origin = ctx.input(|i| {
+                            i.pointer
+                                .press_origin()
+                                .or_else(|| i.pointer.latest_pos())
+                                .or_else(|| i.pointer.interact_pos())
+                        });
+                        !drag_origin.is_some_and(|p| {
+                            self.ed.plugin_widget_rects().into_iter().any(|(_, r)| r.contains(p))
+                        })
+                    };
+                let active_audio =
+                    self.ed.game.play.is_none() && self.ed.game.edit_audio.has_active();
+                let tick_interval = if window_or_tab_drag {
+                    PLUGIN_WINDOW_DRAG_INTERVAL
+                } else {
+                    self.plugin_tick_interval(now, active_audio)
+                };
+                let plugin_due = self.ed.game.fixed_dt.is_some()
+                    || (!window_or_tab_drag && tick_interval <= PLUGIN_ACTIVE_INTERVAL)
+                    || now.saturating_duration_since(self.last_plugin_tick) >= tick_interval;
+                let ticked_between = std::mem::take(&mut self.plugins_ticked_between_frames);
+                if (!sep_dragged_tick && !ticked_between && plugin_due) || self.ed.plugin_ui.has_queued_input() {
                     let rev_before = self.ed.game.doc.revision;
                     Self::tick_plugins(&mut self.ed, &mut self.last_plugin_tick, now);
                     self.ed.edit_audio_tick();
                     if self.ed.plugin_ui.has_queued_input()
-                        || self.plugin_widget_hovered_or_focused
+                        || (!window_or_tab_drag && self.plugin_widget_hovered_or_focused)
                         || (self.ed.game.doc.revision != rev_before && self.ed.plugins.active_plugin().is_some())
                     {
                         ctx.request_repaint();

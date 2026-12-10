@@ -352,6 +352,160 @@ fn draw_culled_faces(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn draw_shaded_culled_faces(
+    vp: glam::Mat4,
+    cam_pos: Vec3,
+    rect: Rect,
+    faces: Vec<Vec<Vec3>>,
+    rgb: [f32; 3],
+    alpha: f32,
+    painter: &egui::Painter,
+    bounds: &mut Option<Rect>,
+) {
+    let key_dir = Vec3::new(0.45, 0.80, 0.38).normalize();
+    let mut front_faces: Vec<(f32, Color32, Vec<Vec3>)> = faces
+        .into_iter()
+        .filter_map(|poly| {
+            if poly.len() < 3 {
+                return None;
+            }
+            let normal = (poly[1] - poly[0]).cross(poly[2] - poly[0]);
+            if normal.dot(cam_pos - poly[0]) <= 0.0 {
+                return None;
+            }
+            let centroid = poly.iter().copied().sum::<Vec3>() * (1.0 / poly.len() as f32);
+            let n = normal.normalize_or_zero();
+            let view_dir = (cam_pos - centroid).normalize_or_zero();
+            let ndl = n.dot(key_dir).max(0.0);
+            let ndv = n.dot(view_dir).max(0.0);
+            let gain = 0.58 + 0.34 * ndl + 0.18 * ndv;
+            let lift = 0.08 * ndl * ndv;
+            let face_col = shade_rgba(rgb, gain, lift, alpha);
+            Some((centroid.distance_squared(cam_pos), face_col, poly))
+        })
+        .collect();
+    front_faces.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut mesh = egui::Mesh::default();
+    for (_, face_col, poly) in front_faces {
+        let Some(screen) = clip_project_poly(vp, rect, &poly) else { continue };
+        if screen.len() < 3 {
+            continue;
+        }
+        let first_vert = mesh.vertices.len() as u32;
+        mesh.vertices.reserve(screen.len());
+        for &pt in &screen {
+            extend_rect(bounds, pt);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pt,
+                uv: egui::epaint::WHITE_UV,
+                color: face_col,
+            });
+        }
+        let tri_count = (screen.len() as u32) - 2;
+        mesh.indices.reserve((tri_count * 3) as usize);
+        for k in 0..tri_count {
+            mesh.indices.extend_from_slice(&[first_vert, first_vert + 1 + k, first_vert + 2 + k]);
+        }
+    }
+    if !mesh.is_empty() {
+        painter.add(Shape::mesh(mesh));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_depth_shaded_ring(
+    vp: glam::Mat4,
+    cam_pos: Vec3,
+    rect: Rect,
+    center: Vec3,
+    pts: &[Vec3],
+    closed: bool,
+    rgb: [f32; 3],
+    alpha: f32,
+    front_width: f32,
+    back_width: f32,
+    painter: &egui::Painter,
+    bounds: &mut Option<Rect>,
+) {
+    if pts.len() < 2 {
+        return;
+    }
+    let to_cam = (cam_pos - center).normalize_or_zero();
+    let clip: Vec<glam::Vec4> = pts.iter().map(|p| vp * p.extend(1.0)).collect();
+    let seg_count = if closed { pts.len() } else { pts.len() - 1 };
+    let back_stroke = Stroke::new(back_width, shade_rgba(rgb, 0.72, 0.0, alpha * 0.45));
+    let front_stroke = Stroke::new(front_width, shade_rgba(rgb, 1.05, 0.04, alpha));
+
+    for &(draw_front, stroke) in &[(false, back_stroke), (true, front_stroke)] {
+        let mut run: Vec<Pos2> = Vec::new();
+        for i in 0..seg_count {
+            let j = (i + 1) % pts.len();
+            let mid = (pts[i] + pts[j]) * 0.5;
+            let is_front = (mid - center).dot(to_cam) >= 0.0;
+            if is_front != draw_front {
+                if run.len() >= 2 {
+                    painter.add(Shape::line(std::mem::take(&mut run), stroke));
+                } else {
+                    run.clear();
+                }
+                continue;
+            }
+            let a = clip[i];
+            let b = clip[j];
+            let a_in = a.w >= ADORN_NEAR_W;
+            let b_in = b.w >= ADORN_NEAR_W;
+            match (a_in, b_in) {
+                (true, true) => {
+                    if run.is_empty() {
+                        let pa = clip_to_screen(a, rect);
+                        extend_rect(bounds, pa);
+                        run.push(pa);
+                    }
+                    let pb = clip_to_screen(b, rect);
+                    extend_rect(bounds, pb);
+                    run.push(pb);
+                }
+                (true, false) => {
+                    if run.is_empty() {
+                        let pa = clip_to_screen(a, rect);
+                        extend_rect(bounds, pa);
+                        run.push(pa);
+                    }
+                    let t = near_plane_t(a.w, b.w);
+                    let pm = clip_to_screen(a + (b - a) * t, rect);
+                    extend_rect(bounds, pm);
+                    run.push(pm);
+                    if run.len() >= 2 {
+                        painter.add(Shape::line(std::mem::take(&mut run), stroke));
+                    } else {
+                        run.clear();
+                    }
+                }
+                (false, true) => {
+                    let t = near_plane_t(a.w, b.w);
+                    let pm = clip_to_screen(a + (b - a) * t, rect);
+                    let pb = clip_to_screen(b, rect);
+                    extend_rect(bounds, pm);
+                    extend_rect(bounds, pb);
+                    run.push(pm);
+                    run.push(pb);
+                }
+                (false, false) => {
+                    if run.len() >= 2 {
+                        painter.add(Shape::line(std::mem::take(&mut run), stroke));
+                    } else {
+                        run.clear();
+                    }
+                }
+            }
+        }
+        if run.len() >= 2 {
+            painter.add(Shape::line(run, stroke));
+        }
+    }
+}
+
 fn build_cone_faces(base_center: Vec3, apex: Vec3, u: Vec3, v: Vec3, radius: f32, segs: usize, flip_side: bool) -> Vec<Vec<Vec3>> {
     let mut faces = Vec::with_capacity(segs + 1);
     let mut cap = Vec::with_capacity(segs);
@@ -643,7 +797,7 @@ impl Gui {
                             let u = world_dir.cross(up).normalize_or_zero();
                             let v = world_dir.cross(u).normalize_or_zero();
                             let cfaces = build_cone_faces(base_cone, tip, u, v, 0.45, 12, false);
-                            draw_culled_faces(vp, cam.pos, rect, cfaces, col, painter, &mut hit_bounds);
+                            draw_shaded_culled_faces(vp, cam.pos, rect, cfaces, rgb, alpha, painter, &mut hit_bounds);
                         } else if let Some(p) = proj(world_pos) {
                             let px = HANDLE_R / cam.world_per_px(rect, world_pos).max(1e-4);
                             draw_shaded_sphere(painter, p, px, rgb, alpha);
@@ -666,22 +820,35 @@ impl Gui {
                         if !axes.contains(flag) {
                             continue;
                         }
-                        let c = rgba(arc_rgb, alpha);
                         let pts: Vec<Vec3> = (0..64)
                             .map(|i| {
                                 let t = i as f32 / 64.0 * std::f32::consts::TAU;
                                 cf.apply((u * t.cos() + v * t.sin()) * radius)
                             })
                             .collect();
-                        draw_clipped_polyline(vp, rect, &pts, true, Stroke::new(1.75, c), painter);
-                        for pt in &pts {
-                            if let Some(sp) = proj(*pt) {
-                                extend_rect(&mut hit_bounds, sp);
-                            }
-                        }
+                        draw_depth_shaded_ring(
+                            vp,
+                            cam.pos,
+                            rect,
+                            cf.pos,
+                            &pts,
+                            true,
+                            arc_rgb,
+                            alpha,
+                            2.6,
+                            1.5,
+                            painter,
+                            &mut hit_bounds,
+                        );
                         let spot = if flag == A::X { Vec3::Z } else if flag == A::Y { Vec3::X } else { Vec3::Y };
-                        for sign in [1.0_f32, -1.0] {
-                            let wp = cf.apply(spot * (radius * sign));
+                        let mut knobs = [
+                            cf.apply(spot * radius),
+                            cf.apply(spot * -radius),
+                        ];
+                        if knobs[0].distance_squared(cam.pos) < knobs[1].distance_squared(cam.pos) {
+                            knobs.swap(0, 1);
+                        }
+                        for wp in knobs {
                             if let Some(p) = proj(wp) {
                                 let px = HANDLE_R / cam.world_per_px(rect, wp).max(1e-4);
                                 draw_shaded_sphere(painter, p, px, arc_rgb, alpha);
@@ -758,8 +925,8 @@ impl Gui {
                                     let dr = r - inner;
                                     let mid_r = 0.5 * (r + inner);
                                     let px_thick = dr.max(h) / wpp;
-                                    let segs = ((angle_deg / 360.0) * 64.0).ceil().clamp(8.0, 64.0) as usize;
-                                    if inner >= r * 0.75 && h <= dr * 4.0 && px_thick <= 4.0 {
+                                    if inner >= r * 0.65 && h <= dr * 4.0 && px_thick <= 12.0 {
+                                        let segs = ((angle_deg / 360.0) * 64.0).ceil().clamp(8.0, 64.0) as usize;
                                         let count = if full { segs } else { segs + 1 };
                                         let pts: Vec<Vec3> = (0..count)
                                             .map(|i| {
@@ -767,20 +934,24 @@ impl Gui {
                                                 base.apply(Vec3::new(t.cos() * mid_r, t.sin() * mid_r, 0.0))
                                             })
                                             .collect();
-                                        draw_clipped_polyline(
+                                        let front_w = px_thick.clamp(1.75, 5.5);
+                                        let back_w = (front_w * 0.6).max(1.25);
+                                        draw_depth_shaded_ring(
                                             vp,
+                                            cam.pos,
                                             rect,
+                                            base.pos,
                                             &pts,
                                             full,
-                                            Stroke::new(px_thick.clamp(1.25, 4.0), col),
+                                            rgb,
+                                            alpha,
+                                            front_w,
+                                            back_w,
                                             painter,
+                                            &mut hit_bounds,
                                         );
-                                        for pt in &pts {
-                                            if let Some(sp) = proj(*pt) {
-                                                extend_rect(&mut hit_bounds, sp);
-                                            }
-                                        }
                                     } else {
+                                        let segs = ((angle_deg / 360.0) * 32.0).ceil().clamp(8.0, 32.0) as usize;
                                         let z0 = -h * 0.5;
                                         let z1 = h * 0.5;
                                         let ring_pt = |rad: f32, i: usize, z: f32| {
@@ -867,7 +1038,7 @@ impl Gui {
                             if r > 1e-5 && h > 1e-5 {
                                 let apex = base.apply(Vec3::new(0.0, 0.0, -h));
                                 let faces = build_cone_faces(base.pos, apex, base.rot.x_axis, base.rot.y_axis, r, 24, true);
-                                draw_culled_faces(vp, cam.pos, rect, faces, col, painter, &mut hit_bounds);
+                                draw_shaded_culled_faces(vp, cam.pos, rect, faces, rgb, alpha, painter, &mut hit_bounds);
                             }
                         }
                         "PyramidHandleAdornment" => {
