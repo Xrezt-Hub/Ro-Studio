@@ -1736,6 +1736,14 @@ impl Gui {
             rect
         };
         let view_proj = inp.cam.view_proj(world_rect);
+        let local_player = if inp.playing {
+            d.find_child(root, "Players").and_then(|p| match d.prop(p, "LocalPlayer") {
+                Some(Variant::Ref(lp)) if !lp.is_none() && d.exists(lp) => Some(lp),
+                _ => None,
+            })
+        } else {
+            None
+        };
         let mut billboard_light = None;
         let mut light_terms = None;
         for (i, g) in layered.into_iter().enumerate() {
@@ -1757,7 +1765,7 @@ impl Gui {
                     let geo = self.surface_geo.entry(g).or_default();
                     spec.place_kept(d, inp.cam, geo).map(|p| (p, spec.on_top, spec.light_props, spec.z_offset))
                 }
-                None => place_3d(d, inp.cam, &view_proj, world_rect, g, &mut self.billboard_model_centers).map(|p| {
+                None => place_3d(d, inp.cam, &view_proj, world_rect, g, local_player, &mut self.billboard_model_centers).map(|p| {
                     let on_top = boolp(d, g, "AlwaysOnTop", false);
                     let light_props = if on_top { [0.0; 2] } else { light_props(d, g) };
                     (p, on_top, light_props, num(d, g, "ZOffset", 0.0) as i64)
@@ -4436,6 +4444,7 @@ fn place_3d(
     view_proj: &glam::Mat4,
     rect: Rect,
     g: Ref,
+    local_player: Option<Ref>,
     model_centers: &mut HashMap<Ref, Option<(Vec3, Vec3)>>,
 ) -> Option<(Target, [f32; 2], f32)> {
     let class = d.class_of(g)?;
@@ -4451,6 +4460,12 @@ fn place_3d(
         }
         let spec = SurfaceSpec::read(d, g)?;
         return spec.place(d, cam);
+    }
+    // BillboardGui: hide if PlayerToHideFrom matches LocalPlayer in play mode.
+    if let Some(lp) = local_player {
+        if matches!(d.prop(g, "PlayerToHideFrom"), Some(Variant::Ref(hide)) if !hide.is_none() && hide == lp) {
+            return None;
+        }
     }
     // BillboardGui: over a part, attachment or model.
     let part_position = |r| match d.prop(r, "CFrame") {
@@ -4521,8 +4536,26 @@ fn place_3d(
     // (by view-space depth, not distance: Studio's 230 px at 10 studs
     // off-axis is depth's 229.76, distance's would be 229.46)
     let depth = (p - cam.pos).dot(cam.forward());
+    let dist_lower = num(d, g, "DistanceLowerLimit", 0.0);
+    let dist_upper = num(d, g, "DistanceUpperLimit", -1.0);
+    let dist_step = num(d, g, "DistanceStep", 0.0);
+    let mut eff_depth = depth.max(0.01);
+    if dist_step > 0.0 && dist_step.is_finite() {
+        eff_depth = ((eff_depth / dist_step).round() * dist_step).max(dist_step);
+    }
+    if dist_lower > 0.0 && dist_lower.is_finite() {
+        eff_depth = eff_depth.max(dist_lower);
+    }
+    if dist_upper > 0.0 && dist_upper.is_finite() {
+        let upper = if dist_lower > 0.0 && dist_lower.is_finite() {
+            dist_upper.max(dist_lower)
+        } else {
+            dist_upper
+        };
+        eff_depth = eff_depth.min(upper);
+    }
     let px_per_stud =
-        rect.height() / (2.0 * depth.max(0.01) * (cam.fov_deg.to_radians() * 0.5).tan());
+        rect.height() / (2.0 * eff_depth * (cam.fov_deg.to_radians() * 0.5).tan());
     // Whole pixels, rounded, as Studio's AbsoluteSize (Studio 2026-11-16, a
     // 4 x 0.75-stud tag: 80x15 at 30 studs, 7.5 → 8, 2.25 → 2, 0.9 → 1;
     // descendants lay out in the rounded box, and sub-pixel motion changes
@@ -4555,8 +4588,17 @@ fn world_gui_light([li, bright]: [f32; 2], scene_light: impl FnOnce() -> f32) ->
 }
 
 /// A world GUI's LightInfluence (0..1) and Brightness (≥ 0).
+/// BillboardGui defaults LightInfluence to 0.0; SurfaceGui defaults to 1.0.
 fn light_props(d: &Document, g: Ref) -> [f32; 2] {
-    [num(d, g, "LightInfluence", 1.0).clamp(0.0, 1.0), num(d, g, "Brightness", 1.0).max(0.0)]
+    let default_li = if d.class_of(g).as_deref() == Some("BillboardGui") {
+        0.0
+    } else {
+        1.0
+    };
+    [
+        num(d, g, "LightInfluence", default_li).clamp(0.0, 1.0),
+        num(d, g, "Brightness", 1.0).max(0.0),
+    ]
 }
 
 /// What a SurfaceGui's placement reads from itself and which part it is on
@@ -4603,7 +4645,7 @@ impl SurfaceSpec {
             adornee,
             face: enum_u32(d.prop(g, "Face")).unwrap_or(5),
             max_distance: num(d, g, "MaxDistance", 0.0),
-            pixels_per_stud: (enum_u32(d.prop(g, "SizingMode")).unwrap_or(0) == 1)
+            pixels_per_stud: (enum_u32(d.prop(g, "SizingMode")).unwrap_or(1) == 1)
                 .then(|| num(d, g, "PixelsPerStud", 50.0)),
             canvas_size: vec2(d, g, "CanvasSize", [800.0, 600.0]),
             on_top,
@@ -5036,7 +5078,7 @@ mod surface_spec_tests {
         cam.pos = Vec3::new(0.0, 0.0, -10.0);
         let spec = SurfaceSpec::read(&d, sg).unwrap();
         let Some((Target::Surface { tl, tr, bl }, canvas, dist)) = spec.place(&d, &cam) else { panic!() };
-        assert_eq!(canvas, [800.0, 600.0]);
+        assert_eq!(canvas, [200.0, 100.0]);
         assert!((dist - (10.0 - 0.5 - mech::GUI_SURFACE_LIFT)).abs() < 1e-4);
         assert!((tl - Vec3::new(2.0, 1.0, -0.5 - mech::GUI_SURFACE_LIFT)).length() < 1e-4, "{tl}");
         assert!((tr - Vec3::new(-2.0, 1.0, -0.5 - mech::GUI_SURFACE_LIFT)).length() < 1e-4, "{tr}");

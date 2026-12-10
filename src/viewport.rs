@@ -2063,6 +2063,18 @@ impl Editor {
             self.drag = None;
             self.part_drag = None;
         }
+        let plugin_adorn_shared = !driving && (rostudio_engine::gui::share().adorn_hot || {
+            let _ch = rostudio_engine::gui::share_channel(1);
+            rostudio_engine::gui::share().adorn_hot
+        });
+        let plugin_adorn_hovered = !driving
+            && !self.plugins.is_idle()
+            && pointer.is_some_and(|p| self.plugin_touch_hits_adornment_cached(rect, p));
+        let plugin_adorn_active = plugin_adorn_shared || plugin_adorn_hovered;
+        let plugin_adorn_yields = plugin_adorn_active
+            && self.drag.is_none()
+            && self.part_drag.is_none()
+            && self.marquee.is_none();
         let pre_interaction_rev = self.game.doc.revision;
         let pre_interaction_cam = (self.game.cam.pos, self.game.cam.yaw, self.game.cam.pitch);
         let camera_moving = self.game.look_grab.is_some()
@@ -2078,13 +2090,13 @@ impl Editor {
                 )
             })
             || ctx.input(|i| i.multi_touch().is_some());
-        let handles_computed = !camera_moving && !plugin_owns_viewport && !terrain_tool_owns_pointer && (pointer.is_some() || resp.drag_started_by(PointerButton::Primary));
+        let handles_computed = !camera_moving && !plugin_owns_viewport && !plugin_adorn_yields && !terrain_tool_owns_pointer && (pointer.is_some() || resp.drag_started_by(PointerButton::Primary));
         let handles = if handles_computed {
             self.handles(rect)
         } else {
             Vec::new()
         };
-        let hover_handle = if !camera_moving && self.drag.is_none() {
+        let hover_handle = if !camera_moving && !plugin_adorn_yields && self.drag.is_none() {
             pointer.and_then(|p| self.handle_at(rect, &handles, p))
         } else {
             None
@@ -2276,6 +2288,7 @@ impl Editor {
             && !self.clean_view
             && self.tool != Tool::None
             && self.plugins.active_plugin().is_none()
+            && !plugin_adorn_active
             && !joystick_or_look_busy
             && !pointer_on_joystick
             && !press_started_on_joystick
@@ -2421,7 +2434,7 @@ impl Editor {
         // (a press a plugin took keeps its release and drag: not the editor's click)
         let (pressed, held) = ctx.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
         if pressed {
-            self.plugin_ui.press_taken = plugin_took;
+            self.plugin_ui.press_taken = plugin_took || plugin_adorn_active;
         }
         let press_taken = self.plugin_ui.press_taken;
         if !held && !pressed {
@@ -2483,8 +2496,8 @@ impl Editor {
         };
 
         // -------------------------------------------------- select & gizmo
-        let primary_drag = resp.dragged_by(PointerButton::Primary) && !plugin_owns_viewport && !modal_open && !press_started_on_overlay && !ui_scrolling && (!alt || self.drag.is_some() || self.part_drag.is_some()) && !in_game && !brushing && !gui_drag_took && (self.drag.is_some() || (!joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay));
-        if resp.drag_started_by(PointerButton::Primary) && !plugin_owns_viewport && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
+        let primary_drag = resp.dragged_by(PointerButton::Primary) && !plugin_owns_viewport && !plugin_adorn_yields && !press_taken && !modal_open && !press_started_on_overlay && !ui_scrolling && (!alt || self.drag.is_some() || self.part_drag.is_some()) && !in_game && !brushing && !gui_drag_took && (self.drag.is_some() || (!joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay));
+        if resp.drag_started_by(PointerButton::Primary) && !plugin_owns_viewport && !plugin_adorn_yields && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
             let start = ctx.input(|i| i.pointer.press_origin()).or(pointer);
             if let Some(p) = start {
                 // A handle takes the press even with Alt held (Alt = scale all axes).
@@ -2550,7 +2563,7 @@ impl Editor {
                 }
             }
         }
-        if resp.clicked_by(PointerButton::Primary) && !plugin_owns_viewport && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
+        if resp.clicked_by(PointerButton::Primary) && !plugin_owns_viewport && !plugin_adorn_yields && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
             if let Some(p) = pointer {
                 if hover_handle.is_none() && self.handle_at(rect, &handles, p).is_none() {
                     // A GUI object under the cursor is picked first, as in Studio.
@@ -2580,7 +2593,7 @@ impl Editor {
         }
 
         let over_core_menu = show_gui && pointer.is_some_and(|p| self.plugin_ui.core_pointer_over_interactive_or_opaque(p));
-        if !plugin_owns_viewport && !plugin_took && !over_core_menu && !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && self.game.look_ended_frame != self.game.frame_no {
+        if !plugin_owns_viewport && !plugin_took && !plugin_adorn_yields && !over_core_menu && !modal_open && !press_started_on_overlay && !pointer_on_overlay && !ui_scrolling && self.game.look_ended_frame != self.game.frame_no {
             self.viewport_context_menu(ui, &resp);
         }
 

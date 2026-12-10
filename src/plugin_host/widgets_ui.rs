@@ -363,10 +363,16 @@ struct Slot {
     /// it had, with no MouseLeave, until the pointer is over it again with
     /// no drag (Studio 0.747, checks/plugins/ref/captures/xdrag.txt S2-S4).
     hover_stale: bool,
-    /// True once `gui` has synced marks while visible; transitioning from
-    /// hidden to visible forces a full mark invalidation so changes made
-    /// while hidden are picked up immediately without syncing hidden widgets.
+    /// True once `gui` has synced marks while visible.
     synced_visible: bool,
+    /// Marks touching this widget's subtree while it was hidden, replayed on
+    /// re-show so visibility toggles avoid a `Marks::All` full layout wipe.
+    hidden_marks: Vec<rostudio_core::doc::Mark>,
+    /// Set when `Marks::All` (or too many subtree marks) arrived while hidden.
+    hidden_dirty_all: bool,
+    /// Cached `layout_fingerprint` and keys last flushed for this slot.
+    layout_sig: (usize, u64, u64),
+    layout_keys: Vec<Ref>,
 }
 
 /// An input event for the edit VM, in order.
@@ -445,6 +451,13 @@ pub struct PluginUi {
     keys_sent: HashSet<String>,
     layout_sent_sig: (usize, u64, u64),
     layout_sources_sig: u64,
+    /// Persistent scratch buffer reused across full layout merges (`clear()` + `reserve()`).
+    layout_scratch: HashMap<Ref, GuiBox>,
+    layout_initialized: bool,
+    core_layout_sig: (usize, u64, u64),
+    core_layout_keys: Vec<Ref>,
+    world_layout_sig: (usize, u64, u64),
+    world_layout_keys: Vec<Ref>,
     ui_rev_seen: u64,
     had_play: bool,
     /// workspace.CurrentCamera as last written from the editor's view
@@ -1025,6 +1038,10 @@ impl Editor {
                                     last_fix_rect: None,
                                     hover_stale: false,
                                     synced_visible: false,
+                                    hidden_marks: Vec::new(),
+                                    hidden_dirty_all: false,
+                                    layout_sig: (0, 0, 0),
+                                    layout_keys: Vec::new(),
                                 });
                                 self.plugin_ui.slots.len() - 1
                             }
@@ -1039,6 +1056,10 @@ impl Editor {
                             s.gui = plugin_gui();
                             s.focused = false;
                             s.synced_visible = false;
+                            s.hidden_marks.clear();
+                            s.hidden_dirty_all = false;
+                            s.layout_sig = (0, 0, 0);
+                            s.layout_keys.clear();
                         }
                         s.plugin = Some(it.plugin);
                         s.state = state.clone();
@@ -1085,14 +1106,59 @@ impl Editor {
                 let title = if is_alive { str_prop(doc, s.r, "Title") } else { String::new() };
                 titles.push((i, title, enabled));
                 if enabled && (s.open || s.want) {
-                    if s.synced_visible {
+                    if !s.gui.has_synced() {
+                        s.gui.sync_widget(doc, &marks);
+                        s.synced_visible = true;
+                        s.hidden_dirty_all = false;
+                        s.hidden_marks.clear();
+                    } else if s.synced_visible {
                         s.gui.sync_widget(doc, &marks);
                     } else {
-                        s.gui.sync_widget(doc, &rostudio_core::doc::Marks::All);
                         s.synced_visible = true;
+                        if s.hidden_dirty_all {
+                            s.hidden_dirty_all = false;
+                            s.hidden_marks.clear();
+                            s.gui.sync_widget(doc, &rostudio_core::doc::Marks::All);
+                        } else {
+                            if !s.hidden_marks.is_empty() {
+                                let missed = std::mem::take(&mut s.hidden_marks);
+                                s.gui.sync_widget(doc, &rostudio_core::doc::Marks::Some(missed));
+                            }
+                            s.gui.sync_widget(doc, &marks);
+                        }
                     }
                 } else {
                     s.synced_visible = false;
+                    if is_alive && s.gui.has_synced() && !s.hidden_dirty_all {
+                        match &marks {
+                            rostudio_core::doc::Marks::All => {
+                                s.hidden_dirty_all = true;
+                                s.hidden_marks.clear();
+                            }
+                            rostudio_core::doc::Marks::Some(list) => {
+                                const MAX_HIDDEN_MARKS: usize = 64;
+                                for &m in list {
+                                    let r = match m {
+                                        rostudio_core::doc::Mark::Prop(r, _)
+                                        | rostudio_core::doc::Mark::Tree(r) => r,
+                                    };
+                                    let touches_widget = r == s.r
+                                        || doc.is_ancestor(s.r, r)
+                                        || (matches!(m, rostudio_core::doc::Mark::Tree(_))
+                                            && !doc.exists(r));
+                                    if touches_widget {
+                                        if s.hidden_marks.len() < MAX_HIDDEN_MARKS {
+                                            s.hidden_marks.push(m);
+                                        } else {
+                                            s.hidden_dirty_all = true;
+                                            s.hidden_marks.clear();
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if at == Where::Edit {
@@ -1110,6 +1176,11 @@ impl Editor {
             s.enabled = false;
             s.want = false;
             s.focused = false;
+            s.synced_visible = false;
+            s.hidden_marks.clear();
+            s.hidden_dirty_all = false;
+            s.layout_sig = (0, 0, 0);
+            s.layout_keys.clear();
         }
         if self.plugin_ui.text_focus.is_some_and(|n| self.plugin_ui.slots.get(n as usize).is_none_or(|s| !s.want)) {
             self.plugin_ui.text_focus = None;
@@ -1322,19 +1393,21 @@ impl Editor {
             }
         }
         let mut q: Vec<In> = Vec::new();
-        match explorer_drag_widget(&ctx, rect, r, xd, &mut plugin_ui.xdrag_over, plugin_ui.xdrag_dead, slot, &mut q) {
-            XGui::Normal => {
-                let _took = slot.gui.input(&ctx, &resp, rect);
-            }
+        let took = match explorer_drag_widget(&ctx, rect, r, xd, &mut plugin_ui.xdrag_over, plugin_ui.xdrag_dead, slot, &mut q) {
+            XGui::Normal => slot.gui.input(&ctx, &resp, rect),
             XGui::Over(p) => {
                 // (egui hovers only the dragged row: the GUI hears the pointer as given)
                 slot.gui.pointer_override = Some(p);
-                let _took = slot.gui.input(&ctx, &resp, rect);
+                let took = slot.gui.input(&ctx, &resp, rect);
                 slot.gui.pointer_override = None;
+                took
             }
-            XGui::Drop(p) => slot.gui.drop_release(p, rect),
-            XGui::Skip => {}
-        }
+            XGui::Drop(p) => {
+                slot.gui.drop_release(p, rect);
+                true
+            }
+            XGui::Skip => false,
+        };
         let typing = slot.gui.keyboard(&ctx, doc);
         let events = std::mem::take(&mut slot.gui.events);
         // Window focus: a press in the panel focuses it; elsewhere releases.
@@ -1368,10 +1441,22 @@ impl Editor {
         }
         // (UserInputService hears nothing of input inside a widget: Studio
         // 0.747, captures/studio-widgets.txt)
-        if !q.is_empty() || plugin_ui.drag_over.is_some() || xd {
-            ctx.request_repaint();
+        let pointer_active = in_rect
+            && (resp.clicked()
+                || resp.dragged()
+                || resp.is_pointer_button_down_on()
+                || ctx.input(|i| {
+                    i.pointer.any_pressed()
+                        || i.pointer.any_released()
+                        || i.pointer.any_down()
+                        || i.smooth_scroll_delta != egui::Vec2::ZERO
+                }));
+        if !q.is_empty() || took || pointer_active || plugin_ui.drag_over.is_some() || xd {
+            ui.ctx().request_repaint();
         }
-        plugin_ui.q(at).extend(q);
+        if !q.is_empty() {
+            plugin_ui.q(at).extend(q);
+        }
     }
 
     /// CoreGui over the edit viewport, drawn after the view's own GUIs;
@@ -1922,68 +2007,149 @@ impl Editor {
     pub(super) fn prepare_plugin_ui_flush(&mut self) -> PluginUiFlush {
         self.plugin_ui.frame += 1;
         let frame = self.plugin_ui.frame;
-        let mut any_layout_changed = self.plugin_ui.core.take_layout_change();
+        let core_dirty = self.plugin_ui.core.take_layout_change();
         let world = self.game.play.is_none() && !self.game.gui.layout.is_empty();
-        if self.game.play.is_none() && self.game.gui.take_layout_change() {
-            any_layout_changed = true;
-        }
-        let mut has_edit_slots = false;
+        let world_dirty = self.game.play.is_none() && self.game.gui.take_layout_change();
         let mut active_sig: u64 = u64::from(world);
+        let mut dirty_slots: Vec<usize> = Vec::new();
         for (i, s) in self.plugin_ui.slots.iter_mut().enumerate() {
             if s.at != Where::Edit {
                 continue;
             }
-            if s.gui.take_layout_change() {
-                any_layout_changed = true;
-            }
-            if (s.drawn + 2 >= frame || s.open || s.enabled) && !s.gui.layout.is_empty() {
-                has_edit_slots = true;
+            let slot_dirty = s.gui.take_layout_change();
+            let active = (s.drawn + 2 >= frame || s.open || s.enabled) && !s.gui.layout.is_empty();
+            if active {
                 active_sig = active_sig.wrapping_mul(31).wrapping_add(i as u64 + 2);
+                if slot_dirty {
+                    dirty_slots.push(i);
+                }
+            } else if slot_dirty {
+                s.layout_sig = (0, 0, 0);
             }
         }
-        if active_sig != self.plugin_ui.layout_sources_sig {
+        let sources_changed =
+            !self.plugin_ui.layout_initialized || active_sig != self.plugin_ui.layout_sources_sig;
+        if sources_changed {
             self.plugin_ui.layout_sources_sig = active_sig;
-            any_layout_changed = true;
         }
         // Layout of every GUI drawn in the edit viewport (world SurfaceGui /
         // BillboardGui and StarterGui from `game.gui`), overlaid with CoreGui
         // and open plugin dock widgets.
-        let layout = if !any_layout_changed {
-            None
-        } else if !has_edit_slots && !world {
-            let sig = layout_fingerprint(&self.plugin_ui.core.layout);
-            if sig != self.plugin_ui.layout_sent_sig {
-                self.plugin_ui.layout_sent_sig = sig;
-                Some(self.plugin_ui.core.layout.clone())
+        let layout = if !sources_changed && !core_dirty && !world_dirty && dirty_slots.is_empty() {
+            LayoutFlush::None
+        } else if !sources_changed {
+            // Active source set is unchanged: only fingerprint and patch the
+            // specific subtrees whose layout dirty flag fired.
+            let mut world_changed = false;
+            if world_dirty && world {
+                let sig = layout_fingerprint(&self.game.gui.layout);
+                if sig != self.plugin_ui.world_layout_sig {
+                    self.plugin_ui.world_layout_sig = sig;
+                    world_changed = true;
+                }
+            }
+            let mut core_changed = false;
+            if core_dirty {
+                let sig = layout_fingerprint(&self.plugin_ui.core.layout);
+                if sig != self.plugin_ui.core_layout_sig {
+                    self.plugin_ui.core_layout_sig = sig;
+                    core_changed = true;
+                }
+            }
+            let mut changed_slots: Vec<usize> = Vec::new();
+            for i in dirty_slots {
+                let s = &mut self.plugin_ui.slots[i];
+                let sig = layout_fingerprint(&s.gui.layout);
+                if sig != s.layout_sig {
+                    s.layout_sig = sig;
+                    changed_slots.push(i);
+                }
+            }
+            if !world_changed && !core_changed && changed_slots.is_empty() {
+                LayoutFlush::None
             } else {
-                None
+                let mut remove = Vec::new();
+                let mut upsert = Vec::new();
+                if world_changed {
+                    diff_layout_source(
+                        &self.game.gui.layout,
+                        &mut self.plugin_ui.world_layout_keys,
+                        &mut remove,
+                        &mut upsert,
+                    );
+                }
+                if core_changed {
+                    diff_layout_source(
+                        &self.plugin_ui.core.layout,
+                        &mut self.plugin_ui.core_layout_keys,
+                        &mut remove,
+                        &mut upsert,
+                    );
+                }
+                for i in changed_slots {
+                    let s = &mut self.plugin_ui.slots[i];
+                    diff_layout_source(
+                        &s.gui.layout,
+                        &mut s.layout_keys,
+                        &mut remove,
+                        &mut upsert,
+                    );
+                }
+                self.plugin_ui.layout_sent_sig = (usize::MAX, 0, 0);
+                LayoutFlush::Patch { remove, upsert }
             }
         } else {
+            // Active source set changed (or initial flush): reuse persistent
+            // scratch buffer instead of allocating a fresh HashMap from scratch.
             let mut cap = self.plugin_ui.core.layout.len();
             if world {
                 cap += self.game.gui.layout.len();
             }
             for s in self.plugin_ui.slots.iter().filter(|s| s.at == Where::Edit) {
-                if s.drawn + 2 >= frame || s.open || s.enabled {
+                if (s.drawn + 2 >= frame || s.open || s.enabled) && !s.gui.layout.is_empty() {
                     cap += s.gui.layout.len();
                 }
             }
-            let mut l: HashMap<Ref, GuiBox> = HashMap::with_capacity(cap);
-            if world {
-                l.extend(self.game.gui.layout.iter().map(|(k, v)| (*k, *v)));
+            let scratch = &mut self.plugin_ui.layout_scratch;
+            scratch.clear();
+            if scratch.capacity() < cap {
+                scratch.reserve(cap);
             }
-            l.extend(self.plugin_ui.core.layout.iter().map(|(k, v)| (*k, *v)));
-            for s in self.plugin_ui.slots.iter().filter(|s| s.at == Where::Edit) {
-                if s.drawn + 2 >= frame || s.open || s.enabled {
-                    l.extend(s.gui.layout.iter().map(|(k, v)| (*k, *v)));
+            if world {
+                self.plugin_ui.world_layout_sig = layout_fingerprint(&self.game.gui.layout);
+                self.plugin_ui.world_layout_keys.clear();
+                self.plugin_ui
+                    .world_layout_keys
+                    .extend(self.game.gui.layout.keys().copied());
+                scratch.extend(self.game.gui.layout.iter().map(|(k, v)| (*k, *v)));
+            } else {
+                self.plugin_ui.world_layout_sig = (0, 0, 0);
+                self.plugin_ui.world_layout_keys.clear();
+            }
+            self.plugin_ui.core_layout_sig = layout_fingerprint(&self.plugin_ui.core.layout);
+            self.plugin_ui.core_layout_keys.clear();
+            self.plugin_ui
+                .core_layout_keys
+                .extend(self.plugin_ui.core.layout.keys().copied());
+            scratch.extend(self.plugin_ui.core.layout.iter().map(|(k, v)| (*k, *v)));
+            for s in self.plugin_ui.slots.iter_mut().filter(|s| s.at == Where::Edit) {
+                if (s.drawn + 2 >= frame || s.open || s.enabled) && !s.gui.layout.is_empty() {
+                    s.layout_sig = layout_fingerprint(&s.gui.layout);
+                    s.layout_keys.clear();
+                    s.layout_keys.extend(s.gui.layout.keys().copied());
+                    scratch.extend(s.gui.layout.iter().map(|(k, v)| (*k, *v)));
+                } else {
+                    s.layout_sig = (0, 0, 0);
+                    s.layout_keys.clear();
                 }
             }
-            let sig = layout_fingerprint(&l);
+            self.plugin_ui.layout_initialized = true;
+            let sig = layout_fingerprint(scratch);
             if sig != self.plugin_ui.layout_sent_sig {
                 self.plugin_ui.layout_sent_sig = sig;
-                Some(l)
+                LayoutFlush::Replace(scratch.clone())
             } else {
-                None
+                LayoutFlush::None
             }
         };
         let queue = std::mem::take(&mut self.plugin_ui.queue);
@@ -2112,8 +2278,39 @@ impl Editor {
     }
 }
 
+enum LayoutFlush {
+    None,
+    Replace(HashMap<Ref, GuiBox>),
+    Patch {
+        remove: Vec<Ref>,
+        upsert: Vec<(Ref, GuiBox)>,
+    },
+}
+
+fn diff_layout_source(
+    src: &HashMap<Ref, GuiBox>,
+    prev_keys: &mut Vec<Ref>,
+    remove: &mut Vec<Ref>,
+    upsert: &mut Vec<(Ref, GuiBox)>,
+) {
+    for &old_ref in prev_keys.iter() {
+        if !src.contains_key(&old_ref) {
+            remove.push(old_ref);
+        }
+    }
+    prev_keys.clear();
+    if prev_keys.capacity() < src.len() {
+        prev_keys.reserve(src.len() - prev_keys.len());
+    }
+    upsert.reserve(src.len());
+    for (&k, &v) in src {
+        prev_keys.push(k);
+        upsert.push((k, v));
+    }
+}
+
 pub(super) struct PluginUiFlush {
-    layout: Option<HashMap<Ref, GuiBox>>,
+    layout: LayoutFlush,
     queue: Vec<In>,
     view: ViewIn,
     active_mouse: Option<Ref>,
@@ -2130,7 +2327,7 @@ pub(super) fn apply_plugin_ui_flush(
     cam_sent: &mut Option<(rostudio_core::math::Xform, glam::Vec3, f32)>,
 ) {
     let lua = &rt.lua;
-    let layout_changed = flush.layout.is_some();
+    let layout_changed = !matches!(flush.layout, LayoutFlush::None);
     let had_keys = flush.keys.is_some();
     let had_queue = !flush.queue.is_empty();
     let view = flush.view;
@@ -2158,8 +2355,17 @@ pub(super) fn apply_plugin_ui_flush(
                 rot: hit_rot,
             });
         }
-        if let Some(layout) = flush.layout {
-            w.input.gui_layout = layout;
+        match flush.layout {
+            LayoutFlush::None => {}
+            LayoutFlush::Replace(layout) => {
+                w.input.gui_layout = layout;
+            }
+            LayoutFlush::Patch { remove, upsert } => {
+                for r in remove {
+                    w.input.gui_layout.remove(&r);
+                }
+                w.input.gui_layout.extend(upsert);
+            }
         }
         if let Some(keys) = flush.keys {
             w.keys_down = keys;
@@ -2733,8 +2939,8 @@ impl Editor {
             }
             None
         };
-        let seg_hit = |p0: glam::Vec3, p1: glam::Vec3| -> bool {
-            match (self.game.cam.project(rect, p0), self.game.cam.project(rect, p1)) {
+        let seg_hit_2d = |pa: Option<Pos2>, pb: Option<Pos2>| -> bool {
+            match (pa, pb) {
                 (Some(a), Some(b)) => {
                     let ab = b - a;
                     let len2 = ab.length_sq();
@@ -2749,6 +2955,9 @@ impl Editor {
                 (None, Some(b)) => b.distance(pos) <= ADORN_TOUCH_PX,
                 (None, None) => false,
             }
+        };
+        let seg_hit = |p0: glam::Vec3, p1: glam::Vec3| -> bool {
+            seg_hit_2d(self.game.cam.project(rect, p0), self.game.cam.project(rect, p1))
         };
         let sphere_hit = |center: glam::Vec3, radius: f32| -> bool {
             self.game.cam.project(rect, center).is_some_and(|sp| {
@@ -2847,23 +3056,48 @@ impl Editor {
                                         _ => rbx_dom_weak::types::Axes::all(),
                                     };
                                     use rbx_dom_weak::types::Axes as A;
-                                    const SEGMENTS: usize = 32;
-                                    [
-                                        (A::X, glam::Vec3::Y, glam::Vec3::Z),
-                                        (A::Y, glam::Vec3::X, glam::Vec3::Z),
-                                        (A::Z, glam::Vec3::X, glam::Vec3::Y),
-                                    ]
-                                    .into_iter()
-                                    .any(|(flag, u, v)| {
-                                        if !axes.contains(flag) {
-                                            return false;
-                                        }
-                                        (0..SEGMENTS).any(|i| {
-                                            let t0 = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-                                            let t1 = (i + 1) as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
-                                            let p0 = ad_xf.apply((u * t0.cos() + v * t0.sin()) * radius);
-                                            let p1 = ad_xf.apply((u * t1.cos() + v * t1.sin()) * radius);
-                                            seg_hit(p0, p1)
+                                    // 16 segments per axis (48 total across 3 axes, down from 96)
+                                    // with precomputed unit-circle trig and a reused scratch buffer
+                                    // so each ring vertex is projected once per axis without per-frame allocations.
+                                    const SEGMENTS: usize = 16;
+                                    static ARC_UNIT: std::sync::OnceLock<[(f32, f32); SEGMENTS]> =
+                                        std::sync::OnceLock::new();
+                                    let unit = ARC_UNIT.get_or_init(|| {
+                                        std::array::from_fn(|i| {
+                                            let t = i as f32 / SEGMENTS as f32 * std::f32::consts::TAU;
+                                            (t.cos(), t.sin())
+                                        })
+                                    });
+                                    thread_local! {
+                                        static ARC_RING_SCRATCH: std::cell::RefCell<Vec<Option<Pos2>>> =
+                                            const { std::cell::RefCell::new(Vec::new()) };
+                                    }
+                                    ARC_RING_SCRATCH.with(|cell| {
+                                        let mut ring = cell.borrow_mut();
+                                        [
+                                            (A::X, glam::Vec3::Y, glam::Vec3::Z),
+                                            (A::Y, glam::Vec3::X, glam::Vec3::Z),
+                                            (A::Z, glam::Vec3::X, glam::Vec3::Y),
+                                        ]
+                                        .into_iter()
+                                        .any(|(flag, u, v)| {
+                                            if !axes.contains(flag) {
+                                                return false;
+                                            }
+                                            ring.clear();
+                                            if ring.capacity() < SEGMENTS {
+                                                ring.reserve(SEGMENTS);
+                                            }
+                                            let ur = u * radius;
+                                            let vr = v * radius;
+                                            for &(c, s) in unit.iter() {
+                                                let p = ad_xf.apply(ur * c + vr * s);
+                                                ring.push(self.game.cam.project(rect, p));
+                                            }
+                                            (0..SEGMENTS).any(|i| {
+                                                let next = if i + 1 == SEGMENTS { 0 } else { i + 1 };
+                                                seg_hit_2d(ring[i], ring[next])
+                                            })
                                         })
                                     })
                                 }
@@ -3740,6 +3974,10 @@ mod tests {
             last_fix_rect: None,
             hover_stale: false,
             synced_visible: true,
+            hidden_marks: Vec::new(),
+            hidden_dirty_all: false,
+            layout_sig: (0, 0, 0),
+            layout_keys: Vec::new(),
         });
         assert!(ed.plugin_ui.has_open_animation_widget());
 

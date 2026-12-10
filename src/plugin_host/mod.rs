@@ -162,17 +162,68 @@ impl Trigger {
     }
 }
 
+/// Normal cadence between UI-thread orphan sweeps (`vm::pinned` + `history_refs`
+/// + `Runtime::collect`) when plugin activity has grown object/heap counts.
+const EDIT_GC_COLLECT_INTERVAL_S: f64 = 8.0;
+/// Hard ceiling for deferring a full orphan sweep while the user is interacting
+/// or when steady-state frame listeners haven't crossed a growth threshold.
+const EDIT_GC_COLLECT_MAX_DEFER_S: f64 = 16.0;
+/// Capped orphan-inspection budget per UI-thread sweep so a single sweep never
+/// stalls a frame (10x smaller than the headless/Play `GC_BUDGET`).
+const EDIT_GC_COLLECT_BUDGET: usize = 2_048;
+/// Elevated sweep budget used under high orphan/memory pressure or at the hard ceiling.
+const EDIT_GC_COLLECT_BUDGET_HIGH: usize = 4_096;
+/// Minimum growth in Lua instance slots or orphan count to trigger a regular sweep.
+const EDIT_GC_GROWTH_OBJECTS: usize = 64;
+/// Minimum Luau heap growth (4 MiB) to trigger a regular sweep.
+const EDIT_GC_GROWTH_MEM_BYTES: usize = 4 * 1024 * 1024;
+/// High-pressure thresholds that bypass interaction deferral to keep memory bounded.
+const EDIT_GC_PRESSURE_ORPHANS: usize = 2_048;
+const EDIT_GC_PRESSURE_MEM_DELTA_BYTES: usize = 16 * 1024 * 1024;
+/// Cadence and small per-step slice for incremental Luau GC on non-collect frames.
+const EDIT_GC_IDLE_STEP_INTERVAL_S: f64 = 0.25;
+const EDIT_GC_IDLE_STEP_DT: f64 = 0.04;
+
 struct EditVm {
     rt: Runtime,
     world: Option<World>,
     doc_id: u64,
     bound: bool,
     gc_t: f64,
+    gc_step_t: f64,
+    gc_last_slots: usize,
+    gc_last_orphans: usize,
+    gc_last_mem: usize,
+    run_service_ref: Option<Ref>,
     has_frame_listeners: bool,
     has_active_tweens: bool,
     has_pending_work: bool,
     next_timer: Option<std::time::Duration>,
     mutated_since_gc: bool,
+}
+
+impl EditVm {
+    fn new(rt: Runtime, world: World, doc_id: u64) -> Self {
+        let gc_last_slots = rt.lua_slots();
+        let gc_last_mem = rt.lua.used_memory();
+        Self {
+            rt,
+            world: Some(world),
+            doc_id,
+            bound: false,
+            gc_t: 0.0,
+            gc_step_t: 0.0,
+            gc_last_slots,
+            gc_last_orphans: 0,
+            gc_last_mem,
+            run_service_ref: None,
+            has_frame_listeners: false,
+            has_active_tweens: false,
+            has_pending_work: false,
+            next_timer: None,
+            mutated_since_gc: true,
+        }
+    }
 }
 
 pub struct PluginHost {
@@ -191,6 +242,9 @@ pub struct PluginHost {
     activation_changed: bool,
     play_ui: SharedPlayUi,
     deferred_rev: u64,
+    last_wake_doc_id: u64,
+    last_wake_deferred_rev: u64,
+    last_wake_selection: Vec<Ref>,
     pending_triggers: Vec<PendingTrigger>,
     native: native::NativePluginHost,
 }
@@ -241,6 +295,9 @@ impl Default for PluginHost {
             activation_changed: false,
             play_ui: Default::default(),
             deferred_rev: 0,
+            last_wake_doc_id: 0,
+            last_wake_deferred_rev: u64::MAX,
+            last_wake_selection: Vec::new(),
             pending_triggers: Vec::new(),
             native: native::NativePluginHost::default(),
         }
@@ -1010,18 +1067,7 @@ impl PluginHost {
             if let Some(ctx) = &self.repaint_context {
                 rt.lua.set_app_data(ctx.clone());
             }
-            self.edit = Some(EditVm {
-                rt,
-                world: Some(world),
-                doc_id: doc.id,
-                bound: false,
-                gc_t: 0.0,
-                has_frame_listeners: false,
-                has_active_tweens: false,
-                has_pending_work: false,
-                next_timer: None,
-                mutated_since_gc: true,
-            });
+            self.edit = Some(EditVm::new(rt, world, doc.id));
         }
         if self.edit.as_ref().is_some_and(|e| !e.bound) {
             studio_place_name(doc);
@@ -1061,24 +1107,35 @@ impl PluginHost {
         }
         // Wake deferred plugins whose selection class condition matches now
         // (e.g. LightGuides when a Light is selected, PathEditor for Path2D).
-        if !doc.selection.is_empty() && self.specs.iter().any(|s| s.deferred.is_some()) {
-            let mut wake_ids = Vec::new();
-            for s in &self.specs {
-                let Some(stub) = &s.deferred else { continue };
-                let hit = stub.manifest.wake.iter().any(|w| match w {
-                    builtin_lazy::WakeOn::SelectionClass(cls) => doc
-                        .selection
-                        .iter()
-                        .any(|r| doc.class_of(*r).is_some_and(|c| rostudio_core::doc::is_a(&c, cls))),
-                    _ => false,
-                });
-                if hit {
-                    wake_ids.push(s.id);
+        // Cached against (doc.id, deferred_rev, selection) so steady-state ticks
+        // skip repeated class_of() / is_a() scans over the selection.
+        if !doc.selection.is_empty() {
+            let selection_changed = self.last_wake_doc_id != doc.id
+                || self.last_wake_deferred_rev != self.deferred_rev
+                || self.last_wake_selection.as_slice() != doc.selection.as_slice();
+            if selection_changed {
+                self.last_wake_doc_id = doc.id;
+                self.last_wake_deferred_rev = self.deferred_rev;
+                self.last_wake_selection.clear();
+                self.last_wake_selection.extend_from_slice(&doc.selection);
+                if self.specs.iter().any(|s| s.deferred.is_some()) {
+                    for s in &self.specs {
+                        let Some(stub) = &s.deferred else { continue };
+                        let hit = stub.manifest.wake.iter().any(|w| match w {
+                            builtin_lazy::WakeOn::SelectionClass(cls) => doc
+                                .selection
+                                .iter()
+                                .any(|r| doc.class_of(*r).is_some_and(|c| rostudio_core::doc::is_a(&c, cls))),
+                            _ => false,
+                        });
+                        if hit {
+                            self.cmds.push(Cmd::Wake(s.id));
+                        }
+                    }
                 }
             }
-            for id in wake_ids {
-                self.cmds.push(Cmd::Wake(id));
-            }
+        } else if !self.last_wake_selection.is_empty() {
+            self.last_wake_selection.clear();
         }
         if self.edit.is_none() && self.cmds.is_empty() && self.specs.iter().all(|s| s.deferred.is_some()) {
             return;
@@ -1135,18 +1192,7 @@ impl PluginHost {
                     if let Some(ctx) = &self.repaint_context {
                         rt.lua.set_app_data(ctx.clone());
                     }
-                    self.edit = Some(EditVm {
-                        rt,
-                        world: Some(world),
-                        doc_id: doc.id,
-                        bound: false,
-                        gc_t: 0.0,
-                        has_frame_listeners: false,
-                        has_active_tweens: false,
-                        has_pending_work: false,
-                        next_timer: None,
-                        mutated_since_gc: true,
-                    })
+                    self.edit = Some(EditVm::new(rt, world, doc.id))
                 }
                 Err(e) => {
                     self.vm_failed_doc_id = Some(doc.id);
@@ -1161,6 +1207,9 @@ impl PluginHost {
         let cmds = std::mem::take(&mut self.cmds);
         #[cfg(target_os = "android")]
         let _ = &self.cmds;
+        let user_interacting = self.repaint_context.as_ref().is_some_and(|ctx| {
+            ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty())
+        });
         let specs = &mut self.specs;
         let log = &mut self.log;
         let deferred_rev = &mut self.deferred_rev;
@@ -1181,6 +1230,7 @@ impl PluginHost {
         let lent = pending.fire(&e.rt);
         pre(&e.rt);
         let mut loaded_any = false;
+        let mut unloaded_any = false;
         for c in cmds {
             match c {
                 Cmd::Load(id) => loaded_any |= run_load(&e.rt, specs, id, log),
@@ -1198,10 +1248,12 @@ impl PluginHost {
                     }
                     pending_triggers.retain(|p| p.plugin() != id);
                     vm::unload(&e.rt, id);
+                    unloaded_any = true;
                     specs.retain(|s| s.id != id);
                 }
                 Cmd::Reload(id) => {
                     vm::unload(&e.rt, id);
+                    unloaded_any = true;
                     if let Some(s) = specs.iter_mut().find(|s| s.id == id) {
                         if s.deferred.take().is_some() {
                             *deferred_rev = deferred_rev.wrapping_add(1);
@@ -1264,13 +1316,26 @@ impl PluginHost {
         if !pending_triggers.is_empty() {
             flush_pending_triggers(&e.rt, pending_triggers, log);
         }
+        let mut rs_ref = e.run_service_ref;
         let rs_listening = rostudio_engine::runtime::world(&e.rt.lua)
             .ok()
             .and_then(|w| {
                 let d = w.d();
-                let rs = d.find_child(d.dom.root_ref(), "RunService")?;
+                let root = d.dom.root_ref();
+                let rs = rs_ref
+                    .filter(|&r| {
+                        d.dom
+                            .get_by_ref(r)
+                            .is_some_and(|i| i.parent() == root && i.name == "RunService")
+                    })
+                    .or_else(|| {
+                        let found = d.find_child(root, "RunService");
+                        rs_ref = found;
+                        found
+                    })?;
                 w.listening.contains(&rs).then_some(rs)
             });
+        e.run_service_ref = rs_ref;
         let mut frame_listeners = false;
         if let Some(rs) = rs_listening {
             if e.rt.has_signal_listener(rs, "Heartbeat") {
@@ -1303,13 +1368,13 @@ impl PluginHost {
         if let Ok(mut w) = rostudio_engine::runtime::world(&e.rt.lua) {
             let d = w.d();
             let root = d.dom.root_ref();
-            let retained: Vec<_> = d
-                .selection
-                .iter()
-                .copied()
-                .filter(|r| d.is_ancestor(root, *r))
-                .collect();
-            if retained.len() != d.selection.len() {
+            if !d.selection.is_empty() && d.selection.iter().any(|r| !d.is_ancestor(root, *r)) {
+                let retained: Vec<_> = d
+                    .selection
+                    .iter()
+                    .copied()
+                    .filter(|r| d.is_ancestor(root, *r))
+                    .collect();
                 w.dm().selection = retained;
                 drop(w);
                 vm::enqueue_selection_fire(&e.rt.lua);
@@ -1362,29 +1427,82 @@ impl PluginHost {
         // parentless): Studio's deleted instances are still there for a
         // plugin holding them (Parent nil, properties readable); undo / redo
         // take them from there (doc.rs), and the change history pins them.
-        let lent: Vec<_> = lent.into_iter().chain(crate::plugin_host::api::history::take_lent(&e.rt.lua)).collect();
-        if let Ok(mut w) = rostudio_engine::runtime::world(&e.rt.lua) {
-            for r in lent {
-                w.orphans.remove(&r);
+        let history_lent = crate::plugin_host::api::history::take_lent(&e.rt.lua);
+        if !lent.is_empty() || !history_lent.is_empty() {
+            if let Ok(mut w) = rostudio_engine::runtime::world(&e.rt.lua) {
+                for r in lent.into_iter().chain(history_lent) {
+                    w.orphans.remove(&r);
+                }
             }
         }
-        if loaded_any || e.has_active_tweens || e.has_pending_work || e.has_frame_listeners {
+        if loaded_any || unloaded_any || e.has_active_tweens || e.has_pending_work || e.has_frame_listeners {
             e.mutated_since_gc = true;
         }
-        e.gc_t += dt;
-        let gc_due = e.gc_t > 2.0 && e.mutated_since_gc;
+        let dt_pos = dt.max(0.0);
+        e.gc_t += dt_pos;
+        e.gc_step_t += dt_pos;
+        let slots_now = e.rt.lua_slots();
+        let mem_now = e.rt.lua.used_memory();
+        let (orphans_now, gc_busy) = rostudio_engine::runtime::world(&e.rt.lua)
+            .map(|w| (w.orphans.len(), w.gc_busy))
+            .unwrap_or((0, false));
+        let growth = unloaded_any
+            || gc_busy
+            || slots_now.saturating_sub(e.gc_last_slots) >= EDIT_GC_GROWTH_OBJECTS
+            || orphans_now.saturating_sub(e.gc_last_orphans) >= EDIT_GC_GROWTH_OBJECTS
+            || mem_now.saturating_sub(e.gc_last_mem) >= EDIT_GC_GROWTH_MEM_BYTES;
+        let high_pressure = orphans_now >= EDIT_GC_PRESSURE_ORPHANS
+            || mem_now.saturating_sub(e.gc_last_mem) >= EDIT_GC_PRESSURE_MEM_DELTA_BYTES;
+        let hard_ceiling = e.gc_t >= EDIT_GC_COLLECT_MAX_DEFER_S;
+        let gc_due = e.mutated_since_gc
+            && (hard_ceiling
+                || (e.gc_t >= EDIT_GC_COLLECT_INTERVAL_S
+                    && growth
+                    && (!user_interacting || high_pressure)));
         if gc_due {
-            e.gc_t = 0.0;
             e.mutated_since_gc = false;
             let mut pins = vm::pinned(&e.rt.lua);
             if let Ok(w) = rostudio_engine::runtime::world(&e.rt.lua) {
                 pins.extend(w.d().history_refs());
             }
-            e.rt.collect(&|r| pins.contains(&r), rostudio_core::mech::GC_BUDGET);
-        }
-        let gc_busy = rostudio_engine::runtime::world(&e.rt.lua).is_ok_and(|w| w.gc_busy);
-        if gc_busy || gc_due {
-            e.rt.gc_step(if gc_due && !gc_busy { 2.0 } else { dt });
+            let budget = if high_pressure || hard_ceiling {
+                EDIT_GC_COLLECT_BUDGET_HIGH
+            } else {
+                EDIT_GC_COLLECT_BUDGET
+            };
+            e.rt.collect(&|r| pins.contains(&r), budget);
+            let (orphans_after, busy_after) = rostudio_engine::runtime::world(&e.rt.lua)
+                .map(|w| (w.orphans.len(), w.gc_busy))
+                .unwrap_or((0, false));
+            e.gc_last_slots = e.rt.lua_slots();
+            e.gc_last_orphans = orphans_after;
+            e.gc_last_mem = e.rt.lua.used_memory();
+            // If a large orphan backlog remains, schedule the next incremental
+            // sweep sooner instead of waiting a full interval.
+            e.gc_t = if busy_after || orphans_after >= EDIT_GC_PRESSURE_ORPHANS / 2 {
+                EDIT_GC_COLLECT_INTERVAL_S * 0.5
+            } else {
+                0.0
+            };
+        } else if gc_busy {
+            // Spread busy Luau GC work across non-collect frames in small
+            // capped slices so we never stack collect() + gc_step() in one frame.
+            let scale = if user_interacting { 0.25 } else { 0.5 };
+            let step_dt = dt_pos.min(1.0 / 60.0) * scale;
+            if step_dt > 0.0 {
+                e.rt.gc_step(step_dt);
+            }
+            e.gc_step_t = 0.0;
+        } else if e.mutated_since_gc {
+            let step_interval = if user_interacting {
+                EDIT_GC_IDLE_STEP_INTERVAL_S * 2.0
+            } else {
+                EDIT_GC_IDLE_STEP_INTERVAL_S
+            };
+            if e.gc_step_t >= step_interval {
+                e.gc_step_t = 0.0;
+                e.rt.gc_step(EDIT_GC_IDLE_STEP_DT);
+            }
         }
         let (reqs, seq) = match vm::vm(&e.rt.lua) {
             Some(mut v) => (std::mem::take(&mut v.requests), v.activation_seq),
@@ -1394,8 +1512,10 @@ impl PluginHost {
         *doc = w.doc.take().expect("edit document returned");
         let out = std::mem::take(&mut w.output);
         e.world = Some(w);
-        attribute_errors(specs, &out);
-        log.extend(out);
+        if !out.is_empty() {
+            attribute_errors(specs, &out);
+            log.extend(out);
+        }
         self.requests.extend(reqs);
         if seq != self.activation_seen {
             self.activation_seen = seq;
@@ -1653,13 +1773,13 @@ fn attribute_errors(specs: &mut [Spec], out: &[(Level, String)]) {
         let msg = t.split("  —").next().unwrap_or(t).to_string();
         if *level == Level::Error {
             pending = None;
-            match specs.iter().position(|s| t.starts_with(&format!("{}.", s.name))) {
+            match specs.iter().position(|s| t.strip_prefix(s.name.as_str()).is_some_and(|r| r.starts_with('.'))) {
                 Some(i) => specs[i].errors.push(msg),
                 None => pending = Some(msg),
             }
         } else if let Some(rest) = t.strip_prefix("Script '") {
             if let Some(m) = pending.take() {
-                if let Some(i) = specs.iter().position(|s| rest.starts_with(&format!("{}.", s.name))) {
+                if let Some(i) = specs.iter().position(|s| rest.strip_prefix(s.name.as_str()).is_some_and(|r| r.starts_with('.'))) {
                     specs[i].errors.push(m);
                 }
             }

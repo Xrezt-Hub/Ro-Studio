@@ -853,7 +853,6 @@ impl Editor {
         }
         let mut scroll_area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() })
             .id_salt("props_scroll");
         if sel_changed {
             scroll_area = scroll_area.vertical_scroll_offset(0.0);
@@ -1621,14 +1620,6 @@ impl Editor {
                             egui::ScrollArea::vertical()
                                 .max_height(ITEM_H * 12.0)
                                 .auto_shrink([false, true])
-                                .scroll_source(egui::scroll_area::ScrollSource {
-                                    drag: if cfg!(target_os = "android") {
-                                        egui::scroll_area::DragScroll::Never
-                                    } else {
-                                        egui::scroll_area::DragScroll::OnTouch
-                                    },
-                                    ..Default::default()
-                                })
                                 .show(ui, |ui| {
                                     for (k, n) in &items {
                                         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
@@ -1866,7 +1857,6 @@ impl Editor {
                             egui::ScrollArea::vertical()
                                 .max_height(ITEM_H * 12.0)
                                 .auto_shrink([false, true])
-                                .scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() })
                                 .show(ui, |ui| {
                                     for (fid, flabel) in FONT_FAMILIES {
                                         let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
@@ -2629,7 +2619,16 @@ impl Editor {
             }
         }
         ps::paint_slider(&painter, slider, spec.fraction(cur));
-        let sresp = p.ui.interact(slider, p.ui.id().with(("slider", name)), Sense::click_and_drag());
+        let slider_sense = if cfg!(target_os = "android")
+            && !dragging
+            && !held
+            && self.props.active_row.as_deref() != Some(name)
+        {
+            Sense::click()
+        } else {
+            Sense::click_and_drag()
+        };
+        let sresp = p.ui.interact(slider, p.ui.id().with(("slider", name)), slider_sense);
         if sresp.drag_started() {
             let prop_u = ustr(name);
             let originals = self.game
@@ -2672,6 +2671,7 @@ impl Editor {
                 }
             }
         } else if sresp.clicked() {
+            self.props.active_row = Some(name.to_string());
             if let Some(q) = sresp.interact_pointer_pos() {
                 edits.push(Edit::Prop(name.to_string(), number_like(value, spec.value_at(ps::fraction_at(slider, q.x)))));
             }
@@ -3145,7 +3145,6 @@ impl Editor {
                         }
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
-                            .scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() })
                             .show(ui, |ui| {
                                 for (r, iname, iclass) in &candidates {
                                     let label = format!("{iname} ({iclass})");

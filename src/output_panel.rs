@@ -356,6 +356,7 @@ pub struct OutputState {
     galley_cache: OutputGalleyCache,
     pub(crate) log_generation: u64,
     copied_until: Option<f64>,
+    follow_bottom: bool,
 }
 
 #[derive(Default)]
@@ -404,6 +405,7 @@ impl OutputState {
         self.rows.clear();
         self.log_generation = self.log_generation.wrapping_add(1);
         self.copied_until = None;
+        self.follow_bottom = true;
         let s = &mut self.sel;
         s.anchor = (0, 0);
         s.head = (0, 0);
@@ -431,6 +433,7 @@ impl Default for OutputState {
             galley_cache: OutputGalleyCache::default(),
             log_generation: 0,
             copied_until: None,
+            follow_bottom: true,
         }
     }
 }
@@ -883,17 +886,32 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
     let id = egui::Id::new("output_text");
     let mut drawn = 0;
     let mut widest = index.width;
-    egui::ScrollArea::both()
+    let area_rect = ui.available_rect_before_wrap();
+    let scrolling_up_now = ui.input(|i| {
+        i.smooth_scroll_delta.y > 0.0
+            && i.pointer.latest_pos().is_some_and(|p| area_rect.contains(p))
+    });
+    if scrolling_up_now {
+        st.follow_bottom = false;
+    }
+    let out = egui::ScrollArea::both()
+        .id_salt("output_scroll")
         .auto_shrink([false, false])
-        .scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() })
-        .stick_to_bottom(true)
+        .stick_to_bottom(st.follow_bottom)
         .show_viewport(ui, |ui, viewport| {
             let total = *tops.last().unwrap_or(&0.0);
             let (content, _) = ui.allocate_exact_size(Vec2::new(ui.available_width().max(widest), total), Sense::hover());
             let view = ui.clip_rect();
             // Under the lines (they only sense hover), above nothing: the
-            // scroll bar is added after and stays on top.
-            let resp = ui.interact(view, id, Sense::click_and_drag());
+            // scroll bar is added after and stays on top. On Android, use
+            // Sense::click() so vertical touch drags scroll the viewport
+            // instead of starting a text-selection drag.
+            let view_sense = if cfg!(target_os = "android") {
+                Sense::click()
+            } else {
+                Sense::click_and_drag()
+            };
+            let resp = ui.interact(view, id, view_sense);
             let first = tops.partition_point(|&t| t <= viewport.min.y).saturating_sub(1);
             let last = tops.partition_point(|&t| t < viewport.max.y).min(shown.len());
             let pal = crate::studio_ui::theme::current();
@@ -1027,9 +1045,11 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
                 };
                 sel.anchor = a;
                 sel.head = b;
-                sel.drag = Some((count, a, b));
-                if count == 1 && shift {
-                    sel.drag = Some((1, a, a));
+                if !cfg!(target_os = "android") {
+                    sel.drag = Some((count, a, b));
+                    if count == 1 && shift {
+                        sel.drag = Some((1, a, a));
+                    }
                 }
             } else if let (true, Some((mode, a, b)), Some((p, c))) = (down, sel.drag, hit) {
                 // Dragging: grow by chars, words or lines from the press.
@@ -1105,6 +1125,14 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
                 }
             }
         });
+    let max_y = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    if max_y <= 1.0 {
+        st.follow_bottom = true;
+    } else if out.state.offset.y < max_y - 2.0 {
+        st.follow_bottom = false;
+    } else if !scrolling_up_now && out.state.offset.y >= max_y - 1.0 {
+        st.follow_bottom = true;
+    }
 
     // Keys while the Output has the keyboard: Ctrl+A, Ctrl+C, Esc.
     if ui.memory(|m| m.has_focus(id)) {

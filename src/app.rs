@@ -463,6 +463,9 @@ pub struct RoStudioApp {
     pub(crate) last_ui_frame: Option<Instant>,
     last_plugin_tick: Instant,
     plugins_ticked_between_frames: bool,
+    last_plugin_input: Option<Instant>,
+    any_plugin_widget_open: bool,
+    plugin_widget_hovered_or_focused: bool,
     /// The window's egui context, for the ticks run between frames.
     egui_ctx: Option<egui::Context>,
     last_hidden_tick: Instant,
@@ -887,6 +890,9 @@ impl RoStudioApp {
             last_ui_frame: None,
             last_plugin_tick: Instant::now(),
             plugins_ticked_between_frames: false,
+            last_plugin_input: None,
+            any_plugin_widget_open: false,
+            plugin_widget_hovered_or_focused: false,
             egui_ctx: None,
             last_hidden_tick: Instant::now(),
             dock,
@@ -3787,11 +3793,24 @@ impl Editor {
             "BillboardGui" => {
                 use rbx_dom_weak::types::{Enum, UDim, UDim2};
                 b = b
+                    .with_property("LightInfluence", 0.0f32)
+                    .with_property("Brightness", 1.0f32)
                     .with_property("ZIndexBehavior", Enum::from_u32(1))
+                    .with_property("ClipsDescendants", false)
+                    .with_property("Enabled", true)
                     .with_property("Size", UDim2::new(UDim::new(0.0, 200), UDim::new(0.0, 50)));
             }
             "SurfaceGui" => {
-                b = b.with_property("ZIndexBehavior", rbx_dom_weak::types::Enum::from_u32(1));
+                use rbx_dom_weak::types::{Enum, Vector2};
+                b = b
+                    .with_property("SizingMode", Enum::from_u32(1))
+                    .with_property("PixelsPerStud", 50.0f32)
+                    .with_property("Face", Enum::from_u32(5))
+                    .with_property("CanvasSize", Vector2::new(800.0, 600.0))
+                    .with_property("ClipsDescendants", true)
+                    .with_property("LightInfluence", 1.0f32)
+                    .with_property("Brightness", 1.0f32)
+                    .with_property("ZIndexBehavior", Enum::from_u32(1));
             }
             "TextLabel" | "TextButton" | "TextBox" => {
                 use rbx_dom_weak::types::{Color3, UDim, UDim2};
@@ -5169,7 +5188,12 @@ impl TabViewer for Viewer<'_> {
             Tab::AvatarSettings => self.ed.avatar_settings_ui(ui),
             Tab::TerrainEditor => self.ed.terrain_editor_ui(ui),
             Tab::AnimEditor => self.ed.anim_editor_panel_ui(ui),
-            Tab::Plugin(n) => self.ed.plugin_widget_ui(ui, *n),
+            Tab::Plugin(n) => {
+                self.ed.plugin_widget_ui(ui, *n);
+                if self.ed.plugin_ui.has_queued_input() {
+                    ui.ctx().request_repaint();
+                }
+            }
             Tab::Toolbox => self.ed.toolbox_ui(ui),
             Tab::AssetManager => self.ed.asset_manager_ui(ui),
             Tab::FileSync => self.ed.file_sync_panel_ui(ui),
@@ -5659,6 +5683,21 @@ impl eframe::App for RoStudioApp {
         if self.ed.game.play_game_input() && ctx.memory(|m| m.focused().is_none()) {
             rostudio_player::keys::PhysicalKeys::keep_tab_for_game(raw);
         }
+        if raw.events.iter().any(|e| {
+            matches!(
+                e,
+                egui::Event::PointerMoved(_)
+                    | egui::Event::MouseMoved(_)
+                    | egui::Event::PointerButton { .. }
+                    | egui::Event::MouseWheel { .. }
+                    | egui::Event::Touch { .. }
+                    | egui::Event::Key { .. }
+                    | egui::Event::Text(_)
+                    | egui::Event::Paste(_)
+            )
+        }) {
+            self.last_plugin_input = Some(Instant::now());
+        }
         self.ed.game.phys.ingest(raw);
     }
 
@@ -5670,7 +5709,7 @@ impl eframe::App for RoStudioApp {
         // eframe can run logic without a UI pass when the root is hidden.
         if ctx.input(|i| i.viewport().visible() == Some(false)) && !self.ed.on_start_page() {
             Self::tick_plugins(&mut self.ed, &mut self.last_plugin_tick, Instant::now());
-            Self::schedule_plugin_repaint(&self.ed, ctx, None);
+            self.schedule_plugin_repaint(ctx, None);
         }
     }
 
@@ -5713,7 +5752,14 @@ impl eframe::App for RoStudioApp {
     }
 }
 
+/// 60 Hz cadence while interacting with a plugin or shortly after user input.
+const PLUGIN_ACTIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
+/// ~30 Hz idle fallback while at least one plugin widget is open.
+const PLUGIN_WIDGET_OPEN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
+/// Background idle fallback when no plugin widgets are open and no input arrived recently.
 const PLUGIN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// Keep 60 Hz plugin responsiveness briefly after pointer, keyboard, scroll, or touch input.
+const PLUGIN_RECENT_INPUT_WINDOW: std::time::Duration = std::time::Duration::from_millis(250);
 /// 60 Hz cadence for playtest stepping when the surface is occluded or minimized.
 const HIDDEN_PLAY_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
 /// 20 Hz cadence for Team Create polling when no redraws are arriving.
@@ -5788,16 +5834,34 @@ impl RoStudioApp {
         self.hidden_interval().map(|next| self.last_hidden_tick + next)
     }
 
+    fn plugin_has_recent_input(&self, now: Instant) -> bool {
+        self.last_plugin_input
+            .is_some_and(|t| now.saturating_duration_since(t) <= PLUGIN_RECENT_INPUT_WINDOW)
+    }
+
+    fn plugin_tick_interval(&self, now: Instant, active_audio: bool) -> std::time::Duration {
+        let responsive = self.ed.plugin_ui.has_queued_input()
+            || self.plugin_widget_hovered_or_focused
+            || self.ed.plugin_ui.has_text_focus()
+            || self.ed.plugin_ui.core_pointer_over_sink()
+            || self.ed.plugin_ui.has_open_animation_widget()
+            || self.ed.plugins.wants_active_frame()
+            || self.plugin_has_recent_input(now);
+        if responsive {
+            PLUGIN_ACTIVE_INTERVAL
+        } else if active_audio || self.any_plugin_widget_open {
+            PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
+        } else {
+            PLUGIN_IDLE_INTERVAL
+        }
+    }
+
     pub fn tick_plugins_between_frames(&mut self, now: Instant) -> Option<Instant> {
         let active_audio = self.ed.game.play.is_none() && self.ed.game.edit_audio.has_active();
         if self.ed.place_loading() || self.ed.on_start_page() || (!self.ed.plugins.needs_idle_tick() && !active_audio) {
             return None;
         }
-        let interval = if active_audio {
-            std::time::Duration::from_millis(33)
-        } else {
-            PLUGIN_IDLE_INTERVAL
-        };
+        let interval = self.plugin_tick_interval(now, active_audio);
         if now >= self.last_plugin_tick + interval {
             Self::tick_plugins(&mut self.ed, &mut self.last_plugin_tick, now);
             self.ed.edit_audio_tick();
@@ -5805,14 +5869,7 @@ impl RoStudioApp {
         }
         let still_audio = self.ed.game.play.is_none() && self.ed.game.edit_audio.has_active();
         (!self.ed.place_loading() && (self.ed.plugins.needs_idle_tick() || still_audio))
-            .then(|| {
-                self.last_plugin_tick
-                    + if still_audio {
-                        std::time::Duration::from_millis(33)
-                    } else {
-                        PLUGIN_IDLE_INTERVAL
-                    }
-            })
+            .then(|| self.last_plugin_tick + self.plugin_tick_interval(now, still_audio))
     }
 
     fn tick_plugins(ed: &mut Editor, last_tick: &mut Instant, now: Instant) {
@@ -5822,18 +5879,33 @@ impl RoStudioApp {
         ed.plugin_tick(step);
     }
 
-    fn schedule_plugin_repaint(ed: &Editor, ctx: &egui::Context, frame_start: Option<Instant>) {
+    fn schedule_plugin_repaint(&self, ctx: &egui::Context, frame_start: Option<Instant>) {
+        let ed = &self.ed;
         if !ed.place_loading() && !ed.on_start_page() && ed.plugins.needs_idle_tick() {
+            let now = frame_start.unwrap_or_else(Instant::now);
+            let recent_input = self.plugin_has_recent_input(now);
             let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
-                || ed.plugins.wants_active_frame();
+                || ed.plugins.wants_active_frame()
+                || ed.plugin_ui.has_queued_input()
+                || self.plugin_widget_hovered_or_focused
+                || ed.plugin_ui.has_text_focus()
+                || ed.plugin_ui.core_pointer_over_sink()
+                || (self.any_plugin_widget_open && recent_input);
             if active_plugin_ui {
                 ctx.request_repaint();
             } else {
+                let idle_cap = if self.any_plugin_widget_open {
+                    PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
+                } else if recent_input {
+                    PLUGIN_ACTIVE_INTERVAL
+                } else {
+                    PLUGIN_IDLE_INTERVAL
+                };
                 let wait = ed
                     .plugins
                     .next_idle_wake()
-                    .map(|w| w.clamp(std::time::Duration::from_millis(16), PLUGIN_IDLE_INTERVAL))
-                    .unwrap_or(PLUGIN_IDLE_INTERVAL);
+                    .map(|w| w.clamp(PLUGIN_ACTIVE_INTERVAL, idle_cap))
+                    .unwrap_or(idle_cap);
                 let elapsed = frame_start.map(|s| s.elapsed()).unwrap_or_default();
                 let remain = wait.saturating_sub(elapsed);
                 if remain.is_zero() {
@@ -5843,6 +5915,35 @@ impl RoStudioApp {
                 }
             }
         }
+    }
+
+    fn refresh_plugin_widget_activity(&mut self, ctx: &egui::Context, frame_start: Option<Instant>) {
+        let ptr_pos = ctx.input(|i| i.pointer.latest_pos().or_else(|| i.pointer.interact_pos()));
+        let mut any_open = false;
+        let mut hovered = false;
+        for (_, rect) in self.ed.plugin_widget_rects() {
+            any_open = true;
+            if ptr_pos.is_some_and(|p| rect.contains(p)) {
+                hovered = true;
+            }
+        }
+        let interactive_on_widget = hovered
+            && ctx.input(|i| {
+                i.pointer.any_down()
+                    || i.pointer.any_pressed()
+                    || i.pointer.any_released()
+                    || i.pointer.any_click()
+                    || i.smooth_scroll_delta != egui::Vec2::ZERO
+            });
+        self.any_plugin_widget_open = any_open;
+        self.plugin_widget_hovered_or_focused = hovered
+            || self.ed.plugin_ui.has_text_focus()
+            || self.ed.plugin_ui.core_pointer_over_sink();
+        if self.ed.plugin_ui.has_queued_input() || interactive_on_widget {
+            self.last_plugin_input = Some(Instant::now());
+            ctx.request_repaint();
+        }
+        self.schedule_plugin_repaint(ctx, frame_start);
     }
 
     /// One frame, in eframe's window or offscreen (src/offscreen.rs).
@@ -6112,20 +6213,23 @@ impl RoStudioApp {
         }
         self.watchdog.stage("Play tick", "plugins");
         if !self.play_fills_screen() {
-            let ed = &mut self.ed;
-            if ctx.input(|i| i.viewport().visible() != Some(false)) && !ed.on_start_page() {
+            if ctx.input(|i| i.viewport().visible() != Some(false)) && !self.ed.on_start_page() {
                 let sep_dragged_tick = ctx.data(|d| d.get_temp::<bool>(egui::Id::new("egui_dock_separator_dragged")).unwrap_or(false));
-                if (!sep_dragged_tick && !std::mem::take(&mut self.plugins_ticked_between_frames)) || ed.plugin_ui.has_queued_input() {
-                    let rev_before = ed.game.doc.revision;
-                    Self::tick_plugins(ed, &mut self.last_plugin_tick, now);
-                    ed.edit_audio_tick();
-                    if ed.plugin_ui.has_queued_input() || (ed.game.doc.revision != rev_before && ed.plugins.active_plugin().is_some()) {
+                if (!sep_dragged_tick && !std::mem::take(&mut self.plugins_ticked_between_frames)) || self.ed.plugin_ui.has_queued_input() {
+                    let rev_before = self.ed.game.doc.revision;
+                    Self::tick_plugins(&mut self.ed, &mut self.last_plugin_tick, now);
+                    self.ed.edit_audio_tick();
+                    if self.ed.plugin_ui.has_queued_input()
+                        || self.plugin_widget_hovered_or_focused
+                        || (self.ed.game.doc.revision != rev_before && self.ed.plugins.active_plugin().is_some())
+                    {
                         ctx.request_repaint();
                     }
                 }
-                Self::schedule_plugin_repaint(ed, &ctx, Some(now));
+                self.schedule_plugin_repaint(&ctx, Some(now));
             }
             self.watchdog.stage("plugins", "project and scene synchronization");
+            let ed = &mut self.ed;
             ed.project_tick();
             ed.file_sync_tick();
             ed.template_preview_tick();
@@ -7117,6 +7221,7 @@ impl RoStudioApp {
             }
             self.ed.plugin_drag_tick(&ctx);
             self.ed.plugin_widget_shots(&ctx);
+            self.refresh_plugin_widget_activity(&ctx, Some(now));
         }
         self.ed.ui.panels_open.clear();
         for (t, name) in [
@@ -7779,7 +7884,12 @@ impl RoStudioApp {
             modal_open,
             pm_filter,
             |ui, tab| match *tab {
-                Tab::Plugin(n) => self.ed.plugin_widget_ui(ui, n),
+                Tab::Plugin(n) => {
+                    self.ed.plugin_widget_ui(ui, n);
+                    if self.ed.plugin_ui.has_queued_input() {
+                        ui.ctx().request_repaint();
+                    }
+                }
                 Tab::AnimEditor => self.ed.anim_editor_panel_ui(ui),
                 _ => {}
             },
@@ -7825,6 +7935,7 @@ impl RoStudioApp {
             }
             self.ed.plugin_drag_tick(ctx);
             self.ed.plugin_widget_shots(ctx);
+            self.refresh_plugin_widget_activity(ctx, Some(frame_start));
         }
 
         // Track RuANIMATOR's current floating rect if visible.

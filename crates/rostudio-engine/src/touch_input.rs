@@ -73,6 +73,15 @@ pub const STALE_POINTER_ON_NEW_START: Duration = Duration::from_millis(1500);
 const STALE_FOREIGN_TIMEOUT: Duration = Duration::from_secs(2);
 /// On `TouchPhase::Cancel`, prune any other UI/viewport touches idle longer than this.
 const CANCEL_ORPHAN_AGE: Duration = Duration::from_millis(500);
+/// Maximum frames to defer viewport `Pending -> Look` so async `plugin_tick`
+/// can update `Zones::handle_hover` on gizmo touch-down.
+const HANDLE_HOVER_DEFER_FRAMES: u64 = 3;
+/// Wall-clock cap for gizmo `handle_hover` deferral beyond the mandatory 1-frame pass
+/// so low-FPS devices never feel sluggish when starting a camera orbit.
+const HANDLE_HOVER_DEFER_MAX: Duration = Duration::from_millis(60);
+/// Movement distance (points) before `HOLD` that distinguishes a slow UI panel scroll
+/// from a motionless hold-then-drag.
+const UI_SLOW_SCROLL_DETECT: f32 = 4.0;
 /// Still for this long on the chrome: a right click (a context menu).
 pub const LONG_PRESS: Duration = Duration::from_millis(mech::TOUCH_LONG_PRESS_MS);
 /// A fling slower than this (points / s) stops.
@@ -196,6 +205,13 @@ struct Pointer {
     id: TouchId,
     start: Pos2,
     pos: Pos2,
+    /// Last finger position for which a `MouseWheel` scroll delta was emitted.
+    /// Updated on every emitted wheel event so cumulative scroll matches 1:1
+    /// with finger travel in logical pixels.
+    last_scroll_pos: Pos2,
+    /// True if the finger moved noticeably before `HOLD` elapsed, distinguishing
+    /// a slow UI scroll from a motionless hold-then-drag.
+    moved_before_hold: bool,
     since: Instant,
     start_frame: u64,
     in_view: bool,
@@ -366,13 +382,41 @@ impl Touch {
     pub fn filter(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput, frame_no: u64) {
         let now = Instant::now();
         // Prune orphaned foreign touches when the layer is enabled so a missed lift
-        // during Start Page -> Editor transition never permanently bypasses `filter`.
+        // during Start Page -> Editor transition, touch cancellation, or panel switch
+        // never permanently bypasses `filter` and freezes `DragScroll::Never` panels.
         if !self.off && !self.foreign.is_empty() {
             self.foreign.retain(|id| {
                 self.foreign_last_seen
                     .get(id)
                     .is_some_and(|t| now.saturating_duration_since(*t) < STALE_FOREIGN_TIMEOUT)
             });
+            let has_start = raw
+                .events
+                .iter()
+                .any(|ev| matches!(ev, Event::Touch { phase: TouchPhase::Start, .. }));
+            if has_start && self.active.is_empty() {
+                // Keep only foreign IDs that are actively moving in this exact batch;
+                // any silent foreign ID when a fresh touch begins is orphaned.
+                let moving_foreign: BTreeSet<TouchId> = raw
+                    .events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        Event::Touch { id, phase: TouchPhase::Move, .. }
+                            if self.foreign.contains(id) =>
+                        {
+                            Some(*id)
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                self.foreign.retain(|id| moving_foreign.contains(id));
+            }
+            // If the OS reused a TouchId for a new Start, it is no longer foreign.
+            for ev in &raw.events {
+                if let Event::Touch { id, phase: TouchPhase::Start, .. } = ev {
+                    self.foreign.remove(id);
+                }
+            }
             self.foreign_last_seen.retain(|id, _| self.foreign.contains(id));
         }
         // Switched off, or fingers from then still down: egui gets the
@@ -388,8 +432,17 @@ impl Touch {
                 match ev {
                     Event::Touch { id, phase: TouchPhase::Start, .. } => {
                         self.last_touch = Some(now);
-                        self.foreign.insert(*id);
-                        self.foreign_last_seen.insert(*id, now);
+                        if self.off {
+                            // Prune stale foreign IDs when a fresh touch begins while off.
+                            self.foreign.retain(|fid| {
+                                self.foreign_last_seen
+                                    .get(fid)
+                                    .is_some_and(|t| now.saturating_duration_since(*t) < STALE_FOREIGN_TIMEOUT)
+                            });
+                            self.foreign.insert(*id);
+                            self.foreign_last_seen.insert(*id, now);
+                            self.foreign_last_seen.retain(|fid, _| self.foreign.contains(fid));
+                        }
                     }
                     Event::Touch { id, phase: TouchPhase::Move, .. } => {
                         self.last_touch = Some(now);
@@ -401,6 +454,14 @@ impl Touch {
                         self.last_touch = Some(now);
                         self.foreign.remove(id);
                         self.foreign_last_seen.remove(id);
+                        if matches!(ev, Event::Touch { phase: TouchPhase::Cancel, .. }) {
+                            self.foreign.retain(|fid| {
+                                self.foreign_last_seen
+                                    .get(fid)
+                                    .is_some_and(|t| now.saturating_duration_since(*t) < CANCEL_ORPHAN_AGE)
+                            });
+                            self.foreign_last_seen.retain(|fid, _| self.foreign.contains(fid));
+                        }
                     }
                     Event::WindowFocused(false) => {
                         self.foreign.clear();
@@ -642,6 +703,8 @@ impl Touch {
                         id,
                         start: pos,
                         pos,
+                        last_scroll_pos: pos,
+                        moved_before_hold: false,
                         since: now,
                         start_frame: frame_no,
                         in_view,
@@ -710,8 +773,20 @@ impl Touch {
                 }
                 match p.mode {
                     Mode::Pending => {
-                        let in_core_scroll_start = p.in_view
-                            && fresh_zones
+                        let dist = (pos - p.start).length();
+                        let elapsed = now.duration_since(p.since);
+                        if !p.in_view && elapsed < HOLD && dist >= UI_SLOW_SCROLL_DETECT {
+                            p.moved_before_hold = true;
+                        }
+                        // Immediately lock into gizmo drag once `handle_hover` becomes true
+                        // on a viewport touch-down, even before movement slop is exceeded.
+                        if p.in_view && fresh_zones && self.zones.handle_hover {
+                            out.push(Event::PointerMoved(p.start));
+                            out.push(button(p.start, PointerButton::Primary, true));
+                            p.mode = Mode::Press;
+                            return owner == Some(TouchOwner::Ui);
+                        }
+                        let in_core_scroll_start = fresh_zones
                             && self.zones.core_scroll.iter().any(|r| r.contains(p.start));
                         let slop = if in_core_scroll_start {
                             UI_TAP_SLOP
@@ -722,19 +797,22 @@ impl Touch {
                         } else {
                             UI_TAP_SLOP
                         };
-                        if (pos - p.start).length() > slop {
+                        if dist > slop {
                             let in_direct = fresh_zones && self.zones.direct_drag.iter().any(|r| r.contains(p.start));
                             let in_core_scroll = fresh_zones && !in_direct && self.zones.core_scroll.iter().any(|r| r.contains(p.start));
-                            if p.in_view && in_core_scroll {
-                                // Finger landed inside a CoreGui plugin ScrollingFrame (e.g.
-                                // Moon Animator track list): scroll the list instead of
-                                // orbiting the 3D camera.
+                            let defer_for_handle = frame_no <= p.start_frame.saturating_add(1)
+                                || (frame_no <= p.start_frame.saturating_add(HANDLE_HOVER_DEFER_FRAMES)
+                                    && elapsed < HANDLE_HOVER_DEFER_MAX);
+                            if in_core_scroll {
+                                // Finger landed inside a CoreGui plugin ScrollingFrame:
+                                // scroll the list instead of orbiting the 3D camera or pressing.
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(wheel(Vec2::ZERO, TouchPhase::Start));
                                 out.push(wheel(pos - p.start, TouchPhase::Move));
+                                p.last_scroll_pos = pos;
                                 p.mode = Mode::Scroll;
                             } else if p.in_view && (self.zones.handle_hover || self.zones.plugin_exclusive_mouse || in_direct) {
-                                // Finger landed on a 3D transform gizmo, Roblox plugin
+                                // Finger landed on a 3D transform gizmo, plugin
                                 // ArcHandles / Handles ring, CoreGui plugin drag handle/slider,
                                 // or an active exclusive-mouse plugin: drag with Primary
                                 // instead of orbiting the camera!
@@ -744,18 +822,20 @@ impl Touch {
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Primary, true));
                                 p.mode = Mode::Press;
-                            } else if p.in_view && frame_no <= p.start_frame.saturating_add(1) {
-                                // Defer Pending -> Look across 1 full viewport pass so
-                                // newly hovered 3D gizmo handles and adornments can
-                                // hit-test p.start before falling back to Mode::Look.
+                            } else if p.in_view && defer_for_handle {
+                                // Defer Pending -> Look across up to HANDLE_HOVER_DEFER_FRAMES
+                                // frames (capped at HANDLE_HOVER_DEFER_MAX beyond frame +1) so
+                                // async plugin_tick and 3D gizmo hover checks can confirm
+                                // handle_hover at p.start before falling back to Mode::Look.
                                 ctx.request_repaint();
                             } else if p.in_view {
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Secondary, true));
                                 out.push(Event::PointerMoved(pos));
                                 p.mode = Mode::Look;
-                            } else if now.duration_since(p.since) >= HOLD || self.zones.direct_drag.iter().any(|r| r.contains(p.start)) {
-                                // Held, then moved: a drag from where it landed.
+                            } else if in_direct || (elapsed >= HOLD && !p.moved_before_hold) {
+                                // Explicit direct_drag handle (slider/splitter/title bar), or
+                                // motionless hold >= HOLD followed by a drag from where it landed.
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Primary, true));
                                 out.push(Event::PointerMoved(pos));
@@ -764,16 +844,20 @@ impl Touch {
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(wheel(Vec2::ZERO, TouchPhase::Start));
                                 out.push(wheel(pos - p.start, TouchPhase::Move));
+                                p.last_scroll_pos = pos;
                                 p.mode = Mode::Scroll;
                             }
                         }
                     }
                     Mode::Scroll => {
-                        let last = p.samples.iter().rev().nth(1).map(|(_, q)| *q).unwrap_or(pos);
-                        // Keep pointer pinned to p.start so scrolling never stops if the finger
-                        // leaves the panel and never leaks wheel events into the 3D viewport.
-                        out.push(Event::PointerMoved(p.start));
-                        out.push(wheel(pos - last, TouchPhase::Move));
+                        let delta = pos - p.last_scroll_pos;
+                        if delta != Vec2::ZERO {
+                            p.last_scroll_pos = pos;
+                            // Keep pointer pinned to p.start so scrolling never stops if the finger
+                            // leaves the panel and never leaks wheel events into the 3D viewport.
+                            out.push(Event::PointerMoved(p.start));
+                            out.push(wheel(delta, TouchPhase::Move));
+                        }
                     }
                     Mode::Look | Mode::Press => out.push(Event::PointerMoved(pos)),
                     Mode::Done => {
@@ -794,6 +878,8 @@ impl Touch {
             TouchPhase::End | TouchPhase::Cancel => {
                 self.active.remove(&id);
                 self.last_seen.remove(&id);
+                self.foreign.remove(&id);
+                self.foreign_last_seen.remove(&id);
                 let owner = self.owners.remove(&id);
                 if phase == TouchPhase::Cancel {
                     self.prune_stale_touches(now, CANCEL_ORPHAN_AGE, out);
@@ -845,6 +931,13 @@ impl Touch {
                         self.gone = true;
                     }
                     Mode::Scroll => {
+                        if phase == TouchPhase::End {
+                            let final_delta = pos - p.last_scroll_pos;
+                            if final_delta != Vec2::ZERO {
+                                out.push(Event::PointerMoved(p.start));
+                                out.push(wheel(final_delta, TouchPhase::Move));
+                            }
+                        }
                         let vel = fling_velocity(&p.samples, now);
                         if phase == TouchPhase::End && vel.length() > FLING_STOP * 2.0 {
                             // Keep fling pinned to p.start (never p.pos) so a swipe
@@ -893,15 +986,26 @@ impl Touch {
             if p.mode == Mode::Pending {
                 let held = now.duration_since(p.since);
                 let on_handle = p.in_view && self.zones.frame == frame_no && self.zones.handle_hover;
+                let defer_for_handle = frame_no <= p.start_frame.saturating_add(1)
+                    || (frame_no <= p.start_frame.saturating_add(HANDLE_HOVER_DEFER_FRAMES)
+                        && held < HANDLE_HOVER_DEFER_MAX);
                 if p.in_view && (held >= HOLD || on_handle) {
-                    // On the 3D view the press goes out at the hold: a part
-                    // is grabbed where the finger rests, then dragged.
+                    // On the 3D view, lock into Primary press immediately once
+                    // handle_hover confirms or HOLD elapses. Omit trailing
+                    // PointerMoved(p.pos) on handle_hover so adornments hit-test p.start.
                     out.push(Event::PointerMoved(p.start));
                     out.push(button(p.start, PointerButton::Primary, true));
-                    if p.pos != p.start {
+                    if !on_handle && p.pos != p.start {
                         out.push(Event::PointerMoved(p.pos));
                     }
                     p.mode = Mode::Press;
+                } else if p.in_view && (p.pos - p.start).length() > SLOP && !defer_for_handle {
+                    // Deferral window expired with no handle_hover confirmation:
+                    // transition cleanly to Mode::Look even if no new Move arrived.
+                    out.push(Event::PointerMoved(p.start));
+                    out.push(button(p.start, PointerButton::Secondary, true));
+                    out.push(Event::PointerMoved(p.pos));
+                    p.mode = Mode::Look;
                 } else if !p.in_view && held >= LONG_PRESS {
                     // On the chrome a still finger is a right click where
                     // it landed (context menus); the press for a drag waits
@@ -911,6 +1015,8 @@ impl Touch {
                     out.push(button(p.start, PointerButton::Secondary, true));
                     out.push(button(p.start, PointerButton::Secondary, false));
                     p.mode = Mode::Done;
+                } else if p.in_view && (p.pos - p.start).length() > SLOP {
+                    ctx.request_repaint();
                 } else {
                     let next = if p.in_view { HOLD } else { LONG_PRESS };
                     ctx.request_repaint_after(next.saturating_sub(held).max(Duration::from_millis(16)));
@@ -965,6 +1071,13 @@ impl Touch {
         }
         self.off = !on;
         if on {
+            let now = Instant::now();
+            self.foreign.retain(|id| {
+                self.foreign_last_seen
+                    .get(id)
+                    .is_some_and(|t| now.saturating_duration_since(*t) < STALE_FOREIGN_TIMEOUT)
+            });
+            self.foreign_last_seen.retain(|id, _| self.foreign.contains(id));
             return;
         }
         let mut out: Vec<Event> = Vec::new();
@@ -1581,17 +1694,17 @@ mod tests {
         let mut t = Touch::default();
         t.zones = Zones { viewport: Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0)), frame: 1, ..Default::default() };
         run(&mut t, &ctx, vec![touch(1, TouchPhase::Start, Pos2::new(100.0, 100.0))]);
-        // Frame start_frame + 1 (frame 2) still defers Pending -> Look so the viewport
-        // has 1 full pass to hover-test 3D gizmos/adornments at p.start.
+        // Frames within HANDLE_HOVER_DEFER_FRAMES (frames 2..=4) still defer Pending -> Look
+        // so the viewport and async plugin_tick can hover-test 3D gizmos/adornments at p.start.
         t.zones.frame = 2;
         let mut raw_defer = egui::RawInput { events: vec![touch(1, TouchPhase::Move, Pos2::new(125.0, 100.0))], ..Default::default() };
         t.filter(&ctx, &mut raw_defer, 2);
         assert_eq!(t.mode(), Some(Mode::Pending), "{:?}", raw_defer.events);
         assert!(buttons(&raw_defer.events).is_empty(), "{:?}", raw_defer.events);
-        // Frame start_frame + 2 (frame 3) completes deferral and enters Mode::Look.
-        t.zones.frame = 3;
+        // Frame start_frame + HANDLE_HOVER_DEFER_FRAMES + 1 (frame 5) completes deferral and enters Mode::Look.
+        t.zones.frame = 5;
         let mut raw = egui::RawInput { events: vec![touch(1, TouchPhase::Move, Pos2::new(140.0, 100.0))], ..Default::default() };
-        t.filter(&ctx, &mut raw, 3);
+        t.filter(&ctx, &mut raw, 5);
         let out = raw.events;
         assert!(out.iter().any(|e| matches!(e, Event::PointerButton { button: PointerButton::Secondary, pressed: true, .. })), "{out:?}");
         let out = run(&mut t, &ctx, vec![touch(1, TouchPhase::End, Pos2::new(140.0, 100.0))]);
@@ -2258,7 +2371,7 @@ mod tests {
             ..Default::default()
         };
 
-        // 1-finger drag in unobstructed viewport (off gizmo handle) enters Mode::Look after 1-frame deferral.
+        // 1-finger drag in unobstructed viewport (off gizmo handle) enters Mode::Look after deferral.
         let start = Pos2::new(360.0, 240.0);
         let moved = Pos2::new(420.0, 240.0);
         let mut raw1 = egui::RawInput {
@@ -2268,12 +2381,12 @@ mod tests {
         t.filter(&ctx, &mut raw1, 1);
         assert_eq!(t.mode(), Some(Mode::Pending));
 
-        t.zones.frame = 3;
+        t.zones.frame = 5;
         let mut raw2 = egui::RawInput {
             events: vec![touch(101, TouchPhase::Move, moved)],
             ..Default::default()
         };
-        t.filter(&ctx, &mut raw2, 3);
+        t.filter(&ctx, &mut raw2, 5);
         assert_eq!(t.mode(), Some(Mode::Look), "1-finger background drag while animating must enter Mode::Look");
         assert!(
             raw2.events.iter().any(|e| matches!(
@@ -2323,5 +2436,158 @@ mod tests {
         };
         t.filter(&ctx, &mut raw6, 7);
         assert_eq!(t.mode(), Some(Mode::Press), "dragging an actual gizmo handle must enter Mode::Press");
+    }
+
+    #[test]
+    fn orphaned_foreign_touch_is_cleared_on_new_start_and_never_freezes_panel_scroll() {
+        let ctx = egui::Context::default();
+        let mut t = Touch::default();
+        let mut raw = egui::RawInput::default();
+        // Start Page (touch layer off): touch 1 starts, then its End is lost during transition.
+        t.set_enabled(false, &mut raw);
+        run(&mut t, &ctx, vec![touch(1, TouchPhase::Start, Pos2::new(50.0, 50.0))]);
+        assert!(t.foreign.contains(&TouchId(1)));
+        // Switch to Editor (touch layer on) with orphaned touch 1 still in `foreign`
+        // and well within STALE_FOREIGN_TIMEOUT.
+        t.set_enabled(true, &mut raw);
+
+        // User starts a brand-new single-finger scroll on Explorer/Properties (touch 2).
+        // Must clear orphaned foreign touch 1 immediately and synthesize MouseWheel scroll.
+        let out_start = run(
+            &mut t,
+            &ctx,
+            vec![
+                touch(2, TouchPhase::Start, Pos2::new(100.0, 200.0)),
+                button(Pos2::new(100.0, 200.0), PointerButton::Primary, true),
+            ],
+        );
+        assert!(t.foreign.is_empty(), "orphaned foreign ID must be cleared on fresh Start");
+        assert!(buttons(&out_start).is_empty(), "winit synthetic button must be suppressed: {out_start:?}");
+
+        let out_move = run(&mut t, &ctx, vec![touch(2, TouchPhase::Move, Pos2::new(100.0, 245.0))]);
+        assert_eq!(t.mode(), Some(Mode::Scroll));
+        let wheel_y: f32 = out_move
+            .iter()
+            .filter_map(|e| match e {
+                Event::MouseWheel { delta, .. } => Some(delta.y),
+                _ => None,
+            })
+            .sum();
+        assert!((wheel_y - 45.0).abs() < 1e-3, "expected 45pt scroll delta, got {wheel_y}: {out_move:?}");
+
+        // Also verify reused TouchId (same ID as orphaned foreign touch) recovers immediately.
+        t.set_enabled(false, &mut raw);
+        run(&mut t, &ctx, vec![touch(7, TouchPhase::Start, Pos2::new(20.0, 20.0))]);
+        t.set_enabled(true, &mut raw);
+        assert!(t.foreign.contains(&TouchId(7)));
+        run(&mut t, &ctx, vec![touch(7, TouchPhase::Start, Pos2::new(100.0, 100.0))]);
+        assert!(!t.foreign.contains(&TouchId(7)));
+        let out_reused = run(&mut t, &ctx, vec![touch(7, TouchPhase::Move, Pos2::new(100.0, 135.0))]);
+        assert_eq!(t.mode(), Some(Mode::Scroll), "reused TouchId must scroll normally: {out_reused:?}");
+    }
+
+    #[test]
+    fn scroll_delta_matches_finger_travel_one_to_one_with_coalesced_moves_and_slow_scroll() {
+        let ctx = egui::Context::default();
+        let mut t = Touch::default();
+        let sum_wheel = |events: &[Event]| -> Vec2 {
+            events.iter().fold(Vec2::ZERO, |acc, e| match e {
+                Event::MouseWheel { delta, .. } => acc + *delta,
+                _ => acc,
+            })
+        };
+
+        // Start at (100, 200), move with sub-slop steps, coalesced/duplicate moves in one frame,
+        // and final End offset -> total MouseWheel sum must match exact finger displacement (1:1).
+        let mut total = Vec2::ZERO;
+        run(&mut t, &ctx, vec![touch(1, TouchPhase::Start, Pos2::new(100.0, 200.0))]);
+        // Slow initial movement before HOLD, then crossing slop after HOLD must still scroll.
+        total += sum_wheel(&run(&mut t, &ctx, vec![touch(1, TouchPhase::Move, Pos2::new(100.0, 206.0))]));
+        std::thread::sleep(HOLD + Duration::from_millis(15));
+        total += sum_wheel(&run(
+            &mut t,
+            &ctx,
+            vec![
+                touch(1, TouchPhase::Move, Pos2::new(100.0, 220.0)),
+                touch(1, TouchPhase::Move, Pos2::new(100.0, 220.0)),
+                touch(1, TouchPhase::Move, Pos2::new(104.0, 245.0)),
+                touch(1, TouchPhase::Move, Pos2::new(112.0, 280.0)),
+            ],
+        ));
+        assert_eq!(t.mode(), Some(Mode::Scroll), "slow scroll moving before HOLD must enter Mode::Scroll, not Mode::Press");
+        total += sum_wheel(&run(&mut t, &ctx, vec![touch(1, TouchPhase::End, Pos2::new(115.0, 295.0))]));
+        assert!(
+            (total.x - 15.0).abs() < 1e-3 && (total.y - 95.0).abs() < 1e-3,
+            "expected exact 1:1 scroll delta (15.0, 95.0), got {total:?}"
+        );
+    }
+
+    #[test]
+    fn gizmo_touch_down_defers_across_plugin_tick_frames_and_locks_until_release() {
+        let ctx = egui::Context::default();
+        let mut t = Touch::default();
+        let view = Rect::from_min_max(Pos2::ZERO, Pos2::new(800.0, 500.0));
+        t.zones = Zones {
+            viewport: view,
+            playing: false,
+            handle_hover: false,
+            frame: 1,
+            ..Default::default()
+        };
+        let start = Pos2::new(300.0, 250.0);
+
+        // Frame 1: touch lands on a plugin gizmo before plugin_tick sets handle_hover.
+        let mut raw1 = egui::RawInput {
+            events: vec![touch(50, TouchPhase::Start, start)],
+            ..Default::default()
+        };
+        t.filter(&ctx, &mut raw1, 1);
+        assert_eq!(t.mode(), Some(Mode::Pending));
+
+        // Frames 2 & 3: finger moves past SLOP while handle_hover is still false;
+        // must stay deferred in Mode::Pending (never falling through to Mode::Look).
+        for (frame, x) in [(2u64, 320.0f32), (3u64, 335.0f32)] {
+            t.zones.frame = frame;
+            let mut raw = egui::RawInput {
+                events: vec![touch(50, TouchPhase::Move, Pos2::new(x, 250.0))],
+                ..Default::default()
+            };
+            t.filter(&ctx, &mut raw, frame);
+            assert_eq!(t.mode(), Some(Mode::Pending), "frame {frame} must defer for async handle_hover");
+            assert!(buttons(&raw.events).is_empty(), "frame {frame} must not emit camera Look: {:?}", raw.events);
+        }
+
+        // Frame 4 (within HANDLE_HOVER_DEFER_FRAMES): plugin_tick confirms handle_hover = true.
+        // Must lock immediately into Mode::Press (Primary at p.start).
+        t.zones.frame = 4;
+        t.zones.handle_hover = true;
+        let mut raw4 = egui::RawInput {
+            events: vec![touch(50, TouchPhase::Move, Pos2::new(350.0, 250.0))],
+            ..Default::default()
+        };
+        t.filter(&ctx, &mut raw4, 4);
+        assert_eq!(t.mode(), Some(Mode::Press), "must lock into gizmo drag once handle_hover is confirmed");
+        assert_eq!(buttons(&raw4.events), vec![(PointerButton::Primary, true)], "{:?}", raw4.events);
+
+        // Frame 5: even if handle_hover drops to false mid-drag, gizmo drag stays locked until release.
+        t.zones.frame = 5;
+        t.zones.handle_hover = false;
+        let mut raw5 = egui::RawInput {
+            events: vec![touch(50, TouchPhase::Move, Pos2::new(410.0, 250.0))],
+            ..Default::default()
+        };
+        t.filter(&ctx, &mut raw5, 5);
+        assert_eq!(t.mode(), Some(Mode::Press), "active gizmo drag must stay locked when handle_hover clears");
+        assert!(buttons(&raw5.events).is_empty(), "{:?}", raw5.events);
+
+        // Frame 6: release ends the Primary drag cleanly.
+        t.zones.frame = 6;
+        let mut raw6 = egui::RawInput {
+            events: vec![touch(50, TouchPhase::End, Pos2::new(410.0, 250.0))],
+            ..Default::default()
+        };
+        t.filter(&ctx, &mut raw6, 6);
+        assert_eq!(buttons(&raw6.events), vec![(PointerButton::Primary, false)], "{:?}", raw6.events);
+        assert_eq!(t.mode(), None);
     }
 }

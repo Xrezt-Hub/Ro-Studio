@@ -977,12 +977,15 @@ impl Game {
             .and_then(|s| s.server.as_ref())
             .and_then(|sv| sv.world.as_ref())
             .and_then(|w| w.teleport_arrival.clone());
-        let place_title = self
-            .play
-            .as_ref()
-            .and_then(|s| s.saved_doc.as_ref())
-            .map(|d| d.title.clone())
-            .unwrap_or_else(|| self.doc.title.clone());
+        let place_title = {
+            let raw = self
+                .play
+                .as_ref()
+                .and_then(|s| s.saved_doc.as_ref())
+                .map(|d| d.title.as_str())
+                .unwrap_or(self.doc.title.as_str());
+            strip_play_title_suffix(raw).to_owned()
+        };
 
         let mut client_rt = match new_side_seeded(
             RunMode::Play,
@@ -1003,6 +1006,7 @@ impl Game {
                 world.groups = groups;
             }
             world.teleport_arrival = shared_arrival;
+            world.avatar = self.account.avatar().cloned();
         }
 
         let client_title = format!("{place_title} (Play: Client {})", client_idx + 1);
@@ -1419,9 +1423,10 @@ impl Game {
         // session's copy is made; the edit document is what Stop brings back)
         let mut edit_doc = teleport.map(|t| std::mem::replace(&mut self.doc, t.doc));
         let label = if two { "Play" } else { "Run" };
+        let base_title = strip_play_title_suffix(&self.doc.title).to_owned();
         let mut server_doc = self
             .doc
-            .clone_for_play(format!("{} ({label}: Server)", self.doc.title));
+            .clone_for_play(format!("{base_title} ({label}: Server)"));
         // Roblox's default PlayerModule, PlayerScriptsLoader and
         // RbxCharacterSounds join StarterPlayerScripts, as Studio does.
         // Every Roblox DataModel has these services, even when the file
@@ -1512,9 +1517,9 @@ impl Game {
             Vec::with_capacity(n_clients);
         for idx in 0..n_clients {
             let title = if n_clients > 1 {
-                format!("{} ({label}: Client {})", self.doc.title, idx + 1)
+                format!("{base_title} ({label}: Client {})", idx + 1)
             } else {
-                format!("{} ({label}: Client)", self.doc.title)
+                format!("{base_title} ({label}: Client)")
             };
             let (mut cdoc, cmap) = replicate::initial_client(&server_doc, title);
             let _ = rostudio_core::doc::workspace_server_authority(&cdoc);
@@ -1542,12 +1547,10 @@ impl Game {
             w.groups = groups.clone();
             w.avatar = self.account.avatar().cloned();
         }
-        for (idx, c) in client_runtimes.iter_mut().enumerate() {
+        for c in client_runtimes.iter_mut() {
             if let Some(w) = c.world.as_mut() {
                 w.groups = groups.clone();
-                if n_clients == 1 || idx == 0 {
-                    w.avatar = self.account.avatar().cloned();
-                }
+                w.avatar = self.account.avatar().cloned();
             }
         }
         physics.groups = groups;
@@ -2048,20 +2051,22 @@ impl Game {
         );
         // Signed in: the account's AccountAge, verified badge and membership,
         // as a signed-in Studio's Play gives its local player (players_chat).
-        if total == 1 {
-          if let Some(uid) = self.account.user_id() {
-            let id = rostudio_engine::runtime::domains::players_chat::account_identity(uid as i64, std::time::Duration::from_secs(5));
-            if let (Some(id), Some(inst)) = (id, self.doc.dom.get_by_ref_mut(player)) {
-                inst.properties.insert(ustr("AccountAge"), Variant::Int32(id.account_age));
-                inst.properties.insert(ustr("HasVerifiedBadge"), Variant::Bool(id.verified));
-                // Enum.MembershipType: None 0, Premium 4.
-                inst.properties.insert(
-                    ustr("MembershipType"),
-                    Variant::Enum(rbx_dom_weak::types::Enum::from_u32(if id.premium { 4 } else { 0 })),
-                );
+        if let Some(uid) = self.account.user_id() {
+            if let Some(inst) = self.doc.dom.get_by_ref_mut(player) {
                 inst.properties.insert(ustr("CharacterAppearanceId"), Variant::Int64(uid as i64));
             }
-          }
+            if total == 1 {
+                let id = rostudio_engine::runtime::domains::players_chat::account_identity(uid as i64, std::time::Duration::from_secs(5));
+                if let (Some(id), Some(inst)) = (id, self.doc.dom.get_by_ref_mut(player)) {
+                    inst.properties.insert(ustr("AccountAge"), Variant::Int32(id.account_age));
+                    inst.properties.insert(ustr("HasVerifiedBadge"), Variant::Bool(id.verified));
+                    // Enum.MembershipType: None 0, Premium 4.
+                    inst.properties.insert(
+                        ustr("MembershipType"),
+                        Variant::Enum(rbx_dom_weak::types::Enum::from_u32(if id.premium { 4 } else { 0 })),
+                    );
+                }
+            }
         }
         // The Player takes StarterPlayer's camera and control settings (Roblox docs, StarterPlayer).
         if let Some(sp) = self.doc.find_child(root, "StarterPlayer") {
@@ -2824,18 +2829,13 @@ impl Game {
                         "(or says what failed); stop and press Play again after it.",
                     ));
                 }
-                let single_client = self.play.as_ref().is_none_or(|s| s.client_count <= 1);
-                if single_client {
-                    self.dress_character(m);
-                }
+                self.dress_character(m);
                 // The avatar's equipped emotes (Humanoid:PlayEmote, /e, the
                 // emote wheel read them from here).
-                if single_client {
-                  if let Some(look) = self.account.avatar().filter(|l| !l.emotes.is_empty()).cloned() {
+                if let Some(look) = self.account.avatar().filter(|l| !l.emotes.is_empty()).cloned() {
                     if let Some(h) = self.doc.dom.descendants_of(m).find(|i| i.class == "Humanoid").map(|i| i.referent()) {
                         self.doc.dom.insert(h, rostudio_engine::avatar::emote_description(&look));
                     }
-                  }
                 }
                 m
             }
@@ -3067,15 +3067,25 @@ impl Game {
                         _ => None,
                     },
                 );
+            let cam_type_is_default = ccam.is_some_and(|cam| {
+                self.play
+                    .as_ref()
+                    .and_then(|s| s.other_doc.as_ref())
+                    .map(|cd| match cd.prop(cam, "CameraType") {
+                        None => true,
+                        Some(Variant::Enum(e)) => e.to_u32() == 0,
+                        _ => false,
+                    })
+                    .unwrap_or(false)
+            });
             self.with_side(Side::Client, |rt, _, _| {
                 if let (Some(cam), Some(h)) = (ccam, chum) {
-                    if first {
-                        // In Studio Play, the client's first character load (when
-                        // CameraSubject was nil, e.g. CharacterAutoLoads = false)
-                        // resets CurrentCamera.CameraType back to Custom so the
-                        // default camera controller follows the new character even
-                        // if a pre-spawn loading script set Scriptable. Subsequent
-                        // respawns preserve CameraType.
+                    if first && cam_type_is_default {
+                        // Only promote CurrentCamera.CameraType to Custom on
+                        // first character spawn if it is still unset or default
+                        // Fixed (0); preserve explicit script overrides such as
+                        // Enum.CameraType.Scriptable set by LocalScripts in
+                        // StarterPlayerScripts or ReplicatedFirst.
                         rt.apply_prop(
                             cam,
                             "CameraType",
@@ -6544,6 +6554,27 @@ impl Game {
     }
 }
 
+/// Strips any trailing ` (Play: ...)` or ` (Run: ...)` session suffix from a
+/// place title so multi-client and added-client titles never stack like
+/// `Baseplate (Play: Server) (Play: Client 2)`.
+fn strip_play_title_suffix(mut title: &str) -> &str {
+    loop {
+        let stripped = title.strip_suffix(')').and_then(|without_paren| {
+            let open = without_paren.rfind(" (")?;
+            let inner = &without_paren[open + 2..];
+            if inner.starts_with("Play: ") || inner.starts_with("Run: ") {
+                Some(&without_paren[..open])
+            } else {
+                None
+            }
+        });
+        match stripped {
+            Some(next) => title = next,
+            None => return title,
+        }
+    }
+}
+
 #[cfg(test)]
 mod client_start_order_tests {
     use crate::game::Game;
@@ -7628,7 +7659,7 @@ mod respawn_gui_tests {
     }
 
     #[test]
-    fn first_character_load_resets_camera_type_to_custom_but_respawn_preserves_scriptable() {
+    fn first_character_load_and_respawn_preserve_scriptable_camera_type() {
         let mut game = Game::new(None);
         let root = game.doc.dom.root_ref();
         let players = match game.doc.find_child(root, "Players") {
@@ -7674,9 +7705,8 @@ mod respawn_gui_tests {
             game.run_luau(
                 Side::Client,
                 r#"local cam = workspace.CurrentCamera
-                assert(cam.CameraType == Enum.CameraType.Custom, 'first load should reset to Custom, got ' .. tostring(cam.CameraType))
-                assert(cam.CameraSubject ~= nil and cam.CameraSubject:IsA('Humanoid'), 'subject should be Humanoid')
-                cam.CameraType = Enum.CameraType.Scriptable"#,
+                assert(cam.CameraType == Enum.CameraType.Scriptable, 'first load should preserve Scriptable, got ' .. tostring(cam.CameraType))
+                assert(cam.CameraSubject ~= nil and cam.CameraSubject:IsA('Humanoid'), 'subject should be Humanoid')"#,
             ),
             None
         );

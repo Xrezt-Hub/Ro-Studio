@@ -5205,10 +5205,38 @@ fn gui_rect(w: &World, r: Ref, depth: usize) -> ([f32; 2], [f32; 2]) {
                 ([bar.min.x, bar.min.y - inset], (bar.max - bar.min).to_array())
             }
             "ScreenGui" => ([0.0, 0.0], [screen[0], screen[1] - inset]),
-            "SurfaceGui" => match d.prop(r, "CanvasSize") {
-                Some(Variant::Vector2(v)) => ([0.0, 0.0], [v.x, v.y]),
-                _ => ([0.0, 0.0], [800.0, 600.0]),
-            },
+            "SurfaceGui" => {
+                // SizingMode: FixedSize 0 (CanvasSize), PixelsPerStud 1 (default).
+                let sizing_mode =
+                    rostudio_render::scene::enum_u32(d.prop(r, "SizingMode")).unwrap_or(1);
+                if sizing_mode == 1 {
+                    let host = match d.prop(r, "Adornee") {
+                        Some(Variant::Ref(a)) if !a.is_none() && d.exists(a) => Some(a),
+                        _ => Some(i.parent()),
+                    }
+                    .filter(|&h| d.class_of(h).is_some_and(|c| doc::is_a(&c, "BasePart")));
+                    if let Some(host) = host {
+                        let pps = rostudio_render::scene::f32_of(d.prop(r, "PixelsPerStud"))
+                            .unwrap_or(50.0);
+                        let sz = match d.prop(host, "Size") {
+                            Some(Variant::Vector3(v)) => [v.x.abs(), v.y.abs(), v.z.abs()],
+                            _ => [1.0, 1.0, 1.0],
+                        };
+                        let face =
+                            rostudio_render::scene::enum_u32(d.prop(r, "Face")).unwrap_or(5);
+                        let (w_studs, h_studs) = match face {
+                            0 | 3 => (sz[2], sz[1]),
+                            1 | 4 => (sz[0], sz[2]),
+                            _ => (sz[0], sz[1]),
+                        };
+                        return ([0.0, 0.0], [w_studs * pps, h_studs * pps]);
+                    }
+                }
+                match d.prop(r, "CanvasSize") {
+                    Some(Variant::Vector2(v)) => ([0.0, 0.0], [v.x, v.y]),
+                    _ => ([0.0, 0.0], [800.0, 600.0]),
+                }
+            }
             // A BillboardGui not drawn yet: its canvas is its Size in pixels
             // (the stud-scaled part needs the camera; the screen stands in).
             "BillboardGui" => match d.prop(r, "Size") {

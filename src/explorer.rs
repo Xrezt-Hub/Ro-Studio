@@ -567,7 +567,6 @@ impl Editor {
         let dragging = egui::DragAndDrop::has_payload_of_type::<DragRefs>(ui.ctx());
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() })
             .id_salt("explorer_scroll");
         if let Some(target) = self.explorer.scroll_to.take() {
             if let Some(idx) = rows.iter().position(|(r, _)| *r == target) {
@@ -737,7 +736,12 @@ impl Editor {
         };
         let expanded = self.explorer.expanded.contains(&r) || self.explorer.forced_open.contains(&r);
 
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_H), Sense::click_and_drag());
+        let row_sense = if cfg!(target_os = "android") && (!selected || self.explorer.multi_select) {
+            Sense::click()
+        } else {
+            Sense::click_and_drag()
+        };
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_H), row_sense);
         let painter = ui.painter_at(rect);
         // Drag over this row: above / into / below by the pointer's height.
         let drop_at = |y: f32| {

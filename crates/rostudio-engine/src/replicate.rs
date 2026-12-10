@@ -639,7 +639,18 @@ fn drain(server: &Document, client: &Runtime, map: &mut RepMap, budgeted: bool) 
         flush_refs(client, map);
     }
     map.frame_used += start.elapsed();
-    crate::anim_replicate::sync(&client.lua, std::mem::take(&mut map.anim_dirty));
+    let dirty = std::mem::take(&mut map.anim_dirty);
+    if !dirty.is_empty() {
+        let dirty: Vec<(Ref, usize)> = if let Some(w) = client.world_mut() {
+            dirty
+                .into_iter()
+                .filter(|&(c, _)| !is_in_local_character(w.d(), c))
+                .collect()
+        } else {
+            dirty
+        };
+        crate::anim_replicate::sync(&client.lua, dirty);
+    }
     created
 }
 
@@ -799,15 +810,22 @@ fn apply_op(
             };
             crate::runtime::domains::services::perf::net(true, false, crate::runtime::domains::services::perf::prop_bytes(&v));
             // An Animator's track slot: stored without Changed (hidden,
-            // NotScriptable), then the client's own tracks follow it.
+            // NotScriptable), then remote clients' tracks follow it. Suppress
+            // self-echo when the Animator belongs to this client's own
+            // `LocalPlayer.Character` so locally playing tracks aren't
+            // overwritten or duplicated by their mirrored server echo.
             if let Some(slot) = crate::anim_replicate::is_slot_prop(&name) {
                 if server.class_of(r).is_some_and(|k| k == "Animator") {
+                    let mut own_character = false;
                     if let Some(mut w) = client.world_mut() {
+                        own_character = is_in_local_character(w.d(), c);
                         if let Some(i) = w.dm().dom.get_by_ref_mut(c) {
                             i.properties.insert(rbx_dom_weak::ustr(&name), v);
                         }
                     }
-                    map.anim_dirty.push((c, slot));
+                    if !own_character {
+                        map.anim_dirty.push((c, slot));
+                    }
                     return;
                 }
             }
@@ -929,6 +947,23 @@ fn apply_op(
             }
         }
     }
+}
+
+/// Whether `target` is inside the client's `Players.LocalPlayer.Character`
+/// hierarchy (covering `Animator` under `Humanoid`, `AnimationController`, or
+/// directly under the character `Model`).
+fn is_in_local_character(d: &Document, target: Ref) -> bool {
+    let root = d.dom.root_ref();
+    d.find_child(root, "Players")
+        .and_then(|players| match d.prop(players, "LocalPlayer") {
+            Some(Variant::Ref(lp)) if d.exists(lp) => Some(lp),
+            _ => None,
+        })
+        .and_then(|lp| match d.prop(lp, "Character") {
+            Some(Variant::Ref(ch)) if d.exists(ch) => Some(ch),
+            _ => None,
+        })
+        .is_some_and(|ch| target == ch || d.is_ancestor(ch, target))
 }
 
 #[cfg(test)]
@@ -1641,5 +1676,97 @@ mod tests {
             }, "|")
         "#).eval().unwrap();
         assert_eq!(res, "true|false|true|0|1|1");
+    }
+
+    #[test]
+    fn mirrored_anim_publish_replicates_to_remote_and_suppresses_local_echo() {
+        let (s, c, mut map) = pair();
+        let (s_local_anim, s_local_ctrl_anim, s_remote_anim, s_local_player) = {
+            let mut sw = s.world_mut().unwrap();
+            let d = sw.dm();
+            let ws = d.workspace().unwrap();
+            let players = d.find_child(d.dom.root_ref(), "Players").unwrap();
+
+            let local_char = d.dom.insert(ws, InstanceBuilder::new("Model").with_name("LocalChar"));
+            let local_hum = d.dom.insert(local_char, InstanceBuilder::new("Humanoid"));
+            let local_anim = d.dom.insert(local_hum, InstanceBuilder::new("Animator"));
+            let local_ctrl = d.dom.insert(local_char, InstanceBuilder::new("AnimationController"));
+            let local_ctrl_anim = d.dom.insert(local_ctrl, InstanceBuilder::new("Animator"));
+
+            let remote_char = d.dom.insert(ws, InstanceBuilder::new("Model").with_name("RemoteChar"));
+            let remote_hum = d.dom.insert(remote_char, InstanceBuilder::new("Humanoid"));
+            let remote_anim = d.dom.insert(remote_hum, InstanceBuilder::new("Animator"));
+
+            let local_player = d.dom.insert(
+                players,
+                InstanceBuilder::new("Player")
+                    .with_name("LocalP")
+                    .with_property("Character", Variant::Ref(local_char)),
+            );
+            sw.record(RepOp::Parent(local_char));
+            sw.record(RepOp::Parent(remote_char));
+            sw.record(RepOp::Parent(local_player));
+            (local_anim, local_ctrl_anim, remote_anim, local_player)
+        };
+        sync(&s, &c, &mut map, false);
+
+        let c_local_player = map.s2c[&s_local_player];
+        let c_local_anim = map.s2c[&s_local_anim];
+        let c_local_ctrl_anim = map.s2c[&s_local_ctrl_anim];
+        let c_remote_anim = map.s2c[&s_remote_anim];
+        {
+            let mut cw = c.world_mut().unwrap();
+            let d = cw.dm();
+            let players = d.find_child(d.dom.root_ref(), "Players").unwrap();
+            d.dom
+                .get_by_ref_mut(players)
+                .unwrap()
+                .properties
+                .insert(ustr("LocalPlayer"), Variant::Ref(c_local_player));
+            assert!(is_in_local_character(d, c_local_anim));
+            assert!(is_in_local_character(d, c_local_ctrl_anim));
+            assert!(!is_in_local_character(d, c_remote_anim));
+        }
+
+        let snap = crate::anim_replicate::ClientTrackSnap {
+            track: Ref::new(),
+            id: "rbxtemp://test_anim".into(),
+            playing: true,
+            speed: 1.0,
+            target: 1.0,
+            fade: 0.0,
+            time: 0.0,
+            looped: true,
+            priority: 2,
+            play_gen: 1,
+        };
+        crate::anim_replicate::sync_from_client(&s.lua, s_local_anim, std::slice::from_ref(&snap));
+        crate::anim_replicate::sync_from_client(&s.lua, s_remote_anim, std::slice::from_ref(&snap));
+        crate::anim_replicate::publish(&s.lua);
+
+        {
+            let sw = s.world_mut().unwrap();
+            assert_eq!(
+                sw.d().prop(s_local_anim, "AnimationId0"),
+                Some(Variant::String("rbxtemp://test_anim".into()))
+            );
+            assert_eq!(
+                sw.d().prop(s_remote_anim, "AnimationId0"),
+                Some(Variant::String("rbxtemp://test_anim".into()))
+            );
+        }
+
+        sync(&s, &c, &mut map, false);
+        let client_tracks = crate::runtime::domains::anim::anim_tracks::replicated_state(&c.lua);
+        assert!(
+            !client_tracks.iter().any(|t| t.owner == c_local_anim),
+            "local player character animator must suppress mirrored server echo"
+        );
+        assert!(
+            client_tracks
+                .iter()
+                .any(|t| t.owner == c_remote_anim && t.playing && t.mirrored),
+            "remote character animator must receive mirrored replicated track"
+        );
     }
 }

@@ -161,9 +161,10 @@ pub fn publish(lua: &Lua) {
     let mut p = lua.app_data_mut::<Published>().expect("published slots");
     let mut by_owner: HashMap<Ref, Vec<&anim_tracks::TrackRep>> = HashMap::new();
     for r in &reps {
-        if r.mirrored {
-            continue;
-        }
+        // Publish both server-played and client-mirrored tracks (`r.mirrored`)
+        // so every remote client receives replicated animation slots. `publish`
+        // only runs on the server, and owning clients suppress self-echo in
+        // `replicate.rs`.
         if w.d().class_of(r.owner).is_some_and(|c| c == "Animator") {
             by_owner.entry(r.owner).or_default().push(r);
         }
@@ -428,7 +429,8 @@ pub fn collect_client_tracks(lua: &Lua, animator: Ref) -> Vec<ClientTrackSnap> {
 }
 
 /// Server: mirrors the owning client's character tracks onto `server_animator`,
-/// marking them `mirrored = true` so `publish` never echoes them back to the client.
+/// marking them `mirrored = true` while `publish` replicates them out to all
+/// clients (the owning client suppresses self-echo for its own character).
 pub fn sync_from_client(lua: &Lua, server_animator: Ref, tracks: &[ClientTrackSnap]) {
     let exists = crate::runtime::world(lua)
         .is_ok_and(|w| w.side == Side::Server && w.d().class_of(server_animator).is_some_and(|c| c == "Animator"));
