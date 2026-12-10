@@ -291,7 +291,7 @@ impl Editor {
                 if mode.is_none() && resp.clicked() {
                     self.start_run(self.ui.run_type);
                 }
-                let resp = top_icon(ui, "player-pause-filled", pal.text, false).on_hover_text("Pause: not in rostudio yet");
+                let resp = top_icon(ui, "player-pause-filled", pal.text, false).on_hover_text("Pause: not in Ro-Studio yet");
                 self.ui_rects.insert("test.pause", resp.rect);
                 let resp = top_icon(ui, "player-stop-filled", pal.danger, mode.is_some())
                     .on_hover_text("Stop (Shift+F5)");
@@ -704,7 +704,7 @@ impl Editor {
                             "plus",
                             pal.text_muted,
                         );
-                        plus_resp.on_hover_text("Custom tabs: not in rostudio yet");
+                        plus_resp.on_hover_text("Custom tabs: not in Ro-Studio yet");
 
                         // Collapse ribbon toolbar toggle.
                         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
@@ -771,7 +771,7 @@ impl Editor {
                     self.game.account.adding = false;
                 }
                 if !compact_right {
-                    top_icon(ui, "bell", pal.text, false).on_hover_text("Notifications: not in rostudio yet");
+                    top_icon(ui, "bell", pal.text, false).on_hover_text("Notifications: not in Ro-Studio yet");
                 }
                 let tc_live = matches!(
                     (&self.game.doc.cloud, &self.cloud.status),
@@ -1133,7 +1133,7 @@ impl Editor {
                 {
                     format!("{label}: Roblox's built-in plugin is unavailable")
                 }
-                _ => format!("{label}: not in rostudio yet"),
+                _ => format!("{label}: not in Ro-Studio yet"),
             };
             resp.on_hover_text(tip);
         }

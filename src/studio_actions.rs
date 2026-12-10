@@ -1532,7 +1532,7 @@ impl Editor {
                     }
                     None => String::new(),
                 };
-                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - rostudio", self.game.doc.title)).color(crate::studio_ui::theme::current().text_dim));
+                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - Ro-Studio", self.game.doc.title)).color(crate::studio_ui::theme::current().text_dim));
                 if let Some((u, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
                     r.on_hover_text(self.describe_team_create_status(*u, s));
                 }
@@ -1667,14 +1667,14 @@ impl Editor {
             return;
         }
         let mut open = true;
-        egui::Window::new("About rostudio")
+        egui::Window::new("About Ro-Studio")
             .order(egui::Order::Foreground)
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 crate::icons::logo(ui, 32.0);
-                ui.label(RichText::new(format!("rostudio {}", env!("CARGO_PKG_VERSION"))).strong());
+                ui.label(RichText::new(format!("Ro-Studio {}", env!("CARGO_PKG_VERSION"))).strong());
                 ui.label("A native editor for Roblox places. Not made by Roblox.");
                 ui.label("Icons: Tabler Icons (MIT). See CREDITS.md.");
             });

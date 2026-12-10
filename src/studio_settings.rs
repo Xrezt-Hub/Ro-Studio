@@ -695,7 +695,7 @@ pub fn live(prop: &str) -> Option<i64> {
 }
 
 pub fn version() -> String {
-    format!("{} (rostudio)", env!("CARGO_PKG_VERSION"))
+    format!("{} (Ro-Studio)", env!("CARGO_PKG_VERSION"))
 }
 
 /// What a row shows in its value column.
@@ -1025,7 +1025,7 @@ impl Dialog {
                         let (hdr_r, _) = ui.allocate_exact_size(Vec2::new(row_w, 20.0), Sense::hover());
                         let mut job = egui::text::LayoutJob::default();
                         job.append(
-                            "ROSTUDIO",
+                            "RO-STUDIO",
                             0.0,
                             egui::TextFormat {
                                 font_id: FontId::new(10.5, egui::FontFamily::Name("bold".into())),
@@ -1246,7 +1246,7 @@ impl Dialog {
                 };
                 ui.painter().rect_filled(r, 0.0, veil);
                 ui.interact(r, egui::Id::new(("studio_settings_noeffect", i)), Sense::hover())
-                    .on_hover_text("No effect in rostudio yet (scripts can still read it through settings())");
+                    .on_hover_text("No effect in Ro-Studio yet (scripts can still read it through settings())");
             }
         });
     }

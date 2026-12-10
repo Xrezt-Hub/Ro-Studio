@@ -114,13 +114,60 @@ pub fn paint(p: &Painter, r: Rect, name: &str, color: Color32) {
     );
 }
 
+const PLUS_JAKARTA_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-Regular.ttf");
+const PLUS_JAKARTA_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-Medium.ttf");
+const PLUS_JAKARTA_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const GREAT_VIBES_REGULAR: &[u8] = include_bytes!("../../../assets/fonts/GreatVibes-Regular.ttf");
+
 /// Fonts available even without Studio content or system fonts.
+///
+/// Always registers bundled OFL-1.1 `Plus Jakarta Sans` for UI proportional/medium/bold
+/// families and `Great Vibes` for `"cursive"`, while keeping `FontFamily::Monospace`
+/// untouched for the Script Editor and Output panel.
 pub fn bundled_fonts() -> egui::FontDefinitions {
     let mut defs = egui::FontDefinitions::default();
     // Egui already embeds Hack for monospace. Reuse its arrows and symbols
     // when the proportional and emoji faces have no matching glyph.
     let symbols = defs.families[&FontFamily::Monospace][0].clone();
     defs.families.entry(FontFamily::Proportional).or_default().push(symbols);
+
+    defs.font_data.insert(
+        "plus-jakarta-sans-regular".into(),
+        std::sync::Arc::new(egui::FontData::from_static(PLUS_JAKARTA_REGULAR)),
+    );
+    defs.font_data.insert(
+        "plus-jakarta-sans-medium".into(),
+        std::sync::Arc::new(egui::FontData::from_static(PLUS_JAKARTA_MEDIUM)),
+    );
+    defs.font_data.insert(
+        "plus-jakarta-sans-semibold".into(),
+        std::sync::Arc::new(egui::FontData::from_static(PLUS_JAKARTA_SEMIBOLD)),
+    );
+    defs.font_data.insert(
+        "great-vibes-cursive".into(),
+        std::sync::Arc::new(egui::FontData::from_static(GREAT_VIBES_REGULAR)),
+    );
+
+    defs.families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "plus-jakarta-sans-regular".into());
+    defs.families
+        .entry(FontFamily::Name("medium".into()))
+        .or_default()
+        .insert(0, "plus-jakarta-sans-medium".into());
+    defs.families
+        .entry(FontFamily::Name("bold".into()))
+        .or_default()
+        .insert(0, "plus-jakarta-sans-semibold".into());
+    defs.families.insert(
+        FontFamily::Name("cursive".into()),
+        vec![
+            "great-vibes-cursive".into(),
+            "plus-jakarta-sans-regular".into(),
+        ],
+    );
+
     defs.font_data.insert(
         "tabler".into(),
         std::sync::Arc::new(egui::FontData::from_static(OUTLINE)),
@@ -158,25 +205,11 @@ fn register_shared_script_fallbacks(defs: &mut egui::FontDefinitions) {
     }
 }
 
-/// Adds the icon fonts and Studio's Builder Sans to egui.
+/// Adds the icon fonts, Ro-Studio's bundled UI typography (`Plus Jakarta Sans` + `Great Vibes`),
+/// and monospace code fonts for the Script Editor / Output panel to egui.
 pub fn install(ctx: &egui::Context) {
     let mut defs = bundled_fonts();
     let fonts = rostudio_core::assets::content_dir().join("fonts");
-    for (key, file, family) in [
-        ("builder-sans", "BuilderSans-Regular.otf", FontFamily::Proportional),
-        ("builder-sans-bold", "BuilderSans-Bold.otf", FontFamily::Name("bold".into())),
-        // (the in-game menu's buttons and tabs are Builder Sans Medium)
-        ("builder-sans-medium", "BuilderSans-Medium.otf", FontFamily::Name("medium".into())),
-    ] {
-        if let Ok(bytes) = std::fs::read(fonts.join(file)) {
-            defs.font_data.insert(
-                key.into(),
-                std::sync::Arc::new(egui::FontData::from_owned(bytes)),
-            );
-            let list = defs.families.entry(family).or_default();
-            list.insert(0, key.into());
-        }
-    }
     // Studio's Output is monospace, warnings and errors in bold: Builder
     // Mono from the content folder when it is there.
     for (key, file, family) in [

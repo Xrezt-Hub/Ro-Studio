@@ -868,9 +868,8 @@ impl Editor {
 
     fn start_top(&mut self, ui: &mut egui::Ui, todo: &mut Vec<Do>) {
         ui.horizontal_centered(|ui| {
-            crate::icons::logo(ui, 26.0);
-            ui.add_space(6.0);
-            ui.label(RichText::new("rostudio").size(17.0).strong().color(theme::current().text));
+            ui.add_space(2.0);
+            crate::obsidian_chrome::paint_cursive_wordmark(ui, "Ro-Studio", 28.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if self.game.account.signed_in() {
                     self.game
@@ -1047,7 +1046,7 @@ impl Editor {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
                 ui.label(
-                    RichText::new(format!("rostudio {}", env!("CARGO_PKG_VERSION")))
+                    RichText::new(format!("Ro-Studio {}", env!("CARGO_PKG_VERSION")))
                         .size(11.5)
                         .color(theme::current().text_dim),
                 );

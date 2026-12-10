@@ -1,8 +1,8 @@
-//! Roblox Studio PC-style pre-launch bootstrapper splash screen for Android.
+//! Full-screen Obsidian pre-launch bootstrapper & setup screen for Android.
 //!
 //! Runs before the Home/Start Page opens so the user sees:
 //! 1. GitHub release update check (and in-place APK download + installer launch).
-//! 2. First-launch Roblox Studio built-in content download with live package & MB progress
+//! 2. First-launch Studio built-in content download with live package & MB progress
 //!    (fast-paths cleanly when already cached so offline launches work without internet).
 //! 3. Reflection API dump warmup, then smooth transition into Home/Editor.
 
@@ -10,17 +10,17 @@ use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use egui::{Color32, CornerRadius, FontId, Pos2, Rect, RichText, Stroke, Vec2};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Rect, RichText, Stroke, Vec2};
 use rostudio_core::studio_content::{self, DownloadUiStatus};
 
+use crate::obsidian_chrome;
+use crate::studio_ui::theme;
 use crate::update::{UpdateStageKind, Updater};
 
 const UPDATE_CHECK_SOFT_TIMEOUT: Duration = Duration::from_secs(5);
 const API_LOAD_SOFT_TIMEOUT: Duration = Duration::from_secs(4);
 const DONE_SETTLE_DELAY: Duration = Duration::from_millis(180);
 const RARE_LOGO_THRESHOLD_PER_MILLE: u64 = 15;
-
-
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Phase {
@@ -92,14 +92,15 @@ impl Bootstrapper {
                 studio_content::spawn_background_install_if_missing();
             } else {
                 studio_content::set_offline_error(
-                    "No internet connection detected. Connect to Wi-Fi or mobile data to download Roblox Studio's built-in assets (character rigs, player scripts, fonts, and textures) so you can use RoStudio offline later.",
+                    "No internet connection detected. Connect to Wi-Fi or mobile data to download Studio's built-in assets (character rigs, player scripts, fonts, and textures) so you can use Ro-Studio offline later.",
                 );
             }
         }
     }
 
-    /// Drives the bootstrapper state machine and renders the full-screen Roblox Studio-style
-    /// splash card. Call before `start_page_ui` while `is_active()` is true.
+    /// Drives the bootstrapper state machine and renders the full-screen Obsidian
+    /// setup screen with a lightweight drifting blurry white ambient background glow.
+    /// Call before `start_page_ui` while `is_active()` is true.
     pub fn show(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, updater: &mut Updater) {
         self.tick(updater);
         if self.phase == Phase::Done {
@@ -107,74 +108,68 @@ impl Bootstrapper {
             return;
         }
 
-        // Keep animating smoothly while checking, downloading, or finalizing.
-        ctx.request_repaint_after(Duration::from_millis(33));
+        // Smooth 60 FPS ambient drift & progress bar shimmer while active.
+        ctx.request_repaint_after(Duration::from_millis(16));
 
         let snap = updater.snapshot();
         let asset_prog = studio_content::download_progress();
-        let pal = crate::studio_ui::theme::current();
+        let pal = theme::current();
+        let elapsed_t = self.started_at.elapsed().as_secs_f32();
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(pal.canvas))
+            .frame(egui::Frame::new().fill(pal.canvas).inner_margin(egui::Margin::ZERO))
             .show(ui, |ui| {
                 let avail = ui.available_rect_before_wrap();
-                let card_w = (avail.width() - 32.0).clamp(280.0, 460.0);
-                let card_h: f32 = match &self.phase {
-                    Phase::UpdatePrompt | Phase::UpdateFailed | Phase::AssetsOffline(_) => 290.0f32,
-                    _ => 232.0f32,
+
+                // Full-screen smooth drifting blurry white gradient glow (zero allocations / shaders).
+                obsidian_chrome::paint_ambient_white_glow(ui.painter(), avail, elapsed_t, 1.0);
+
+                // Spacious centered layout directly on the full-screen canvas (no cramped box).
+                let content_w = (avail.width() * 0.60).clamp(280.0, 560.0).min((avail.width() - 40.0).max(240.0));
+                let content_h: f32 = match &self.phase {
+                    Phase::UpdatePrompt | Phase::UpdateFailed | Phase::AssetsOffline(_) => 290.0,
+                    _ => 240.0,
                 };
-                let card_h = card_h.min((avail.height() - 24.0).max(190.0));
-                let card_rect = Rect::from_center_size(avail.center(), Vec2::new(card_w, card_h));
+                let content_h = content_h.min((avail.height() - 32.0).max(190.0));
+                let content_rect = Rect::from_center_size(avail.center(), Vec2::new(content_w, content_h));
+                let bar_w = (content_w * 0.88).clamp(220.0, 480.0);
+                let title_size = (avail.height() * 0.145).clamp(44.0, 64.0);
 
-                let painter = ui.painter();
-                // Sharp, professional Roblox Studio-style window frame (no bubbly rounded corners).
-                painter.rect_filled(card_rect, CornerRadius::same(2), pal.card);
-                painter.rect_stroke(
-                    card_rect,
-                    CornerRadius::same(2),
-                    Stroke::new(1.0, pal.border),
-                    egui::StrokeKind::Inside,
-                );
-
-                // Crisp 2px top Studio blue accent bar.
-                let strip = Rect::from_min_size(
-                    card_rect.min,
-                    Vec2::new(card_rect.width(), 2.0),
-                );
-                painter.rect_filled(strip, CornerRadius::ZERO, pal.accent);
-
-                let inner = card_rect.shrink2(Vec2::new(24.0, 22.0));
-                ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
                     ui.vertical_centered(|ui| {
-                        // Authentic RoStudio app logo (with rare 1.5% splash Easter egg).
+                        // Rare 1.5% splash Easter egg mark above the wordmark when rolled.
                         if self.use_rare_logo {
-                            crate::icons::rare_splash_logo(ui, 48.0);
-                        } else {
-                            crate::icons::logo(ui, 48.0);
+                            crate::icons::rare_splash_logo(ui, 44.0);
+                            ui.add_space(6.0);
                         }
 
-                        ui.add_space(8.0);
+                        // Large calligraphic cursive "Ro-Studio" hero wordmark.
                         ui.label(
-                            RichText::new("ROSTUDIO")
-                                .font(FontId::proportional(21.0))
-                                .strong()
+                            RichText::new("Ro-Studio")
+                                .font(theme::cursive_font(title_size))
                                 .color(pal.text),
                         );
+                        ui.add_space(2.0);
                         ui.label(
-                            RichText::new(format!("v{}  |  Android Edition", env!("CARGO_PKG_VERSION")))
-                                .font(FontId::monospace(11.0))
+                            RichText::new(format!("v{}  •  Android", env!("CARGO_PKG_VERSION")))
+                                .font(FontId::new(12.0, FontFamily::Name("medium".into())))
                                 .color(pal.text_muted),
                         );
-                        ui.add_space(16.0);
+                        ui.add_space(28.0);
 
                         match self.phase.clone() {
                             Phase::CheckingUpdates => {
-                                draw_progress_bar(ui, None, self.started_at.elapsed().as_secs_f32());
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Checking for updates…").size(13.0).color(pal.text));
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, None, elapsed_t, 1.0);
+                                ui.add_space(16.0);
+                                ui.label(
+                                    RichText::new("Checking for updates…")
+                                        .font(FontId::new(14.0, FontFamily::Name("medium".into())))
+                                        .color(pal.text),
+                                );
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("Verifying latest release & offline cache")
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(pal.text_muted),
                                 );
                             }
@@ -182,25 +177,21 @@ impl Bootstrapper {
                                 let ver = snap.version.as_deref().unwrap_or("new version");
                                 ui.label(
                                     RichText::new(format!("Update available: {ver}"))
-                                        .size(14.5)
-                                        .strong()
+                                        .font(FontId::new(15.5, FontFamily::Name("bold".into())))
                                         .color(pal.text),
                                 );
-                                ui.add_space(4.0);
+                                ui.add_space(6.0);
                                 ui.label(
-                                    RichText::new("Install the latest RoStudio release now before opening.")
-                                        .size(12.0)
+                                    RichText::new("Install the latest Ro-Studio release now before opening.")
+                                        .size(12.5)
                                         .color(pal.text_muted),
                                 );
-                                ui.add_space(16.0);
-                                ui.horizontal(|ui| {
-                                    let btn_w = ((ui.available_width() - 10.0) * 0.5).max(110.0);
-                                    if primary_button(ui, "Update Now", btn_w).clicked() {
+                                ui.add_space(20.0);
+                                action_row(ui, bar_w, "Update Now", "Skip for Now", |primary| {
+                                    if primary {
                                         updater.start_install();
                                         self.enter(Phase::DownloadingUpdate);
-                                    }
-                                    ui.add_space(10.0);
-                                    if secondary_button(ui, "Skip for Now", btn_w).clicked() {
+                                    } else {
                                         updater.skip_update();
                                         self.advance_to_assets();
                                     }
@@ -209,39 +200,37 @@ impl Bootstrapper {
                             Phase::DownloadingUpdate => {
                                 let frac = (snap.bytes_total > 0)
                                     .then(|| (snap.bytes_done as f32 / snap.bytes_total as f32).clamp(0.0, 1.0));
-                                draw_progress_bar(ui, frac, self.started_at.elapsed().as_secs_f32());
-                                ui.add_space(10.0);
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, frac, elapsed_t, 1.0);
+                                ui.add_space(16.0);
                                 let ver = snap.version.as_deref().unwrap_or("update");
                                 ui.label(
-                                    RichText::new(format!("Downloading RoStudio {ver}…"))
-                                        .size(13.0)
+                                    RichText::new(format!("Downloading Ro-Studio {ver}…"))
+                                        .font(FontId::new(14.0, FontFamily::Name("medium".into())))
                                         .color(pal.text),
                                 );
+                                ui.add_space(4.0);
                                 let sub = format_bytes_progress(snap.bytes_done, snap.bytes_total);
-                                ui.label(RichText::new(sub).size(11.5).color(pal.text_muted));
+                                ui.label(RichText::new(sub).size(12.0).color(pal.text_muted));
                             }
                             Phase::UpdateInstalled => {
-                                draw_progress_bar(ui, Some(1.0), 0.0);
-                                ui.add_space(10.0);
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, Some(1.0), elapsed_t, 1.0);
+                                ui.add_space(16.0);
                                 ui.label(
                                     RichText::new("Update ready to install")
-                                        .size(13.5)
-                                        .strong()
+                                        .font(FontId::new(14.5, FontFamily::Name("bold".into())))
                                         .color(pal.text),
                                 );
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("Confirm the Android installer prompt to finish updating.")
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(pal.text_muted),
                                 );
-                                ui.add_space(12.0);
-                                ui.horizontal(|ui| {
-                                    let btn_w = ((ui.available_width() - 10.0) * 0.5).max(110.0);
-                                    if primary_button(ui, "Open Installer", btn_w).clicked() {
+                                ui.add_space(18.0);
+                                action_row(ui, bar_w, "Open Installer", "Continue", |primary| {
+                                    if primary {
                                         updater.retry_install_prompt();
-                                    }
-                                    ui.add_space(10.0);
-                                    if secondary_button(ui, "Continue", btn_w).clicked() {
+                                    } else {
                                         self.advance_to_assets();
                                     }
                                 });
@@ -250,36 +239,37 @@ impl Bootstrapper {
                                 let err = snap.error.as_deref().unwrap_or("Update download failed.");
                                 ui.label(
                                     RichText::new("Could not install update")
-                                        .size(13.5)
-                                        .strong()
+                                        .font(FontId::new(14.5, FontFamily::Name("bold".into())))
                                         .color(pal.danger),
                                 );
-                                ui.add_space(4.0);
-                                ui.label(RichText::new(truncate_str(err, 110)).size(11.5).color(pal.text_muted));
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    let btn_w = ((ui.available_width() - 10.0) * 0.5).max(110.0);
-                                    if primary_button(ui, "Retry", btn_w).clicked() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(truncate_str(err, 110))
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.add_space(18.0);
+                                action_row(ui, bar_w, "Retry", "Continue", |primary| {
+                                    if primary {
                                         updater.start_install();
                                         self.enter(Phase::DownloadingUpdate);
-                                    }
-                                    ui.add_space(10.0);
-                                    if secondary_button(ui, "Continue", btn_w).clicked() {
+                                    } else {
                                         self.advance_to_assets();
                                     }
                                 });
                             }
                             Phase::CheckingAssets => {
-                                draw_progress_bar(ui, None, self.started_at.elapsed().as_secs_f32());
-                                ui.add_space(10.0);
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, None, elapsed_t, 1.0);
+                                ui.add_space(16.0);
                                 ui.label(
-                                    RichText::new("Checking Roblox Studio assets…")
-                                        .size(13.0)
+                                    RichText::new("Checking Studio assets…")
+                                        .font(FontId::new(14.0, FontFamily::Name("medium".into())))
                                         .color(pal.text),
                                 );
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("Preparing offline-ready Studio packages")
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(pal.text_muted),
                                 );
                             }
@@ -295,10 +285,10 @@ impl Bootstrapper {
                                 } else {
                                     byte_f.map(|f| f.clamp(0.03, 0.99))
                                 };
-                                draw_progress_bar(ui, frac, self.started_at.elapsed().as_secs_f32());
-                                ui.add_space(10.0);
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, frac, elapsed_t, 1.0);
+                                ui.add_space(16.0);
                                 let raw_stage = if asset_prog.stage.is_empty() {
-                                    "Downloading Roblox Studio assets…"
+                                    "Downloading Studio assets…"
                                 } else {
                                     asset_prog.stage.as_str()
                                 };
@@ -307,9 +297,10 @@ impl Bootstrapper {
                                     .unwrap_or(raw_stage);
                                 ui.label(
                                     RichText::new(truncate_str(stage, 64))
-                                        .size(13.0)
+                                        .font(FontId::new(14.0, FontFamily::Name("medium".into())))
                                         .color(pal.text),
                                 );
+                                ui.add_space(4.0);
                                 let detail = if asset_prog.packages_total > 0 && asset_prog.bytes_done > 0 {
                                     if asset_prog.bytes_total >= asset_prog.bytes_done && asset_prog.bytes_total > 0 {
                                         format!(
@@ -332,39 +323,44 @@ impl Bootstrapper {
                                 } else {
                                     "First-time setup — works offline once downloaded".to_string()
                                 };
-                                ui.label(RichText::new(detail).size(11.5).color(pal.text_muted));
+                                ui.label(RichText::new(detail).size(12.0).color(pal.text_muted));
                             }
                             Phase::AssetsOffline(err) => {
                                 ui.label(
                                     RichText::new("First-Time Asset Setup Needed")
-                                        .size(14.0)
-                                        .strong()
+                                        .font(FontId::new(15.0, FontFamily::Name("bold".into())))
                                         .color(pal.output_warn),
                                 );
-                                ui.add_space(4.0);
-                                ui.label(RichText::new(truncate_str(&err, 130)).size(11.5).color(pal.text_muted));
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    let btn_w = ((ui.available_width() - 10.0) * 0.5).max(110.0);
-                                    if primary_button(ui, "Retry Download", btn_w).clicked() {
+                                ui.add_space(6.0);
+                                ui.label(
+                                    RichText::new(truncate_str(&err, 130))
+                                        .size(12.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.add_space(18.0);
+                                action_row(ui, bar_w, "Retry Download", "Continue Offline", |primary| {
+                                    if primary {
                                         self.assets_started = true;
                                         studio_content::retry_background_install();
                                         self.enter(Phase::DownloadingAssets);
-                                    }
-                                    ui.add_space(10.0);
-                                    if secondary_button(ui, "Continue Offline", btn_w).clicked() {
+                                    } else {
                                         self.continued_offline = true;
                                         self.enter(Phase::Finalizing(Instant::now()));
                                     }
                                 });
                             }
                             Phase::Finalizing(_) => {
-                                draw_progress_bar(ui, Some(1.0), 0.0);
-                                ui.add_space(10.0);
-                                ui.label(RichText::new("Opening RoStudio…").size(13.0).color(pal.text));
+                                obsidian_chrome::paint_shimmer_progress_bar(ui, bar_w, 9.0, Some(1.0), elapsed_t, 1.0);
+                                ui.add_space(16.0);
+                                ui.label(
+                                    RichText::new("Opening Ro-Studio…")
+                                        .font(FontId::new(14.0, FontFamily::Name("medium".into())))
+                                        .color(pal.text),
+                                );
+                                ui.add_space(4.0);
                                 ui.label(
                                     RichText::new("All checks complete — ready for offline & online use")
-                                        .size(11.5)
+                                        .size(12.0)
                                         .color(pal.text_muted),
                                 );
                             }
@@ -428,7 +424,6 @@ impl Bootstrapper {
                     DownloadUiStatus::Ready => self.enter(Phase::Finalizing(Instant::now())),
                     DownloadUiStatus::OfflineError(err) => self.enter(Phase::AssetsOffline(err)),
                     DownloadUiStatus::Idle => {
-                        // Download thread finished or was disabled by env var.
                         if self.phase_started.elapsed() >= Duration::from_secs(2) {
                             self.enter(Phase::Finalizing(Instant::now()));
                         }
@@ -437,7 +432,9 @@ impl Bootstrapper {
                 }
             }
             Phase::AssetsOffline(_) => {
-                if studio_content::is_fully_cached() || matches!(studio_content::download_ui_status(), DownloadUiStatus::Ready) {
+                if studio_content::is_fully_cached()
+                    || matches!(studio_content::download_ui_status(), DownloadUiStatus::Ready)
+                {
                     self.enter(Phase::Finalizing(Instant::now()));
                 }
             }
@@ -453,56 +450,66 @@ impl Bootstrapper {
     }
 }
 
-fn draw_progress_bar(ui: &mut egui::Ui, fraction: Option<f32>, time_secs: f32) {
-    let pal = crate::studio_ui::theme::current();
-    let w = ui.available_width().max(180.0);
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 8.0), egui::Sense::hover());
-    let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(1), pal.slider_track);
-    match fraction {
-        Some(f) => {
-            let fill_w = (rect.width() * f.clamp(0.0, 1.0)).max(6.0);
-            let fill = Rect::from_min_size(rect.min, Vec2::new(fill_w, rect.height()));
-            painter.rect_filled(fill, CornerRadius::same(1), pal.accent);
-        }
-        None => {
-            let bar_w = rect.width() * 0.32;
-            let travel = rect.width() - bar_w;
-            let phase = ((time_secs * 0.95) % 2.0 - 1.0).abs();
-            let eased = phase * phase * (3.0 - 2.0 * phase);
-            let fill = Rect::from_min_size(
-                Pos2::new(rect.left() + travel * eased, rect.top()),
-                Vec2::new(bar_w, rect.height()),
-            );
-            painter.rect_filled(fill, CornerRadius::same(1), pal.accent);
-        }
-    }
+fn action_row(
+    ui: &mut egui::Ui,
+    row_w: f32,
+    primary_label: &str,
+    secondary_label: &str,
+    mut on_click: impl FnMut(bool),
+) {
+    let gap = 12.0;
+    let btn_w = ((row_w - gap) * 0.5).clamp(110.0, 200.0);
+    let total_w = btn_w * 2.0 + gap;
+    ui.allocate_ui(Vec2::new(total_w, 38.0), |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = gap;
+            if primary_button(ui, primary_label, btn_w).clicked() {
+                on_click(true);
+            }
+            if secondary_button(ui, secondary_label, btn_w).clicked() {
+                on_click(false);
+            }
+        });
+    });
 }
 
 fn primary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
-    let pal = crate::studio_ui::theme::current();
-    let btn = egui::Button::new(RichText::new(label).size(13.0).strong().color(pal.text_on_accent))
-        .fill(pal.accent)
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(width, 34.0));
+    let pal = theme::current();
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .font(FontId::new(13.5, FontFamily::Name("bold".into())))
+            .color(pal.text_on_accent),
+    )
+    .fill(pal.accent)
+    .corner_radius(CornerRadius::same(theme::PILL_ROUNDING))
+    .min_size(Vec2::new(width, 38.0));
     let resp = ui.add(btn);
     if resp.hovered() {
         ui.painter().rect_filled(
             resp.rect,
-            CornerRadius::same(2),
-            Color32::from_rgba_unmultiplied(pal.accent_hover.r(), pal.accent_hover.g(), pal.accent_hover.b(), 30),
+            CornerRadius::same(theme::PILL_ROUNDING),
+            Color32::from_rgba_unmultiplied(
+                pal.accent_hover.r(),
+                pal.accent_hover.g(),
+                pal.accent_hover.b(),
+                30,
+            ),
         );
     }
     resp
 }
 
 fn secondary_button(ui: &mut egui::Ui, label: &str, width: f32) -> egui::Response {
-    let pal = crate::studio_ui::theme::current();
-    let btn = egui::Button::new(RichText::new(label).size(13.0).color(pal.text))
-        .fill(pal.pill_bg)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(CornerRadius::same(2))
-        .min_size(Vec2::new(width, 34.0));
+    let pal = theme::current();
+    let btn = egui::Button::new(
+        RichText::new(label)
+            .font(FontId::new(13.5, FontFamily::Name("medium".into())))
+            .color(pal.text),
+    )
+    .fill(pal.pill_bg)
+    .stroke(Stroke::new(1.0, pal.border))
+    .corner_radius(CornerRadius::same(theme::PILL_ROUNDING))
+    .min_size(Vec2::new(width, 38.0));
     ui.add(btn)
 }
 

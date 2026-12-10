@@ -1472,7 +1472,7 @@ pub fn run() -> eframe::Result<()> {
         height: 64,
     };
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("rostudio")
+        .with_title("Ro-Studio")
         .with_app_id("rostudio")
         .with_inner_size(size)
         .with_icon(icon);
@@ -1544,7 +1544,7 @@ pub fn run() -> eframe::Result<()> {
     // is hidden (src/native_loop.rs); the Android entry point runs eframe
     // with its AndroidApp (src/android/mod.rs), never this function.
     #[cfg(not(target_os = "android"))]
-    let r = native_loop::run("rostudio", options, create);
+    let r = native_loop::run("Ro-Studio", options, create);
     #[cfg(target_os = "android")]
     let r = eframe::run_native(
         "rostudio",

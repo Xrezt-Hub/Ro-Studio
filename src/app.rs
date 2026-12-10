@@ -6306,38 +6306,6 @@ impl RoStudioApp {
             return;
         }
         // The Start Page replaces the editor's chrome until something opens.
-        if ed.on_start_page() {
-            let pal = theme::current();
-            egui::Panel::top("obsidian_welcome_header")
-                .show_separator_line(false)
-                .frame(
-                    egui::Frame::new()
-                        .fill(pal.canvas)
-                        .inner_margin(egui::Margin::symmetric(18, 6)),
-                )
-                .show(ui, |ui| {
-                    ui.horizontal_centered(|ui| {
-                        crate::obsidian_chrome::paint_cursive_brand_title(
-                            ui,
-                            "Ro-Studio",
-                            "Obsidian Studio Engine",
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            crate::obsidian_chrome::obsidian_status_badge(
-                                ui,
-                                "Studio Ready",
-                                Some(pal.success),
-                            );
-                        });
-                    });
-                    let r = ui.max_rect();
-                    ui.painter().hline(
-                        (r.min.x - 18.0)..=(r.max.x + 18.0),
-                        r.max.y + 6.0,
-                        egui::Stroke::new(1.0, pal.border),
-                    );
-                });
-        }
         if ed.start_page_ui(ui) {
             ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true, &mut ed.game.touch.zones);
             ed.sync_orientation(false);
@@ -6459,11 +6427,10 @@ impl RoStudioApp {
                 )
                 .show(ui, |ui| {
                     let _p = rostudio_core::bench::scope("menu_bar");
-                    ui.horizontal(|ui| {
+                    ui.horizontal_centered(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        crate::icons::logo(ui, 18.0);
-                        crate::obsidian_chrome::paint_cursive_wordmark(ui, "Ro-Studio", 21.0);
-                        ui.add_space(6.0);
+                        crate::obsidian_chrome::paint_cursive_wordmark(ui, "Ro-Studio", 18.5);
+                        ui.add_space(8.0);
                         ed.studio_menu_bar(ui);
                     });
                 });

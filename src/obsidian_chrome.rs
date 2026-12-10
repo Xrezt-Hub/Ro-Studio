@@ -30,6 +30,145 @@ fn scale_alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
+/// Paints a smooth, blurry-looking drifting white/silver ambient radial gradient on an
+/// obsidian canvas using layered concentric soft-alpha `circle_filled` halos moving along
+/// slow trigonometric Lissajous paths.
+///
+/// Zero heap allocations, zero blur shaders, zero FBO passes — only 18 lightweight
+/// alpha-blended circles per frame so 60 FPS performance is completely unaffected.
+pub fn paint_ambient_white_glow(painter: &egui::Painter, rect: Rect, t: f32, alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    if alpha <= 0.001 || rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+    let clipped = painter.with_clip_rect(rect);
+    let w = rect.width();
+    let h = rect.height();
+    let base_r = w.min(h).max(260.0);
+
+    // Three slow-drifting soft white luminous clouds across the full viewport.
+    let orbs: [(Pos2, f32, Color32, f32); 3] = [
+        (
+            Pos2::new(
+                rect.left() + w * (0.28 + 0.20 * (t * 0.27).sin()),
+                rect.top() + h * (0.34 + 0.18 * (t * 0.21 + 0.7).cos()),
+            ),
+            base_r * 0.62,
+            Color32::from_rgb(0xF6, 0xF8, 0xFF),
+            1.0,
+        ),
+        (
+            Pos2::new(
+                rect.left() + w * (0.72 + 0.18 * (t * 0.23 + 2.1).cos()),
+                rect.top() + h * (0.62 + 0.20 * (t * 0.19 + 1.4).sin()),
+            ),
+            base_r * 0.54,
+            Color32::from_rgb(0xE8, 0xEE, 0xFF),
+            0.85,
+        ),
+        (
+            Pos2::new(
+                rect.left() + w * (0.50 + 0.24 * (t * 0.16 + 4.0).sin()),
+                rect.top() + h * (0.48 + 0.16 * (t * 0.25 + 3.2).cos()),
+            ),
+            base_r * 0.44,
+            Color32::from_rgb(0xFF, 0xFF, 0xFF),
+            0.70,
+        ),
+    ];
+
+    // Six concentric rings per orb produce a smooth Gaussian-like blurry falloff.
+    const RINGS: [(f32, f32); 6] = [
+        (1.00, 0.014),
+        (0.78, 0.018),
+        (0.58, 0.022),
+        (0.41, 0.024),
+        (0.27, 0.024),
+        (0.15, 0.020),
+    ];
+
+    for (center, radius, color, weight) in orbs {
+        for (scale, ring_alpha) in RINGS {
+            clipped.circle_filled(
+                center,
+                radius * scale,
+                scale_alpha(color, ring_alpha * weight * alpha),
+            );
+        }
+    }
+}
+
+/// Paints a sleek rounded pill progress bar with an animated gliding shimmer highlight.
+/// When `fraction` is `None`, renders a smooth indeterminate gliding wave.
+pub fn paint_shimmer_progress_bar(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    fraction: Option<f32>,
+    t: f32,
+    alpha: f32,
+) {
+    let pal = theme::current();
+    let w = width.max(120.0);
+    let h = height.max(6.0);
+    let (track_rect, _) = ui.allocate_exact_size(Vec2::new(w, h), Sense::hover());
+    if !ui.is_rect_visible(track_rect) {
+        return;
+    }
+
+    let p = ui.painter();
+    let radius = CornerRadius::same(((h * 0.5).ceil() as u8).max(3));
+    p.rect(
+        track_rect,
+        radius,
+        scale_alpha(PILL_BADGE_BG, alpha),
+        Stroke::new(1.0, scale_alpha(PILL_BADGE_STROKE, alpha)),
+        StrokeKind::Inside,
+    );
+
+    let shimmer_phase = (t * 0.72).fract();
+    match fraction.map(|f| f.clamp(0.0, 1.0)) {
+        Some(pct) if pct > 0.005 => {
+            let fill_w = (track_rect.width() * pct).max(h).min(track_rect.width());
+            let fill_rect = Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_rect.height()));
+            p.rect_filled(fill_rect, radius, scale_alpha(pal.accent, alpha));
+
+            if pct < 0.999 {
+                let band_w = (fill_w * 0.38).clamp(32.0, 110.0);
+                let travel = fill_w + band_w;
+                let band_x = fill_rect.min.x - band_w + shimmer_phase * travel;
+                let clipped_p = p.with_clip_rect(fill_rect);
+                let outer = Rect::from_min_size(
+                    Pos2::new(band_x, fill_rect.min.y),
+                    Vec2::new(band_w, fill_rect.height()),
+                );
+                let inner = Rect::from_min_size(
+                    Pos2::new(band_x + band_w * 0.26, fill_rect.min.y),
+                    Vec2::new(band_w * 0.48, fill_rect.height()),
+                );
+                clipped_p.rect_filled(outer, radius, scale_alpha(Color32::WHITE, 0.22 * alpha));
+                clipped_p.rect_filled(inner, radius, scale_alpha(Color32::WHITE, 0.38 * alpha));
+            }
+        }
+        _ => {
+            let band_w = (track_rect.width() * 0.30).clamp(56.0, 150.0);
+            let travel = track_rect.width() + band_w;
+            let band_x = track_rect.min.x - band_w + shimmer_phase * travel;
+            let clipped_p = p.with_clip_rect(track_rect.shrink(1.0));
+            let outer = Rect::from_min_size(
+                Pos2::new(band_x, track_rect.min.y),
+                Vec2::new(band_w, track_rect.height()),
+            );
+            let core = Rect::from_min_size(
+                Pos2::new(band_x + band_w * 0.22, track_rect.min.y),
+                Vec2::new(band_w * 0.56, track_rect.height()),
+            );
+            clipped_p.rect_filled(outer, radius, scale_alpha(pal.accent, 0.34 * alpha));
+            clipped_p.rect_filled(core, radius, scale_alpha(pal.accent, 0.88 * alpha));
+        }
+    }
+}
+
 /// Renders the calligraphic brand title (e.g. `"Ro-Studio"`) in the bundled OFL-1.1
 /// cursive script font paired with a crisp geometric sans subtitle underneath.
 pub fn paint_cursive_brand_title(ui: &mut Ui, title: &str, subtitle: &str) {
@@ -336,12 +475,13 @@ pub fn paint_loading_screen_with_alpha(
             ui.set_min_size(viewport.size());
             ui.set_max_size(viewport.size());
 
-            // Full-bleed AMOLED obsidian canvas (#070709)
+            // Full-bleed AMOLED obsidian canvas (#070709) + drifting blurry white ambient glow
             ui.painter().rect_filled(
                 viewport,
                 CornerRadius::ZERO,
                 scale_alpha(pal.canvas, alpha),
             );
+            paint_ambient_white_glow(ui.painter(), viewport, t, alpha);
 
             // Landscape-optimized wide centered obsidian card (never cramped portrait)
             let max_w = (viewport.width() - 32.0).max(260.0);

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// GitHub's latest release: never a draft or a pre-release, so a stable
 /// build is only ever offered stable releases.
-const FEED: &str = "https://api.github.com/repos/GoyDevv/RoStudio-Android/releases/latest";
+const FEED: &str = "https://api.github.com/repos/ro-stud/Ro-Studio/releases/latest";
 const SNOOZE: Duration = Duration::from_secs(12 * 3600);
 
 #[derive(Clone)]
@@ -254,20 +254,11 @@ impl Updater {
                 let bg_resp = ui.allocate_rect(screen, Sense::click_and_drag());
                 ui.painter().rect_filled(bg_resp.rect, 0.0, pal.canvas);
 
-                // Top-left RoStudio brand lockup (own bundled app icon + bold "rostudio").
-                let brand_pos = screen.min + Vec2::new(18.0, 14.0);
-                let brand_rect = egui::Rect::from_min_size(brand_pos, Vec2::new(180.0, 28.0));
+                // Top-left Ro-Studio cursive brand wordmark.
+                let brand_pos = screen.min + Vec2::new(18.0, 12.0);
+                let brand_rect = egui::Rect::from_min_size(brand_pos, Vec2::new(200.0, 32.0));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(brand_rect), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        crate::icons::logo(ui, 22.0);
-                        ui.label(
-                            RichText::new("rostudio")
-                                .size(15.5)
-                                .strong()
-                                .color(pal.text),
-                        );
-                    });
+                    crate::obsidian_chrome::paint_cursive_wordmark(ui, "Ro-Studio", 24.0);
                 });
 
                 // Centered hero column with vertical scroll fallback for compact screens.
@@ -937,7 +928,7 @@ fn check() -> Result<Option<Release>, String> {
     };
     Ok(Some(Release {
         version: tag.trim_start_matches('v').to_string(),
-        page: feed["html_url"].as_str().unwrap_or("https://github.com/GoyDevv/RoStudio-Android/releases").to_string(),
+        page: feed["html_url"].as_str().unwrap_or("https://github.com/ro-stud/Ro-Studio/releases").to_string(),
         asset,
         asset_size,
         notes,

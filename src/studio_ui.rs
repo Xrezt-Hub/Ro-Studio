@@ -286,8 +286,8 @@ pub const FILE: &[M] = &[
     S,
     I("Open Auto Saves", "", "auto_saves"),
     S,
-    I("About rostudio", "", "about"),
-    I("Restart rostudio", "", "restart"),
+    I("About Ro-Studio", "", "about"),
+    I("Restart Ro-Studio", "", "restart"),
     S,
     I("Exit", "", "exit"),
 ];
