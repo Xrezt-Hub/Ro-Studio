@@ -52,6 +52,27 @@ pub unsafe extern "C" fn rostudio_on_create(activity: *mut c_void, saved_state: 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 fn android_main(app: rostudio::android::AndroidApp) {
+    rostudio::obsidian_chrome::register_screen_nodes_hook(Box::new(|nodes| {
+        let converted: Vec<accessibility::ScreenNode> = nodes
+            .iter()
+            .map(|n| accessibility::ScreenNode {
+                id: n.id,
+                parent_id: n.parent_id,
+                role: n.role.clone(),
+                label: n.label.clone(),
+                value: n.value.clone(),
+                x: n.x,
+                y: n.y,
+                w: n.w,
+                h: n.h,
+                clickable: n.clickable,
+                editable: n.editable,
+                focused: n.focused,
+                checked: n.checked,
+            })
+            .collect();
+        accessibility::update_screen_nodes(converted);
+    }));
     rostudio::android::run(app);
 }
 

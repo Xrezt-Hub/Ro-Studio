@@ -1,5 +1,5 @@
 //! Thread-safe semantic screen-node snapshot and accessibility action bridge
-//! between RusTudio's Vulkan/egui UI and Android's accessibility / screen-context
+//! between Ro-Studio's Vulkan/egui UI and Android's accessibility / screen-context
 //! services (`AccessibilityNodeProvider`, `ViewStructure`, `AssistContent`).
 //!
 //! This module uses only `std` so it compiles and passes unit tests on desktop

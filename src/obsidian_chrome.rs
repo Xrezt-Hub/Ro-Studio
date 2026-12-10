@@ -867,7 +867,7 @@ mod tests {
             ..Default::default()
         };
         let mut text = String::from("hello");
-        let _ = ctx.run_ui(raw, |ui| {
+        let mut out = ctx.run_ui(raw, |ui| {
             egui::Panel::top("test_top_panel").show(ui, |ui| {
                 ui.label("Ro-Studio");
                 let resp = ui.text_edit_singleline(&mut text);
@@ -877,6 +877,7 @@ mod tests {
                 ui.label("Viewport");
             });
         });
+        out.textures_delta.clear();
 
         let studio = StudioScreenContext {
             screen_title: "Ro-Studio".to_string(),
