@@ -180,7 +180,7 @@ RustStdoutStderr`).
 | Browser links (`platform::open_url`) | `ctx.open_url` (webbrowser) | `ACTION_VIEW` Intent from the activity (`jni::open_url`); eframe's `links` feature isn't built for Android |
 | System bars | — | hidden (immersive mode): the navigation bar — Back / Home / Recents or the gesture pill, the right edge in landscape — and the status bar; a swipe from the edge shows them for a moment, translucent over the editor, and they go again by themselves (`src/android/system_bars.rs`: API 30+ `WindowInsetsController.hide(systemBars)` with transient-by-swipe, before that the sticky immersive view flags; asked at start and again on focus regained / keyboard down, on the Java main thread). `ROSTUDIO_SYSTEM_BARS=1` keeps them. The camera hole's side stays letterboxed in landscape (the cutout mode isn't changed: the chrome doesn't pad by the cutout inset yet) |
 | Back button | — | closes what is open on top (Escape); in Play opens / closes the Roblox menu (Escape's job, as Back does in Roblox's app; its Leave ends the session, as the Stop button at the game's top right does); otherwise `moveTaskToBack` — the activity isn't destroyed (`src/android/lifecycle.rs`) |
-| Roblox menu and chat in Play | Esc and `/` | the top bar over the game view is upstream's Luau one (`players_chat_ui.luau`: `CoreGui.TopBarApp`, the Roblox button and the unibar pill with the menu and chat buttons, drawn as GUI and so hit by fingers like any button; the chat button opens the chat window with its box, the keyboard comes up for the box) when the CoreScripts are off, and Roblox's own TopBarApp / Chrome unibar when they run (Settings > rostudio > Play > CoreScripts). `SetCore("TopbarEnabled", false)` hides it; `GuiService.TopbarInset` is the bar's free area either way (`World::topbar_inset`, upstream's) |
+| Roblox menu and chat in Play | Esc and `/` | the top bar over the game view is the core engine's Luau implementation (`players_chat_ui.luau`: `CoreGui.TopBarApp`, the Roblox button and the unibar pill with the menu and chat buttons, drawn as GUI and so hit by fingers like any button; the chat button opens the chat window with its box, the keyboard comes up for the box) when the CoreScripts are off, and Roblox's own TopBarApp / Chrome unibar when they run (Settings > rostudio > Play > CoreScripts). `SetCore("TopbarEnabled", false)` hides it; `GuiService.TopbarInset` is the bar's free area either way (`World::topbar_inset`, the core engine's) |
 | Activity destroyed | — | `onDestroy` hook: close request, then `process::exit(0)`; `android_main` always leaves the process when the loop ends (`lifecycle.rs`): status 0 for a close, 2 for an eframe error, 101 for a panic (named in logcat with its crash report) |
 | "Open with rostudio" while it runs | Finder's hand-over (`macos::take_opened`) | a second instance of the activity per VIEW intent (`launchMode` `standard`), caught at the library's entry point: its file is copied in and queued for the editor's next frame, the editor's task comes to the front, the new activity finishes unseen (`src/android/intent.rs`). A place the last start died within 20 s of opening by itself isn't opened again by itself (`state/opening`, `storage.rs`) |
 | UI zoom | 1.0 of the display's scale | first run: the zoom that fits ~1100 points across (0.8 … 1.6 of the density), then View > Zoom In / Out as saved |
@@ -189,7 +189,7 @@ RustStdoutStderr`).
 | Graphics quality (File > Studio Settings > rostudio > Performance) | Manual at the full profile, 100% 3D resolution; Automatic from level 5 | weak-GPU mode (`gpu_caps.rs`: every Android device): Automatic from level 1 — no shadows, SSAO, clouds, bloom, DoF, probe or grass until the frame times allow — and 75% 3D resolution (`rostudio_settings::choice_default`); "Frame time on a phone" below. View > GPU Driver names the adapter and holds the Mesa driver switch |
 | Logging | stderr | logcat tag `rostudio` (`log` → android_logger), stdout/stderr forwarded by android-activity |
 | Crash reports | `~/.cache/rostudio/crash/` | `Android/data/com.logosforge.studios.rostudio/files/crash/<timestamp>-<pid>.txt` on the shared volume (`adb pull`, or a PC over USB; the private cache folder needed root). Same `crates/rostudio-core/src/crash.rs`: panic hook + signal handlers chain to debuggerd; the next start names the report in Output and logcat (`rostudio crashed last time: panic in thread … at file:line — message`). A report ends with the last 24 notes (`crash::note`): the GPU errors wgpu reported, a lost device, so it says what led up to it |
-| GPU device lost, GPU out of memory | wgpu's default: a panic | The device gets an uncaptured-error handler and a device-lost callback (`android/mod.rs install_gpu_error_handler`): errors go to logcat and the report notes, the frame goes on. The vendored egui-wgpu (upstream's `renderer.rs` `upload_failed`, since 0.3.3-alpha.2) skips a frame whose index/vertex upload the device refuses instead of panicking (`renderer.rs:984 Failed to create staging buffer for index data` — what a reset Adreno driver looked like). A lost device, or out-of-memory errors every frame for 5 s, ends the run in order (`gpu_watch`): the open place is written to `Android/data/com.logosforge.studios.rostudio/files/recovery/<name>-<stamp>.rbxl`, a report says so for the next start, and the activity is relaunched (`jni::relaunch`) |
+| GPU device lost, GPU out of memory | wgpu's default: a panic | The device gets an uncaptured-error handler and a device-lost callback (`android/mod.rs install_gpu_error_handler`): errors go to logcat and the report notes, the frame goes on. The vendored egui-wgpu (the core engine's `renderer.rs` `upload_failed`, since 0.3.3-alpha.2) skips a frame whose index/vertex upload the device refuses instead of panicking (`renderer.rs:984 Failed to create staging buffer for index data` — what a reset Adreno driver looked like). A lost device, or out-of-memory errors every frame for 5 s, ends the run in order (`gpu_watch`): the open place is written to `Android/data/com.logosforge.studios.rostudio/files/recovery/<name>-<stamp>.rbxl`, a report says so for the next start, and the activity is relaunched (`jni::relaunch`) |
 | Studio content download | ureq + rustls (ring) | the same, three packages at a time; Play can use the content once the packages are in (the retired textures and View Selector follow in the background). Without a network at start (ConnectivityManager, INTERNET capability — not VALIDATED, which some networks never get) it starts when one comes. A `network check: …` line in Output (and logcat) at every start says how Roblox's servers are reached, phase by phase — DNS, a TCP connect to the first IPv4 and the first IPv6 address, an HTTPS GET — with the time each took; `rostudio --network-check` prints the same on a desktop. Every agent resolves a host IPv4 first (`rostudio_account::http`): a network that advertises an IPv6 that doesn't route — some phones' Wi-Fi and mobile networks — otherwise cost every new connection a connect timeout, and the app "worked, but very slowly". Connects time out after 10 s; one agent (connection pool) per purpose for the process, so an asset doesn't pay DNS, TCP and TLS twice over |
 | Login keyring | `keyring` 4 (Secret Service / Keychain / Credential Manager) | `keyring-core` + `android-native-keyring-store` (SharedPreferences + Android Keystore) behind the same `Entry` API (`crates/rostudio-account/src/store.rs`) |
 | TLS roots (`rostudio-account` MessagingService socket) | OS store (`rustls-native-certs`) | Mozilla's (`webpki-roots`, enabled alongside): Android's CA store isn't in a form `rustls-native-certs` reads; `ureq` already used `webpki-roots` |
@@ -251,7 +251,7 @@ provides or still has to.
 | `HapticService.IsVibrationSupported / IsMotorSupported / SetMotor / GetMotor` | gamepad-only flags, in-memory motor table (`gui_input.luau` 1796-1845) | `jni::vibrator_info()` (hasVibrator, hasAmplitudeControl) and `jni::vibrate(ms, strength)` — **wiring to do**: `UserInputType.Touch` supported, `VibrationMotor.Large` (and `Small` when amplitude control exists) |
 | `HapticEffect:Play / Stop`, `HapticEffect.Type` presets | simulated durations (UIHover .035 s, UIClick .055, UINotification .4, GameplayCollision .3, GameplayExplosion .8) | `jni::vibrate_pattern` (VibrationEffect.createWaveform) — **mapping of each preset to do** |
 | `ContextActionService.BindAction(..., createTouchButton)`, `GetButton / SetTitle / SetImage / SetPosition` | bindings stored, priority dispatch (`library.luau` ContextActionService section); with the CoreScripts on, Roblox's own ContextActionTouch draws the buttons (PlayerGui `ContextActionGui`) from `BoundActionAdded / Removed / Changed` and answers `GetButton` through `GetActionButtonEvent` / `FireActionButtonFoundSignal`, as StarterScript starts it on a touch screen (`UserInputService.TouchScreenEnabled`, RobloxScriptSecurity, is `TouchEnabled`); without them no buttons | **to do**: this build's own buttons when the CoreScripts are off (70×70 ImageButton right of the thumbstick) |
-| `GuiService:GetGuiInset()`, `TopbarInset`, `GetInsetArea`, `ScreenGui.ScreenInsets` (`None / DeviceSafeInsets / CoreUISafeInsets / TopbarSafeInsets`), `ScreenGui.SafeAreaCompatibility` | `(0, 58)` constant (`mech::GUI_TOP_INSET`); `TopbarInset` in Play is the top bar's free area — from the end of the menu and chat buttons (128 px with the chat button, 72 without: `gui::fallback_topbar_inset`; the CoreScripts' own `GuiService:SetTopbarInset` when they run) to the viewport's right edge, 58 high — and `GetPropertyChangedSignal("TopbarInset")` fires when the viewport or the chat button changes (`gui_input.luau step_topbar`, upstream's; LBG's ClientRenderer and TopbarPlus wait on it); an empty Rect in the edit DataModel; a `TopbarSafeInsets` ScreenGui is that rect (TopbarPlus's icons: starts after the buttons, 58 high; `gui_input.rs` roots, `runtime_ext.rs gui_rect`) | `jni::window_insets()` (system bars + display cutout; the 4 sides) — **wiring to do**: DeviceSafeInsets = those, CoreUISafeInsets = those + topbar, TopbarSafeInsets = topbar only |
+| `GuiService:GetGuiInset()`, `TopbarInset`, `GetInsetArea`, `ScreenGui.ScreenInsets` (`None / DeviceSafeInsets / CoreUISafeInsets / TopbarSafeInsets`), `ScreenGui.SafeAreaCompatibility` | `(0, 58)` constant (`mech::GUI_TOP_INSET`); `TopbarInset` in Play is the top bar's free area — from the end of the menu and chat buttons (128 px with the chat button, 72 without: `gui::fallback_topbar_inset`; the CoreScripts' own `GuiService:SetTopbarInset` when they run) to the viewport's right edge, 58 high — and `GetPropertyChangedSignal("TopbarInset")` fires when the viewport or the chat button changes (`gui_input.luau step_topbar`, the core engine's; LBG's ClientRenderer and TopbarPlus wait on it); an empty Rect in the edit DataModel; a `TopbarSafeInsets` ScreenGui is that rect (TopbarPlus's icons: starts after the buttons, 58 high; `gui_input.rs` roots, `runtime_ext.rs gui_rect`) | `jni::window_insets()` (system bars + display cutout; the 4 sides) — **wiring to do**: DeviceSafeInsets = those, CoreUISafeInsets = those + topbar, TopbarSafeInsets = topbar only |
 | `StarterGui.ScreenOrientation`, `PlayerGui.ScreenOrientation / CurrentScreenOrientation` | stored (`start_page/builtin.rs` 144); `CurrentScreenOrientation = LandscapeLeft` | `jni::set_requested_orientation` + `jni::current_orientation()` — **wiring to do**: apply at Play start, restore `sensorLandscape` at stop |
 | `Player:GetMouse()`, `Mouse` while playing | desktop pointer | **to do**: the first touch stands in (as Roblox does) |
 | `VRService`, gamepads | stubs | unchanged |
@@ -595,7 +595,7 @@ the app removes the content with its data; `adb install -r` keeps it.
 
 ## Frame time on a phone
 
-The renderer and its quality system are upstream's, unchanged on Android
+The renderer and its quality system are the core engine's, unchanged on Android
 (the port's own graphics system — a 1–10 quality bar with its tables, a
 lite shader, a motion scale with EASU + RCAS, frame reuse, a frame-rate
 cap, a perf log — was dropped when the port was rebased onto
@@ -619,7 +619,7 @@ Settings > rostudio, and the MicroProfiler). What a phone gets from it:
   the shader module, the post, bloom and depth-of-field passes, the sun
   and light shadow atlases) and the viewport's own pass set — some
   thirty pipelines through the driver's compiler for one sample count —
-  when a frame first needs it (`render.rs` `ensure_pipelines`). Upstream
+  when a frame first needs it (`render.rs` `ensure_pipelines`). The core engine
   builds a set at start (`startup_samples`: 4x MSAA, or 1 sample where
   the 4x shader can't run, as on OpenGL 4.3) and, since 0.4.0, a worker
   thread makes the 1x set meanwhile for a session likely to draw with it
@@ -793,7 +793,7 @@ immersive mode).
 - The release APK is built with thin LTO (`CARGO_PROFILE_RELEASE_LTO` in
   android.yml; the workspace profile is unchanged for desktops).
 
-What the port's own renderer had and upstream's hasn't yet, in case a
+What the port's own renderer had and the desktop renderer hasn't yet, in case a
 device run asks for it back on top of `quality.rs`: a lower render scale
 while the camera moves (upscaled by EASU + RCAS), the last 3D frame shown
 again while nothing in it changed, a lite shader for the lowest levels
@@ -806,7 +806,7 @@ this file's "Graphics quality" section there).
 
 ## Luau native code (`--!native`): `vendor/luau0-src`, `.cargo/config.toml`
 
-Upstream turned Luau's code generator on (mlua's `luau-jit`,
+The core engine turned Luau's code generator on (mlua's `luau-jit`,
 crates/rostudio-engine/Cargo.toml): a `--!native` module and an
 `@native` function run as machine code, as in Roblox, which has native
 code on Android and iOS too; every other chunk stays interpreted
@@ -1552,7 +1552,7 @@ also echoed to logcat at the next start.
   or pull the file over USB.
 - **The LBG place on a phone: PlayerModule, menu, wrapped lists.** Three
   of the first report's four points weren't bugs of the port or had an
-  upstream gap behind them: (1) `PlayerModule` sits where Roblox's
+  core engine gap behind them: (1) `PlayerModule` sits where Roblox's
   client puts it — `Player.PlayerScripts.PlayerModule` (next to
   `PlayerScriptsLoader` and `RbxCharacterSounds`) for a place whose
   `Workspace.PlayerScriptsUseInputActionSystem` is Default or Disabled,
@@ -1561,16 +1561,16 @@ also echoed to logcat at the next start.
   Default, with its own fork of `PlayerModule` in StarterPlayerScripts:
   the fork kept, the engine's `PlayerScriptsLoader` added;
   `crates/rostudio-core/src/default_scripts.rs`, docs/ENGINE-GAPS.md "A new place got the
-  Input Action System PlayerScripts"); (2) no menu or chat button over the game was upstream's state
+  Input Action System PlayerScripts"); (2) no menu or chat button over the game was the baseline state
   on every platform (Esc and `/` only) — the top bar above; (3) the
   shop rows and player list running off their frames were
-  `UIListLayout.Wraps` (90 of the place's 250 lists), ignored upstream —
+  `UIListLayout.Wraps` (90 of the place's 250 lists), previously ignored —
   `crates/rostudio-engine/src/gui_walk.rs list_lines`; the glows behind its frames are
   `UIShadow` (138), now drawn (`crates/rostudio-engine/src/gui_fx.rs shadow`).
 - **Dead at start after the rebase onto v0.3.3-alpha.2 (11-20):
   `java.lang.UnsatisfiedLinkError: … dlopen failed: cannot locate symbol
   "__clear_cache" referenced by librostudio_android.so` in
-  `NativeActivity.onCreate`, twice (the relaunch too).** Upstream's new
+  `NativeActivity.onCreate`, twice (the relaunch too).** The engine's new
   Luau code generator (`luau-jit`): its instruction-cache flush is a
   call into compiler-rt's builtins on AArch64, which a Rust link has no
   copy of; the desktop builds and the arm64 `cargo check` of CI can't

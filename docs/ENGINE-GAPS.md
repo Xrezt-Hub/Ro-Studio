@@ -259,7 +259,7 @@ Not API gaps but engine bugs the Place A match exposed (enemies never spawned):
   named) and asks to reopen the place, or open a saved .rbxl, before
   playing (`cloud_ui.rs` on `model.rs`'s `parked_count` /
   `parked_sample`). (The LBG `BeanWind.Mesh` failure once blamed on this was
-  the constructor-name gap, now closed upstream: the saved file holds
+  the constructor-name gap, now closed in the core engine: the saved file holds
   154,682 instances, not the 160,078 claimed, so the join had been complete.) Not done: the
   protocol's own end-of-join signal; a join that stalls under QUIC flow
   control while the phone is busy applying batches can still pass for

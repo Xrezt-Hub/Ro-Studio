@@ -1,116 +1,75 @@
-# Contributing to rostudio
+# Contributing to Ro-Studio
 
-Thank you for contributing to **rostudio**! Please read this guide carefully before opening an issue or pull request so your changes fit cleanly into the codebase and pass all checks.
-
-## Table of Contents
-
-1. [Development Setup](#development-setup)
-2. [Workspace Layout](#workspace-layout)
-3. [Android & Mobile Engineering Rules](#android--mobile-engineering-rules)
-4. [Code Style & Quality Standards](#code-style--quality-standards)
-5. [Testing & Verification Checklist](#testing--verification-checklist)
-6. [Pull Request Workflow](#pull-request-workflow)
-
----
+This guide covers the workspace layout, build requirements, Android engineering rules, and verification checklist for working on **Ro-Studio** (`com.logosforge.studios.rostudio`).
 
 ## Development Setup
 
 ### Desktop (Linux / macOS / Windows)
 
-- **Rust toolchain**: Install the latest stable Rust toolchain via [rustup](https://rustup.rs/) with `rustfmt` and `clippy`.
-- **Build & run**:
+- Install the latest stable Rust toolchain via [rustup](https://rustup.rs/) with `rustfmt` and `clippy`.
+- Build and run:
   ```bash
   cargo build
   cargo run
   ```
-- **Standalone player**:
+- Standalone player:
   ```bash
   cargo build -p rostudio-player
   ```
 
-### Android (`arm64-v8a`, `x86_64`, `armeabi-v7a`, `x86`)
+### Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`)
 
-- **Package ID**: `com.logosforge.studios.rostudio` (`crates/rostudio-android/manifest.yaml`)
-- **Targets & tools**:
+- **Package ID:** `com.logosforge.studios.rostudio` (`crates/rostudio-android/manifest.yaml`)
+- **64-bit build:**
   ```bash
-  rustup target add aarch64-linux-android
-  ```
-  Build the release APK with `xbuild` (`x`):
-  ```bash
+  rustup target add aarch64-linux-android x86_64-linux-android
   CARGO_PROFILE_RELEASE_LTO=thin x build -p rostudio-android --platform android --arch arm64 --format apk --release
   ```
-  xbuild only builds `arm64` and `x64`. The 32-bit ABIs (`armeabi-v7a`, `x86`) come from `tools/android/build-32bit.sh` (NDK r25+ in `ANDROID_NDK_HOME`), which `rustup target add`s `armv7-linux-androideabi` and `i686-linux-android` itself.
-- See [docs/ANDROID.md](docs/ANDROID.md) for Android NDK/SDK setup, touch input architecture, and device debugging.
-
----
+- **32-bit libraries (`armeabi-v7a`, `x86`):** Built via `tools/android/build-32bit.sh` with Android NDK r25+ (`ANDROID_NDK_HOME`).
+- See [docs/ANDROID.md](docs/ANDROID.md) for full NDK/SDK configuration, signing secrets, and device debugging.
 
 ## Workspace Layout
 
 | Path | Responsibility |
-| --- | --- |
-| `src/` | Studio editor UI, panels, mobile floating windows, virtual joystick, Play session orchestration |
-| `crates/rostudio-core/` | DataModel (`Document`), settings, serialization, profiling, mechanical constants |
+|---|---|
+| `src/` | Studio editor UI, Obsidian landscape theme & splash chrome, panels, mobile windows, RuANIMATOR, MCP server, Play orchestration |
+| `crates/rostudio-core/` | DataModel (`Document`), settings, binary/XML serialization, profiling, mechanical constants |
 | `crates/rostudio-render/` | `wgpu` renderer, WGSL shaders, shadow cascades, SSAO, PostFx, quality profiles |
 | `crates/rostudio-engine/` | Luau runtime, engine domains, GUI layout/rendering, touch input, environment probes |
-| `crates/rostudio-physics/` | Physics solver and collision/joint simulation |
-| `crates/rostudio-player/` | Shared `Game` view, offscreen device setup, Play loop |
-| `crates/rostudio-net/` | Team Create matchmaking, QUIC transport, replication |
-| `crates/rostudio-account/` | Roblox authentication, cloud APIs, session management |
-| `crates/rostudio-android/` | Android `NativeActivity` entry point and `manifest.yaml` |
-
----
+| `crates/rostudio-physics/` | Physics solver, collision detection, joints, and vehicle simulation |
+| `crates/rostudio-player/` | Shared `Game` view, offscreen device setup, Playtest loop |
+| `crates/rostudio-net/` | Team Create matchmaking, QUIC transport, live replication |
+| `crates/rostudio-account/` | Roblox authentication, cloud APIs, asset upload & session management |
+| `crates/rostudio-android/` | Android `NativeActivity`, JNI bridges (IME, pointer capture, SAF, accessibility), Java shell, `manifest.yaml` |
+| `plugins/` | 17 clean-room built-in Luau Studio plugins |
 
 ## Android & Mobile Engineering Rules
 
-Contributions touching Android, rendering, or settings **must** follow these rules:
+1. **Native Android graphics drivers only:** Do **not** bundle or load third-party driver shims (`Turnip`, `PanVK`, `libadrenotools`). Target standard Android Vulkan 1.1+ and OpenGL ES 3.0+.
+2. **Never silently downgrade user quality settings:** Optimize the renderer directly (tile-memory efficiency, shader specialization, pass reduction, shadow culling) and leave quality controls with the user.
+3. **Verify WGSL shaders on pipeline builds:** After any change to `shader.wgsl`, `postfx.wgsl`, or `sun_shadow.rs`, run `renderer_pipelines_build_on_this_gpu` before shipping an APK.
+4. **Preserve touch & multi-touch isolation:** Floating windows, dialogs, and virtual joysticks must claim their pointer/touch IDs cleanly so UI drags never leak into 3D camera orbit or pinch-to-zoom.
+5. **Keep 32-bit compatibility intact:** Never assume `usize == u64` or 64-bit pointer layouts; gate 64-bit-only features with `cfg(target_arch)` or runtime fallbacks.
+6. **Maintain JNI & rooted-Android safety:** Every JNI entry point must guard against Rust panics (`catch_unwind`), export cleanly in `librostudio_android.so` (verified by CI `llvm-nm`), keep `GNU_STACK` non-executable, and avoid dynamic `libc++_shared.so` dependencies.
 
-1. **Native Android graphics drivers only**: Do **not** bundle, load, or activate third-party driver shims such as Turnip, PanVK, or `libadrenotools`. Target standard Android Vulkan 1.1+ and OpenGL ES 3.0+.
-2. **Never silently downgrade user quality settings**: Do **not** hardcode forced "weak-GPU" overrides on Android that strip shadows, lock quality levels, or lower resolution behind the user's back. Optimize the renderer itself (tile-memory efficiency, pass reduction, shader specialization, shadow caching) and keep quality controls in the user's hands.
-3. **Verify WGSL shaders on real pipeline builds**: Whenever modifying `shader.wgsl`, `postfx.wgsl`, or `sun_shadow.rs`, run the GPU pipeline build test (`renderer_pipelines_build_on_this_gpu`) before building an APK so shader syntax/binding regressions never reach a device.
-4. **Respect touch & multi-touch isolation**: Editor UI overlays (floating windows, virtual joystick) must claim their pointer/touch IDs cleanly so they never leak into 3D camera rotation or pinch-to-zoom gestures.
-5. **No fabricated benchmarks**: Only report real, measured device numbers or clearly label static/host-side checks.
+## Code Style & Testing Checklist
 
----
+- Keep changes focused and minimal; avoid unrelated refactors.
+- Run `cargo fmt --check` and avoid introducing new compiler or `clippy` warnings.
+- Gate Android-only code cleanly behind `#[cfg(target_os = "android")]` so desktop parity stays intact.
+- Run the relevant unit tests before pushing:
+  ```bash
+  cargo check --workspace
+  cargo test -p rostudio-core --lib
+  cargo test -p rostudio-net --lib
+  cargo test -p rostudio-android --lib
+  cargo test --lib obsidian_chrome
+  cargo test -p rostudio-render --lib -- render::gpu_tests::renderer_pipelines_build_on_this_gpu
+  ```
 
-## Code Style & Quality Standards
+## Branch & Pull Request Workflow
 
-- Keep changes focused and minimal—avoid unrelated refactors in feature or bugfix PRs.
-- Follow standard Rust formatting (`cargo fmt --check`) and avoid introducing new compiler or `clippy` warnings.
-- Keep platform-specific optimizations gated cleanly with `#[cfg(target_os = "android")]` or `cfg!(target_os = "android")` so desktop parity is preserved.
-- Add or update unit tests for every bug fix, setting, or protocol change.
-- Update relevant docs (`README.md`, `docs/ANDROID.md`, `docs/DEVELOPING.md`, etc.) when behavior or configuration changes.
-
----
-
-## Testing & Verification Checklist
-
-Before submitting a pull request, run the relevant test suites:
-
-```bash
-# Core, renderer, and networking unit tests
-cargo test -p rostudio-core --lib
-cargo test -p rostudio-render --lib
-cargo test -p rostudio-net --lib
-
-# Mandatory after any WGSL / pipeline change
-cargo test -p rostudio-render --lib -- render::gpu_tests::renderer_pipelines_build_on_this_gpu
-```
-
-If your PR touches Android:
-- Confirm `crates/rostudio-android/manifest.yaml` keeps `package: com.logosforge.studios.rostudio`.
-- Confirm the built APK contains only `librostudio_android.so` per ABI (`lib/arm64-v8a`, `lib/x86_64`, `lib/armeabi-v7a`, `lib/x86`) and no Turnip/PanVK/adrenotools `.so` files.
-- Keep new code buildable for 32-bit targets (`usize` is 32 bits; no `u64`/`usize` mixing, no pointer-size layout assumptions) and keep anything arm64/x86_64-only behind a runtime or `cfg(target_arch)` fallback.
-
----
-
-## Pull Request Workflow
-
-1. Fork the repository and create a descriptive branch (`fix/playtest-shader-overdraw`, `feat/mobile-window-snap`, etc.).
-2. Make small, atomic commits with clear commit messages explaining **why** the change is needed.
-3. Open a pull request describing:
-   - What problem it solves or feature it adds.
-   - Which platforms/devices were tested (e.g., Linux Vulkan, Vivo Y27 / Mali-G52 MC2).
-   - Screenshots or FPS measurements if the change affects UI or rendering.
-4. Respond to review feedback and keep your branch up to date with `main`.
-
-Need help or want to discuss a bigger change first? Join the [rostudio Discord](https://discord.gg/8EX6cpgsRx) or open an issue!
+1. Create a descriptive feature or fix branch from `main` (e.g., `feat/obsidian-dock-polish`, `fix/playtest-vehicle-steer`).
+2. Write small, atomic commits explaining **why** the change was made.
+3. Open a pull request summarizing the change, tested targets/devices, and any visual or FPS impact.
+4. Verify all CI checks pass before merging into `main`.
