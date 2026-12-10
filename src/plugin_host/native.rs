@@ -490,7 +490,7 @@ mod tests {
         register_default_suite(&mut host);
         assert_eq!(host.registered().len(), BuiltinTool::ALL.len());
 
-        let mut next = 1u64;
+        let mut next = 1u32;
         let mut alloc = || {
             let id = PluginId(next);
             next += 1;
@@ -529,7 +529,7 @@ mod tests {
             Some(&serde_json::json!(4))
         );
 
-        reloaded.set_file_dialog_provider(Box::new(|req| match req {
+        reloaded.set_file_dialog_provider(Box::new(|req: &FileDialogRequest| match req {
             FileDialogRequest::PickFolder { .. } => FileDialogResult::Selected(vec![PathBuf::from("/tmp/out")]),
             _ => FileDialogResult::Cancelled,
         }));
