@@ -511,6 +511,8 @@ pub struct RoStudioApp {
     /// first frame.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     cpu_usage: Option<f32>,
+    /// Animated Obsidian splash/loading screen fade-out state.
+    splash: crate::obsidian_chrome::SplashAnimState,
 }
 
 /// Studio's starting layout, from the placement table (src/panels.rs):
@@ -587,6 +589,7 @@ impl RoStudioApp {
         rostudio_engine::ti::install(egui_ctx);
         theme::init_from_settings();
         theme::apply_to_egui(egui_ctx);
+        crate::part_icons_cdn::prefetch_online_icons_async(rostudio_core::assets::cache_dir());
         rostudio_engine::mouse_lock::note_window(wayland);
         let builtin_tools = rostudio_core::rostudio_settings::BuiltinToolChoices::from_settings();
         let initial_tool = if builtin_tools.use_roblox(rostudio_core::rostudio_settings::BuiltinTool::Draggers) {
@@ -845,6 +848,16 @@ impl RoStudioApp {
         if ed.harness.run.no_ui {
             dock = DockState::new(vec![Tab::Viewport]);
         }
+        let initial_splash = if ed.harness.run.screenshot.is_some()
+            || ed.harness.selftest.is_some()
+            || ed.harness.run.bench.is_some()
+            || ed.harness.ui_shots.is_some()
+            || ed.harness.run.no_ui
+        {
+            crate::obsidian_chrome::SplashAnimState::hidden()
+        } else {
+            crate::obsidian_chrome::SplashAnimState::new()
+        };
         // `--play` starts once the 3D view has its size (Camera.ViewportSize).
         RoStudioApp {
             watchdog: crate::frame_watchdog::Watchdog::new(egui_ctx.clone()),
@@ -900,6 +913,7 @@ impl RoStudioApp {
             last_theme_gen: theme::generation(),
             refresh_hz: display_refresh_hz(),
             cpu_usage: None,
+            splash: initial_splash,
         }
     }
 }
@@ -6292,6 +6306,38 @@ impl RoStudioApp {
             return;
         }
         // The Start Page replaces the editor's chrome until something opens.
+        if ed.on_start_page() {
+            let pal = theme::current();
+            egui::Panel::top("obsidian_welcome_header")
+                .show_separator_line(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(pal.canvas)
+                        .inner_margin(egui::Margin::symmetric(18, 6)),
+                )
+                .show(ui, |ui| {
+                    ui.horizontal_centered(|ui| {
+                        crate::obsidian_chrome::paint_cursive_brand_title(
+                            ui,
+                            "Ro-Studio",
+                            "Obsidian Studio Engine",
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            crate::obsidian_chrome::obsidian_status_badge(
+                                ui,
+                                "Studio Ready",
+                                Some(pal.success),
+                            );
+                        });
+                    });
+                    let r = ui.max_rect();
+                    ui.painter().hline(
+                        (r.min.x - 18.0)..=(r.max.x + 18.0),
+                        r.max.y + 6.0,
+                        egui::Stroke::new(1.0, pal.border),
+                    );
+                });
+        }
         if ed.start_page_ui(ui) {
             ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true, &mut ed.game.touch.zones);
             ed.sync_orientation(false);
@@ -6312,6 +6358,9 @@ impl RoStudioApp {
             if ed.game.account.busy() || ed.game.assets.busy() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
+            let _ = ed;
+            self.paint_obsidian_loading_overlay(&ctx);
+            self.publish_accessibility_nodes(&ctx);
             #[cfg(target_os = "android")]
             {
                 crate::android::clipboard::after_frame(&ctx);
@@ -6413,12 +6462,7 @@ impl RoStudioApp {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         crate::icons::logo(ui, 18.0);
-                        ui.label(
-                            RichText::new("rostudio")
-                                .size(14.0)
-                                .strong()
-                                .color(theme::current().text),
-                        );
+                        crate::obsidian_chrome::paint_cursive_wordmark(ui, "Ro-Studio", 21.0);
                         ui.add_space(6.0);
                         ed.studio_menu_bar(ui);
                     });
@@ -7212,6 +7256,8 @@ impl RoStudioApp {
         #[cfg(not(target_os = "android"))]
         let (vm_kb_open, vm_safe_rect) = (false, ctx.content_rect());
         self.ed.virtual_mouse.show(&ctx, vm_safe_rect, vm_kb_open, &mut self.ed.game.touch.zones);
+        self.paint_obsidian_loading_overlay(&ctx);
+        self.publish_accessibility_nodes(&ctx);
         self.watchdog.stage("dock UI", "harness and screenshot readback");
         self.finish_frame(&ctx, frame_start, dt);
         // The soft keyboard follows what there is to type into; egui-winit
@@ -7259,6 +7305,100 @@ static STUDIO_CONTENT_OFFLINE_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 impl RoStudioApp {
+    fn active_loading_phase(&self) -> Option<(String, f32)> {
+        use rostudio_core::studio_content::{self, DownloadUiStatus};
+        if let DownloadUiStatus::Downloading(msg) = studio_content::download_ui_status() {
+            let dp = studio_content::download_progress();
+            let pct = if dp.bytes_total > 0 {
+                (dp.bytes_done as f32 / dp.bytes_total as f32).clamp(0.0, 1.0)
+            } else if dp.packages_total > 0 {
+                (dp.packages_done as f32 / dp.packages_total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let label = if msg.is_empty() {
+                "Downloading Studio Assets...".to_string()
+            } else {
+                msg
+            };
+            return Some((label, pct));
+        }
+        if self.ed.place_loading() {
+            let label = if let Some(active) = self.ed.local_load.active.as_ref() {
+                format!("Opening {}...", active.label)
+            } else {
+                "Loading Place...".to_string()
+            };
+            return Some((label, 0.0));
+        }
+        if self.ed.game.frame_no < 3 && self.splash.is_visible() {
+            let pct = ((self.ed.game.frame_no as f32 + 1.0) / 4.0).clamp(0.15, 0.85);
+            return Some(("Initializing Studio...".to_string(), pct));
+        }
+        None
+    }
+
+    fn paint_obsidian_loading_overlay(&mut self, ctx: &egui::Context) {
+        let is_harness = self.ed.harness.run.screenshot.is_some()
+            || self.ed.harness.selftest.is_some()
+            || self.ed.harness.run.bench.is_some()
+            || self.ed.harness.ui_shots.is_some()
+            || self.ed.harness.run.no_ui;
+        if is_harness {
+            return;
+        }
+        match self.active_loading_phase() {
+            Some((status, progress)) => {
+                self.splash
+                    .paint_if_visible(ctx, "Ro-Studio", &status, progress, true);
+            }
+            None => {
+                self.splash
+                    .paint_if_visible(ctx, "Ro-Studio", "Ready", 1.0, false);
+            }
+        }
+    }
+
+    fn publish_accessibility_nodes(&self, ctx: &egui::Context) {
+        if !crate::obsidian_chrome::has_screen_nodes_hook() {
+            return;
+        }
+        let active_mode = if self.ed.on_start_page() {
+            "Start Page"
+        } else if self.ed.game.play.is_some() {
+            "Play"
+        } else {
+            "Edit"
+        };
+        let mut panel_rects = Vec::with_capacity(4);
+        if let Some(tb) = ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::new("rostudio_testbar_rect"))) {
+            if tb.is_positive() {
+                panel_rects.push(("StudioTopBar".to_string(), tb));
+            }
+        }
+        if self.ed.game.viewport_rect.is_positive() {
+            panel_rects.push(("Viewport3D".to_string(), self.ed.game.viewport_rect));
+        }
+        let studio_ctx = crate::obsidian_chrome::StudioScreenContext {
+            screen_title: "Ro-Studio".to_string(),
+            active_mode: active_mode.to_string(),
+            active_tab: self.ed.ui.tab.label().to_string(),
+            focused_textbox: {
+                #[cfg(target_os = "android")]
+                {
+                    self.ed.textbox_focused()
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    ctx.egui_wants_keyboard_input()
+                }
+            },
+            loading_status: self.active_loading_phase().map(|(s, _)| s),
+            panel_rects,
+        };
+        crate::obsidian_chrome::publish_screen_nodes(ctx, Some(&studio_ctx));
+    }
+
     fn studio_content_offline_visible(&self) -> bool {
         #[cfg(target_os = "android")]
         if self.bootstrapper.continued_offline() {

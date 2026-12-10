@@ -11,12 +11,14 @@ import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Log;
 
 /**
- * Foreground service that keeps the RuStudio process alive while the MCP bridge
+ * Foreground service that keeps the Ro-Studio process alive while the MCP bridge
  * or cloud relay tunnel is active in the background.
  */
 public final class McpForegroundService extends Service {
+    private static final String TAG = "RoStudioMcp";
     public static final String ACTION_START = "com.logosforge.studios.rostudio.action.MCP_START";
     public static final String ACTION_STOP = "com.logosforge.studios.rostudio.action.MCP_STOP";
 
@@ -33,10 +35,14 @@ public final class McpForegroundService extends Service {
         }
         Intent intent = new Intent(context, McpForegroundService.class);
         intent.setAction(ACTION_START);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            context.startForegroundService(intent);
-        } else {
-            context.startService(intent);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent);
+            } else {
+                context.startService(intent);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to start McpForegroundService", t);
         }
     }
 
@@ -47,9 +53,13 @@ public final class McpForegroundService extends Service {
         if (context == null) {
             return;
         }
-        Intent intent = new Intent(context, McpForegroundService.class);
-        intent.setAction(ACTION_STOP);
-        context.stopService(intent);
+        try {
+            Intent intent = new Intent(context, McpForegroundService.class);
+            intent.setAction(ACTION_STOP);
+            context.stopService(intent);
+        } catch (Throwable t) {
+            Log.w(TAG, "Unable to stop McpForegroundService", t);
+        }
     }
 
     @Override
@@ -68,15 +78,33 @@ public final class McpForegroundService extends Service {
 
         ensureNotificationChannel();
         Notification notification = buildNotification();
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-        } else {
-            startForeground(NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                startForeground(NOTIFICATION_ID, notification);
+            }
+        } catch (Throwable t) {
+            // Android 12-15 ForegroundServiceStartNotAllowedException / SecurityException
+            // (e.g. background launch restriction or dataSync quota exhausted).
+            Log.w(TAG, "startForeground rejected by OS; stopping service cleanly", t);
+            stopSelf(startId);
+            return START_NOT_STICKY;
         }
         return START_NOT_STICKY;
+    }
+
+    /**
+     * Android 15 (API 35) dataSync foreground service 6-hour timeout callback.
+     * Stopping cleanly here prevents RemoteServiceException crashes on Android 15+.
+     */
+    @Override
+    public void onTimeout(int startId, int fgsType) {
+        Log.i(TAG, "Foreground service timeout reached (fgsType=" + fgsType + "); stopping cleanly");
+        stopForegroundAndSelf();
     }
 
     @Override
@@ -91,8 +119,11 @@ public final class McpForegroundService extends Service {
     }
 
     private void stopForegroundAndSelf() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            stopForeground(STOP_FOREGROUND_REMOVE);
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            }
+        } catch (Throwable ignored) {
         }
         stopSelf();
     }
@@ -113,7 +144,7 @@ public final class McpForegroundService extends Service {
                 CHANNEL_ID,
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_LOW);
-        channel.setDescription("Keeps the RuStudio MCP server and relay tunnel active while backgrounded.");
+        channel.setDescription("Keeps the Ro-Studio MCP server and relay tunnel active while backgrounded.");
         channel.setShowBadge(false);
         manager.createNotificationChannel(channel);
     }
@@ -142,7 +173,7 @@ public final class McpForegroundService extends Service {
                 : new Notification.Builder(this);
 
         return builder
-                .setContentTitle("RuStudio MCP Bridge Active")
+                .setContentTitle("Ro-Studio MCP Bridge Active")
                 .setContentText("Listening for AI tool requests in the background.")
                 .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
                 .setOngoing(true)

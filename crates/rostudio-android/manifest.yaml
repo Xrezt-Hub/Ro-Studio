@@ -166,16 +166,12 @@ android:
   # paths::resource finds it.
   assets:
     - ../../api-dump.json
-  # Extra native libraries for the APK's lib/<abi>/: libs/arm64-v8a holds
-  # the Turnip (Mesa) Vulkan driver and libadrenotools, which the app loads
-  # in place of the device's Adreno driver on Snapdragon phones
-  # (src/android/turnip.rs; tools/android/fetch-turnip.sh fills the folder,
-  # empty folders build a plain APK). xbuild wants a folder for every ABI
-  # it builds, so libs/x86_64 exists too, empty. The libraries are stored
-  # compressed, so the installer extracts them to the app's native library
-  # folder (no extractNativeLibs=false), which is where libadrenotools has
-  # to find its hook libraries and the driver. xbuild checks their NEEDED
-  # names against its NDK sysroot; fetch-turnip.sh marks the system
-  # libraries the NDK doesn't export (docs/ANDROID.md, "xbuild quirks").
+  # Extra native libraries directory required by xbuild for each ABI
+  # (libs/arm64-v8a and libs/x86_64 remain empty so only librostudio_android.so
+  # is packaged). CI patches AndroidManifest.xml with extractNativeLibs="false",
+  # requestLegacyExternalStorage="true", and allowNativeHeapPointerTagging="false",
+  # and packs uncompressed 16 KB page-aligned .so libs so both stock and rooted
+  # Android 10-15 devices (including Magisk/KernelSU/APatch and system-level
+  # Turnip/PanVK Vulkan drivers) map native code directly without SELinux issues.
   runtime_libs:
     - libs

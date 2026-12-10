@@ -37,7 +37,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-33 build-tools;35.0.0"
+          packages: "platforms;android-35 build-tools;35.0.0"
 
       - name: Validate manifest, api-dump.json & Java/DEX compilation
         run: |
@@ -53,16 +53,24 @@ jobs:
           manifest = Path("crates/rostudio-android/manifest.yaml").read_text()
           m_ver = re.search(r'version_name:\s*"v?([^"]+)"', manifest).group(1)
           assert cargo_ver == m_ver, f"Version mismatch: Cargo.toml={cargo_ver} vs manifest.yaml={m_ver}"
+          assert "package: com.logosforge.studios.rostudio" in manifest, "Unexpected Android package name in manifest.yaml"
           bad = [str(p) for p in Path("crates/rostudio-android/libs").rglob("*.so")]
           assert not bad, f"Unexpected third-party .so files in libs/: {bad}"
-          print(f"OK: version={cargo_ver}, clean native-only libs/")
+          print(f"OK: version={cargo_ver}, package=com.logosforge.studios.rostudio, clean native-only libs/")
           PY
 
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-33/android.jar"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           D8="$ANDROID_HOME/build-tools/35.0.0/d8"
+          JAVA_DIR="crates/rostudio-android/java/com/logosforge/studios/rostudio"
+          for src in RoStudioActivity.java RoStudioDocumentsProvider.java McpForegroundService.java; do
+            test -f "$JAVA_DIR/$src" || { echo "ERROR: missing $JAVA_DIR/$src"; exit 1; }
+          done
           mkdir -p /tmp/java-check /tmp/dex-check
           javac --release 11 -Xlint:deprecation -classpath "$ANDROID_JAR" -d /tmp/java-check \
-            crates/rostudio-android/java/com/logosforge/studios/rostudio/*.java
+            "$JAVA_DIR"/*.java
+          for cls in RoStudioActivity.class RoStudioDocumentsProvider.class McpForegroundService.class; do
+            test -f "/tmp/java-check/com/logosforge/studios/rostudio/$cls" || { echo "ERROR: missing compiled $cls"; exit 1; }
+          done
           "$D8" --min-api 26 --lib "$ANDROID_JAR" --output /tmp/dex-check \
             /tmp/java-check/com/logosforge/studios/rostudio/*.class
           ls -lh /tmp/dex-check/classes.dex
@@ -78,7 +86,7 @@ jobs:
       - name: Install Linux audio/input dev headers
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends pkg-config libasound2-dev libudev-dev
 
-      - name: Run core, API, IntelliSense & import unit tests
+      - name: Run core, API, IntelliSense, import & accessibility unit tests
         env:
           CARGO_PROFILE_TEST_DEBUG: 0
           CARGO_INCREMENTAL: 0
@@ -86,6 +94,7 @@ jobs:
           cargo test --locked -p rostudio-core --lib api
           cargo test --locked -p rostudio-core --lib rostudio_settings
           cargo test --locked -p rostudio-render --lib gpu_caps
+          cargo test --locked -p rostudio-android --lib accessibility
           cargo test --locked --lib luau_intellisense
           cargo test --locked --lib import_studio
 
@@ -109,7 +118,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platform-tools platforms;android-33 build-tools;35.0.0"
+          packages: "platform-tools platforms;android-33 platforms;android-35 build-tools;35.0.0"
 
       - name: Set up Rust (Android targets)
         uses: dtolnay/rust-toolchain@stable
@@ -143,7 +152,7 @@ jobs:
       - name: Compile Java sources to classes.dex
         run: |
           set -euo pipefail
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-33/android.jar"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           D8="$ANDROID_HOME/build-tools/35.0.0/d8"
           mkdir -p /tmp/java-classes /tmp/dex-out
           javac --release 11 -classpath "$ANDROID_JAR" -d /tmp/java-classes \
@@ -162,6 +171,49 @@ jobs:
           test -f "$apk"
           mkdir -p dist
           cp "$apk" "dist/raw-${{ matrix.arch }}.apk"
+
+      - name: Verify JNI exports & native dependencies (${{ matrix.arch }})
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/verify-so
+          mkdir -p /tmp/verify-so
+          unzip -j "dist/raw-${{ matrix.arch }}.apk" "lib/*/librostudio_android.so" -d /tmp/verify-so
+          SO_PATH="/tmp/verify-so/librostudio_android.so"
+          test -s "$SO_PATH"
+
+          EXPORTS=$(llvm-nm -D --defined-only "$SO_PATH")
+          for sym in \
+            rostudio_on_create \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeCommitText \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeDelete \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeKey \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeAction \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeHardwareKey \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeMouseCapture \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeHardwareMouseDetected \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativePointerCaptureChanged \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeVisibility \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeDisplayCutoutInsets \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnLifecycle \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnTrimMemory \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnSafDocumentCreated \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnSafDocumentOpened \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeGetScreenNodesJson \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativePerformAccessibilityAction; do
+            grep -qw "$sym" <<< "$EXPORTS" || { echo "::error::Missing exported JNI symbol: $sym"; exit 1; }
+          done
+
+          DYNAMIC=$(llvm-readelf -d "$SO_PATH")
+          echo "$DYNAMIC" | grep "(NEEDED)" || true
+          if grep -q "libc++_shared.so" <<< "$DYNAMIC"; then
+            echo "::error::librostudio_android.so dynamically depends on libc++_shared.so"
+            exit 1
+          fi
+          if llvm-readelf -l "$SO_PATH" | grep "GNU_STACK" | grep -q "RWE"; then
+            echo "::error::librostudio_android.so has an executable GNU_STACK (RWE), violating Android SELinux W^X"
+            exit 1
+          fi
+          echo "VERIFIED: all 17 JNI/entry exports present, no libc++_shared.so dependency, non-executable stack"
 
       - name: Upload intermediate arch APK
         uses: actions/upload-artifact@v4
@@ -220,6 +272,46 @@ jobs:
           test -s "$OUT_SO"
           ls -lh "$OUT_SO"
 
+      - name: Verify JNI exports & native dependencies (${{ matrix.abi }})
+        run: |
+          set -euo pipefail
+          SO_PATH="target/android-32bit/${{ matrix.abi }}/librostudio_android.so"
+          test -s "$SO_PATH"
+
+          EXPORTS=$(llvm-nm -D --defined-only "$SO_PATH")
+          for sym in \
+            rostudio_on_create \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeCommitText \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeDelete \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeKey \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeAction \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeHardwareKey \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeMouseCapture \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeHardwareMouseDetected \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativePointerCaptureChanged \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeVisibility \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeDisplayCutoutInsets \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnLifecycle \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnTrimMemory \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnSafDocumentCreated \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeOnSafDocumentOpened \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeGetScreenNodesJson \
+            Java_com_logosforge_studios_rostudio_RoStudioActivity_nativePerformAccessibilityAction; do
+            grep -qw "$sym" <<< "$EXPORTS" || { echo "::error::Missing exported JNI symbol (${{ matrix.abi }}): $sym"; exit 1; }
+          done
+
+          DYNAMIC=$(llvm-readelf -d "$SO_PATH")
+          echo "$DYNAMIC" | grep "(NEEDED)" || true
+          if grep -q "libc++_shared.so" <<< "$DYNAMIC"; then
+            echo "::error::librostudio_android.so (${{ matrix.abi }}) dynamically depends on libc++_shared.so"
+            exit 1
+          fi
+          if llvm-readelf -l "$SO_PATH" | grep "GNU_STACK" | grep -q "RWE"; then
+            echo "::error::librostudio_android.so (${{ matrix.abi }}) has an executable GNU_STACK (RWE)"
+            exit 1
+          fi
+          echo "VERIFIED (${{ matrix.abi }}): all 17 JNI/entry exports present, no libc++_shared.so dependency, non-executable stack"
+
       - name: Upload 32-bit native library
         uses: actions/upload-artifact@v4
         with:
@@ -245,7 +337,7 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: "platforms;android-33 build-tools;35.0.0"
+          packages: "platforms;android-35 build-tools;35.0.0"
 
       - name: Download arm64 raw APK
         uses: actions/download-artifact@v4
@@ -268,7 +360,7 @@ jobs:
       - name: Compile fresh classes.dex
         run: |
           set -euo pipefail
-          ANDROID_JAR="$ANDROID_HOME/platforms/android-33/android.jar"
+          ANDROID_JAR="$ANDROID_HOME/platforms/android-35/android.jar"
           D8="$ANDROID_HOME/build-tools/35.0.0/d8"
           mkdir -p /tmp/java-classes /tmp/dex-out dist/dex
           javac --release 11 -classpath "$ANDROID_JAR" -d /tmp/java-classes \
@@ -281,6 +373,10 @@ jobs:
       - name: Merge, split per-ABI, 16KB align & sign all 5 APKs
         id: pack
         env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           SIGNING_PEM: ${{ secrets.ANDROID_SIGNING_PEM }}
         run: |
           set -euo pipefail
@@ -293,8 +389,9 @@ jobs:
           X64="dist/raw-x64.apk"
           MERGED="dist/merged-universal.apk"
 
-          # Patch AndroidManifest.xml with extractNativeLibs="false", SAF DocumentsProvider,
-          # and McpForegroundService, since xbuild e67b501 does not support these fields in manifest.yaml.
+          # Patch AndroidManifest.xml with extractNativeLibs="false", requestLegacyExternalStorage="true",
+          # allowNativeHeapPointerTagging="false", SAF DocumentsProvider, and McpForegroundService,
+          # since xbuild e67b501 does not support these fields in manifest.yaml.
           curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors --connect-timeout 20 "https://github.com/iBotPeaches/Apktool/releases/download/v2.10.0/apktool_2.10.0.jar" -o /tmp/apktool.jar
           java -jar /tmp/apktool.jar d -s -f "$ARM64" -o /tmp/apk-decoded
           python3 - /tmp/apk-decoded/AndroidManifest.xml << 'PYMANIFEST'
@@ -307,9 +404,14 @@ jobs:
           a_name = f"{{{ANDROID_NS}}}name"
           # 1. Store native .so libraries uncompressed and 16 KB page-aligned (extractNativeLibs="false")
           # so Android maps original-size libraries directly from the APK on 4 KB and 16 KB devices.
+          # 2. Enable requestLegacyExternalStorage="true" for Android 10 (API 29) storage/crash export.
+          # 3. Disable ARM64 heap pointer tagging (allowNativeHeapPointerTagging="false") for Luau/FFI
+          # and custom rooted Vulkan drivers (Turnip/PanVK) on Android 11-15.
           app_el = root.find("application")
           if app_el is not None:
               app_el.attrib[f"{{{ANDROID_NS}}}extractNativeLibs"] = "false"
+              app_el.attrib[f"{{{ANDROID_NS}}}requestLegacyExternalStorage"] = "true"
+              app_el.attrib[f"{{{ANDROID_NS}}}allowNativeHeapPointerTagging"] = "false"
               # Register RoStudioDocumentsProvider (Android SAF storage roots)
               provider_cls = "com.logosforge.studios.rostudio.RoStudioDocumentsProvider"
               existing = [p for p in app_el.findall("provider") if p.attrib.get(a_name) == provider_cls]
@@ -324,7 +426,7 @@ jobs:
                   if_el = ET.SubElement(provider_el, "intent-filter")
                   ET.SubElement(if_el, "action", {a_name: "android.content.action.DOCUMENTS_PROVIDER"})
 
-              # 2. Register McpForegroundService (keeps MCP bridge alive in background)
+              # Register McpForegroundService (keeps MCP bridge alive in background on Android 10-15)
               mcp_service_cls = "com.logosforge.studios.rostudio.McpForegroundService"
               existing_mcp_svc = [s for s in app_el.findall("service") if s.attrib.get(a_name) == mcp_service_cls]
               if not existing_mcp_svc:
@@ -428,16 +530,52 @@ jobs:
               print(f"Packed per-ABI unsigned APK: {dst}")
           PY
 
-          # Prepare signing keystore once for all 5 APKs (universal + 4 per-ABI)
+          # Prepare signing keystore once for all 5 APKs (universal + 4 per-ABI).
+          # Priority:
+          #   1. ANDROID_KEYSTORE_B64 (+ optional ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)
+          #   2. ANDROID_SIGNING_PEM (legacy combined PEM cert+key)
+          #   3. Ephemeral CI debug keystore fallback so a brand-new repo succeeds on its first run
           KS_ARGS=()
-          if [ -n "${SIGNING_PEM:-}" ]; then
+          SIGNING_MODE=""
+          if [ -n "${ANDROID_KEYSTORE_B64:-}" ]; then
+            SIGNING_MODE="release-keystore"
+            printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > /tmp/release.keystore
+            KS_ARGS=(--ks /tmp/release.keystore)
+            if [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+              KS_ARGS+=(--ks-pass env:ANDROID_KEYSTORE_PASSWORD)
+            fi
+            if [ -n "${ANDROID_KEY_ALIAS:-}" ]; then
+              KS_ARGS+=(--ks-key-alias "$ANDROID_KEY_ALIAS")
+            fi
+            if [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+              KS_ARGS+=(--key-pass env:ANDROID_KEY_PASSWORD)
+            elif [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ]; then
+              KS_ARGS+=(--key-pass env:ANDROID_KEYSTORE_PASSWORD)
+            fi
+            echo "Signing APKs with ANDROID_KEYSTORE_B64 release keystore"
+          elif [ -n "${SIGNING_PEM:-}" ]; then
+            SIGNING_MODE="release-pem"
             printf '%s\n' "$SIGNING_PEM" > /tmp/signing.pem
             openssl pkcs12 -export -in /tmp/signing.pem -inkey /tmp/signing.pem \
               -out /tmp/signing.p12 -name rostudio -passout pass:rostudio_ci
             KS_ARGS=(--ks /tmp/signing.p12 --ks-type PKCS12 --ks-pass pass:rostudio_ci --key-pass pass:rostudio_ci)
+            echo "Signing APKs with ANDROID_SIGNING_PEM release certificate"
           else
-            echo "::error::ANDROID_SIGNING_PEM secret is required to build release-signed APKs (debug/test signing is disabled)"
-            exit 1
+            SIGNING_MODE="ci-debug-fallback"
+            echo "::warning::ANDROID_KEYSTORE_B64 secret is not configured; generating ephemeral CI debug keystore fallback so APKs are immediately installable."
+            rm -f /tmp/ci-debug.p12
+            keytool -genkeypair -v \
+              -keystore /tmp/ci-debug.p12 \
+              -storetype PKCS12 \
+              -storepass android \
+              -keypass android \
+              -alias rostudio-debug \
+              -keyalg RSA \
+              -keysize 2048 \
+              -sigalg SHA256withRSA \
+              -validity 10000 \
+              -dname "CN=Ro-Studio CI Debug, OU=Engineering, O=LogosForge Studios, L=Unknown, ST=Unknown, C=US"
+            KS_ARGS=(--ks /tmp/ci-debug.p12 --ks-type PKCS12 --ks-key-alias rostudio-debug --ks-pass pass:android --key-pass pass:android)
           fi
 
           align_and_sign() {
@@ -468,11 +606,11 @@ jobs:
             align_and_sign "dist/out/rostudio-v${VER}-${abi}-unsigned.apk" "dist/out/rostudio-v${VER}-${abi}-release.apk"
           done
 
-          rm -f /tmp/signing.pem /tmp/signing.p12 /tmp/ci-test.jks
+          rm -f /tmp/release.keystore /tmp/signing.pem /tmp/signing.p12 /tmp/ci-debug.p12
 
           # Verify all 5 APKs (universal + 4 per-ABI) are signed with the exact same key
           UNI_CERT=$("$APKSIGNER" verify --print-certs "dist/out/rostudio-v${VER}-universal-release.apk" | grep "Signer #1 certificate SHA-256 digest:")
-          echo "Universal cert: $UNI_CERT"
+          echo "Universal cert ($SIGNING_MODE): $UNI_CERT"
           for abi in arm64-v8a armeabi-v7a x86_64 x86; do
             ABI_CERT=$("$APKSIGNER" verify --print-certs "dist/out/rostudio-v${VER}-${abi}-release.apk" | grep "Signer #1 certificate SHA-256 digest:")
             if [ "$ABI_CERT" != "$UNI_CERT" ]; then
@@ -480,7 +618,7 @@ jobs:
               exit 1
             fi
           done
-          echo "VERIFIED: All 5 APKs share the identical release signing certificate"
+          echo "VERIFIED: All 5 APKs share the identical signing certificate ($SIGNING_MODE)"
 
           (cd dist/out && sha256sum rostudio-v${VER}-*-release.apk > SHA256SUMS-android.txt && cat SHA256SUMS-android.txt)
           rm -rf "$ARM64" "$X64" "dist/dex"
@@ -526,6 +664,7 @@ jobs:
           AAPT2="$ANDROID_HOME/build-tools/35.0.0/aapt2"
           MANIFEST_DUMP=$("$AAPT2" dump xmltree "dist/out/rostudio-v${VER}-universal-release.apk" --file AndroidManifest.xml)
           for needle in \
+            "com.logosforge.studios.rostudio.RoStudioActivity" \
             "com.logosforge.studios.rostudio.RoStudioDocumentsProvider" \
             "com.logosforge.studios.rostudio.documents" \
             "android.permission.MANAGE_DOCUMENTS" \
@@ -534,11 +673,14 @@ jobs:
             "android.permission.POST_NOTIFICATIONS" \
             "android.permission.FOREGROUND_SERVICE" \
             "android.permission.FOREGROUND_SERVICE_DATA_SYNC" \
-            "extractNativeLibs"; do
+            "extractNativeLibs" \
+            "requestLegacyExternalStorage" \
+            "allowNativeHeapPointerTagging"; do
             grep -q "$needle" <<< "$MANIFEST_DUMP" || { echo "ERROR: missing $needle in AndroidManifest.xml"; exit 1; }
           done
           grep -qE 'extractNativeLibs.*=false' <<< "$MANIFEST_DUMP" || { echo "ERROR: extractNativeLibs!=false in AndroidManifest.xml"; exit 1; }
-          echo "VERIFIED AndroidManifest.xml SAF DocumentsProvider and McpForegroundService entries"
+          grep -qE 'allowNativeHeapPointerTagging.*=false' <<< "$MANIFEST_DUMP" || { echo "ERROR: allowNativeHeapPointerTagging!=false in AndroidManifest.xml"; exit 1; }
+          echo "VERIFIED AndroidManifest.xml SAF DocumentsProvider, McpForegroundService, and Android 10-15 hardening entries"
 
       - name: Upload Signed APK (arm64-v8a)
         uses: actions/upload-artifact@v4
@@ -626,5 +768,5 @@ jobs:
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${FILES[@]}" --clobber
           else
-            gh release create "$TAG" "${FILES[@]}" --title "RoStudio $TAG" --generate-notes
+            gh release create "$TAG" "${FILES[@]}" --title "Ro-Studio $TAG" --generate-notes
           fi

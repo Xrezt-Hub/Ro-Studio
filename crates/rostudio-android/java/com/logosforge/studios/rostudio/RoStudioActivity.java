@@ -632,9 +632,30 @@ public class RoStudioActivity extends NativeActivity {
             }
         } catch (Throwable ignored) {
         }
+        boolean exported = false;
         if (Build.VERSION.SDK_INT >= 29) {
-            if (!writeTextToMediaStoreDownloads(fileName, data, "Download/RoStudio/crashes/")) {
-                writeTextToMediaStoreDownloads(fileName, data, "Download/");
+            exported = writeTextToMediaStoreDownloads(fileName, data, "Download/RoStudio/crashes/")
+                    || writeTextToMediaStoreDownloads(fileName, data, "Download/");
+        }
+        if (!exported) {
+            try {
+                File publicDownloads = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+                if (publicDownloads != null) {
+                    File publicCrashDir = new File(new File(publicDownloads, "RoStudio"), "crashes");
+                    if (!publicCrashDir.exists()) {
+                        publicCrashDir.mkdirs();
+                    }
+                    File out = new File(publicCrashDir, fileName);
+                    FileOutputStream fos = new FileOutputStream(out, false);
+                    try {
+                        fos.write(data);
+                        fos.flush();
+                        fos.getFD().sync();
+                    } finally {
+                        fos.close();
+                    }
+                }
+            } catch (Throwable ignored) {
             }
         }
     }
@@ -800,6 +821,7 @@ public class RoStudioActivity extends NativeActivity {
         captureView.setClickable(false);
         addContentView(captureView, new FrameLayout.LayoutParams(1, 1));
         installCapturedPointerListenerIfNeeded(captureView);
+        installAccessibilityBridge();
     }
 
     public void setMcpForegroundServiceActive(final boolean active) {
@@ -1863,7 +1885,10 @@ public class RoStudioActivity extends NativeActivity {
     }
 
     private void installAccessibilityBridge() {
-        if (accessibilityBridgeView == null) {
+        if (accessibilityBridgeView != null) {
+            return;
+        }
+        {
             accessibilityBridgeView = new AccessibilityBridgeView(this);
             accessibilityBridgeView.setBackgroundColor(0);
             accessibilityBridgeView.setClickable(false);
@@ -1963,7 +1988,7 @@ public class RoStudioActivity extends NativeActivity {
             JSONArray nodes = parseScreenNodes();
             JSONObject payload = new JSONObject();
             payload.put("@type", "SoftwareApplication");
-            payload.put("name", "RusTudio");
+            payload.put("name", "Ro-Studio");
             payload.put("screenNodes", nodes);
             outContent.setStructuredData(payload.toString());
         } catch (Throwable ignored) {
@@ -2092,7 +2117,7 @@ public class RoStudioActivity extends NativeActivity {
     }
 
     /**
-     * Transparent, non-touch-intercepting overlay view that exposes RusTudio's
+     * Transparent, non-touch-intercepting overlay view that exposes Ro-Studio's
      * virtual Assist / Screen Context {@link ViewStructure} to Android API 23+.
      */
     private final class AccessibilityBridgeView extends View {
@@ -2110,7 +2135,7 @@ public class RoStudioActivity extends NativeActivity {
 
     /**
      * Bridges Android's {@link AccessibilityNodeProvider} (TalkBack, UI Automator,
-     * Switch Access) to RusTudio's native semantic screen-node snapshot.
+     * Switch Access) to Ro-Studio's native semantic screen-node snapshot.
      */
     private final class StudioAccessibilityNodeProvider extends AccessibilityNodeProvider {
         final View hostView;

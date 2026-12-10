@@ -234,8 +234,11 @@ pub unsafe extern "C" fn Java_com_logosforge_studios_rostudio_RoStudioActivity_n
     env: *mut c_void,
     _class: *mut c_void,
 ) -> *mut c_void {
-    let json = accessibility::snapshot_json();
-    unsafe { accessibility::jni_bridge::new_jstring(env, &json) }
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let json = accessibility::snapshot_json();
+        unsafe { accessibility::jni_bridge::new_jstring(env, &json) }
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Enqueues an Android accessibility action (e.g. `"click"`, `"accessibility_focus"`)
@@ -251,13 +254,16 @@ pub unsafe extern "C" fn Java_com_logosforge_studios_rostudio_RoStudioActivity_n
     node_id: i32,
     action: *mut c_void,
 ) -> u8 {
-    let Some(action_str) = (unsafe { accessibility::jni_bridge::read_jstring(env, action) }) else {
-        return 0;
-    };
-    if action_str.is_empty() {
-        return 0;
-    }
-    accessibility::enqueue_action(node_id, action_str);
-    rostudio::android::lifecycle::wake();
-    1
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(action_str) = (unsafe { accessibility::jni_bridge::read_jstring(env, action) }) else {
+            return 0;
+        };
+        if action_str.is_empty() {
+            return 0;
+        }
+        accessibility::enqueue_action(node_id, action_str);
+        rostudio::android::lifecycle::wake();
+        1
+    }))
+    .unwrap_or(0)
 }
