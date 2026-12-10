@@ -48,7 +48,7 @@ fn run(name: &str, src: &str, frames: usize) -> Vec<(Level, String)> {
 }
 
 const HOT: &str = r#"
-local function hot(n)
+local function hot(n, ...)
     local x = 0
     for i = 1, n do
         x = x + math.sin(i) * math.cos(i)

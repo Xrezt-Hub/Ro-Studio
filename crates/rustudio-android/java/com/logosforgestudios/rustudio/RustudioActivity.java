@@ -65,6 +65,16 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.annotation.TargetApi;
+import android.app.assist.AssistContent;
+import android.graphics.Rect;
+import android.util.SparseArray;
+import android.view.ViewStructure;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import java.util.HashSet;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Custom NativeActivity subclass that exposes a real Android InputConnection
@@ -105,6 +115,8 @@ public class RustudioActivity extends NativeActivity {
     private float lastTouchpadY = Float.NaN;
     private volatile boolean mcpServiceRunning = false;
     private volatile boolean highRefreshRateRequested = false;
+    private AccessibilityBridgeView accessibilityBridgeView = null;
+    private StudioAccessibilityNodeProvider accessibilityNodeProvider = null;
 
     static {
         // Register librustudio_android.so with this ClassLoader so ART resolves
@@ -127,6 +139,8 @@ public class RustudioActivity extends NativeActivity {
     static native void nativeOnTrimMemory(int level);
     static native void nativeOnSafDocumentCreated(String uri);
     static native void nativeOnSafDocumentOpened(String uri);
+    private static native String nativeGetScreenNodesJson();
+    private static native boolean nativePerformAccessibilityAction(int nodeId, String action);
 
     private void applyDarkFullscreenWindow() {
         Window w = getWindow();
@@ -369,6 +383,7 @@ public class RustudioActivity extends NativeActivity {
             return;
         }
         installCapturedPointerListenerIfNeeded(captureView);
+        installAccessibilityBridge();
         registerInputDeviceListener();
         if (hasWindowFocus() && !captureView.hasPointerCapture()) {
             try {
@@ -1844,6 +1859,442 @@ public class RustudioActivity extends NativeActivity {
 
                 return super.sendKeyEvent(event);
             }
+        }
+    }
+
+    private void installAccessibilityBridge() {
+        if (accessibilityBridgeView == null) {
+            accessibilityBridgeView = new AccessibilityBridgeView(this);
+            accessibilityBridgeView.setBackgroundColor(0);
+            accessibilityBridgeView.setClickable(false);
+            accessibilityBridgeView.setLongClickable(false);
+            accessibilityBridgeView.setFocusable(false);
+            accessibilityBridgeView.setFocusableInTouchMode(false);
+            accessibilityBridgeView.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            addContentView(
+                    accessibilityBridgeView,
+                    new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+            );
+        }
+        View host = findViewById(android.R.id.content);
+        if (host == null && getWindow() != null) {
+            host = getWindow().getDecorView();
+        }
+        final View.AccessibilityDelegate delegate = new View.AccessibilityDelegate() {
+            @Override
+            public AccessibilityNodeProvider getAccessibilityNodeProvider(View view) {
+                if (accessibilityNodeProvider == null || accessibilityNodeProvider.hostView != view) {
+                    accessibilityNodeProvider = new StudioAccessibilityNodeProvider(view);
+                }
+                return accessibilityNodeProvider;
+            }
+        };
+        accessibilityBridgeView.setAccessibilityDelegate(delegate);
+        if (host != null) {
+            host.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+            host.setAccessibilityDelegate(delegate);
+        }
+    }
+
+    private static JSONArray parseScreenNodes() {
+        try {
+            String raw = nativeGetScreenNodesJson();
+            if (raw == null || raw.isEmpty()) {
+                return new JSONArray();
+            }
+            return new JSONArray(raw);
+        } catch (Throwable ignored) {
+            return new JSONArray();
+        }
+    }
+
+    private static String mapRoleToClassName(String role, boolean editable, boolean clickable, boolean hasChecked) {
+        if (role != null) {
+            String r = role.trim().toLowerCase(java.util.Locale.ROOT);
+            if ("button".equals(r)) {
+                return "android.widget.Button";
+            } else if ("checkbox".equals(r)) {
+                return "android.widget.CheckBox";
+            } else if ("switch".equals(r) || "toggle".equals(r)) {
+                return "android.widget.Switch";
+            } else if ("radio".equals(r) || "radiobutton".equals(r)) {
+                return "android.widget.RadioButton";
+            } else if ("textfield".equals(r) || "text_field".equals(r) || "edittext".equals(r)
+                    || "textinput".equals(r) || "input".equals(r)) {
+                return "android.widget.EditText";
+            } else if ("slider".equals(r) || "seekbar".equals(r)) {
+                return "android.widget.SeekBar";
+            } else if ("image".equals(r) || "icon".equals(r)) {
+                return "android.widget.ImageView";
+            } else if ("list".equals(r)) {
+                return "android.widget.ListView";
+            } else if ("scroll".equals(r) || "scrollview".equals(r)) {
+                return "android.widget.ScrollView";
+            } else if ("label".equals(r) || "text".equals(r) || "heading".equals(r)) {
+                return "android.widget.TextView";
+            } else if ("dialog".equals(r) || "window".equals(r) || "panel".equals(r)
+                    || "container".equals(r) || "group".equals(r)) {
+                return "android.view.ViewGroup";
+            }
+        }
+        if (editable) {
+            return "android.widget.EditText";
+        }
+        if (hasChecked) {
+            return "android.widget.CheckBox";
+        }
+        if (clickable) {
+            return "android.widget.Button";
+        }
+        return "android.view.View";
+    }
+
+    @TargetApi(23)
+    @Override
+    public void onProvideAssistContent(AssistContent outContent) {
+        super.onProvideAssistContent(outContent);
+        if (Build.VERSION.SDK_INT < 23 || outContent == null) {
+            return;
+        }
+        try {
+            JSONArray nodes = parseScreenNodes();
+            JSONObject payload = new JSONObject();
+            payload.put("@type", "SoftwareApplication");
+            payload.put("name", "RusTudio");
+            payload.put("screenNodes", nodes);
+            outContent.setStructuredData(payload.toString());
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Populates an Android {@link ViewStructure} hierarchy from Rust's current
+     * semantic screen-node snapshot so Android OS, Assistant, and Screen Context
+     * can inspect every visible label, button, and text field rendered by egui.
+     */
+    @TargetApi(23)
+    public void onProvideVirtualStructure(ViewStructure structure) {
+        if (Build.VERSION.SDK_INT < 23 || structure == null) {
+            return;
+        }
+        JSONArray nodes = parseScreenNodes();
+        int count = nodes.length();
+        structure.setClassName("android.view.ViewGroup");
+        if (count == 0) {
+            structure.setChildCount(0);
+            return;
+        }
+
+        SparseArray<JSONObject> byId = new SparseArray<JSONObject>(count);
+        SparseArray<List<JSONObject>> childrenByParent = new SparseArray<List<JSONObject>>();
+        List<JSONObject> roots = new ArrayList<JSONObject>();
+
+        for (int i = 0; i < count; i++) {
+            JSONObject obj = nodes.optJSONObject(i);
+            if (obj == null) {
+                continue;
+            }
+            byId.put(obj.optInt("id", i), obj);
+        }
+
+        for (int i = 0; i < count; i++) {
+            JSONObject obj = nodes.optJSONObject(i);
+            if (obj == null) {
+                continue;
+            }
+            int parentId = obj.optInt("parent_id", -1);
+            if (parentId >= 0 && byId.get(parentId) != null && parentId != obj.optInt("id", -1)) {
+                List<JSONObject> siblings = childrenByParent.get(parentId);
+                if (siblings == null) {
+                    siblings = new ArrayList<JSONObject>();
+                    childrenByParent.put(parentId, siblings);
+                }
+                siblings.add(obj);
+            } else {
+                roots.add(obj);
+            }
+        }
+
+        HashSet<Integer> visited = new HashSet<Integer>();
+        structure.setChildCount(roots.size());
+        for (int i = 0; i < roots.size(); i++) {
+            ViewStructure child = structure.newChild(i);
+            populateVirtualStructureNode(child, roots.get(i), childrenByParent, visited);
+        }
+    }
+
+    @TargetApi(23)
+    private void populateVirtualStructureNode(
+            ViewStructure out,
+            JSONObject obj,
+            SparseArray<List<JSONObject>> childrenByParent,
+            HashSet<Integer> visited
+    ) {
+        if (out == null || obj == null) {
+            return;
+        }
+        int id = obj.optInt("id", View.NO_ID);
+        String role = obj.optString("role", "");
+        String label = obj.optString("label", "");
+        String value = obj.optString("value", "");
+        int x = obj.optInt("x", 0);
+        int y = obj.optInt("y", 0);
+        int w = Math.max(0, obj.optInt("w", 0));
+        int h = Math.max(0, obj.optInt("h", 0));
+        boolean clickable = obj.optBoolean("clickable", false);
+        boolean editable = obj.optBoolean("editable", false);
+        boolean focused = obj.optBoolean("focused", false);
+        boolean hasChecked = !obj.isNull("checked");
+        boolean checked = hasChecked && obj.optBoolean("checked", false);
+
+        out.setId(id, getPackageName(), "virtual", role.isEmpty() ? "node" : role);
+        out.setClassName(mapRoleToClassName(role, editable, clickable, hasChecked));
+        out.setDimens(x, y, 0, 0, w, h);
+        out.setVisibility((w > 0 && h > 0) ? View.VISIBLE : View.INVISIBLE);
+        out.setEnabled(true);
+        out.setClickable(clickable);
+        out.setFocusable(clickable || editable || focused);
+        out.setFocused(focused);
+        if (hasChecked) {
+            out.setCheckable(true);
+            out.setChecked(checked);
+        }
+        if (editable || !value.isEmpty()) {
+            out.setText(value.isEmpty() ? label : value);
+            if (!label.isEmpty()) {
+                out.setContentDescription(label);
+                if (editable) {
+                    out.setHint(label);
+                }
+            }
+        } else if (!label.isEmpty()) {
+            out.setText(label);
+            out.setContentDescription(label);
+        }
+
+        if (!visited.add(id)) {
+            out.setChildCount(0);
+            return;
+        }
+        List<JSONObject> children = childrenByParent.get(id);
+        if (children == null || children.isEmpty()) {
+            out.setChildCount(0);
+            return;
+        }
+        out.setChildCount(children.size());
+        for (int i = 0; i < children.size(); i++) {
+            ViewStructure childStruct = out.newChild(i);
+            populateVirtualStructureNode(childStruct, children.get(i), childrenByParent, visited);
+        }
+    }
+
+    /**
+     * Transparent, non-touch-intercepting overlay view that exposes RusTudio's
+     * virtual Assist / Screen Context {@link ViewStructure} to Android API 23+.
+     */
+    private final class AccessibilityBridgeView extends View {
+        AccessibilityBridgeView(Context context) {
+            super(context);
+        }
+
+        @TargetApi(23)
+        @Override
+        public void onProvideVirtualStructure(ViewStructure structure) {
+            super.onProvideVirtualStructure(structure);
+            RustudioActivity.this.onProvideVirtualStructure(structure);
+        }
+    }
+
+    /**
+     * Bridges Android's {@link AccessibilityNodeProvider} (TalkBack, UI Automator,
+     * Switch Access) to RusTudio's native semantic screen-node snapshot.
+     */
+    private final class StudioAccessibilityNodeProvider extends AccessibilityNodeProvider {
+        final View hostView;
+        private int accessibilityFocusedId = AccessibilityNodeProvider.HOST_VIEW_ID;
+
+        StudioAccessibilityNodeProvider(View hostView) {
+            this.hostView = hostView;
+        }
+
+        @Override
+        public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
+            JSONArray nodes = parseScreenNodes();
+            int count = nodes.length();
+            SparseArray<JSONObject> byId = new SparseArray<JSONObject>(count);
+            for (int i = 0; i < count; i++) {
+                JSONObject obj = nodes.optJSONObject(i);
+                if (obj != null) {
+                    byId.put(obj.optInt("id", i), obj);
+                }
+            }
+
+            if (virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID) {
+                AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(hostView);
+                hostView.onInitializeAccessibilityNodeInfo(info);
+                info.setPackageName(getPackageName());
+                info.setClassName("android.view.ViewGroup");
+                for (int i = 0; i < count; i++) {
+                    JSONObject obj = nodes.optJSONObject(i);
+                    if (obj == null) {
+                        continue;
+                    }
+                    int id = obj.optInt("id", i);
+                    int parentId = obj.optInt("parent_id", -1);
+                    if (parentId < 0 || byId.get(parentId) == null || parentId == id) {
+                        info.addChild(hostView, id);
+                    }
+                }
+                return info;
+            }
+
+            JSONObject obj = byId.get(virtualViewId);
+            if (obj == null) {
+                return null;
+            }
+
+            AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(hostView, virtualViewId);
+            info.setPackageName(getPackageName());
+            info.setSource(hostView, virtualViewId);
+
+            int parentId = obj.optInt("parent_id", -1);
+            if (parentId >= 0 && byId.get(parentId) != null && parentId != virtualViewId) {
+                info.setParent(hostView, parentId);
+            } else {
+                info.setParent(hostView);
+            }
+
+            String role = obj.optString("role", "");
+            String label = obj.optString("label", "");
+            String value = obj.optString("value", "");
+            int x = obj.optInt("x", 0);
+            int y = obj.optInt("y", 0);
+            int w = Math.max(0, obj.optInt("w", 0));
+            int h = Math.max(0, obj.optInt("h", 0));
+            boolean clickable = obj.optBoolean("clickable", false);
+            boolean editable = obj.optBoolean("editable", false);
+            boolean focused = obj.optBoolean("focused", false);
+            boolean hasChecked = !obj.isNull("checked");
+            boolean checked = hasChecked && obj.optBoolean("checked", false);
+
+            info.setClassName(mapRoleToClassName(role, editable, clickable, hasChecked));
+            if (editable || !value.isEmpty()) {
+                info.setText(value.isEmpty() ? label : value);
+                if (!label.isEmpty()) {
+                    info.setContentDescription(label);
+                }
+            } else if (!label.isEmpty()) {
+                info.setText(label);
+                info.setContentDescription(label);
+            }
+
+            int[] hostLoc = new int[2];
+            hostView.getLocationOnScreen(hostLoc);
+            Rect screenBounds = new Rect(x, y, x + w, y + h);
+            Rect parentBounds = new Rect(
+                    x - hostLoc[0],
+                    y - hostLoc[1],
+                    x - hostLoc[0] + w,
+                    y - hostLoc[1] + h
+            );
+            info.setBoundsInScreen(screenBounds);
+            info.setBoundsInParent(parentBounds);
+            info.setVisibleToUser(w > 0 && h > 0);
+            info.setEnabled(true);
+            info.setClickable(clickable);
+            info.setFocusable(clickable || editable || focused);
+            info.setFocused(focused);
+            info.setEditable(editable);
+            if (hasChecked) {
+                info.setCheckable(true);
+                info.setChecked(checked);
+            }
+
+            boolean isA11yFocused = (accessibilityFocusedId == virtualViewId);
+            info.setAccessibilityFocused(isA11yFocused);
+            if (clickable) {
+                info.addAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+            if (clickable || editable) {
+                info.addAction(AccessibilityNodeInfo.ACTION_FOCUS);
+            }
+            if (isA11yFocused) {
+                info.addAction(AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS);
+            } else {
+                info.addAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+            }
+
+            for (int i = 0; i < count; i++) {
+                JSONObject candidate = nodes.optJSONObject(i);
+                if (candidate != null && candidate.optInt("parent_id", -1) == virtualViewId) {
+                    int childId = candidate.optInt("id", i);
+                    if (childId != virtualViewId) {
+                        info.addChild(hostView, childId);
+                    }
+                }
+            }
+
+            return info;
+        }
+
+        @Override
+        public boolean performAction(int virtualViewId, int action, Bundle arguments) {
+            if (virtualViewId == AccessibilityNodeProvider.HOST_VIEW_ID) {
+                return hostView.performAccessibilityAction(action, arguments);
+            }
+            String actionName;
+            switch (action) {
+                case AccessibilityNodeInfo.ACTION_CLICK:
+                    actionName = "click";
+                    break;
+                case AccessibilityNodeInfo.ACTION_LONG_CLICK:
+                    actionName = "long_click";
+                    break;
+                case AccessibilityNodeInfo.ACTION_FOCUS:
+                    actionName = "focus";
+                    break;
+                case AccessibilityNodeInfo.ACTION_CLEAR_FOCUS:
+                    actionName = "clear_focus";
+                    break;
+                case AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS:
+                    accessibilityFocusedId = virtualViewId;
+                    actionName = "accessibility_focus";
+                    break;
+                case AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS:
+                    if (accessibilityFocusedId == virtualViewId) {
+                        accessibilityFocusedId = AccessibilityNodeProvider.HOST_VIEW_ID;
+                    }
+                    actionName = "clear_accessibility_focus";
+                    break;
+                default:
+                    return false;
+            }
+            try {
+                return nativePerformAccessibilityAction(virtualViewId, actionName);
+            } catch (Throwable ignored) {
+                return false;
+            }
+        }
+
+        @Override
+        public AccessibilityNodeInfo findFocus(int focus) {
+            if (focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY
+                    && accessibilityFocusedId != AccessibilityNodeProvider.HOST_VIEW_ID) {
+                return createAccessibilityNodeInfo(accessibilityFocusedId);
+            }
+            if (focus == AccessibilityNodeInfo.FOCUS_INPUT) {
+                JSONArray nodes = parseScreenNodes();
+                for (int i = 0; i < nodes.length(); i++) {
+                    JSONObject obj = nodes.optJSONObject(i);
+                    if (obj != null && obj.optBoolean("focused", false)) {
+                        return createAccessibilityNodeInfo(obj.optInt("id", i));
+                    }
+                }
+            }
+            return null;
         }
     }
 }

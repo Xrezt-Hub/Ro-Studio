@@ -5172,32 +5172,6 @@ pub fn cframe_slerp(a: &Mat3, b: &Mat3, t: f32) -> Mat3 {
         return *b;
     }
     let qa = Quat::from_mat3(a).normalize();
-    let mut qb = Quat::from_mat3(b).normalize();
-    let mut dot = qa.dot(qb);
-    if dot < 0.0 {
-        qb = -qb;
-        dot = -dot;
-    }
-    let q = if dot > 0.999995 {
-        Quat::from_xyzw(
-            qa.x + (qb.x - qa.x) * t,
-            qa.y + (qb.y - qa.y) * t,
-            qa.z + (qb.z - qa.z) * t,
-            qa.w + (qb.w - qa.w) * t,
-        )
-        .normalize()
-    } else {
-        let theta = dot.clamp(-1.0, 1.0).acos();
-        let sin_theta = theta.sin();
-        let w0 = ((1.0 - t) * theta).sin() / sin_theta;
-        let w1 = (t * theta).sin() / sin_theta;
-        Quat::from_xyzw(
-            qa.x * w0 + qb.x * w1,
-            qa.y * w0 + qb.y * w1,
-            qa.z * w0 + qb.z * w1,
-            qa.w * w0 + qb.w * w1,
-        )
-        .normalize()
-    };
-    Mat3::from_quat(q)
+    let qb = Quat::from_mat3(b).normalize();
+    Mat3::from_quat(qa.slerp(qb, t))
 }

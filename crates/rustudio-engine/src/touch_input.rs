@@ -744,7 +744,7 @@ impl Touch {
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Primary, true));
                                 p.mode = Mode::Press;
-                            } else if p.in_view && frame_no <= p.start_frame.saturating_add(2) {
+                            } else if p.in_view && frame_no <= p.start_frame.saturating_add(1) {
                                 // Defer Pending -> Look across 1 full viewport pass so
                                 // newly hovered 3D gizmo handles and adornments can
                                 // hit-test p.start before falling back to Mode::Look.
@@ -902,7 +902,7 @@ impl Touch {
                         out.push(Event::PointerMoved(p.pos));
                     }
                     p.mode = Mode::Press;
-                } else if !p.in_view && held >= LONG_PRESS && frame_no > p.start_frame.saturating_add(1) {
+                } else if !p.in_view && held >= LONG_PRESS {
                     // On the chrome a still finger is a right click where
                     // it landed (context menus); the press for a drag waits
                     // for the first move (`on_touch`), so nothing has

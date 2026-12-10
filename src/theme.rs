@@ -12,49 +12,119 @@ use std::sync::{OnceLock, RwLock};
 use chrono::Datelike;
 use egui::{Color32, CornerRadius, Stroke};
 
-// ------------------------------------------------------------------ Backwards-compatible dark constants
+// ------------------------------------------------------------------ Bundled OFL-1.1 Typography
 
-/// Deep canvas / dock backdrop (#0F1117).
-pub const BG: Color32 = Color32::from_rgb(15, 17, 23);
-/// Panel body surface (#181C26).
-pub const PANEL: Color32 = Color32::from_rgb(24, 28, 38);
-/// Elevated inputs, dropdowns, and pills (#1F2432).
-pub const PANEL_ALT: Color32 = Color32::from_rgb(31, 36, 50);
-/// Chrome, ribbon, and panel header surface (#161A23).
-pub const PANEL_DARK: Color32 = Color32::from_rgb(22, 26, 35);
-/// Top menu bar and status bar surface (#12151E).
-pub const MENU_BAR: Color32 = Color32::from_rgb(18, 21, 30);
-/// Selected ribbon tab / toggled tool pill (#2C3345).
-pub const ACTIVE_TAB: Color32 = Color32::from_rgb(44, 51, 69);
-/// Crisp subtle 1px borders and dividers (#2A303E).
-pub const DIVIDER: Color32 = Color32::from_rgb(42, 48, 62);
-/// Primary readable text (#E9ECF5).
-pub const TEXT: Color32 = Color32::from_rgb(233, 236, 245);
-/// Muted secondary text (#8E96A8).
-pub const TEXT_DIM: Color32 = Color32::from_rgb(142, 150, 168);
-/// Vibrant Studio accent blue (#1D63FF).
-pub const ACCENT: Color32 = Color32::from_rgb(29, 99, 255);
-/// Accent hover blue (#2563EB).
-pub const ACCENT_HOVER: Color32 = Color32::from_rgb(37, 99, 235);
-/// Selection highlight blue (#2563EB).
-pub const SELECT: Color32 = Color32::from_rgb(37, 99, 235);
-/// Selection background fill (#1D3566).
-pub const SELECT_BG: Color32 = Color32::from_rgb(29, 53, 102);
-/// Clean slate hover fill (#272E3E).
-pub const HOVER_BG: Color32 = Color32::from_rgb(39, 46, 62);
+const PLUS_JAKARTA_REGULAR: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Regular.ttf");
+const PLUS_JAKARTA_MEDIUM: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf");
+const PLUS_JAKARTA_SEMIBOLD: &[u8] = include_bytes!("../assets/fonts/PlusJakartaSans-SemiBold.ttf");
+const GREAT_VIBES_REGULAR: &[u8] = include_bytes!("../assets/fonts/GreatVibes-Regular.ttf");
+
+/// Named `egui::FontFamily` key for the bundled calligraphic cursive script face.
+pub const CURSIVE_FAMILY: &str = "cursive";
+
+/// Returns an `egui::FontId` using the bundled OFL-1.1 calligraphic script font (`Great Vibes`).
+pub fn cursive_font(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(CURSIVE_FAMILY.into()))
+}
+
+/// Registers the bundled OFL-1.1 geometric sans (`Plus Jakarta Sans`) as the primary
+/// proportional/medium/bold UI typeface and `Great Vibes` under `FontFamily::Name("cursive")`,
+/// while preserving all previously installed icon and Unicode fallback fonts.
+pub fn install_fonts(ctx: &egui::Context) {
+    use egui::epaint::text::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
+
+    let cursive_family = FontFamily::Name(CURSIVE_FAMILY.into());
+
+    ctx.add_font(FontInsert::new(
+        "plus-jakarta-sans-regular",
+        FontData::from_static(PLUS_JAKARTA_REGULAR),
+        vec![
+            InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Highest,
+            },
+            InsertFontFamily {
+                family: cursive_family.clone(),
+                priority: FontPriority::Lowest,
+            },
+        ],
+    ));
+    ctx.add_font(FontInsert::new(
+        "plus-jakarta-sans-medium",
+        FontData::from_static(PLUS_JAKARTA_MEDIUM),
+        vec![InsertFontFamily {
+            family: FontFamily::Name("medium".into()),
+            priority: FontPriority::Highest,
+        }],
+    ));
+    ctx.add_font(FontInsert::new(
+        "plus-jakarta-sans-semibold",
+        FontData::from_static(PLUS_JAKARTA_SEMIBOLD),
+        vec![InsertFontFamily {
+            family: FontFamily::Name("bold".into()),
+            priority: FontPriority::Highest,
+        }],
+    ));
+    ctx.add_font(FontInsert::new(
+        "great-vibes-cursive",
+        FontData::from_static(GREAT_VIBES_REGULAR),
+        vec![InsertFontFamily {
+            family: cursive_family,
+            priority: FontPriority::Highest,
+        }],
+    ));
+}
+
+// ------------------------------------------------------------------ Obsidian Chrome Metrics
+
+/// Standard rounded card corner radius (12px).
+pub const CARD_ROUNDING: u8 = 12;
+/// Full pill button / badge corner radius (18px).
+pub const PILL_ROUNDING: u8 = 18;
+
+// ------------------------------------------------------------------ Backwards-compatible dark constants (Obsidian AMOLED)
+
+/// Deep AMOLED obsidian canvas / dock backdrop (#070709).
+pub const BG: Color32 = Color32::from_rgb(0x07, 0x07, 0x09);
+/// Panel body surface (#111218).
+pub const PANEL: Color32 = Color32::from_rgb(0x11, 0x12, 0x18);
+/// Elevated inputs, dropdowns, and pills (#161820).
+pub const PANEL_ALT: Color32 = Color32::from_rgb(0x16, 0x18, 0x20);
+/// Chrome, ribbon, and panel header surface (#0D0E13).
+pub const PANEL_DARK: Color32 = Color32::from_rgb(0x0D, 0x0E, 0x13);
+/// Top menu bar and status bar surface (#0A0B0F).
+pub const MENU_BAR: Color32 = Color32::from_rgb(0x0A, 0x0B, 0x0F);
+/// Selected ribbon tab / toggled tool pill (#1C1F2B).
+pub const ACTIVE_TAB: Color32 = Color32::from_rgb(0x1C, 0x1F, 0x2B);
+/// Crisp subtle 1px hairline borders and dividers (#232531).
+pub const DIVIDER: Color32 = Color32::from_rgb(0x23, 0x25, 0x31);
+/// Primary crisp white readable text (#F4F5F8).
+pub const TEXT: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF8);
+/// Muted secondary text (#8E92A4).
+pub const TEXT_DIM: Color32 = Color32::from_rgb(0x8E, 0x92, 0xA4);
+/// Crisp white primary pill accent (#F4F5F8).
+pub const ACCENT: Color32 = Color32::from_rgb(0xF4, 0xF5, 0xF8);
+/// Accent hover pure white (#FFFFFF).
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
+/// Selection highlight (#232738).
+pub const SELECT: Color32 = Color32::from_rgb(0x23, 0x27, 0x38);
+/// Selection background fill (#232738).
+pub const SELECT_BG: Color32 = Color32::from_rgb(0x23, 0x27, 0x38);
+/// Clean obsidian hover fill (#1B1D28).
+pub const HOVER_BG: Color32 = Color32::from_rgb(0x1B, 0x1D, 0x28);
 /// 3D hover outline (Studio's "Hover Over Color").
 pub const HOVER_3D: Color32 = Color32::from_rgb(179, 230, 255);
 pub const WARN: Color32 = Color32::from_rgb(245, 194, 84);
 pub const ERROR: Color32 = Color32::from_rgb(239, 83, 80);
 
-/// Hero card background for update / modal cards (#191C24).
-pub const CARD_BG: Color32 = Color32::from_rgb(25, 28, 36);
-/// Hero card subtle 1px border (#2A2F3D).
-pub const CARD_BORDER: Color32 = Color32::from_rgb(42, 47, 61);
-/// Dark pill button background (#1A1F2B).
-pub const PILL_BG: Color32 = Color32::from_rgb(26, 31, 43);
-/// Dark pill button hover background (#252C3C).
-pub const PILL_HOVER: Color32 = Color32::from_rgb(37, 44, 60);
+/// Hero card background for update / modal cards (#121319).
+pub const CARD_BG: Color32 = Color32::from_rgb(0x12, 0x13, 0x19);
+/// Hero card subtle 1px hairline border (#232531).
+pub const CARD_BORDER: Color32 = Color32::from_rgb(0x23, 0x25, 0x31);
+/// Dark pill button background (#161820).
+pub const PILL_BG: Color32 = Color32::from_rgb(0x16, 0x18, 0x20);
+/// Dark pill button hover background (#202330).
+pub const PILL_HOVER: Color32 = Color32::from_rgb(0x20, 0x23, 0x30);
 
 // ------------------------------------------------------------------ ThemePalette
 
@@ -161,8 +231,110 @@ fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
-/// Built-in refined deep navy-slate Dark theme (`dark`).
+/// Built-in featured **Obsidian** AMOLED dark theme (`obsidian` / default `dark`):
+/// `#070709` obsidian canvas, `#111218` panels, `#121319` rounded cards with `1px` `#232531`
+/// hairline borders, `#F4F5F8` crisp white pill primary actions with `#0B0C10` text, and
+/// `#8E92A4` muted secondary labels.
+pub fn obsidian_palette() -> ThemePalette {
+    ThemePalette {
+        is_light: false,
+
+        // Core Surfaces
+        canvas: rgb(0x07, 0x07, 0x09),
+        bar: rgb(0x0A, 0x0B, 0x0F),
+        chrome: rgb(0x0D, 0x0E, 0x13),
+        panel: rgb(0x11, 0x12, 0x18),
+        panel_alt: rgb(0x16, 0x18, 0x20),
+        card: rgb(0x12, 0x13, 0x19),
+        card_hover: rgb(0x1A, 0x1C, 0x26),
+        input_bg: rgb(0x14, 0x16, 0x1E),
+        pill_bg: rgb(0x16, 0x18, 0x20),
+        pill_hover: rgb(0x20, 0x23, 0x30),
+        popup_bg: rgb(0x12, 0x13, 0x19),
+        overlay_scrim: rgba(0x04, 0x04, 0x06, 0xCC),
+
+        // Borders & Dividers
+        border: rgb(0x23, 0x25, 0x31),
+        border_subtle: rgb(0x1A, 0x1C, 0x26),
+        border_strong: rgb(0x36, 0x3A, 0x4C),
+        divider: rgb(0x23, 0x25, 0x31),
+
+        // Text
+        text: rgb(0xF4, 0xF5, 0xF8),
+        text_muted: rgb(0x8E, 0x92, 0xA4),
+        text_dim: rgb(0x64, 0x68, 0x7A),
+        text_on_accent: rgb(0x0B, 0x0C, 0x10),
+
+        // Accents & Semantic
+        accent: rgb(0xF4, 0xF5, 0xF8),
+        accent_hover: rgb(0xFF, 0xFF, 0xFF),
+        accent_soft: rgba(0xF4, 0xF5, 0xF8, 0x1C),
+        accent_secondary: rgb(0xB8, 0xBD, 0xD0),
+        success: rgb(0x34, 0xD3, 0x99),
+        warning: rgb(0xF5, 0xC2, 0x54),
+        danger: rgb(0xEF, 0x53, 0x50),
+        info: rgb(0x7D, 0xB8, 0xFF),
+
+        // Selection & Tabs
+        selection: rgb(0x23, 0x27, 0x38),
+        selection_text: rgb(0xF4, 0xF5, 0xF8),
+        tab_active: rgb(0x1C, 0x1F, 0x2B),
+        tab_inactive: rgb(0x0D, 0x0E, 0x13),
+        tab_hover: rgb(0x17, 0x19, 0x24),
+        hover: rgb(0x1B, 0x1D, 0x28),
+
+        // Scrollbars & Controls
+        scrollbar_bg: rgb(0x0A, 0x0B, 0x0F),
+        scrollbar_thumb: rgb(0x2E, 0x31, 0x42),
+        checkbox_bg: rgb(0x16, 0x18, 0x20),
+        slider_track: rgb(0x23, 0x25, 0x31),
+        slider_fill: rgb(0xF4, 0xF5, 0xF8),
+
+        // Specialized Panels
+        start_sidebar: rgb(0x0B, 0x0C, 0x10),
+        start_canvas: rgb(0x07, 0x07, 0x09),
+        start_card: rgb(0x12, 0x13, 0x19),
+        start_card_hover: rgb(0x1A, 0x1C, 0x26),
+
+        explorer_row_alt: rgb(0x14, 0x15, 0x1C),
+        explorer_selected: rgb(0x23, 0x27, 0x38),
+
+        output_info: rgb(0x8A, 0xBE, 0xFF),
+        output_warn: rgb(0xF5, 0xC2, 0x54),
+        output_error: rgb(0xEF, 0x53, 0x50),
+        output_print: rgb(0xF4, 0xF5, 0xF8),
+
+        anim_bg: rgb(0x0A, 0x0B, 0x0F),
+        anim_header: rgb(0x11, 0x12, 0x18),
+        anim_track_even: rgb(0x12, 0x13, 0x19),
+        anim_track_odd: rgb(0x0E, 0x0F, 0x14),
+        anim_playhead: rgb(0xF4, 0xF5, 0xF8),
+        anim_keyframe: rgb(0xC8, 0xCC, 0xDC),
+        anim_keyframe_selected: rgb(0xF5, 0xC2, 0x54),
+        anim_accent: rgb(0xF4, 0xF5, 0xF8),
+        anim_event: rgb(0xA7, 0x8B, 0xFA),
+
+        script_bg: rgb(0x0A, 0x0B, 0x0F),
+        script_gutter: rgb(0x11, 0x12, 0x18),
+        script_line_highlight: rgba(0x23, 0x25, 0x31, 0x88),
+
+        status_bar: rgb(0x0A, 0x0B, 0x0F),
+        status_playing: rgb(0x16, 0x65, 0x34),
+
+        joystick_bg: rgb(0x0E, 0x0F, 0x14),
+        joystick_ring: rgb(0xF4, 0xF5, 0xF8),
+        joystick_knob: rgb(0xF4, 0xF5, 0xF8),
+        joystick_accent: rgb(0xB8, 0xBD, 0xD0),
+    }
+}
+
+/// Default Dark theme (`dark`), backed by the featured Obsidian AMOLED palette.
 pub fn dark_palette() -> ThemePalette {
+    obsidian_palette()
+}
+
+/// Classic navy-slate Dark theme (`classic-dark`).
+pub fn classic_dark_palette() -> ThemePalette {
     ThemePalette {
         is_light: false,
 
@@ -623,8 +795,12 @@ pub fn generation() -> u64 {
 
 fn palette_for_id(id: &str, imported: &[CustomTheme]) -> Option<(String, ThemePalette)> {
     let norm = id.trim();
-    if norm.eq_ignore_ascii_case("dark") {
+    if norm.eq_ignore_ascii_case("obsidian") || norm.eq_ignore_ascii_case("obsidian-gothic") {
+        Some(("obsidian".to_string(), obsidian_palette()))
+    } else if norm.eq_ignore_ascii_case("dark") {
         Some(("dark".to_string(), dark_palette()))
+    } else if norm.eq_ignore_ascii_case("classic-dark") {
+        Some(("classic-dark".to_string(), classic_dark_palette()))
     } else if norm.eq_ignore_ascii_case("light") {
         Some(("light".to_string(), light_palette()))
     } else if norm.eq_ignore_ascii_case("christmas") {
@@ -731,8 +907,8 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
     v.panel_fill = p.panel;
     v.window_fill = p.popup_bg;
     v.window_stroke = Stroke::new(1.0, p.border);
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(CARD_ROUNDING);
+    v.menu_corner_radius = CornerRadius::same(10);
     let shadow_color = p
         .overlay_scrim
         .gamma_multiply(if p.is_light { 0.45 } else { 0.72 });
@@ -784,7 +960,7 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = CornerRadius::same(5);
+        w.corner_radius = CornerRadius::same(8);
     }
     v
 }
@@ -796,6 +972,7 @@ pub fn visuals() -> egui::Visuals {
 
 /// Applies the active `ThemePalette` to an `egui::Context`.
 pub fn apply_to_egui(ctx: &egui::Context) {
+    install_fonts(ctx);
     let p = current();
     sync_engine_palette(&p);
     ctx.set_theme(if p.is_light { egui::Theme::Light } else { egui::Theme::Dark });
@@ -1142,7 +1319,10 @@ fn slugify_theme_id(name: &str) -> String {
     } else {
         trimmed
     };
-    if matches!(base.as_str(), "dark" | "light" | "christmas" | "midnight-forge") {
+    if matches!(
+        base.as_str(),
+        "obsidian" | "dark" | "classic-dark" | "light" | "christmas" | "midnight-forge"
+    ) {
         format!("custom-{base}")
     } else {
         base
@@ -1711,5 +1891,38 @@ mod tests {
         assert!(!rustudio_engine::theme::current().is_light);
 
         let _ = set_active_internal(&prev, false);
+    }
+
+    #[test]
+    fn obsidian_palette_is_default_and_matches_amoled_tokens() {
+        let obs = obsidian_palette();
+        assert_eq!(dark_palette(), obs);
+        assert_eq!(obs.canvas, Color32::from_rgb(0x07, 0x07, 0x09));
+        assert_eq!(obs.panel, Color32::from_rgb(0x11, 0x12, 0x18));
+        assert_eq!(obs.card, Color32::from_rgb(0x12, 0x13, 0x19));
+        assert_eq!(obs.border, Color32::from_rgb(0x23, 0x25, 0x31));
+        assert_eq!(obs.accent, Color32::from_rgb(0xF4, 0xF5, 0xF8));
+        assert_eq!(obs.text_on_accent, Color32::from_rgb(0x0B, 0x0C, 0x10));
+        assert_eq!(obs.text_muted, Color32::from_rgb(0x8E, 0x92, 0xA4));
+    }
+
+    #[test]
+    fn bundled_ofl_fonts_are_valid_truetype_and_cursive_helper_works() {
+        for bytes in [
+            PLUS_JAKARTA_REGULAR,
+            PLUS_JAKARTA_MEDIUM,
+            PLUS_JAKARTA_SEMIBOLD,
+            GREAT_VIBES_REGULAR,
+        ] {
+            assert!(bytes.len() > 16_000, "bundled font appears truncated");
+            let magic = &bytes[0..4];
+            assert!(
+                magic == [0x00, 0x01, 0x00, 0x00] || magic == b"OTTO",
+                "invalid TrueType/OpenType header: {magic:02X?}"
+            );
+        }
+        let id = cursive_font(32.0);
+        assert_eq!(id.size, 32.0);
+        assert_eq!(id.family, egui::FontFamily::Name(CURSIVE_FAMILY.into()));
     }
 }

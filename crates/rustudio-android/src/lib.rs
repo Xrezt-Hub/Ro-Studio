@@ -13,7 +13,10 @@
 //! per intent) never reaches the glue: `rustudio::android::intent` hands
 //! its file to the running editor and finishes it.
 //!
-//! On every other target this crate is empty (see Cargo.toml).
+//! On non-Android targets only the pure-Rust [`accessibility`] module is
+//! compiled so unit tests can run on desktop as well.
+
+pub mod accessibility;
 
 #[cfg(target_os = "android")]
 use std::ffi::c_void;
@@ -219,4 +222,42 @@ pub unsafe extern "C" fn Java_com_logosforgestudios_rustudio_RustudioActivity_na
     uri: *mut c_void,
 ) {
     unsafe { rustudio::android::storage::jni_on_saf_document_opened(env, uri) };
+}
+
+/// Returns the current semantic screen-node tree as a JSON array `jstring`.
+///
+/// # Safety
+/// Called by the JVM with a valid `JNIEnv*`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_com_logosforgestudios_rustudio_RustudioActivity_nativeGetScreenNodesJson(
+    env: *mut c_void,
+    _class: *mut c_void,
+) -> *mut c_void {
+    let json = accessibility::snapshot_json();
+    unsafe { accessibility::jni_bridge::new_jstring(env, &json) }
+}
+
+/// Enqueues an Android accessibility action (e.g. `"click"`, `"accessibility_focus"`)
+/// for a virtual screen node ID and wakes the Rust UI loop.
+///
+/// # Safety
+/// Called by the JVM with a valid `JNIEnv*` and `jstring`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Java_com_logosforgestudios_rustudio_RustudioActivity_nativePerformAccessibilityAction(
+    env: *mut c_void,
+    _class: *mut c_void,
+    node_id: i32,
+    action: *mut c_void,
+) -> u8 {
+    let Some(action_str) = (unsafe { accessibility::jni_bridge::read_jstring(env, action) }) else {
+        return 0;
+    };
+    if action_str.is_empty() {
+        return 0;
+    }
+    accessibility::enqueue_action(node_id, action_str);
+    rustudio::android::lifecycle::wake();
+    1
 }

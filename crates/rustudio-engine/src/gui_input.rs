@@ -1328,7 +1328,7 @@ impl Gui {
         // 2:1 (18:9) sits cleanly between 16:9 desktop (1.78) and 20:9 phone (2.22),
         // keeping standard desktop viewports untouched while preventing 2x-3x horizontal
         // stretching on ultra-wide Android edit strips. 0.45 matches 9:20 portrait phones.
-        const MAX_EDIT_ASPECT: f32 = 2.4;
+        const MAX_EDIT_ASPECT: f32 = 2.0;
         const MIN_EDIT_ASPECT: f32 = 0.45;
         let w = rect.width();
         let h = rect.height();

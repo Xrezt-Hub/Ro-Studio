@@ -4580,7 +4580,7 @@ impl Physics {
         let mut ticks = 0u64;
         // Cap per-frame environment catch-up so a slow frame cannot cascade into
         // 16 extra world steps on top of the main physics batch.
-        const MAX_CATCHUP_TICKS_PER_FRAME: u64 = 4;
+        const MAX_CATCHUP_TICKS_PER_FRAME: u64 = 8;
         // The floor: after ENV_STARVE_MAX frames without a tick the environment takes one
         // frame's worth even when hurried.
         let floor = if self.env_starved >= ENV_STARVE_MAX { 4 } else { 0 };

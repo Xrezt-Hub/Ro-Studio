@@ -407,15 +407,15 @@ pub(crate) fn padded(d: &Document, r: Ref, rect: Rect, scale: f32) -> Rect {
     let rr = udim(d, p, "PaddingRight");
     let t = udim(d, p, "PaddingTop");
     let b = udim(d, p, "PaddingBottom");
-    let min = Pos2::new(
+    let p0 = Pos2::new(
         rect.left() + l[0] * rect.width() + l[1] * scale,
         rect.top() + t[0] * rect.height() + t[1] * scale,
     );
-    let max = Pos2::new(
-        (rect.right() - rr[0] * rect.width() - rr[1] * scale).max(min.x),
-        (rect.bottom() - b[0] * rect.height() - b[1] * scale).max(min.y),
+    let p1 = Pos2::new(
+        rect.right() - rr[0] * rect.width() - rr[1] * scale,
+        rect.bottom() - b[0] * rect.height() - b[1] * scale,
     );
-    Rect::from_min_max(min, max)
+    Rect::from_two_pos(p0, p1)
 }
 
 /// Roblox multiline text height: `LineHeight` scales the spacing between lines
