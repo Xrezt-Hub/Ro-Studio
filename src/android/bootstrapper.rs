@@ -122,7 +122,7 @@ impl Bootstrapper {
                 let avail = ui.available_rect_before_wrap();
 
                 // Full-screen smooth drifting blurry white gradient glow (zero allocations / shaders).
-                obsidian_chrome::paint_ambient_white_glow(ui.painter(), avail, elapsed_t, 1.0);
+                obsidian_chrome::paint_ambient_white_glow(ctx, ui.painter(), avail, elapsed_t, 1.0);
 
                 // Spacious centered layout directly on the full-screen canvas (no cramped box).
                 let content_w = (avail.width() * 0.60).clamp(280.0, 560.0).min((avail.width() - 40.0).max(240.0));

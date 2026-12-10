@@ -25,7 +25,7 @@ Public material texture packs, default animations, and public place assets are f
 |---|---|---|
 | **Plus Jakarta Sans** (`assets/fonts/PlusJakartaSans-{Regular,Medium,SemiBold}.ttf`) | SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) | Primary geometric sans UI typography for the Obsidian Studio interface |
 | **Great Vibes** (`assets/fonts/GreatVibes-Regular.ttf`) | SIL Open Font License 1.1 (`assets/fonts/OFL.txt`) | Calligraphic script wordmark and splash screen display typography |
-| [Tabler Icons](https://tabler.io/icons) 3.50.0 (`app/assets/tabler/`), © 2020-2026 Paweł Kuna | MIT | Vector ribbon, menu, toolbar, and Explorer class icons (`src/ti.rs`, `src/class_icons.rs`) |
+| [Tabler Icons](https://tabler.io/icons) 3.50.0 (`assets/tabler/`), © 2020-2026 Paweł Kuna | MIT | Vector ribbon, menu, toolbar, and Explorer class icons (`src/ti.rs`, `src/class_icons.rs`) |
 
 ## Vendored Crates
 
@@ -44,3 +44,11 @@ Third-party crates under `vendor/` retain their respective license files and loc
 ## Baseline Notice
 
 [LICENSE-MIT](LICENSE-MIT) is retained to fulfill the copyright and permission notice requirements of the original MIT-licensed baseline components. All Ro-Studio proprietary code, UI, Android runtime, and clean-room modules are governed by [LICENSE](LICENSE).
+
+
+## Additional Vendored & Weak-Copyleft Notices
+
+- **Vendored UI & Physics Crates**: `egui`, `egui-wgpu`, `epaint` (MIT OR Apache-2.0); `egui_dock`, `luau0-src`, `mlua`, `mlua-sys`, `rbx_dom_weak` (MIT); `parry3d`, `rapier3d`, `winit` (Apache-2.0); `rustls` (Apache-2.0 OR ISC OR MIT).
+- **MPL-2.0 Crates (Unmodified Larger-Work Dependencies)**: `option-ext` (`0.2.0`) and `symphonia` / `symphonia-*` (`0.5.5`) are licensed under the Mozilla Public License 2.0. Unmodified upstream source code is available at `https://crates.io/crates/option-ext` and `https://crates.io/crates/symphonia`.
+- **Bundled Fallback Fonts**: `epaint_default_fonts` (`0.36.2`) includes fonts under SIL OFL-1.1 and Ubuntu Font Licence 1.0.
+- **Pre-Fork MIT Baseline**: Retained verbatim in [`LICENSE-MIT`](LICENSE-MIT).

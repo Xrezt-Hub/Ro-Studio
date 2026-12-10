@@ -1,13 +1,123 @@
-Ro-Studio — Proprietary License
-Copyright (c) 2026 GoyDevv / LogosForge Studios. All Rights Reserved.
+Ro-Studio Source-Available License (Version 1.0)
+Copyright (c) 2026 Ro-Studio / LogosForge Studios. All rights reserved.
 
-This software and associated documentation files ("Ro-Studio") are proprietary
-and confidential. Unauthorized copying, redistribution, modification, or
-commercial use without express written permission from LogosForge Studios
-is strictly prohibited.
+================================================================================
+1. DEFINITIONS
+================================================================================
 
-Third-Party Notices:
-- Pre-fork MIT baseline components retain their original MIT license in LICENSE-MIT.
-- Bundled Plus Jakarta Sans and Great Vibes fonts are licensed under SIL OFL-1.1 (assets/fonts/OFL.txt).
-- Tabler UI icons are licensed under MIT.
-- External Rust crate dependencies retain their respective permissive/MPL-2.0 licenses.
+"Licensor" means Ro-Studio / LogosForge Studios, the copyright holder of this
+Software.
+
+"Software" means the Ro-Studio source code, compiled binaries, Android APK
+packages, assets, icons, shaders, documentation, and accompanying files
+distributed in this repository or through official Licensor releases.
+
+"Official Distribution Channel" means the official GitHub repository and
+official GitHub Releases page published directly by the Licensor.
+
+"Monetized Redirect" means any link shortener, ad-wall, paywall, survey locker,
+install-offer wall, or click-monetization intermediary (including, without
+limitation, Linkvertise, LootLabs, AdFly, Work.ink, ShrinkMe, or any similar
+service) that requires a user to view advertisements, complete offers, wait on
+monetized interstitials, or pay a fee to reach the Software or repository.
+
+================================================================================
+2. PERMITTED USES (PERSONAL & CONTRIBUTION ONLY)
+================================================================================
+
+Subject to strict compliance with all conditions in this License, the Licensor
+grants you a limited, revocable, non-exclusive, non-transferable, royalty-free
+license to:
+
+  (a) View and study the source code of the Software.
+  (b) Compile and run the Software strictly for your own personal,
+      non-commercial use.
+  (c) Fork the repository solely for the purpose of developing bug fixes or
+      features to submit as Pull Requests back to the Official Distribution
+      Channel.
+
+All other rights not expressly granted in this License are strictly reserved by
+the Licensor.
+
+================================================================================
+3. STRICT RESTRICTIONS
+================================================================================
+
+You may NOT, without prior express written permission from the Licensor:
+
+  (a) No Monetized Redirects or Ad-Links (Direct GitHub Link Required):
+      Any website, video description, social media post, Discord server, forum,
+      or community listing that links to the Software, its repository, or its
+      downloads MUST use a direct, unmonetized link to the Official Distribution
+      Channel (https://github.com/ro-stud/Ro-Studio). Routing users to the
+      Software or repository through any Monetized Redirect, ad-watch link,
+      paywall, or paid download mirror is strictly prohibited.
+
+  (b) No Unauthorized Redistribution or Re-Hosting of Binaries:
+      You may not mirror, re-upload, repackage, bundle, or redistribute
+      compiled binaries, APKs, installers, or modified builds of the Software
+      on third-party websites, app stores, Telegram channels, Discord servers,
+      or file-hosting services.
+
+  (c) No Rebranded Forks or Derivative Releases:
+      You may not publish, distribute, or market modified versions, forks,
+      clones, or derivative works of the Software — whether under the name
+      "Ro-Studio" or under any renamed, reskinned, or rebranded title — nor
+      strip, obscure, or replace copyright notices, attribution files, or
+      license terms.
+
+  (d) No Commercial Exploitation:
+      You may not sell, rent, lease, sublicense, monetize, or offer the
+      Software (or access to it) as a paid product, paid service, subscription,
+      or ad-supported bundle.
+
+================================================================================
+4. TRADEMARKS & BRANDING
+================================================================================
+
+This License does not grant any rights to use the trademarks, service marks,
+trade names, logos, Gothic "Ro" icon, or trade dress of Ro-Studio or LogosForge
+Studios, except as strictly necessary to provide truthful, direct links to the
+Official Distribution Channel.
+
+================================================================================
+5. LICENSOR RIGHTS & THIRD-PARTY PROPRIETARY SDKS
+================================================================================
+
+The Licensor retains 100% ownership of its original and clean-room code and
+reserves the unrestricted right to modify, relicense, dual-license, distribute,
+and link or package the Software with proprietary third-party libraries and
+SDKs (including, without limitation, the Discord Social SDK / Game SDK,
+platform-native Android SDKs, and closed-source components).
+
+================================================================================
+6. THIRD-PARTY OPEN-SOURCE COMPONENTS
+================================================================================
+
+The Software incorporates permissive third-party open-source libraries, icons,
+and fonts (such as MIT, Apache-2.0, BSD, Zlib, and SIL OFL-1.1 components).
+Those third-party components remain governed by their respective licenses, as
+documented in CREDITS.md. Nothing in this License restricts any rights granted
+to you by those third-party licenses with respect to those standalone
+third-party components.
+
+================================================================================
+7. TERMINATION
+================================================================================
+
+Your rights under this License terminate automatically and immediately without
+notice if you breach any term of Section 3 or Section 4. Upon termination, you
+must immediately cease all use, linking via Monetized Redirects, and
+distribution of the Software and destroy all unauthorized copies.
+
+================================================================================
+8. DISCLAIMER OF WARRANTY & LIMITATION OF LIABILITY
+================================================================================
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM,
+OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

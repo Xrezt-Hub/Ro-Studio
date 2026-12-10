@@ -30,71 +30,104 @@ fn scale_alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), a)
 }
 
-/// Paints a smooth, blurry-looking drifting white/silver ambient radial gradient on an
-/// obsidian canvas using layered concentric soft-alpha `circle_filled` halos moving along
-/// slow trigonometric Lissajous paths.
+/// Lazily builds and caches a single 128×128 RGBA Gaussian radial-blur texture in `ctx`.
+/// GPU bilinear filtering (`TextureOptions::LINEAR`) stretches this texture smoothly to any
+/// screen size with zero concentric ring banding and near-zero GPU cost (3 quads / 6 tris).
+fn ambient_glow_texture(ctx: &egui::Context) -> egui::TextureHandle {
+    let id = Id::new("obsidian_ambient_gaussian_glow_v1");
+    if let Some(handle) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return handle;
+    }
+    const SIZE: usize = 128;
+    let mut pixels = vec![Color32::TRANSPARENT; SIZE * SIZE];
+    let half = (SIZE as f32 - 1.0) * 0.5;
+    let edge_exp = (-4.8_f32).exp();
+    let inv_norm = 1.0 / (1.0 - edge_exp);
+
+    for y in 0..SIZE {
+        let dy = (y as f32 - half) / half;
+        for x in 0..SIZE {
+            let dx = (x as f32 - half) / half;
+            let d2 = dx * dx + dy * dy;
+            if d2 < 1.0 {
+                let raw = ((-4.8 * d2).exp() - edge_exp) * inv_norm;
+                let smooth = raw.clamp(0.0, 1.0).powf(1.35);
+                let a = (smooth * 255.0).round().clamp(0.0, 255.0) as u8;
+                pixels[y * SIZE + x] = Color32::from_rgba_unmultiplied(255, 255, 255, a);
+            }
+        }
+    }
+    let image = egui::ColorImage {
+        size: [SIZE, SIZE],
+        source_size: Vec2::new(SIZE as f32, SIZE as f32),
+        pixels,
+    };
+    let handle = ctx.load_texture(
+        "obsidian_ambient_gaussian_glow",
+        image,
+        egui::TextureOptions::LINEAR,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, handle.clone()));
+    handle
+}
+
+/// Paints a silky-smooth, truly blurry drifting white ambient gradient on an obsidian canvas
+/// using a single cached 128×128 Gaussian radial texture sampled with bilinear filtering.
 ///
-/// Zero heap allocations, zero blur shaders, zero FBO passes — only 18 lightweight
-/// alpha-blended circles per frame so 60 FPS performance is completely unaffected.
-pub fn paint_ambient_white_glow(painter: &egui::Painter, rect: Rect, t: f32, alpha: f32) {
+/// Zero per-frame allocations, zero blur shaders, zero concentric banding — only 3 textured
+/// quads (6 triangles total) per frame so 60 FPS performance is completely unaffected.
+pub fn paint_ambient_white_glow(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    t: f32,
+    alpha: f32,
+) {
     let alpha = alpha.clamp(0.0, 1.0);
     if alpha <= 0.001 || rect.width() <= 1.0 || rect.height() <= 1.0 {
         return;
     }
+    let tex = ambient_glow_texture(ctx);
     let clipped = painter.with_clip_rect(rect);
     let w = rect.width();
     let h = rect.height();
-    let base_r = w.min(h).max(260.0);
+    let base_r = w.max(h) * 0.56;
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
 
-    // Three slow-drifting soft white luminous clouds across the full viewport.
-    let orbs: [(Pos2, f32, Color32, f32); 3] = [
+    // Three slow-drifting soft white luminous clouds gliding smoothly across the viewport.
+    let orbs: [(Pos2, Vec2, Color32, f32); 3] = [
         (
             Pos2::new(
-                rect.left() + w * (0.28 + 0.20 * (t * 0.27).sin()),
-                rect.top() + h * (0.34 + 0.18 * (t * 0.21 + 0.7).cos()),
+                rect.left() + w * (0.26 + 0.22 * (t * 0.27).sin()),
+                rect.top() + h * (0.32 + 0.20 * (t * 0.21 + 0.7).cos()),
             ),
-            base_r * 0.62,
+            Vec2::new(base_r * 1.18, base_r * 0.92),
             Color32::from_rgb(0xF6, 0xF8, 0xFF),
-            1.0,
+            0.13,
         ),
         (
             Pos2::new(
-                rect.left() + w * (0.72 + 0.18 * (t * 0.23 + 2.1).cos()),
-                rect.top() + h * (0.62 + 0.20 * (t * 0.19 + 1.4).sin()),
+                rect.left() + w * (0.74 + 0.20 * (t * 0.23 + 2.1).cos()),
+                rect.top() + h * (0.64 + 0.20 * (t * 0.19 + 1.4).sin()),
             ),
-            base_r * 0.54,
+            Vec2::new(base_r * 1.05, base_r * 0.86),
             Color32::from_rgb(0xE8, 0xEE, 0xFF),
-            0.85,
+            0.11,
         ),
         (
             Pos2::new(
                 rect.left() + w * (0.50 + 0.24 * (t * 0.16 + 4.0).sin()),
-                rect.top() + h * (0.48 + 0.16 * (t * 0.25 + 3.2).cos()),
+                rect.top() + h * (0.48 + 0.18 * (t * 0.25 + 3.2).cos()),
             ),
-            base_r * 0.44,
+            Vec2::new(base_r * 0.88, base_r * 0.74),
             Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            0.70,
+            0.09,
         ),
     ];
 
-    // Six concentric rings per orb produce a smooth Gaussian-like blurry falloff.
-    const RINGS: [(f32, f32); 6] = [
-        (1.00, 0.014),
-        (0.78, 0.018),
-        (0.58, 0.022),
-        (0.41, 0.024),
-        (0.27, 0.024),
-        (0.15, 0.020),
-    ];
-
-    for (center, radius, color, weight) in orbs {
-        for (scale, ring_alpha) in RINGS {
-            clipped.circle_filled(
-                center,
-                radius * scale,
-                scale_alpha(color, ring_alpha * weight * alpha),
-            );
-        }
+    for (center, size, color, peak_alpha) in orbs {
+        let quad = Rect::from_center_size(center, size);
+        clipped.image(tex.id(), quad, uv, scale_alpha(color, peak_alpha * alpha));
     }
 }
 
@@ -481,7 +514,7 @@ pub fn paint_loading_screen_with_alpha(
                 CornerRadius::ZERO,
                 scale_alpha(pal.canvas, alpha),
             );
-            paint_ambient_white_glow(ui.painter(), viewport, t, alpha);
+            paint_ambient_white_glow(ctx, ui.painter(), viewport, t, alpha);
 
             // Landscape-optimized wide centered obsidian card (never cramped portrait)
             let max_w = (viewport.width() - 32.0).max(260.0);

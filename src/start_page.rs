@@ -384,7 +384,7 @@ impl StartPage {
         }
     }
 
-    fn busy(&self) -> bool {
+    pub(crate) fn busy(&self) -> bool {
         self.jobs > 0
     }
 
