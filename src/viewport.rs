@@ -1681,6 +1681,14 @@ impl Editor {
                 return true;
             }
         }
+        if !self.game.doc.selection.is_empty()
+            && !matches!(self.tool, Tool::None | Tool::Select)
+        {
+            let handles = self.handles(rect);
+            if self.handle_at(rect, &handles, pos).is_some() {
+                return true;
+            }
+        }
         if !self.plugins.is_idle()
             && (self.plugin_touch_hits_adornment_cached(rect, pos)
                 || self.plugin_ui.has_active_adorn_interaction())
@@ -1925,6 +1933,13 @@ impl Editor {
                 .input(|i| i.multi_touch())
                 .map_or(0, |mt| mt.num_touches)
                 .saturating_sub(joystick_touch_count);
+            if self.drag.is_some()
+                || self.part_drag.is_some()
+                || gui_drag_active()
+                || self.plugin_ui.has_active_adorn_interaction()
+            {
+                self.touch_look.reset();
+            }
             let mut touch_look_delta = glam::Vec2::ZERO;
             for &(tid, phase, pos) in &touch_events {
                 if self.editor_joystick.owns_touch(tid) {
@@ -1933,6 +1948,7 @@ impl Editor {
                 let owns_look = self.touch_look.owns_touch(tid);
                 if !owns_look {
                     if phase != egui::TouchPhase::Start
+                        || !self.editor_joystick.is_active()
                         || self.touch_look.is_tracking()
                         || self.touch_look_start_blocked(
                             &ctx,
