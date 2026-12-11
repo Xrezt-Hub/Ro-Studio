@@ -1254,6 +1254,23 @@ impl Document {
         self.reset_general_marks();
     }
 
+    /// Invalidates render/visual readers only (e.g. after surface resume) without
+    /// overflowing `Reader::TeamCreate` or non-visual sync readers.
+    pub fn mark_visual_readers_all(&mut self) {
+        self.journal.styles = None;
+        self.style_revision += 1;
+        for reader in [
+            Reader::Scene,
+            Reader::Lights,
+            Reader::Effects,
+            Reader::Gui,
+            Reader::VfScene,
+            Reader::Layout,
+        ] {
+            self.journal.read[reader as usize] = None;
+        }
+    }
+
     fn reset_general_marks(&mut self) {
         self.revision += 1;
         self.tree_revision += 1;

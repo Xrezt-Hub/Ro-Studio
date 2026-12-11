@@ -5648,6 +5648,7 @@ impl eframe::App for RoStudioApp {
             crate::android::system_bars::before_frame(raw);
             if raw.events.iter().any(|e| matches!(e, egui::Event::WindowFocused(true))) {
                 ctx.data_mut(|d| d.insert_temp(egui::Id::new("android_focus_kick_until"), Instant::now() + std::time::Duration::from_secs(1)));
+                self.ed.on_android_resume_team_create();
             }
         }
         // A scripted run's window on Windows sits on the real desktop: the

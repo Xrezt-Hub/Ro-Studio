@@ -430,11 +430,42 @@ pub struct DownloadProgress {
     pub recovered_errors: usize,
 }
 
-#[derive(Default)]
 struct SharedProgress {
     packets: AtomicUsize,
     instances: AtomicUsize,
     recovered_errors: AtomicUsize,
+    started_at: Instant,
+    /// Monotonic milliseconds since `started_at` of the latest server RX frame/datagram.
+    last_server_rx_ms: AtomicU64,
+}
+
+impl Default for SharedProgress {
+    fn default() -> Self {
+        Self {
+            packets: AtomicUsize::new(0),
+            instances: AtomicUsize::new(0),
+            recovered_errors: AtomicUsize::new(0),
+            started_at: Instant::now(),
+            last_server_rx_ms: AtomicU64::new(0),
+        }
+    }
+}
+
+impl SharedProgress {
+    fn note_server_rx(&self) {
+        let ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        self.last_server_rx_ms.fetch_max(ms.max(1), Ordering::Release);
+    }
+
+    fn last_server_rx_ms(&self) -> u64 {
+        self.last_server_rx_ms.load(Ordering::Acquire)
+    }
+
+    fn server_rx_elapsed(&self) -> Duration {
+        let now_ms = self.started_at.elapsed().as_millis().min(u64::MAX as u128) as u64;
+        let last_ms = self.last_server_rx_ms();
+        Duration::from_millis(now_ms.saturating_sub(last_ms))
+    }
 }
 
 pub struct LiveSession {
@@ -557,6 +588,21 @@ impl LiveSession {
             instances: self.progress.instances.load(Ordering::Relaxed),
             recovered_errors: self.progress.recovered_errors.load(Ordering::Relaxed),
         }
+    }
+
+    /// Monotonic timestamp (ms since session creation) of the last server RX packet.
+    pub fn last_server_rx_ms(&self) -> u64 {
+        self.progress.last_server_rx_ms()
+    }
+
+    /// Elapsed time since the server last delivered a frame or datagram.
+    pub fn last_server_rx_elapsed(&self) -> Duration {
+        self.progress.server_rx_elapsed()
+    }
+
+    /// True if real server RX arrived within `max_silence`.
+    pub fn is_server_rx_alive(&self, max_silence: Duration) -> bool {
+        self.progress.last_server_rx_ms() > 0 && self.progress.server_rx_elapsed() <= max_silence
     }
     pub fn send_property(
         &self,
@@ -1254,7 +1300,10 @@ async fn receive_lane(
     };
     loop {
         let frame = match read_frame(&mut stream).await {
-            Ok(frame) => frame,
+            Ok(frame) => {
+                progress.note_server_rx();
+                frame
+            }
             Err(error) => {
                 if primary {
                     diag.log_line(format!("Primary replication lane ended: {error}"));
@@ -1712,6 +1761,7 @@ async fn run(
             dgram = connection.read_datagram(), if dgram_open => {
                 match dgram {
                     Ok(d) => {
+                        progress.note_server_rx();
                         if let Some(f) = dgram_capture.as_mut() {
                             use std::io::Write;
                             let _ = f.write_all(&rtcio::frame(&d));

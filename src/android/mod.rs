@@ -356,12 +356,13 @@ pub fn install_gpu_error_handler(device: &egui_wgpu::wgpu::Device) {
         if matches!(e, egui_wgpu::wgpu::Error::OutOfMemory { .. }) {
             GPU_OOM.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
+        let full_cause = rostudio_render::gpu_caps::format_error_chain(&e);
         if n <= GPU_ERRORS_LOGGED {
-            log::error!("rostudio: wgpu error {n} (the frame goes on): {e}");
-            rostudio_core::crash::note(format!("wgpu error {n}: {e}"));
+            log::error!("rostudio: wgpu error {n} (the frame goes on): {full_cause}");
+            rostudio_core::crash::note(format!("wgpu error {n}: {full_cause}"));
         } else if n == GPU_ERRORS_LOGGED + 1 {
-            log::error!("rostudio: wgpu error {n}: {e} — further ones are counted, not logged");
-            rostudio_core::crash::note(format!("wgpu error {n}: {e} (further ones counted)"));
+            log::error!("rostudio: wgpu error {n}: {full_cause} — further ones are counted, not logged");
+            rostudio_core::crash::note(format!("wgpu error {n}: {full_cause} (further ones counted)"));
         }
     }));
     // The driver reset the GPU (a hang, a fault, the system reclaiming it):

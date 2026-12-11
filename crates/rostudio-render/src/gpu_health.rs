@@ -53,15 +53,15 @@ pub fn record_uncaptured(error: &wgpu::Error) {
         wgpu::Error::Validation { .. } => "GPU validation error",
         wgpu::Error::Internal { .. } => "internal GPU error",
     };
+    let full_cause = crate::gpu_caps::format_error_chain(error);
     if n < 200 {
-        log::error!(target: "rostudio::gpu", "{kind} on {gpu}: {error:?}");
+        log::error!(target: "rostudio::gpu", "{kind} on {gpu}: {full_cause} ({error:?})");
     }
     if n == 0 {
-        let detail = error.to_string();
-        let first = detail.lines().next().unwrap_or("").to_string();
+        let summary: String = full_cause.lines().take(2).collect::<Vec<_>>().join(" | ");
         if let Ok(mut guard) = UNCAPTURED.lock() {
             *guard = Some(format!(
-                "{kind} on {gpu}: {first}. Some parts or textures may not draw; the diagnostic log has the details."
+                "{kind} on {gpu}: {summary}. Some parts or textures may not draw; the diagnostic log has the details."
             ));
         }
     }

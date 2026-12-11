@@ -407,6 +407,7 @@ pub struct PostFx {
     // Depth-reading pipelines: [0] = 1x, [1] = MSAA (>1x), lazily compiled when SunRays/DoF active
     depth_pipes: [Option<DepthPipelines>; 2],
     is_powervr: bool,
+    is_gles_no_float_rt: bool,
     powervr_full_postfx: bool,
     targets: Option<PostFxTargets>,
 }
@@ -716,6 +717,7 @@ impl PostFx {
             dof_pipes: None,
             depth_pipes: [None, None],
             is_powervr: crate::gpu_caps::is_powervr(&device.adapter_info()),
+            is_gles_no_float_rt: device.adapter_info().backend == wgpu::Backend::Gl && !r16_float_rt,
             powervr_full_postfx: std::env::var("ROSTUDIO_POWERVR_POSTFX").ok().as_deref() == Some("1"),
             targets: None,
         }
@@ -1367,7 +1369,7 @@ impl PostFx {
 
     pub fn needs_depth(&self, params: &PostFxParams) -> bool {
         let bypass = params.raw_debug || params.terrain_capture_id;
-        let allow_expensive_fx = !self.is_powervr || self.powervr_full_postfx;
+        let allow_expensive_fx = (!self.is_powervr && !self.is_gles_no_float_rt) || self.powervr_full_postfx;
         if bypass || !allow_expensive_fx || params.is_ortho || params.post_fx_tier < 3 {
             return false;
         }
@@ -1443,7 +1445,7 @@ impl PostFx {
         if need_blur && self.blur_pipes.is_none() {
             self.ensure_blur_pipes(device);
         }
-        let light_blur = self.is_powervr || cfg!(target_os = "android");
+        let light_blur = self.is_powervr || self.is_gles_no_float_rt || cfg!(target_os = "android");
         let need_full_targets = need_dof || bloom_on || sr_on || (need_blur && !light_blur);
         let need_blur_only = light_blur && need_blur && !need_dof && !bloom_on && !sr_on;
         if need_full_targets && self.targets.as_ref().is_some_and(|t| t.full.is_none()) {

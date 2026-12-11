@@ -502,9 +502,18 @@ struct LiveView {
     saved_terrain: Option<std::sync::mpsc::Receiver<SavedPlaceTerrain>>,
     terrain_lods: HashMap<[i32; 3], u8>,
     last_terrain: Option<rostudio_core::terrain::Voxels>,
+    /// Armed on Android resume if server RX was silent: `(deadline, rx_ms_at_resume)`.
+    resume_liveness_deadline: Option<(std::time::Instant, u64)>,
 }
 
 impl LiveView {
+    /// Expands the unconfirmed-edit window during silent server RX stalls so
+    /// edits sent while the socket was silently stalled are never pruned or
+    /// silently overwritten by an automatic reconnect.
+    pub(super) fn effective_unconfirmed_window(&self) -> std::time::Duration {
+        effective_unconfirmed_window_for_silence(self.session.last_server_rx_elapsed())
+    }
+
     fn record_unsynced(&mut self, message: String) {
         if !self.unsynced.contains(&message) {
             self.unsynced.push(message);
@@ -614,6 +623,7 @@ pub struct CloudUi {
     /// Automatic fallback state when Team Create fails to join (opens standalone
     /// local cloud copy first, then turns Team Create on in the background).
     pub tc_fallback: Option<crate::live_sync::TeamCreateFallback>,
+    pub auto_reconnect_attempts: u8,
     /// Lightweight background network/Wi-Fi quality probe with conservative
     /// unplayable/offline warning threshold.
     pub network_quality: crate::live_sync::NetworkQualityTracker,
@@ -671,6 +681,21 @@ fn live_source_text(value:&rostudio_net::replicator::PropValue)->Option<String> 
 
 /// How long after an edit is sent a disconnect still leaves it in doubt.
 const UNCONFIRMED_WINDOW: std::time::Duration = std::time::Duration::from_secs(35);
+/// Silent server RX beyond this threshold widens the unconfirmed edit window.
+const RX_STALL_EXTENSION_THRESHOLD: std::time::Duration = std::time::Duration::from_secs(10);
+/// Upper bound on the widened unconfirmed-edit window (prevents unbounded queue growth).
+const MAX_UNCONFIRMED_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+/// Maximum automatic post-disconnect reconnect attempts when zero unsynced edits exist.
+const MAX_AUTO_RECONNECT_ATTEMPTS: u8 = 3;
+
+/// Computes the unconfirmed-edit window given the current server RX silence.
+pub(super) fn effective_unconfirmed_window_for_silence(rx_silence: std::time::Duration) -> std::time::Duration {
+    if rx_silence > RX_STALL_EXTENSION_THRESHOLD {
+        rx_silence.saturating_add(UNCONFIRMED_WINDOW).min(MAX_UNCONFIRMED_WINDOW)
+    } else {
+        UNCONFIRMED_WINDOW
+    }
+}
 
 /// The server's reason, when the stream reset carries a Roblox disconnect
 /// code (QUIC application error `0x100_0000_0000 | code`; the texts are
@@ -692,6 +717,21 @@ fn disconnect_reason(error: &str) -> String {
 }
 
 #[cfg(test)]
+#[test]
+fn effective_unconfirmed_window_expands_during_rx_stall() {
+    use std::time::Duration;
+    assert_eq!(effective_unconfirmed_window_for_silence(Duration::from_secs(0)), UNCONFIRMED_WINDOW);
+    assert_eq!(effective_unconfirmed_window_for_silence(Duration::from_secs(10)), UNCONFIRMED_WINDOW);
+    assert_eq!(
+        effective_unconfirmed_window_for_silence(Duration::from_secs(90)),
+        Duration::from_secs(90) + UNCONFIRMED_WINDOW
+    );
+    assert_eq!(
+        effective_unconfirmed_window_for_silence(Duration::from_secs(3600)),
+        MAX_UNCONFIRMED_WINDOW
+    );
+}
+
 #[test]
 fn disconnect_codes_name_the_server_reason() {
     let reason = disconnect_reason("The replication stream ended: stream reset by peer: error 1099511628036");
@@ -1033,6 +1073,7 @@ impl CloudUi {
             join: None,
             recovery: None,
             tc_fallback: None,
+            auto_reconnect_attempts: 0,
             network_quality: crate::live_sync::NetworkQualityTracker::new(),
             recovery_banner_dismissed_doc: None,
             open_gen: 0,
@@ -2779,7 +2820,7 @@ impl Editor {
                     session, model: rostudio_net::model::LiveModel::new(),
                     origin: self.cloud.live_origin.take().or(existing_origin), place, universe, document_id: None, requested_document_id: self.game.doc.id,
                     owner_user: None, own_player: None, publish_service: None, save_pending: None, sync_failed: false, backlogged: false, drafts: crate::live_drafts::DraftStore::for_place(place), script_service: None, script_configuration_sent: false, next_script_request: 1, script_commits: HashMap::new(),
-                    last_presence: std::time::Instant::now(), last_camera: None, labels: HashMap::new(), deleted: HashMap::new(), sent: Default::default(), unsynced: Vec::new(), sync_issues: Vec::new(), sync_dialog_debounce: None, sync_dialog_ack_count: 0, created_ids: HashSet::new(), collaborators: HashSet::new(), players: HashMap::new(), selections: HashMap::new(), last_selection: None, last_activity: std::time::Instant::now(), last_active: None, saved_terrain: None, terrain_lods: HashMap::new(), last_terrain: None,
+                    last_presence: std::time::Instant::now(), last_camera: None, labels: HashMap::new(), deleted: HashMap::new(), sent: Default::default(), unsynced: Vec::new(), sync_issues: Vec::new(), sync_dialog_debounce: None, sync_dialog_ack_count: 0, created_ids: HashSet::new(), collaborators: HashSet::new(), players: HashMap::new(), selections: HashMap::new(), last_selection: None, last_activity: std::time::Instant::now(), last_active: None, saved_terrain: None, terrain_lods: HashMap::new(), last_terrain: None, resume_liveness_deadline: None,
                 });
                 self.info(if background {
                     format!("Reconnecting Team Create for place {place} in the background…")
@@ -3260,7 +3301,8 @@ impl Editor {
             }
         }
         // Kept for the disconnect report only.
-        while live.sent.front().is_some_and(|(at, _)| at.elapsed() > UNCONFIRMED_WINDOW) { live.sent.pop_front(); }
+        let window = live.effective_unconfirmed_window();
+        while live.sent.front().is_some_and(|(at, _)| at.elapsed() > window) { live.sent.pop_front(); }
     }
 
     /// Instances the server sent under one referent: rostudio can't name
@@ -3278,7 +3320,8 @@ impl Editor {
     /// before it that the server may not have applied (it doesn't confirm
     /// edits; a reset drops whatever it had not processed).
     fn report_live_loss(&mut self, live: &LiveView) {
-        let recent: Vec<&String> = live.sent.iter().filter(|(at, _)| at.elapsed() <= UNCONFIRMED_WINDOW).map(|(_, l)| l).collect();
+        let window = live.effective_unconfirmed_window();
+        let recent: Vec<&String> = live.sent.iter().filter(|(at, _)| at.elapsed() <= window).map(|(_, l)| l).collect();
         if live.unsynced.is_empty() && recent.is_empty() { return; }
         let list = |items: &[&String]| {
             let mut text = items.iter().take(12).map(|l| format!("\n  • {l}")).collect::<String>();
@@ -3291,11 +3334,80 @@ impl Editor {
             message += &format!("\n{} local edit(s) never reached the server:{}", items.len(), list(&items));
         }
         if !recent.is_empty() {
-            message += &format!("\n{} edit(s) sent in the last {} s before the disconnect may not have been applied:{}", recent.len(), UNCONFIRMED_WINDOW.as_secs(), list(&recent));
+            message += &format!("\n{} edit(s) sent in the last {} s before the disconnect may not have been applied:{}", recent.len(), window.as_secs(), list(&recent));
         }
         message += "\nKeep a local copy (File > Save As), then reopen the live place and compare.";
         for label in live.unsynced.iter().chain(recent.iter().copied()) { log::warn!("Team Create edit possibly not on the server (place={}): {label}", live.place); }
         self.error(message);
+    }
+
+    /// Called when the Android activity regains focus after backgrounding.
+    /// Keeps healthy background Team Create sessions alive if real server RX
+    /// arrived recently; otherwise arms a short 5s probe window so frozen
+    /// sockets reconnect promptly instead of silently stalling.
+    pub fn on_android_resume_team_create(&mut self) {
+        let Some(live) = self.cloud.live.as_mut() else {
+            return;
+        };
+        if live.document_id.is_none() {
+            return;
+        }
+        const HEALTHY_RX_SILENCE: std::time::Duration = std::time::Duration::from_secs(15);
+        const RESUME_PROBE_GRACE: std::time::Duration = std::time::Duration::from_secs(5);
+        if live.session.is_server_rx_alive(HEALTHY_RX_SILENCE) {
+            live.resume_liveness_deadline = None;
+            log::info!(
+                "Team Create resume (place={}): server RX healthy ({:.1}s ago); keeping session alive",
+                live.place,
+                live.session.last_server_rx_elapsed().as_secs_f32()
+            );
+        } else {
+            let baseline = live.session.last_server_rx_ms();
+            live.resume_liveness_deadline = Some((std::time::Instant::now() + RESUME_PROBE_GRACE, baseline));
+            log::info!(
+                "Team Create resume (place={}): server RX silent ({:.1}s); probing liveness for {}s",
+                live.place,
+                live.session.last_server_rx_elapsed().as_secs_f32(),
+                RESUME_PROBE_GRACE.as_secs()
+            );
+        }
+    }
+
+    /// Reconnects automatically after a post-handshake transport disconnect
+    /// ONLY when zero unsynced/unconfirmed local edits or drafts would be lost.
+    fn try_safe_auto_reconnect(&mut self, live: &LiveView, reason: &str) -> bool {
+        if live.document_id.is_none()
+            || live.sync_failed
+            || !live.unsynced.is_empty()
+            || self.cloud.auto_reconnect_attempts >= MAX_AUTO_RECONNECT_ATTEMPTS
+        {
+            return false;
+        }
+        let window = live.effective_unconfirmed_window();
+        let has_unconfirmed = live.sent.iter().any(|(at, _)| at.elapsed() <= window);
+        if has_unconfirmed || live_status::lacking_count(&self.game.doc, live) > 0 {
+            log::warn!(
+                "Team Create auto-reconnect skipped (place={}): unsynced or unconfirmed edits present (window={}s)",
+                live.place,
+                window.as_secs()
+            );
+            return false;
+        }
+        let Some(origin) = live.origin.clone() else {
+            return false;
+        };
+        self.cloud.auto_reconnect_attempts += 1;
+        let attempt = self.cloud.auto_reconnect_attempts;
+        log::info!(
+            "Team Create auto-reconnecting (place={}, attempt={attempt}/{MAX_AUTO_RECONNECT_ATTEMPTS}): {reason}",
+            live.place
+        );
+        self.info(format!(
+            "Team Create connection dropped ({reason}); reconnecting automatically (attempt {attempt}/{MAX_AUTO_RECONNECT_ATTEMPTS})…"
+        ));
+        self.cloud.live_origin = Some(origin);
+        self.open_team_create_inner(live.universe, live.place, true);
+        true
     }
 
     fn poll_live_team_create(&mut self, ctx: &egui::Context) {
@@ -3324,6 +3436,22 @@ impl Editor {
             self.note_live_ended(&live, "another place was opened");
             self.report_live_loss(&live);
             return;
+        }
+        if let Some((deadline, baseline_ms)) = live.resume_liveness_deadline {
+            if live.session.last_server_rx_ms() > baseline_ms {
+                live.resume_liveness_deadline = None;
+                log::info!("Team Create resume probe succeeded (place={}): fresh server RX received", live.place);
+            } else if std::time::Instant::now() >= deadline {
+                live.resume_liveness_deadline = None;
+                let reason = "connection went silent while app was in the background";
+                log::warn!("Team Create resume probe timed out (place={}): {reason}", live.place);
+                if !self.try_safe_auto_reconnect(&live, reason) {
+                    self.warn(format!("Team Create disconnected: {reason}"));
+                    self.note_live_ended(&live, reason);
+                    self.report_live_loss(&live);
+                }
+                return;
+            }
         }
         if live.document_id.is_some() {
             match self.game.doc.marks_for(rostudio_core::doc::Reader::TeamCreate) {
@@ -3786,6 +3914,7 @@ impl Editor {
                 }
                 LiveEvent::Ready => {
                     self.cloud.join = None;
+                    self.cloud.auto_reconnect_attempts = 0;
                     if self
                         .cloud
                         .tc_fallback
@@ -3988,7 +4117,7 @@ impl Editor {
                             .map(|o| o.name.clone())
                             .unwrap_or_default();
                         self.handle_team_create_join_failure(live.universe, live.place, place_name, reason);
-                    } else {
+                    } else if !self.try_safe_auto_reconnect(&live, &reason) {
                         self.warn(format!("Team Create disconnected: {reason}"));
                         self.note_live_ended(&live, &reason);
                         self.report_live_loss(&live);

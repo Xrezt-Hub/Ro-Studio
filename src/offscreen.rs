@@ -32,7 +32,7 @@ fn render_state(config: &egui_wgpu::WgpuConfiguration) -> Result<egui_wgpu::Rend
         let instance = config.wgpu_setup.new_instance().await;
         egui_wgpu::RenderState::create(config, &instance, None, egui_wgpu::RendererOptions::default())
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| rostudio_render::gpu_caps::format_error_chain(&e))
     })
 }
 

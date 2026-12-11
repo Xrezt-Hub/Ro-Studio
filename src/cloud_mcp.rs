@@ -8,7 +8,6 @@ use std::time::Instant;
 use rbx_types::Ref;
 use serde_json::{json, Value as J};
 
-use super::UNCONFIRMED_WINDOW;
 
 /// What `team_create_wait` watches.
 pub struct LiveActivity {
@@ -112,7 +111,8 @@ impl crate::app::Editor {
             .values()
             .map(|(id, at, _)| json!({ "script": live.labels.get(id).cloned().or_else(|| live.model.reference(*id).map(path)).unwrap_or_else(|| format!("server #{id}")), "seconds": at.elapsed().as_secs_f32() }))
             .collect();
-        let recent: Vec<&String> = live.sent.iter().filter(|(at, _)| at.elapsed() <= UNCONFIRMED_WINDOW).map(|(_, l)| l).collect();
+        let window = live.effective_unconfirmed_window();
+        let recent: Vec<&String> = live.sent.iter().filter(|(at, _)| at.elapsed() <= window).map(|(_, l)| l).collect();
         json!({
             "state": state,
             "universe_id": live.universe,

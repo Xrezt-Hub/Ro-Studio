@@ -422,9 +422,69 @@ pub fn shader_for(device: &wgpu::Device, src: &str) -> String {
     if depth_loads_as_float(device) { gl_shader(src) } else { src.to_owned() }
 }
 
+/// Formats a `std::error::Error` together with its full `.source()` chain so
+/// GPU/driver/surface failures surface their root cause in logs and reports.
+pub fn format_error_chain(err: &(dyn std::error::Error + 'static)) -> String {
+    let mut out = err.to_string();
+    let mut cur = err.source();
+    while let Some(cause) = cur {
+        let msg = cause.to_string();
+        if !msg.is_empty() && !out.contains(&msg) {
+            out.push_str(": ");
+            out.push_str(&msg);
+        }
+        cur = cause.source();
+    }
+    out
+}
+
+/// Strips WGSL `@invariant` attributes for OpenGL / GLES targets, where drivers
+/// often reject `invariant gl_Position` / `invariant gl_FragCoord` qualifiers.
+pub fn strip_invariant(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    for line in src.split_inclusive('\n') {
+        if let Some(code_end) = line.find("//") {
+            let (code, comment) = line.split_at(code_end);
+            out.push_str(&strip_invariant_segment(code));
+            out.push_str(comment);
+        } else {
+            out.push_str(&strip_invariant_segment(line));
+        }
+    }
+    out
+}
+
+fn strip_invariant_segment(seg: &str) -> String {
+    if !seg.contains("@invariant") {
+        return seg.to_owned();
+    }
+    let bytes = seg.as_bytes();
+    let needle = b"@invariant";
+    let mut out = String::with_capacity(seg.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].starts_with(needle) {
+            let after = i + needle.len();
+            let boundary_ok = after >= bytes.len()
+                || !(bytes[after].is_ascii_alphanumeric() || bytes[after] == b'_');
+            if boundary_ok {
+                i = after;
+                if i < bytes.len() && bytes[i] == b' ' {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        let ch = seg[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// [`shader_for`]'s OpenGL rewrite.
 pub fn gl_shader(src: &str) -> String {
-    depth_as_float(src).replace(", low_material_sampler,", ", studs_sampler,")
+    strip_invariant(&depth_as_float(src)).replace(", low_material_sampler,", ", studs_sampler,")
 }
 
 /// Rewrite WGSL's depth textures as float textures: `texture_depth_2d` ->
@@ -661,6 +721,41 @@ mod tests {
             assert_eq!(pvr_vk.weak_reason().as_deref(), Some("PowerVR mobile GPU"), "{name} weak_reason");
             assert!(!pvr_vk.compute(), "{name} should disable compute shaders");
         }
+    }
+
+    #[test]
+    fn gl_shader_strips_invariant_attribute_but_keeps_comments() {
+        let wgsl = "@invariant @builtin(position) pos: vec4<f32>, // keep @invariant comment\n@invariant\n@builtin(position) clip: vec4<f32>,";
+        let rewritten = gl_shader(wgsl);
+        assert!(rewritten.contains("@builtin(position) pos: vec4<f32>, // keep @invariant comment"));
+        assert!(!rewritten.contains("@invariant @builtin"));
+        assert!(!rewritten.contains("\n@invariant\n"));
+    }
+
+    #[test]
+    fn format_error_chain_joins_nested_sources() {
+        #[derive(Debug)]
+        struct Inner;
+        impl std::fmt::Display for Inner {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("GLES FBO incomplete")
+            }
+        }
+        impl std::error::Error for Inner {}
+        #[derive(Debug)]
+        struct Outer(Inner);
+        impl std::fmt::Display for Outer {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("wgpu surface init failed")
+            }
+        }
+        impl std::error::Error for Outer {
+            fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+                Some(&self.0)
+            }
+        }
+        let formatted = format_error_chain(&Outer(Inner));
+        assert_eq!(formatted, "wgpu surface init failed: GLES FBO incomplete");
     }
 
     #[test]

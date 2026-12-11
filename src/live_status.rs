@@ -13,7 +13,7 @@
 
 use crate::studio_ui::theme;
 
-use super::{LiveView, UNCONFIRMED_WINDOW};
+use super::LiveView;
 
 /// A live session that ended while its document stays open.
 pub struct EndedLive {
@@ -239,7 +239,8 @@ impl crate::app::Editor {
     pub(super) fn note_live_ended(&mut self, live: &LiveView, reason: &str) {
         let Some(document_id) = live.document_id else { return };
         let mut lost = live.unsynced.clone();
-        lost.extend(live.sent.iter().filter(|(at, _)| at.elapsed() <= UNCONFIRMED_WINDOW).map(|(_, l)| format!("{l} (sent just before the disconnect)")));
+        let window = live.effective_unconfirmed_window();
+        lost.extend(live.sent.iter().filter(|(at, _)| at.elapsed() <= window).map(|(_, l)| format!("{l} (sent just before the disconnect)")));
         self.cloud.ended_live = Some(EndedLive { document_id, reason: reason.to_string(), lost });
     }
 }

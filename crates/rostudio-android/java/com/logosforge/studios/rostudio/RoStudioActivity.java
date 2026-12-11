@@ -102,6 +102,8 @@ public class RoStudioActivity extends NativeActivity {
     private View captureView = null;
     private boolean pointerCaptureListenerInstalled = false;
     private boolean pointerCaptured = false;
+    private static final long POINTER_CAPTURE_RETRY_COOLDOWN_MS = 1500L;
+    private long lastPointerCaptureAttemptMs = 0L;
     private boolean hardwareMouseActive = false;
     private ColorDrawable darkBgDrawable = null;
     private InputManager inputManager = null;
@@ -386,12 +388,17 @@ public class RoStudioActivity extends NativeActivity {
         installAccessibilityBridge();
         registerInputDeviceListener();
         if (hasWindowFocus() && !captureView.hasPointerCapture()) {
-            try {
-                if (!captureView.hasFocus()) {
-                    captureView.requestFocus();
+            long nowMs = android.os.SystemClock.uptimeMillis();
+            if (lastPointerCaptureAttemptMs == 0L
+                    || (nowMs - lastPointerCaptureAttemptMs) >= POINTER_CAPTURE_RETRY_COOLDOWN_MS) {
+                lastPointerCaptureAttemptMs = nowMs;
+                try {
+                    if (!captureView.hasFocus()) {
+                        captureView.requestFocus();
+                    }
+                    captureView.requestPointerCapture();
+                } catch (Throwable ignored) {
                 }
-                captureView.requestPointerCapture();
-            } catch (Throwable ignored) {
             }
         }
     }
@@ -438,6 +445,7 @@ public class RoStudioActivity extends NativeActivity {
             @Override
             public void run() {
                 if (capture) {
+                    lastPointerCaptureAttemptMs = 0L;
                     activateHardwareMouseCapture();
                 } else if (!hardwareMouseActive) {
                     releaseHardwareMouseCapture(false);
