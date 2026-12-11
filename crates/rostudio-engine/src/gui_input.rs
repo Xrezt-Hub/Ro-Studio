@@ -226,6 +226,52 @@ fn rect_bits(r: Rect) -> [u32; 4] {
     ]
 }
 
+/// Whether changing a GuiObject's hover/press state can alter any rendered
+/// pixels in `gui_walk.rs`. Plain containers (`Frame`, `TextLabel`,
+/// `ImageLabel`, etc.) and buttons whose background/image do not react to
+/// hover/press never change appearance during draw, so skipping cache
+/// invalidation for them avoids re-tessellating large ScreenGuis on every
+/// pointer or touch move. `StyleRule` `:hover`/`:press` changes mutate DOM
+/// properties separately and already invalidate via the DOM journal.
+fn button_state_changes_visual(d: &Document, r: Ref, img_prop: &str, img_content_prop: &str) -> bool {
+    let Some(cls) = d.class_of(r) else {
+        return false;
+    };
+    let cls = cls.as_str();
+    if !doc::is_a(cls, "GuiButton") {
+        return false;
+    }
+    let is_image_btn = cls == "ImageButton";
+    if is_image_btn && num(d, r, "ImageTransparency", 0.0) < 1.0 {
+        if !text_prop(d, r, img_prop).is_empty()
+            || !text_prop(d, r, img_content_prop).is_empty()
+        {
+            return true;
+        }
+    }
+    if boolp(d, r, "AutoButtonColor", true) {
+        if num(d, r, "BackgroundTransparency", 0.0) < 1.0 {
+            return true;
+        }
+        if is_image_btn
+            && num(d, r, "ImageTransparency", 0.0) < 1.0
+            && (!text_prop(d, r, "Image").is_empty()
+                || !text_prop(d, r, "ImageContent").is_empty())
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn hover_changes_visual(d: &Document, r: Ref) -> bool {
+    button_state_changes_visual(d, r, "HoverImage", "HoverImageContent")
+}
+
+fn press_changes_visual(d: &Document, r: Ref) -> bool {
+    button_state_changes_visual(d, r, "PressedImage", "PressedImageContent")
+}
+
 impl Gui {
     /// True while a button is held by either mouse or touch.
     pub(super) fn is_pressed(&self, r: Ref) -> bool {
@@ -944,7 +990,14 @@ impl Gui {
             .hovered
             .symmetric_difference(&was.hovered)
             .copied()
-            .chain(now.pressed.into_iter().chain(was.pressed).flatten().filter(|_| now.pressed != was.pressed))
+            .filter(|&r| hover_changes_visual(d, r))
+            .chain(
+                now.pressed
+                    .into_iter()
+                    .chain(was.pressed)
+                    .flatten()
+                    .filter(|&r| now.pressed != was.pressed && press_changes_visual(d, r)),
+            )
             .chain([now.focus, was.focus].into_iter().flatten().filter(|_| now.focus != was.focus))
             .chain([now.selected, was.selected].into_iter().flatten().filter(|_| vis_changed || now.selected != was.selected))
             .chain([now.selected_core, was.selected_core].into_iter().flatten().filter(|_| vis_changed || now.selected_core != was.selected_core))

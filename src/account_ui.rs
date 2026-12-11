@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, FontFamily, FontId, RichText, Stroke, Vec2};
 use rostudio_account::{CookieSource, SavedAccount};
@@ -15,8 +16,11 @@ use rostudio_account::{CookieSource, SavedAccount};
 use crate::obsidian_chrome;
 use crate::studio_ui::theme;
 
+const HEADSHOT_RETRY_COOLDOWN: Duration = Duration::from_secs(15);
+
 struct AvatarHeadshotCache {
     requested: HashSet<u64>,
+    failed_at: HashMap<u64, Instant>,
     pending: Vec<(u64, egui::ColorImage)>,
     textures: HashMap<u64, egui::TextureHandle>,
 }
@@ -26,47 +30,72 @@ fn avatar_headshot_cache() -> &'static Mutex<AvatarHeadshotCache> {
     CACHE.get_or_init(|| {
         Mutex::new(AvatarHeadshotCache {
             requested: HashSet::new(),
+            failed_at: HashMap::new(),
             pending: Vec::new(),
             textures: HashMap::new(),
         })
     })
 }
 
-fn request_circular_headshot(id: u64) {
+fn fetch_circular_headshot(id: u64) -> Option<egui::ColorImage> {
+    let url = format!(
+        "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id}&size=150x150&format=Png&isCircular=true"
+    );
+    let agent = ureq::Agent::new_with_defaults();
+    let mut resp = agent.get(&url).call().ok()?;
+    let text = resp.body_mut().read_to_string().ok()?;
+    let v = serde_json::from_str::<serde_json::Value>(&text).ok()?;
+    let img_url = v
+        .get("data")
+        .and_then(|d| d.as_array())
+        .and_then(|a| a.first())
+        .and_then(|t| t.get("imageUrl"))
+        .and_then(|u| u.as_str())?;
+    if img_url.is_empty() {
+        return None;
+    }
+    let mut img_resp = agent.get(img_url).call().ok()?;
+    if img_resp.status().as_u16() != 200 {
+        return None;
+    }
+    let bytes = img_resp
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_vec()
+        .ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let rgba = img.thumbnail(150, 150).to_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()))
+}
+
+fn request_circular_headshot(ctx: egui::Context, id: u64) {
     {
         let mut c = avatar_headshot_cache().lock().unwrap();
+        if c.failed_at
+            .get(&id)
+            .is_some_and(|t| t.elapsed() < HEADSHOT_RETRY_COOLDOWN)
+        {
+            return;
+        }
         if !c.requested.insert(id) {
             return;
         }
     }
-    std::thread::spawn(move || {
-        let url = format!(
-            "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id}&size=150x150&format=Png&isCircular=true"
-        );
-        let agent = ureq::Agent::new_with_defaults();
-        let Ok(mut resp) = agent.get(&url).call() else { return };
-        let Ok(text) = resp.body_mut().read_to_string() else { return };
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return };
-        let Some(img_url) = v
-            .get("data")
-            .and_then(|d| d.as_array())
-            .and_then(|a| a.first())
-            .and_then(|t| t.get("imageUrl"))
-            .and_then(|u| u.as_str())
-        else {
-            return;
-        };
-        let Ok(mut img_resp) = agent.get(img_url).call() else { return };
-        if img_resp.status().as_u16() != 200 {
-            return;
+    std::thread::spawn(move || match fetch_circular_headshot(id) {
+        Some(color_img) => {
+            if let Ok(mut c) = avatar_headshot_cache().lock() {
+                c.failed_at.remove(&id);
+                c.pending.push((id, color_img));
+            }
+            ctx.request_repaint();
         }
-        let Ok(bytes) = img_resp.body_mut().with_config().limit(4 << 20).read_to_vec() else { return };
-        let Ok(img) = image::load_from_memory(&bytes) else { return };
-        let rgba = img.thumbnail(150, 150).to_rgba8();
-        let size = [rgba.width() as usize, rgba.height() as usize];
-        let color_img = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-        if let Ok(mut c) = avatar_headshot_cache().lock() {
-            c.pending.push((id, color_img));
+        None => {
+            if let Ok(mut c) = avatar_headshot_cache().lock() {
+                c.requested.remove(&id);
+                c.failed_at.insert(id, Instant::now());
+            }
         }
     });
 }
@@ -75,17 +104,58 @@ fn poll_circular_headshot(ctx: &egui::Context, id: u64) -> Option<egui::TextureH
     let mut c = avatar_headshot_cache().lock().ok()?;
     for (pid, img) in std::mem::take(&mut c.pending) {
         let tex = ctx.load_texture(format!("account-circular-head-{pid}"), img, egui::TextureOptions::LINEAR);
+        c.failed_at.remove(&pid);
         c.textures.insert(pid, tex);
     }
     if let Some(tex) = c.textures.get(&id) {
         return Some(tex.clone());
     }
-    let need = !c.requested.contains(&id);
+    let in_cooldown = c
+        .failed_at
+        .get(&id)
+        .is_some_and(|t| t.elapsed() < HEADSHOT_RETRY_COOLDOWN);
+    let need = !c.requested.contains(&id) && !in_cooldown;
     drop(c);
     if need {
-        request_circular_headshot(id);
+        request_circular_headshot(ctx.clone(), id);
     }
     None
+}
+
+fn paint_circular_headshot_widget(
+    ui: &mut egui::Ui,
+    a: &crate::account::Account,
+    id: u64,
+    name: &str,
+    size: f32,
+) {
+    if let Some(tex) = poll_circular_headshot(ui.ctx(), id) {
+        ui.add(
+            egui::Image::new(&tex)
+                .fit_to_exact_size(egui::vec2(size, size))
+                .corner_radius(size * 0.5),
+        );
+    } else {
+        a.head_widget(ui, id, name, size);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
+}
+
+fn paint_circular_headshot_at(
+    ui: &egui::Ui,
+    a: &crate::account::Account,
+    r: egui::Rect,
+    id: u64,
+    name: &str,
+) {
+    if let Some(tex) = poll_circular_headshot(ui.ctx(), id) {
+        egui::Image::new(&tex)
+            .corner_radius(r.width() * 0.5)
+            .paint_at(ui, r);
+    } else {
+        a.paint_head(ui, r, id, name);
+        ui.ctx().request_repaint_after(Duration::from_millis(250));
+    }
 }
 
 fn copy_login_code(ctx: &egui::Context, code: &str) {
@@ -286,7 +356,7 @@ impl Editor {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         match (&me, signed || checking) {
-                            (Some(m), true) => a.head_widget(ui, m.id, &m.name, 50.0),
+                            (Some(m), true) => paint_circular_headshot_widget(ui, a, m.id, &m.name, 50.0),
                             _ if checking || busy => spinner_plate(ui, 50.0),
                             _ => icon_plate(ui, "user", 50.0),
                         }
@@ -588,7 +658,7 @@ impl Editor {
                         ui.painter().rect_filled(r.shrink2(Vec2::new(10.0, 2.0)), 8.0, pal.hover);
                     }
                     let head = egui::Rect::from_min_size(egui::pos2(r.min.x + 18.0, r.center().y - 15.0), Vec2::new(30.0, 30.0));
-                    a.paint_head(ui, head, x.id, &x.name);
+                    paint_circular_headshot_at(ui, a, head, x.id, &x.name);
                     let tx = head.max.x + 12.0;
                     ui.painter().text(egui::pos2(tx, r.center().y - 7.0), egui::Align2::LEFT_CENTER, disp(x), FontId::proportional(13.5), pal.text);
                     ui.painter().text(egui::pos2(tx, r.center().y + 8.0), egui::Align2::LEFT_CENTER, format!("@{}", x.name), FontId::proportional(11.5), pal.text_muted);

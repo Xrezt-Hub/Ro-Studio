@@ -529,7 +529,12 @@ impl PluginUi {
     }
 
     pub(crate) fn has_active_adorn_interaction(&self) -> bool {
+        let _ch = rostudio_engine::gui::share_channel(1);
         self.handle_press || rostudio_engine::gui::share().adorn_hot
+    }
+
+    pub(crate) fn core_adorn_screen_rects(&self) -> &[egui::Rect] {
+        self.core.adorn_screen_rects()
     }
 
     /// True when a scroll wheel at `p` lands on a CoreGui object that consumes scroll/pointer input.
@@ -666,6 +671,9 @@ impl PluginUi {
         pointer_present: bool,
         prev_xy: Option<[f32; 2]>,
     ) {
+        if !buttons_down[0] {
+            self.handle_press = false;
+        }
         for i in 0..2 {
             if self.view_buttons[i] && !buttons_down[i] {
                 self.view_buttons[i] = false;
@@ -1618,6 +1626,23 @@ impl Editor {
                         GuiEvent::Fire(_, "MouseMoved" | "InputChanged", _)
                     ));
                 }
+                if events.len() > 1 {
+                    let mut seen_move: HashSet<(Ref, &'static str)> = HashSet::new();
+                    let mut keep = vec![true; events.len()];
+                    for idx in (0..events.len()).rev() {
+                        if let GuiEvent::Fire(r, name @ ("MouseMoved" | "InputChanged"), _) = &events[idx] {
+                            if !seen_move.insert((*r, *name)) {
+                                keep[idx] = false;
+                            }
+                        }
+                    }
+                    let mut idx = 0;
+                    events.retain(|_| {
+                        let k = keep[idx];
+                        idx += 1;
+                        k
+                    });
+                }
                 if !events.is_empty() {
                     plugin_ui.queue.push(In::Gui(events));
                     ctx.request_repaint();
@@ -1678,6 +1703,7 @@ impl Editor {
         });
         let mut took = gui_took
             || (over_gui && pointer_pressing)
+            || self.plugin_ui.handle_press
             || (adorn_hot && pointer.is_some())
             || (exclusive && pointer.is_some());
         let mut defer_b1_up = false;
@@ -1742,6 +1768,9 @@ impl Editor {
                 } else {
                     if down && i == 0 {
                         saw_b1_down = true;
+                        if adorn_hot {
+                            self.plugin_ui.handle_press = true;
+                        }
                     }
                     if active {
                         self.plugin_ui.queue.push(In::Mouse(ev, None));
@@ -1754,6 +1783,9 @@ impl Editor {
                 }
             }
             let primary_down = ctx.input(|i| i.pointer.primary_down());
+            if !primary_down {
+                self.plugin_ui.handle_press = false;
+            }
             self.plugin_ui
                 .reconcile_deferred_b1_up_active(defer_b1_up, primary_down);
             if active {

@@ -2170,6 +2170,19 @@ impl Editor {
                         );
                         core_direct_drag = Some(rects);
                     }
+                    if !self.plugins.is_idle() {
+                        direct_drag.extend(
+                            self.plugin_ui
+                                .core_adorn_screen_rects()
+                                .iter()
+                                .filter_map(|r| {
+                                    let expanded = r.expand(14.0).intersect(visible);
+                                    (expanded.is_positive()
+                                        && (expanded.width() * expanded.height()) <= vp_area * 0.35)
+                                        .then_some(expanded)
+                                }),
+                        );
+                    }
                     let sel_guis = self.selected_gui_objects_oriented(rect);
                     if !sel_guis.is_empty() {
                         let precise = gui_precise_pointer();
@@ -2219,7 +2232,7 @@ impl Editor {
                     || self.drag.is_some()
                     || gui_drag_active()
                     || rostudio_engine::gui::share().adorn_hot
-                    || { let _ch = rostudio_engine::gui::share_channel(1); rostudio_engine::gui::share().adorn_hot }
+                    || self.plugin_ui.has_active_adorn_interaction()
                     || (!driving
                         && !camera_moving
                         && self.ui.show_gui

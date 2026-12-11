@@ -345,6 +345,20 @@ impl PluginHost {
         })
     }
 
+    pub fn has_urgent_work(&self) -> bool {
+        !self.cmds.is_empty()
+            || !self.pending_triggers.is_empty()
+            || self.async_loads_in_flight > 0
+            || self
+                .edit
+                .as_ref()
+                .is_some_and(|e| e.has_active_tweens || e.has_pending_work)
+    }
+
+    pub fn has_frame_listeners(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.has_frame_listeners)
+    }
+
     pub fn next_idle_wake(&self) -> Option<std::time::Duration> {
         if !self.cmds.is_empty() || !self.pending_triggers.is_empty() {
             return Some(std::time::Duration::ZERO);
@@ -1268,7 +1282,13 @@ impl PluginHost {
                     if let Some(ctx) = &self.repaint_context {
                         rt.lua.set_app_data(ctx.clone());
                     }
-                    self.edit = Some(EditVm::new(rt, world, doc.id))
+                    self.edit = Some(EditVm::new(rt, world, doc.id));
+                    if !cfg!(test) {
+                        if let Some(ctx) = &self.repaint_context {
+                            ctx.request_repaint();
+                        }
+                        return;
+                    }
                 }
                 Err(e) => {
                     self.vm_failed_doc_id = Some(doc.id);
@@ -1310,9 +1330,18 @@ impl PluginHost {
         pre(&e.rt);
         let mut loaded_any = false;
         let mut unloaded_any = false;
+        let mut loaded_one = false;
+        let mut deferred_loads = Vec::new();
         for c in cmds {
             match c {
-                Cmd::Load(id) => loaded_any |= run_load(&e.rt, specs, id, log),
+                Cmd::Load(id) => {
+                    if !cfg!(test) && loaded_one {
+                        deferred_loads.push(Cmd::Load(id));
+                    } else {
+                        loaded_any |= run_load(&e.rt, specs, id, log);
+                        loaded_one = true;
+                    }
+                }
                 Cmd::Wake(id) => {
                     if let Some(s) = specs.iter_mut().find(|s| s.id == id) {
                         if s.deferred.take().is_some() {
@@ -1322,6 +1351,7 @@ impl PluginHost {
                     }
                 }
                 Cmd::Unload(id) => {
+                    deferred_loads.retain(|c| !matches!(c, Cmd::Load(lid) if *lid == id));
                     if specs.iter().any(|s| s.id == id && s.deferred.is_some()) {
                         *deferred_rev = deferred_rev.wrapping_add(1);
                     }
@@ -1405,6 +1435,13 @@ impl PluginHost {
                     }
                 }
             }
+        }
+        if !deferred_loads.is_empty() {
+            if let Some(ctx) = repaint_context {
+                ctx.request_repaint();
+            }
+            deferred_loads.append(&mut self.cmds);
+            self.cmds = deferred_loads;
         }
         if loaded_any {
             vm::start_later(&e.rt);

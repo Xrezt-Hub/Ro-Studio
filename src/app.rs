@@ -5766,6 +5766,8 @@ const PLUGIN_ACTIVE_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 const PLUGIN_WIDGET_OPEN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 /// Background idle fallback when no plugin widgets are open and no input arrived recently.
 const PLUGIN_IDLE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+/// ~15 Hz cadence for passive plugin frame listeners while orbiting/panning the 3D camera.
+const PLUGIN_CAMERA_ORBIT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(66);
 /// Throttled plugin tick cadence while dragging a floating window or dock tab.
 const PLUGIN_WINDOW_DRAG_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 /// Keep 60 Hz plugin responsiveness briefly after pointer, keyboard, scroll, or touch input.
@@ -5849,21 +5851,42 @@ impl RoStudioApp {
             .is_some_and(|t| now.saturating_duration_since(t) <= PLUGIN_RECENT_INPUT_WINDOW)
     }
 
+    fn camera_orbiting_3d(&self) -> bool {
+        self.ed.game.look_grab.is_some()
+            || self.ed.game.touch.mode().is_some_and(|m| {
+                matches!(
+                    m,
+                    rostudio_engine::touch_input::Mode::Look
+                        | rostudio_engine::touch_input::Mode::Multi
+                )
+            })
+    }
+
     fn plugin_tick_interval(&self, now: Instant, active_audio: bool) -> std::time::Duration {
         let plugin_active = self.ed.plugins.active_plugin().is_some();
-        let recent_input =
-            (self.any_plugin_widget_open || plugin_active) && self.plugin_has_recent_input(now);
+        let plugin_ui_visible = self.any_plugin_widget_open
+            || plugin_active
+            || !self.ed.plugin_ui.core_adorn_screen_rects().is_empty();
+        let recent_input = plugin_ui_visible && self.plugin_has_recent_input(now);
         let responsive = self.ed.plugin_ui.has_queued_input()
             || self.plugin_widget_hovered_or_focused
             || self.ed.plugin_ui.has_text_focus()
             || self.ed.plugin_ui.core_pointer_over_sink()
             || self.ed.plugin_ui.has_active_adorn_interaction()
             || self.ed.plugin_ui.has_open_animation_widget()
-            || self.ed.plugins.wants_active_frame()
+            || self.ed.plugins.has_urgent_work()
             || recent_input;
         if responsive {
             PLUGIN_ACTIVE_INTERVAL
-        } else if active_audio || self.any_plugin_widget_open || plugin_active {
+        } else if self.ed.plugins.has_frame_listeners() {
+            if self.camera_orbiting_3d() {
+                PLUGIN_CAMERA_ORBIT_INTERVAL
+            } else if active_audio || plugin_ui_visible {
+                PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
+            } else {
+                PLUGIN_IDLE_INTERVAL
+            }
+        } else if active_audio || plugin_ui_visible {
             PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
         } else {
             PLUGIN_IDLE_INTERVAL
@@ -5898,10 +5921,12 @@ impl RoStudioApp {
         if !ed.place_loading() && !ed.on_start_page() && ed.plugins.needs_idle_tick() {
             let now = frame_start.unwrap_or_else(Instant::now);
             let plugin_active = ed.plugins.active_plugin().is_some();
-            let recent_input =
-                (self.any_plugin_widget_open || plugin_active) && self.plugin_has_recent_input(now);
+            let plugin_ui_visible = self.any_plugin_widget_open
+                || plugin_active
+                || !ed.plugin_ui.core_adorn_screen_rects().is_empty();
+            let recent_input = plugin_ui_visible && self.plugin_has_recent_input(now);
             let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
-                || ed.plugins.wants_active_frame()
+                || ed.plugins.has_urgent_work()
                 || ed.plugin_ui.has_queued_input()
                 || self.plugin_widget_hovered_or_focused
                 || ed.plugin_ui.has_text_focus()
@@ -5910,21 +5935,24 @@ impl RoStudioApp {
                 || recent_input;
             if active_plugin_ui {
                 ctx.request_repaint();
-            } else if !self.any_plugin_widget_open && !plugin_active {
-                let elapsed = frame_start.map(|s| s.elapsed()).unwrap_or_default();
-                let remain = PLUGIN_IDLE_INTERVAL.saturating_sub(elapsed);
-                if remain.is_zero() {
-                    ctx.request_repaint();
-                } else {
-                    ctx.request_repaint_after(remain);
-                }
             } else {
-                let idle_cap = PLUGIN_WIDGET_OPEN_IDLE_INTERVAL;
-                let wait = ed
-                    .plugins
-                    .next_idle_wake()
-                    .map(|w| w.clamp(PLUGIN_ACTIVE_INTERVAL, idle_cap))
-                    .unwrap_or(idle_cap);
+                let wait = if ed.plugins.has_frame_listeners() {
+                    if self.camera_orbiting_3d() {
+                        PLUGIN_CAMERA_ORBIT_INTERVAL
+                    } else if plugin_ui_visible {
+                        PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
+                    } else {
+                        PLUGIN_IDLE_INTERVAL
+                    }
+                } else if !plugin_ui_visible {
+                    PLUGIN_IDLE_INTERVAL
+                } else {
+                    let idle_cap = PLUGIN_WIDGET_OPEN_IDLE_INTERVAL;
+                    ed.plugins
+                        .next_idle_wake()
+                        .map(|w| w.clamp(PLUGIN_ACTIVE_INTERVAL, idle_cap))
+                        .unwrap_or(idle_cap)
+                };
                 let elapsed = frame_start.map(|s| s.elapsed()).unwrap_or_default();
                 let remain = wait.saturating_sub(elapsed);
                 if remain.is_zero() {
