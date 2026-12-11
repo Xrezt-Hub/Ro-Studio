@@ -16,7 +16,9 @@ pub const DEFAULT_PORT: u16 = 44755;
 /// window listens there).
 pub const PORT_TRIES: u16 = 20;
 /// Default public relay base URL used for permanent MCP links and ChatGPT Connect Codes.
-pub const DEFAULT_RELAY_URL: &str = "https://rostudio-mcp.vercel.app";
+pub const DEFAULT_RELAY_URL: &str = "https://rostudio-mcp-relay.frostbitecloudhosting.workers.dev";
+/// Retired Vercel relay URL auto-migrated to `DEFAULT_RELAY_URL` on load.
+const LEGACY_VERCEL_RELAY_URL: &str = "https://rostudio-mcp.vercel.app";
 /// Exact character length of a generated permanent connect code (`rs_` + 97 alphanumeric chars).
 pub const CONNECT_CODE_LEN: usize = 100;
 /// Prefix for generated permanent connect codes.
@@ -149,7 +151,7 @@ pub struct McpSettings {
     /// Permanent 100-character URL-safe connect code (`rs_` + 97 random alphanumeric chars).
     #[serde(default)]
     pub connect_code: String,
-    /// Base URL of the RoStudio MCP relay (e.g. `https://rostudio-mcp.vercel.app`).
+    /// Base URL of the RoStudio MCP relay (e.g. `https://rostudio-mcp-relay.frostbitecloudhosting.workers.dev`).
     #[serde(default = "default_relay_url")]
     pub relay_url: String,
     pub groups: Groups,
@@ -235,10 +237,10 @@ impl McpSettings {
 }
 
 /// Trims whitespace and trailing slashes from a relay URL, falling back to
-/// `DEFAULT_RELAY_URL` if empty.
+/// `DEFAULT_RELAY_URL` if empty or still set to the retired Vercel default.
 pub fn normalize_relay_url(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(LEGACY_VERCEL_RELAY_URL) {
         DEFAULT_RELAY_URL.to_string()
     } else {
         trimmed.to_string()
@@ -356,6 +358,11 @@ mod tests {
             format!("https://my-relay.vercel.app/api/mcp/{}", s.connect_code)
         );
         s.relay_url = "   ".into();
+        assert_eq!(
+            s.permanent_mcp_url(),
+            format!("{DEFAULT_RELAY_URL}/api/mcp/{}", s.connect_code)
+        );
+        s.relay_url = "https://rostudio-mcp.vercel.app/".into();
         assert_eq!(
             s.permanent_mcp_url(),
             format!("{DEFAULT_RELAY_URL}/api/mcp/{}", s.connect_code)
