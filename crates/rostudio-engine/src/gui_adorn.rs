@@ -1054,6 +1054,35 @@ impl Gui {
                                 extend_rect(&mut hit_bounds, seg[1]);
                             }
                         }
+                        "WireframeHandleAdornment" => {
+                            // Drawn in the 3D line shader (`world_misc.rs`); project chunked
+                            // segment bounds here so touch direct-drag hits wireframe rings
+                            // (e.g. Eclipse Animator rotation gizmos) without claiming the
+                            // empty interior of a ring.
+                            let lines = crate::runtime::domains::world::misc::wireframe_lines(d.id, a);
+                            if !lines.is_empty() && alpha > 0.01 {
+                                let scale = vec3_of(d.prop(a, "Scale")).unwrap_or(Vec3::ONE);
+                                for chunk in lines.chunks(4) {
+                                    let mut seg_bounds: Option<Rect> = None;
+                                    for &(p0, p1) in chunk {
+                                        if let Some(seg) = clip_project_segment(
+                                            vp,
+                                            rect,
+                                            base.apply(p0 * scale),
+                                            base.apply(p1 * scale),
+                                        ) {
+                                            extend_rect(&mut seg_bounds, seg[0]);
+                                            extend_rect(&mut seg_bounds, seg[1]);
+                                        }
+                                    }
+                                    if let Some(b) = seg_bounds {
+                                        if b.intersects(rect) {
+                                            self.cache_with.adorn_screen_rects.push(b);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         _ => {}
                     }
                 }

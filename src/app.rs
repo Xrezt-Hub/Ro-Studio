@@ -5867,21 +5867,27 @@ impl RoStudioApp {
         let plugin_ui_visible = self.any_plugin_widget_open
             || plugin_active
             || !self.ed.plugin_ui.core_adorn_screen_rects().is_empty();
-        let recent_input = plugin_ui_visible && self.plugin_has_recent_input(now);
-        let responsive = self.ed.plugin_ui.has_queued_input()
+        let direct_plugin_interaction = self.ed.plugin_ui.has_queued_input()
             || self.plugin_widget_hovered_or_focused
             || self.ed.plugin_ui.has_text_focus()
             || self.ed.plugin_ui.core_pointer_over_sink()
-            || self.ed.plugin_ui.has_active_adorn_interaction()
-            || self.ed.plugin_ui.has_open_animation_widget()
+            || self.ed.plugin_ui.has_active_adorn_interaction();
+        // While actively orbiting/moving the 3D camera (e.g. touch look or joystick),
+        // throttle background plugin RenderStepped/Heartbeat loops (such as Eclipse's
+        // 100+ per-frame hooks) even when an animation widget is open, unless the user
+        // is directly interacting with plugin UI or a gizmo adornment.
+        if self.camera_orbiting_3d() && !direct_plugin_interaction && self.ed.plugins.has_frame_listeners() {
+            return PLUGIN_CAMERA_ORBIT_INTERVAL;
+        }
+        let recent_input = plugin_ui_visible && self.plugin_has_recent_input(now);
+        let responsive = direct_plugin_interaction
             || self.ed.plugins.has_urgent_work()
-            || recent_input;
+            || recent_input
+            || (self.ed.plugin_ui.has_open_animation_widget() && active_audio);
         if responsive {
             PLUGIN_ACTIVE_INTERVAL
         } else if self.ed.plugins.has_frame_listeners() {
-            if self.camera_orbiting_3d() {
-                PLUGIN_CAMERA_ORBIT_INTERVAL
-            } else if active_audio || plugin_ui_visible {
+            if active_audio || plugin_ui_visible {
                 PLUGIN_WIDGET_OPEN_IDLE_INTERVAL
             } else {
                 PLUGIN_IDLE_INTERVAL
@@ -5925,14 +5931,15 @@ impl RoStudioApp {
                 || plugin_active
                 || !ed.plugin_ui.core_adorn_screen_rects().is_empty();
             let recent_input = plugin_ui_visible && self.plugin_has_recent_input(now);
-            let active_plugin_ui = ed.plugin_ui.has_open_animation_widget()
-                || ed.plugins.has_urgent_work()
-                || ed.plugin_ui.has_queued_input()
+            let direct_plugin_interaction = ed.plugin_ui.has_queued_input()
                 || self.plugin_widget_hovered_or_focused
                 || ed.plugin_ui.has_text_focus()
                 || ed.plugin_ui.core_pointer_over_sink()
-                || ed.plugin_ui.has_active_adorn_interaction()
-                || recent_input;
+                || ed.plugin_ui.has_active_adorn_interaction();
+            let active_plugin_ui = !(self.camera_orbiting_3d() && !direct_plugin_interaction)
+                && (direct_plugin_interaction
+                    || ed.plugins.has_urgent_work()
+                    || recent_input);
             if active_plugin_ui {
                 ctx.request_repaint();
             } else {

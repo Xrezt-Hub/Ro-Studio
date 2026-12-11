@@ -205,6 +205,16 @@ pub fn wireframes(doc: u64) -> Vec<(Ref, Wire)> {
     WIREFRAMES.with(|m| m.borrow().iter().filter(|((d, _), w)| *d == doc && (!w.lines.is_empty() || !w.texts.is_empty())).map(|((_, r), w)| (*r, w.clone())).collect())
 }
 
+/// Line segments of a single WireframeHandleAdornment in its local space.
+pub fn wireframe_lines(doc: u64, r: Ref) -> Vec<(Vec3, Vec3)> {
+    WIREFRAMES.with(|m| {
+        m.borrow()
+            .get(&(doc, r))
+            .map(|w| w.lines.clone())
+            .unwrap_or_default()
+    })
+}
+
 /// What the viewport draws for the wireframes of a document: line
 /// endpoints with their colour (alpha + 2 = no distance fade, + 4 = always
 /// on top: the line shader reads those flags) and texts (world point,

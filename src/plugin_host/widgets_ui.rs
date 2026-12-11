@@ -408,6 +408,8 @@ enum In {
     MouseDragEnter(Vec<Ref>),
     /// MouseService.MouseEnterStudioViewport (true) / MouseLeaveStudioViewport.
     ViewportHover(bool),
+    /// UserInputService.WindowFocused (true) / WindowFocusReleased for the 3D viewport.
+    UisWindowFocused(bool),
 }
 
 /// The pointer over the edit viewport this frame (for PluginMouse, Mouse
@@ -1348,15 +1350,21 @@ impl Editor {
         {
             let mut g = reg();
             g.dock_sizes.insert(state, [rect.width(), rect.height()]);
-            let rel = eff_ptr
-                .filter(|p| {
-                    rect.contains(*p)
-                        && (resp.hovered()
-                            || live_ptr.is_none()
-                            || self.plugin_ui.drag_over == Some(r)
-                            || xd)
-                })
-                .map(|p| [(p.x - rect.min.x).floor(), (p.y - rect.min.y).floor()]);
+            let rel = eff_ptr.map(|p| {
+                let in_panel = rect.contains(p)
+                    && (resp.hovered()
+                        || live_ptr.is_none()
+                        || self.plugin_ui.drag_over == Some(r)
+                        || xd);
+                if in_panel || !rect.contains(p) {
+                    [(p.x - rect.min.x).floor(), (p.y - rect.min.y).floor()]
+                } else {
+                    // Pointer is occluded by another layer over this widget's rect:
+                    // report out-of-bounds rather than (0, 0) so plugins don't mistake
+                    // occluded clicks for inside-widget hits.
+                    [-1.0, -1.0]
+                }
+            });
             g.live.insert(
                 r,
                 Live {
@@ -1438,6 +1446,7 @@ impl Editor {
         } else if pressed_out && slot.focused {
             slot.focused = false;
             q.push(In::Focus(r, false));
+            q.push(In::UisWindowFocused(true));
         }
         let wants_kbd = typing && slot.gui.focused_textbox_wants_soft_keyboard(doc, Some(rect));
         if wants_kbd {
@@ -1868,6 +1877,23 @@ impl Editor {
                 if plugin_ui.core.draw_cursor(ctx, &core_painter, assets, doc_dir.as_deref(), &icon, p) {
                     ctx.set_cursor_icon(egui::CursorIcon::None);
                 }
+            }
+        }
+        // If the user taps/clicks in the 3D viewport while a DockWidget still holds
+        // focus, release DockWidget focus and restore UserInputService.WindowFocused
+        // BEFORE queuing viewport UIS InputBegan (Eclipse Animator's `connections.lua`
+        // drops viewport gizmo clicks while `pointerInWidget()` or `!viewportFocused`).
+        if pointer.is_some() && !over_gui && ctx.input(|i| i.pointer.any_pressed()) {
+            let mut released_widget = false;
+            for slot in &mut self.plugin_ui.slots {
+                if slot.focused {
+                    slot.focused = false;
+                    self.plugin_ui.queue.push(In::Focus(slot.r, false));
+                    released_widget = true;
+                }
+            }
+            if released_widget {
+                self.plugin_ui.queue.push(In::UisWindowFocused(true));
             }
         }
         // UserInputService after the PluginMouse (F57: Button1Down came
@@ -2742,6 +2768,20 @@ fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                     );
                 }
                 false
+            }
+            In::UisWindowFocused(on) => {
+                let svc = rt.world_mut().and_then(|w| {
+                    let d = w.d();
+                    d.find_child(d.dom.root_ref(), "UserInputService")
+                });
+                if let Some(uis) = svc {
+                    rt.fire(
+                        uis,
+                        if on { "WindowFocused" } else { "WindowFocusReleased" },
+                        vec![],
+                    );
+                }
+                true
             }
         };
         pending = true;
