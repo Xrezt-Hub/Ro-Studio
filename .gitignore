@@ -16,4 +16,4 @@ checks/**/dosdevices/
 checks/**/waxley-data/
 
 # Prebuilt Android libraries fetched by tools/android/fetch-turnip.sh
-crates/rustudio-android/libs/**/*.so
+crates/rostudio-android/libs/**/*.so

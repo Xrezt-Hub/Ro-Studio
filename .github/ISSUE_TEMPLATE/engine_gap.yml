@@ -7,7 +7,7 @@ body:
     attributes:
       value: |
         rostudio aims to match Roblox Studio engine behavior.
-        See [docs/ENGINE-GAPS.md](https://github.com/GoyDevv/RoStudio-Android/blob/main/docs/ENGINE-GAPS.md) for currently tracked engine gaps.
+        See [docs/ENGINE-GAPS.md](https://github.com/ro-stud/Ro-Studio/blob/main/docs/ENGINE-GAPS.md) for currently tracked engine gaps.
   - type: input
     id: member
     attributes:

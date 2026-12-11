@@ -454,6 +454,9 @@ pub const WINDOW: &[M] = &[
 ];
 
 pub const HELP: &[M] = &[
+    I("Join Discord Server", "", "discord_server"),
+    I("GitHub Repository", "", "github_repo"),
+    S,
     I("Documentation", "", "documentation"),
     I("Tutorials", "", "tutorials"),
     I("Developer Forum", "", "developer_forum"),

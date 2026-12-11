@@ -10,6 +10,7 @@
 [![Platform](https://img.shields.io/badge/platform-Android%2010--15%20%7C%20Desktop-161820?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
 [![Engine](https://img.shields.io/badge/built%20with-Rust%20%2B%20wgpu%20%2B%20Luau-161820?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
 [![License](https://img.shields.io/badge/license-Source--Available-F4F5F8?style=for-the-badge&labelColor=111218)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/WpWHUzXDsR)
 
 *Build, script, playtest, and publish Roblox experiences natively on your phone, tablet, or computer — no cloud streaming, no emulator lag.*
 
@@ -88,9 +89,10 @@ See [`docs/ANDROID.md`](docs/ANDROID.md) for the complete DEX compilation, resou
 
 ---
 
-## Contributing
+## Community & Contributing
 
-Bug reports, performance profiles, and Pull Requests are welcome once the repository opens to the public. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
+- **Discord:** Join our official community server at [`discord.gg/WpWHUzXDsR`](https://discord.gg/WpWHUzXDsR) for dev updates, test builds, and support.
+- **GitHub:** Bug reports, performance profiles, and Pull Requests are welcome at [`github.com/ro-stud/Ro-Studio`](https://github.com/ro-stud/Ro-Studio). Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
 
 ---
 

@@ -9,7 +9,7 @@ body:
         Thank you for helping improve **rostudio for Android**!
         
         
-        Please review [CONTRIBUTING.md](https://github.com/GoyDevv/RoStudio-Android/blob/main/CONTRIBUTING.md) to understand our mobile architecture and design philosophy.
+        Please review [CONTRIBUTING.md](https://github.com/ro-stud/Ro-Studio/blob/main/CONTRIBUTING.md) to understand our mobile architecture and design philosophy, or discuss ideas in our [Discord server](https://discord.gg/WpWHUzXDsR).
   - type: textarea
     id: problem
     attributes:

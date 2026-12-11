@@ -244,6 +244,17 @@ impl CrashDialogState {
                         copy_clicked = true;
                     }
 
+                    let discord_btn = egui::Button::new(
+                        egui::RichText::new("Discord").color(pal.text),
+                    )
+                    .fill(pal.pill_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+                    .corner_radius(egui::CornerRadius::same(8))
+                    .min_size(egui::vec2(96.0, 38.0));
+                    if ui.add(discord_btn).clicked() {
+                        crate::browser::open_url(ctx, "https://discord.gg/WpWHUzXDsR");
+                    }
+
                     let dismiss_btn = egui::Button::new(
                         egui::RichText::new("Dismiss").color(pal.text),
                     )

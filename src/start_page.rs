@@ -1050,6 +1050,20 @@ impl Editor {
                         .size(11.5)
                         .color(theme::current().text_dim),
                 );
+                ui.label(RichText::new("·").size(11.5).color(theme::current().text_dim));
+                if ui
+                    .link(RichText::new("Discord").size(11.5).color(theme::current().text_dim))
+                    .clicked()
+                {
+                    crate::browser::open_url(ui.ctx(), "https://discord.gg/WpWHUzXDsR");
+                }
+                ui.label(RichText::new("·").size(11.5).color(theme::current().text_dim));
+                if ui
+                    .link(RichText::new("GitHub").size(11.5).color(theme::current().text_dim))
+                    .clicked()
+                {
+                    crate::browser::open_url(ui.ctx(), "https://github.com/ro-stud/Ro-Studio");
+                }
             });
         });
     }
