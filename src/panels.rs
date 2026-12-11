@@ -465,6 +465,7 @@ impl Tab {
             Tab::AnimEditor => "ru_animator",
             Tab::Toolbox => "toolbox",
             Tab::AssetManager => "asset_manager",
+            Tab::Assistant => "assistant",
             Tab::FileSync => "file_sync",
             Tab::Profiler => "microprofiler",
             Tab::Script(_) => "script",

@@ -65,6 +65,8 @@ pub enum Tab {
     Toolbox,
     /// Studio's Asset Manager (Home > Assets, Window > Asset Manager): src/asset_manager.
     AssetManager,
+    /// Built-in dockable AI Assistant panel (src/assistant).
+    Assistant,
     /// File Sync (src/file_sync): the project attached to the place.
     FileSync,
     /// View > MicroProfiler (Ctrl+F6): the profiler window
@@ -91,6 +93,7 @@ impl Tab {
             Tab::AnimEditor => "RuANIMATOR",
             Tab::Toolbox => "Toolbox",
             Tab::AssetManager => "Asset Manager",
+            Tab::Assistant => "Assistant",
             Tab::FileSync => "File Sync",
             Tab::Profiler => "MicroProfiler",
             Tab::Script(_) => "Script",
@@ -292,6 +295,8 @@ pub struct Editor {
     pub control: Option<crate::control::Control>,
     /// The built-in MCP server and its panel (src/mcp).
     pub mcp: crate::mcp::Mcp,
+    /// Built-in dockable AI Assistant panel (src/assistant).
+    pub assistant: crate::assistant::AssistantState,
     /// File Sync: a project folder attached to the open place (src/file_sync).
     pub file_sync: crate::file_sync::FileSync,
     /// The Terrain Editor's tools and settings.
@@ -644,6 +649,7 @@ impl RoStudioApp {
             #[cfg(unix)]
             control: None,
             mcp: Default::default(),
+            assistant: crate::assistant::AssistantState::default(),
             file_sync: Default::default(),
             terrain_ed: Default::default(),
             toolbox: Default::default(),
@@ -5196,6 +5202,7 @@ impl TabViewer for Viewer<'_> {
             }
             Tab::Toolbox => self.ed.toolbox_ui(ui),
             Tab::AssetManager => self.ed.asset_manager_ui(ui),
+            Tab::Assistant => self.ed.assistant_ui(ui),
             Tab::FileSync => self.ed.file_sync_panel_ui(ui),
             Tab::Profiler => {
                 let rect = ui.available_rect_before_wrap();
@@ -6444,7 +6451,7 @@ impl RoStudioApp {
             for t in popped {
                 if self.dock.find_tab(&t).is_none()
                     && native_tab_enabled(t, self.ed.builtin_tools)
-                    && !matches!(t, Tab::AvatarSettings | Tab::TerrainEditor | Tab::AnimEditor | Tab::Toolbox | Tab::AssetManager | Tab::FileSync)
+                    && !matches!(t, Tab::AvatarSettings | Tab::TerrainEditor | Tab::AnimEditor | Tab::Toolbox | Tab::AssetManager | Tab::Assistant | Tab::FileSync)
                 {
                     crate::panels::place(&mut self.dock, t, &self.panels.homes);
                 }
@@ -7315,6 +7322,7 @@ impl RoStudioApp {
             (Tab::AnimEditor, "RuANIMATOR"),
             (Tab::Toolbox, "Toolbox"),
             (Tab::AssetManager, "Asset Manager"),
+            (Tab::Assistant, "Assistant"),
             (Tab::FileSync, "File Sync"),
             (Tab::Profiler, "MicroProfiler"),
         ] {
@@ -7577,6 +7585,7 @@ impl RoStudioApp {
         #[cfg(unix)]
         ed.control_tick(&ctx);
         ed.mcp_tick(&ctx);
+        ed.assistant_tick(&ctx);
         ed.edit_audio_tick();
         ed.ui_shots_tick(&ctx);
         let work_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
@@ -7973,6 +7982,7 @@ impl RoStudioApp {
                     }
                 }
                 Tab::AnimEditor => self.ed.anim_editor_panel_ui(ui),
+                Tab::Assistant => self.ed.assistant_ui(ui),
                 _ => {}
             },
         );

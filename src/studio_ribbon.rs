@@ -877,6 +877,8 @@ impl Editor {
                     let tb_on = self.action_state("toolbox").1 == Some(true);
                     self.rb(ui, "tools", "Toolbox", "toolbox", tb_on, a);
                     self.rb(ui, "folders", "Assets", "asset_manager", false, a);
+                    let asst_on = self.ui.panels_open.contains("Assistant");
+                    self.rb(ui, "sparkles", "Assistant", "panel_assistant", asst_on, a);
                 }
                 RibbonTab::Model => {
                     self.ribbon_tools(ui, a);
@@ -2408,6 +2410,8 @@ impl Editor {
                                             ed.rail_action(ui, "list-details", "Properties", "panel_properties", p, a);
                                             let tb_on = ed.action_state("toolbox").1 == Some(true);
                                             ed.rail_action(ui, "tools", "Toolbox", "toolbox", tb_on, a);
+        let asst_on = ed.ui.panels_open.contains("Assistant");
+        ed.rail_action(ui, "sparkles", "Assistant", "panel_assistant", asst_on, a);
                                             ed.rail_action(ui, "folders", "Assets", "asset_manager", false, a);
                                         }
                                         RibbonTab::Model => {

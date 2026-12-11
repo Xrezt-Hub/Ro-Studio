@@ -405,6 +405,7 @@ pub const TEST: &[M] = &[
 ];
 
 pub const WINDOW: &[M] = &[
+    I("Assistant", "", "panel_assistant"),
     I("Toolbox", "", "toolbox"),
     I("File Sync", "", "file_sync"),
     I("Properties", "", "panel_properties"),

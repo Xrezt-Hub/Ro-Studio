@@ -39,6 +39,7 @@ pub enum SavedTab {
     AnimEditor,
     Toolbox,
     AssetManager,
+    Assistant,
     FileSync,
     Profiler,
 }
@@ -55,6 +56,7 @@ impl SavedTab {
             Tab::AnimEditor => SavedTab::AnimEditor,
             Tab::Toolbox => SavedTab::Toolbox,
             Tab::AssetManager => SavedTab::AssetManager,
+            Tab::Assistant => SavedTab::Assistant,
             Tab::FileSync => SavedTab::FileSync,
             Tab::Profiler => SavedTab::Profiler,
             Tab::Script(_) | Tab::Plugin(_) | Tab::Subplace(_) => return None,
@@ -71,6 +73,7 @@ impl SavedTab {
             SavedTab::AnimEditor => Tab::AnimEditor,
             SavedTab::Toolbox => Tab::Toolbox,
             SavedTab::AssetManager => Tab::AssetManager,
+            SavedTab::Assistant => Tab::Assistant,
             SavedTab::FileSync => Tab::FileSync,
             SavedTab::Profiler => Tab::Profiler,
         }
