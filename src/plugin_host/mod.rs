@@ -183,6 +183,10 @@ const EDIT_GC_PRESSURE_MEM_DELTA_BYTES: usize = 16 * 1024 * 1024;
 /// Cadence and small per-step slice for incremental Luau GC on non-collect frames.
 const EDIT_GC_IDLE_STEP_INTERVAL_S: f64 = 0.25;
 const EDIT_GC_IDLE_STEP_DT: f64 = 0.04;
+/// Full-rate ticking burst after a plugin button/action trigger, load, or wake
+/// so multi-frame plugin open/init coroutines (`task.wait()` / `Heartbeat:Wait()`)
+/// finish at 60 Hz instead of stalling on the 100 ms dormant tick interval.
+const PLUGIN_INTERACTION_BURST: std::time::Duration = std::time::Duration::from_millis(3000);
 
 struct EditVm {
     rt: Runtime,
@@ -250,6 +254,7 @@ pub struct PluginHost {
     async_load_tx: std::sync::mpsc::Sender<(PluginId, Result<source::PluginModel, String>)>,
     async_load_rx: std::sync::mpsc::Receiver<(PluginId, Result<source::PluginModel, String>)>,
     async_loads_in_flight: usize,
+    burst_until: Option<std::time::Instant>,
 }
 
 #[derive(Default)]
@@ -307,6 +312,7 @@ impl Default for PluginHost {
             async_load_tx,
             async_load_rx,
             async_loads_in_flight: 0,
+            burst_until: None,
         }
     }
 }
@@ -336,8 +342,20 @@ impl PluginHost {
             || self.specs.iter().any(|s| s.running)
     }
 
+    fn arm_burst(&mut self, dur: std::time::Duration) {
+        let until = std::time::Instant::now() + dur;
+        self.burst_until = Some(self.burst_until.map_or(until, |prev| prev.max(until)));
+        if let Some(ctx) = &self.repaint_context {
+            ctx.request_repaint();
+        }
+    }
+
+    fn in_burst(&self) -> bool {
+        self.burst_until.is_some_and(|until| std::time::Instant::now() < until)
+    }
+
     pub fn wants_active_frame(&self) -> bool {
-        if !self.cmds.is_empty() || !self.pending_triggers.is_empty() {
+        if !self.cmds.is_empty() || !self.pending_triggers.is_empty() || self.in_burst() {
             return true;
         }
         self.edit.as_ref().is_some_and(|e| {
@@ -349,6 +367,7 @@ impl PluginHost {
         !self.cmds.is_empty()
             || !self.pending_triggers.is_empty()
             || self.async_loads_in_flight > 0
+            || self.in_burst()
             || self
                 .edit
                 .as_ref()
@@ -360,7 +379,7 @@ impl PluginHost {
     }
 
     pub fn next_idle_wake(&self) -> Option<std::time::Duration> {
-        if !self.cmds.is_empty() || !self.pending_triggers.is_empty() {
+        if !self.cmds.is_empty() || !self.pending_triggers.is_empty() || self.in_burst() {
             return Some(std::time::Duration::ZERO);
         }
         let e = self.edit.as_ref()?;
@@ -391,6 +410,7 @@ impl PluginHost {
             hit.then_some(s.id)
         })?;
         self.cmds.push(Cmd::Wake(id));
+        self.arm_burst(PLUGIN_INTERACTION_BURST);
         Some(id)
     }
 
@@ -412,6 +432,9 @@ impl PluginHost {
         let any = !ids.is_empty();
         for id in ids {
             self.cmds.push(Cmd::Wake(id));
+        }
+        if any {
+            self.arm_burst(PLUGIN_INTERACTION_BURST);
         }
         any
     }
@@ -544,6 +567,7 @@ impl PluginHost {
                     s.model = Some(m);
                     s.errors.clear();
                     self.cmds.push(Cmd::Load(id));
+                    self.arm_burst(PLUGIN_INTERACTION_BURST);
                 }
                 Err(e) => {
                     let name = s.name.clone();
@@ -685,9 +709,7 @@ impl PluginHost {
     /// Reads the plugin's source again and restarts it (unload, then load).
     pub fn reload(&mut self, id: PluginId) {
         self.cmds.push(Cmd::Reload(id));
-        if let Some(ctx) = &self.repaint_context {
-            ctx.request_repaint();
-        }
+        self.arm_burst(PLUGIN_INTERACTION_BURST);
     }
 
     pub fn loaded(&self) -> Vec<PluginInfo> {
@@ -916,8 +938,11 @@ impl PluginHost {
     /// Fires a toolbar button's Click or a PluginAction's Triggered by name
     /// at the next frame (the harness's `--action plugin-button:…`).
     pub fn trigger(&mut self, t: Trigger) {
+        let should_burst = !matches!(t, Trigger::Deactivate(_));
         self.cmds.push(Cmd::Trigger(t));
-        if let Some(ctx) = &self.repaint_context {
+        if should_burst {
+            self.arm_burst(PLUGIN_INTERACTION_BURST);
+        } else if let Some(ctx) = &self.repaint_context {
             ctx.request_repaint();
         }
     }
@@ -1303,9 +1328,10 @@ impl PluginHost {
         let cmds = std::mem::take(&mut self.cmds);
         #[cfg(target_os = "android")]
         let _ = &self.cmds;
-        let user_interacting = self.repaint_context.as_ref().is_some_and(|ctx| {
-            ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty())
-        });
+        let user_interacting = self.in_burst()
+            || self.repaint_context.as_ref().is_some_and(|ctx| {
+                ctx.input(|i| i.pointer.any_down() || !i.keys_down.is_empty())
+            });
         let specs = &mut self.specs;
         let log = &mut self.log;
         let deferred_rev = &mut self.deferred_rev;
@@ -1446,6 +1472,8 @@ impl PluginHost {
         if loaded_any {
             vm::start_later(&e.rt);
             e.rt.dispatch_unbounded();
+            let until = std::time::Instant::now() + PLUGIN_INTERACTION_BURST;
+            self.burst_until = Some(self.burst_until.map_or(until, |prev| prev.max(until)));
         }
         if !pending_triggers.is_empty() {
             flush_pending_triggers(&e.rt, pending_triggers, log);

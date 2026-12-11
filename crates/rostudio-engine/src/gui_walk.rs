@@ -556,6 +556,14 @@ impl Aff {
     }
 }
 
+/// Cached tessellation plus optional canvas-space translation offset for
+/// memoized subtrees replayed at a shifted position (e.g. dragging a window).
+#[derive(Clone, Default)]
+pub(super) struct ItemTess {
+    pub lock: Arc<std::sync::OnceLock<Option<(Rect, Arc<Mesh>)>>>,
+    pub translate: egui::Vec2,
+}
+
 /// One shape in canvas space with its clip, turn and draw order.
 #[derive(Clone)]
 pub(super) struct Item {
@@ -569,7 +577,7 @@ pub(super) struct Item {
     /// Its canvas bounds and triangles (turned, clipped) once tessellated;
     /// shared with the memo it is replayed from, so a kept item is
     /// tessellated once (None: draws nothing).
-    pub tess: Arc<std::sync::OnceLock<Option<(Rect, Arc<Mesh>)>>>,
+    pub tess: ItemTess,
 }
 
 /// A clickable / hoverable object found while drawing (canvas space).
@@ -609,7 +617,80 @@ pub(super) struct LocalHit {
 /// LayoutDirty / ViewportDirty bits going up the LayoutNode tree).
 pub(super) struct Memo {
     key: ([u32; 29], Option<Ref>),
+    parent: Rect,
+    laid: Option<Rect>,
+    dn: Down,
+    abs_offset: [f32; 2],
+    global_z: bool,
+    bounds: Rect,
+    has_textbox: bool,
     pub(super) segs: Vec<Seg>,
+}
+
+impl Memo {
+    fn translation_delta(
+        &self,
+        parent: Rect,
+        laid: Option<Rect>,
+        dn: &Down,
+        global_z: bool,
+        abs_offset: [f32; 2],
+    ) -> Option<egui::Vec2> {
+        if self.has_textbox {
+            return None;
+        }
+        if !dn.aff.is_id() || !self.dn.aff.is_id() {
+            return None;
+        }
+        if dn.alpha.to_bits() != self.dn.alpha.to_bits()
+            || dn.tint != self.dn.tint
+            || dn.scale.to_bits() != self.dn.scale.to_bits()
+            || dn.z != self.dn.z
+            || dn.interactable != self.dn.interactable
+            || dn.scroll_ancestor != self.dn.scroll_ancestor
+            || global_z != self.global_z
+            || abs_offset != self.abs_offset
+        {
+            return None;
+        }
+        if (parent.width() - self.parent.width()).abs() > 1e-3
+            || (parent.height() - self.parent.height()).abs() > 1e-3
+        {
+            return None;
+        }
+        let delta = parent.min - self.parent.min;
+        if !delta.x.is_finite() || !delta.y.is_finite() {
+            return None;
+        }
+        match (laid, self.laid) {
+            (None, None) => {}
+            (Some(l1), Some(l0)) => {
+                if (l1.width() - l0.width()).abs() > 1e-3
+                    || (l1.height() - l0.height()).abs() > 1e-3
+                    || (l1.min - l0.min - delta).length_sq() > 1e-4
+                {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let clip_ok = if dn.clip == Rect::EVERYTHING && self.dn.clip == Rect::EVERYTHING {
+            true
+        } else if dn.clip != Rect::EVERYTHING
+            && self.dn.clip != Rect::EVERYTHING
+            && (dn.clip.min - self.dn.clip.min - delta).length_sq() <= 1e-4
+            && (dn.clip.max - self.dn.clip.max - delta).length_sq() <= 1e-4
+        {
+            true
+        } else if self.bounds == Rect::NOTHING {
+            true
+        } else {
+            let old_b = self.bounds.expand(2.0);
+            let new_b = old_b.translate(delta);
+            self.dn.clip.contains_rect(old_b) && dn.clip.contains_rect(new_b)
+        };
+        clip_ok.then_some(delta)
+    }
 }
 
 pub(super) enum Seg {
@@ -629,6 +710,8 @@ pub(super) struct Rec {
     segs: Vec<Seg>,
     no_cache: Option<&'static str>,
     vfs: usize,
+    bounds: Rect,
+    has_textbox: bool,
 }
 
 /// Laying out one GUI root.
@@ -1990,6 +2073,25 @@ impl Walk<'_, '_> {
         let Some(top) = self.rec.last_mut() else { return };
         if lens != top.start {
             let s = top.start;
+            for it in &self.items[s[0]..] {
+                let b = it.shape.visual_bounding_rect();
+                if b.is_positive() {
+                    let c = [b.left_top(), b.right_top(), b.right_bottom(), b.left_bottom()]
+                        .map(|p| it.aff.apply(p) + it.tess.translate);
+                    let mut rb = Rect::from_points(&c);
+                    if it.clip != Rect::EVERYTHING {
+                        rb = rb.intersect(it.clip.translate(it.tess.translate));
+                    }
+                    if rb.is_positive() {
+                        top.bounds = top.bounds.union(rb);
+                    }
+                }
+            }
+            for h in &self.hits[s[1]..] {
+                let c = [h.rect.left_top(), h.rect.right_top(), h.rect.right_bottom(), h.rect.left_bottom()]
+                    .map(|p| h.aff.apply(p));
+                top.bounds = top.bounds.union(Rect::from_points(&c));
+            }
             top.segs.push(Seg::Own {
                 items: self.items[s[0]..].to_vec(),
                 hits: self.hits[s[1]..].to_vec(),
@@ -2011,8 +2113,27 @@ impl Walk<'_, '_> {
             }
         }
         let key = self.memo_key(parent, laid, &dn);
-        if !self.gui.memo_off && self.gui.memo.get(&k).is_some_and(|m| m.key == key) {
+        let replay_delta = if self.gui.memo_off {
+            None
+        } else if let Some(m) = self.gui.memo.get(&k) {
+            if m.key == key {
+                Some(egui::Vec2::ZERO)
+            } else {
+                m.translation_delta(parent, laid, &dn, self.global_z, self.abs_offset)
+            }
+        } else {
+            None
+        };
+        if let Some(delta) = replay_delta {
             let m = self.gui.memo.remove(&k).unwrap();
+            let child_bounds = if m.bounds == Rect::NOTHING {
+                Rect::NOTHING
+            } else if delta == egui::Vec2::ZERO {
+                m.bounds
+            } else {
+                m.bounds.translate(delta)
+            };
+            let child_has_textbox = m.has_textbox;
             self.replaying += 1;
             for s in &m.segs {
                 match s {
@@ -2021,40 +2142,117 @@ impl Walk<'_, '_> {
                             self.seq += 1;
                             let mut it = it.clone();
                             it.seq = self.seq;
+                            if delta != egui::Vec2::ZERO {
+                                it.tess.translate += delta;
+                            }
                             self.items.push(it);
                         }
                         for h in hits {
                             self.seq += 1;
                             let mut h = h.clone();
                             h.seq = self.seq;
+                            if delta != egui::Vec2::ZERO {
+                                if h.aff.is_id() {
+                                    h.rect = h.rect.translate(delta);
+                                } else {
+                                    h.aff.t[0] += delta.x;
+                                    h.aff.t[1] += delta.y;
+                                }
+                                if let Some(c) = &mut h.clip {
+                                    let mut tc = c.translate(delta);
+                                    if dn.clip != Rect::EVERYTHING {
+                                        tc = tc.intersect(dn.clip);
+                                    }
+                                    *c = tc;
+                                }
+                            }
                             self.hits.push(h);
                         }
                         for (r, b) in boxes {
-                            self.gui.layout.insert(*r, *b);
-                            self.boxes.push((*r, *b));
+                            let mut b = *b;
+                            if delta != egui::Vec2::ZERO {
+                                b.pos[0] += delta.x;
+                                b.pos[1] += delta.y;
+                            }
+                            self.gui.layout.insert(*r, b);
+                            self.boxes.push((*r, b));
                         }
                         self.gui.walk_reads.extend_from_slice(reads);
                         self.gui.walk_kids.extend_from_slice(kids);
                     }
-                    Seg::Child { r, parent, laid, dn } => self.object_memo(*r, *parent, *laid, *dn),
+                    Seg::Child { r, parent: cp, laid: cl, dn: cdn } => {
+                        if delta == egui::Vec2::ZERO {
+                            self.object_memo(*r, *cp, *cl, *cdn);
+                        } else {
+                            let mut cdn_t = *cdn;
+                            if cdn_t.clip != Rect::EVERYTHING {
+                                cdn_t.clip = cdn_t.clip.translate(delta);
+                                if dn.clip != Rect::EVERYTHING {
+                                    cdn_t.clip = cdn_t.clip.intersect(dn.clip);
+                                }
+                            } else if dn.clip != Rect::EVERYTHING {
+                                cdn_t.clip = dn.clip;
+                            }
+                            self.object_memo(
+                                *r,
+                                cp.translate(delta),
+                                cl.map(|l| l.translate(delta)),
+                                cdn_t,
+                            );
+                        }
+                    }
                 }
             }
             self.replaying -= 1;
             self.gui.memo.insert(k, m);
+            if let Some(top) = self.rec.last_mut() {
+                if child_bounds != Rect::NOTHING {
+                    top.bounds = top.bounds.union(child_bounds);
+                }
+                top.has_textbox |= child_has_textbox;
+            }
             self.gui.memo_hits += 1;
         } else {
             let replaying = std::mem::replace(&mut self.replaying, 0);
             let lens = self.lens();
-            self.rec.push(Rec { start: lens, segs: Vec::new(), no_cache: self.gui.no_cache.take(), vfs: self.gui.walk_vfs.len() });
+            self.rec.push(Rec {
+                start: lens,
+                segs: Vec::new(),
+                no_cache: self.gui.no_cache.take(),
+                vfs: self.gui.walk_vfs.len(),
+                bounds: Rect::NOTHING,
+                has_textbox: false,
+            });
             let cur = std::mem::replace(&mut self.cur, k);
             self.object(k, parent, laid, dn);
             self.cur = cur;
             self.close_own();
             let rec = self.rec.pop().unwrap();
+            let rec_bounds = rec.bounds;
+            let rec_has_textbox = rec.has_textbox;
             if self.gui.no_cache.is_none() && self.gui.walk_vfs.len() == rec.vfs {
-                self.gui.memo.insert(k, Memo { key, segs: rec.segs });
+                self.gui.memo.insert(
+                    k,
+                    Memo {
+                        key,
+                        parent,
+                        laid,
+                        dn,
+                        abs_offset: self.abs_offset,
+                        global_z: self.global_z,
+                        bounds: rec_bounds,
+                        has_textbox: rec_has_textbox,
+                        segs: rec.segs,
+                    },
+                );
             } else {
                 self.gui.memo.remove(&k);
+            }
+            if let Some(top) = self.rec.last_mut() {
+                if rec_bounds != Rect::NOTHING {
+                    top.bounds = top.bounds.union(rec_bounds);
+                }
+                top.has_textbox |= rec_has_textbox;
             }
             self.gui.no_cache = rec.no_cache.or(self.gui.no_cache);
             self.replaying = replaying;
@@ -2854,7 +3052,7 @@ impl Walk<'_, '_> {
             if grad.is_none() && !touches_corner {
                 continue;
             }
-            item.tess = Arc::new(std::sync::OnceLock::new());
+            item.tess = ItemTess::default();
             if let Some(ref gr) = grad {
                 let aff = item.aff;
                 match &mut item.shape {
@@ -3707,6 +3905,9 @@ impl Walk<'_, '_> {
         }
         let pos = Pos2::new(x - scroll_x, y);
         if is_textbox {
+            if let Some(top) = self.rec.last_mut() {
+                top.has_textbox = true;
+            }
             self.gui.tb_layouts.insert(
                 r,
                 TextBoxLayout {

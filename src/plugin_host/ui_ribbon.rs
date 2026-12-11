@@ -50,7 +50,7 @@ const BOX: f32 = 32.0;
 const IMG: f32 = 24.0;
 const CELL_MIN: f32 = 52.0;
 const CELL_PAD: f32 = 6.0;
-const LABEL_MAX: f32 = 76.0;
+const LABEL_MAX: f32 = 108.0;
 const GROUP_LEFT: f32 = 7.0;
 const GROUP_RIGHT: f32 = 4.0;
 const STRIP_H: f32 = 54.0;
@@ -322,6 +322,27 @@ fn decode(bytes: &[u8]) -> Result<egui::ColorImage, String> {
 
 // ------------------------------------------------------------- the model
 
+/// Computes `(alloc_w, strip_w, overflows)` for the plugins ribbon strip.
+/// When `shrink_to_content` is true (floating collapsed viewport pill), the strip
+/// sizes snugly to its actual content width instead of stretching across the full
+/// available viewport width.
+fn plugins_strip_widths(total: f32, avail: f32, overflow_w: f32, shrink_to_content: bool) -> (f32, f32, bool) {
+    let avail = avail.max(0.0);
+    let total = total.max(0.0);
+    let overflows = total > avail + 0.5 && avail > overflow_w + 16.0;
+    let alloc_w = if shrink_to_content && !overflows {
+        total.min(avail)
+    } else {
+        avail
+    };
+    let strip_w = if overflows {
+        (alloc_w - overflow_w).max(0.0)
+    } else {
+        alloc_w
+    };
+    (alloc_w, strip_w, overflows)
+}
+
 /// A label cut to `max` px with "…" as Studio's ribbon does: whole words
 /// dropped from the end ("Launch Archimedes" → "Launch…", "Easy Weld
 /// ------------" → "Easy Weld…"), characters only when the first word
@@ -359,6 +380,27 @@ mod elide_tests {
         assert_eq!(super::elide(w, "Easy Weld ------------", 76.0), "Easy Weld…");
         assert_eq!(super::elide(w, "WWWWWWWWWWWWWWWWWWWW", 76.0), "WWWWWWWWWWW…");
         assert_eq!(super::elide(w, "Install", 76.0), "Install");
+    }
+
+    #[test]
+    fn floating_plugins_strip_shrinks_to_content_and_overflows_cleanly() {
+        // Two plugin buttons (~150px total) in a 520px viewport budget should size snugly.
+        let (alloc_w, strip_w, overflows) = super::plugins_strip_widths(150.0, 520.0, 24.0, true);
+        assert!(!overflows);
+        assert!((alloc_w - 150.0).abs() < 1e-3);
+        assert!((strip_w - 150.0).abs() < 1e-3);
+
+        // Full expanded ribbon keeps filling available width.
+        let (full_alloc, full_strip, full_ov) = super::plugins_strip_widths(150.0, 520.0, 24.0, false);
+        assert!(!full_ov);
+        assert!((full_alloc - 520.0).abs() < 1e-3);
+        assert!((full_strip - 520.0).abs() < 1e-3);
+
+        // Many plugin buttons overflowing available width reserve space for overflow button.
+        let (ov_alloc, ov_strip, ov) = super::plugins_strip_widths(640.0, 400.0, 24.0, true);
+        assert!(ov);
+        assert!((ov_alloc - 400.0).abs() < 1e-3);
+        assert!((ov_strip - 376.0).abs() < 1e-3);
     }
 }
 
@@ -774,9 +816,44 @@ impl Editor {
         out
     }
 
+    /// True when the Plugins tab has at least one visible third-party plugin button
+    /// or failed-plugin reload entry to display.
+    pub fn has_visible_plugins_ribbon_items(&mut self) -> bool {
+        let groups: Vec<RibbonGroup> = self
+            .plugin_bar
+            .model
+            .groups
+            .iter()
+            .filter(|g| !self.is_hidden_from_plugins_tab(g))
+            .cloned()
+            .collect();
+        if groups.iter().any(|g| !g.buttons.is_empty()) {
+            return true;
+        }
+        let bridge_map: HashMap<super::PluginId, String> = self
+            .plugin_store
+            .runtime
+            .bridge()
+            .map(|b| b.ids.iter().map(|(sid, pid)| (*pid, sid.clone())).collect())
+            .unwrap_or_default();
+        !self.failed_ribbon_plugins(&groups, &bridge_map).is_empty()
+    }
+
     /// The ribbon's Plugins tab: every plugin toolbar as a group, plus warning/reload
     /// entries for failed plugins and touch-drag + overflow menu on narrow screens.
     pub fn plugins_ribbon(&mut self, ui: &mut egui::Ui) {
+        self.plugins_ribbon_inner(ui, false);
+    }
+
+    /// Compact floating Plugins strip for the collapsed viewport toolbar: sizes snugly
+    /// to the actual button width (up to `max_width`) with horizontal scroll + overflow
+    /// menu only when needed.
+    pub fn plugins_ribbon_compact(&mut self, ui: &mut egui::Ui, max_width: f32) {
+        ui.set_max_width(max_width.max(0.0));
+        self.plugins_ribbon_inner(ui, true);
+    }
+
+    fn plugins_ribbon_inner(&mut self, ui: &mut egui::Ui, shrink_to_content: bool) {
         if !self.plugin_bar.was_plugins_tab {
             self.plugin_bar.scroll = 0.0;
         }
@@ -840,9 +917,8 @@ impl Editor {
         let total = x;
         let avail = ui.available_width().max(0.0);
         const OVERFLOW_W: f32 = 24.0;
-        let overflows = total > avail + 0.5 && avail > OVERFLOW_W + 16.0;
-        let strip_w = if overflows { (avail - OVERFLOW_W).max(0.0) } else { avail };
-        let (full_rect, _) = ui.allocate_exact_size(Vec2::new(avail, STRIP_H), Sense::hover());
+        let (alloc_w, strip_w, overflows) = plugins_strip_widths(total, avail, OVERFLOW_W, shrink_to_content);
+        let (full_rect, _) = ui.allocate_exact_size(Vec2::new(alloc_w, STRIP_H), Sense::hover());
         let strip = Rect::from_min_size(full_rect.min, Vec2::new(strip_w, STRIP_H));
         // Wheel and touch/pointer horizontal drag scroll when the strip doesn't fit.
         let strip_hovered = ui.rect_contains_pointer(strip);

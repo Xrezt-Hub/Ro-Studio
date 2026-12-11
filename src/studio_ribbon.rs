@@ -2088,6 +2088,33 @@ impl Editor {
         }
     }
 
+    /// Returns true if an interactive or opaque plugin `CoreGui` element (such as an open
+    /// plugin `ScreenGui` window) overlaps `area_rect`, so floating viewport side overlays
+    /// can cleanly yield instead of painting over or intercepting taps on plugin UI.
+    fn core_gui_overlaps_rect(&self, area_rect: egui::Rect) -> bool {
+        if !self.ui.show_gui
+            || self.game.is_playing()
+            || area_rect.width() <= 0.0
+            || area_rect.height() <= 0.0
+        {
+            return false;
+        }
+        let cols = ((area_rect.width() / 28.0).ceil() as usize).clamp(2, 5);
+        let rows = ((area_rect.height() / 28.0).ceil() as usize).clamp(2, 12);
+        for r in 0..=rows {
+            let ty = r as f32 / rows as f32;
+            let y = egui::lerp(area_rect.min.y..=area_rect.max.y, ty);
+            for c in 0..=cols {
+                let tx = c as f32 / cols as f32;
+                let x = egui::lerp(area_rect.min.x..=area_rect.max.x, tx);
+                if self.plugin_ui.core_pointer_over_interactive_or_opaque(egui::pos2(x, y)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Floating viewport icon palette rendered when `self.ui.ribbon_collapsed` is true:
     /// - Top-left `[Icon] <ActiveTab> ▾` dropdown + Expand, Undo, Redo bar
     /// - Left Vertical Icon Rail (clamped above `joystick_zone`)
@@ -2245,6 +2272,16 @@ impl Editor {
             let left_avail_inner = (left_max_h - 8.0).max(34.0);
             let left_needs_scroll =
                 Self::rail_content_height(left_icons, left_dividers) > left_avail_inner + 0.5;
+            let left_rail_h = if left_needs_scroll {
+                Self::snap_rail_max_height(left_avail_inner)
+            } else {
+                Self::rail_content_height(left_icons, left_dividers)
+            } + 8.0;
+            let left_rail_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.min.x + 8.0, left_top),
+                Vec2::new(42.0, left_rail_h),
+            );
+            if !self.core_gui_overlaps_rect(left_rail_rect) {
             let left_resp = egui::Area::new(egui::Id::new("collapsed_vp_left_rail"))
                 .order(egui::Order::Background)
                 .fixed_pos(egui::pos2(rect.min.x + 8.0, left_top))
@@ -2292,10 +2329,11 @@ impl Editor {
                     });
                 });
             rects.push(left_resp.response.rect);
+            }
         }
 
         // ── 2b. Floating Plugins Strip when `Plugins` tab is selected ─────────
-        if self.ui.tab == RibbonTab::Plugins {
+        if self.ui.tab == RibbonTab::Plugins && self.has_visible_plugins_ribbon_items() {
             let strip_left = top_bar_rect.max.x + 8.0;
             let strip_right = if has_view_selector {
                 rect.max.x - 108.0
@@ -2305,12 +2343,11 @@ impl Editor {
             let strip_w = (strip_right - strip_left).max(0.0);
             if strip_w >= 80.0 {
                 let p_resp = egui::Area::new(egui::Id::new("collapsed_vp_plugins_strip"))
-                    .order(egui::Order::Foreground)
+                    .order(egui::Order::Background)
                     .fixed_pos(egui::pos2(strip_left, rect.min.y + 8.0))
                     .show(ctx, |ui| {
                         pill_frame.show(ui, |ui| {
-                            ui.set_max_width(strip_w.min(520.0));
-                            self.plugins_ribbon(ui);
+                            self.plugins_ribbon_compact(ui, (strip_w - 8.0).max(0.0));
                         });
                     });
                 rects.push(p_resp.response.rect);
@@ -2336,6 +2373,16 @@ impl Editor {
             let right_avail_inner = (right_max_h - 8.0).max(34.0);
             let right_needs_scroll =
                 Self::rail_content_height(right_icons, right_dividers) > right_avail_inner + 0.5;
+            let right_rail_h = if right_needs_scroll {
+                Self::snap_rail_max_height(right_avail_inner)
+            } else {
+                Self::rail_content_height(right_icons, right_dividers)
+            } + 8.0;
+            let right_rail_rect = egui::Rect::from_min_size(
+                egui::pos2(rect.max.x - 8.0 - 42.0, right_top),
+                Vec2::new(42.0, right_rail_h),
+            );
+            if !self.core_gui_overlaps_rect(right_rail_rect) {
             let right_resp = egui::Area::new(egui::Id::new("collapsed_vp_right_rail"))
                 .order(egui::Order::Background)
                 .pivot(egui::Align2::RIGHT_TOP)
@@ -2445,6 +2492,7 @@ impl Editor {
                     });
                 });
             rects.push(right_resp.response.rect);
+            }
         }
 
         // ── 4. Bottom-Center Quick Pill (when selection is non-empty) ─────────
@@ -2459,8 +2507,13 @@ impl Editor {
                     cx = min_cx.min(max_cx);
                 }
             }
+            let quick_pill_rect = egui::Rect::from_min_size(
+                egui::pos2(cx - est_pill_w * 0.5, rect.max.y - 8.0 - 42.0),
+                Vec2::new(est_pill_w, 42.0),
+            );
+            if !self.core_gui_overlaps_rect(quick_pill_rect) {
             let pill_resp = egui::Area::new(egui::Id::new("collapsed_vp_quick_pill"))
-                .order(egui::Order::Foreground)
+                .order(egui::Order::Background)
                 .pivot(egui::Align2::CENTER_BOTTOM)
                 .fixed_pos(egui::pos2(cx, rect.max.y - 8.0))
                 .show(ctx, |ui| {
@@ -2487,6 +2540,7 @@ impl Editor {
                     });
                 });
             rects.push(pill_resp.response.rect);
+            }
         }
 
         self.ribbon_color_popup(ctx);

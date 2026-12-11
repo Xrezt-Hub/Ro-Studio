@@ -1476,13 +1476,57 @@ impl Editor {
     /// editor's tools must leave this press alone (a CoreGui button, a
     /// handle, or an active plugin with the exclusive mouse took it).
     pub fn plugin_viewport(&mut self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect, resp: &egui::Response, show_gui: bool, allow_input: bool) -> bool {
+        let _ = painter;
         if !self.plugins_on() || self.game.play.is_some() {
             self.plugin_ui.reset_viewport_pointer_state();
             return false;
         }
         reg().view = [rect.width(), rect.height()];
         let _ch = rostudio_engine::gui::share_channel(1);
+        // Paint CoreGui on Order::Middle (clipped to the viewport) so plugin
+        // ScreenGuis render cleanly above Order::Background floating viewport
+        // side toolbars while staying below Order::Foreground modals/menus and
+        // Order::Tooltip tooltips.
+        let core_painter = ctx
+            .layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::new("plugin_core_gui"),
+            ))
+            .with_clip_rect(rect);
         let doc_dir = self.game.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
+        // Fast path when viewport plugin input is suppressed (e.g. camera orbit/move,
+        // modal open, or press on overlay): draw CoreGui without scanning pointer
+        // events, locking layer_id_at, casting 3D rays, or waking dormant plugins
+        // with ViewportHover events.
+        if !allow_input {
+            if show_gui {
+                if { static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); !*NO_GUI.get_or_init(|| std::env::var_os("ROSTUDIO_NO_GUI").is_some()) } {
+                    let Editor {
+                        plugin_ui,
+                        game: Game { doc, cam, assets, render_state, fixed_dt, .. },
+                        ..
+                    } = self;
+                    plugin_ui.core.draw(
+                        ctx,
+                        &core_painter,
+                        rostudio_engine::gui::DrawIn {
+                            render_state: render_state.as_ref(),
+                            doc,
+                            cam,
+                            rect,
+                            store: assets,
+                            doc_dir: doc_dir.as_deref(),
+                            playing: false,
+                            fixed_step: fixed_dt.is_some(),
+                            roots: Roots::CoreGui,
+                        },
+                    );
+                }
+            } else {
+                self.plugin_ui.core_text_focus_visible = false;
+            }
+            return false;
+        }
         // (a Toolbox card dragged in and inserted: the plugin drags it, so
         // its mouse follows the pointer though egui's drag owns it)
         // On Android/touchscreens, a tap or drag often arrives without hover
@@ -1527,10 +1571,10 @@ impl Editor {
         let prev_xy = self.plugin_ui.view.xy;
         let was_over = prev_xy.is_some();
         let now_over = pointer.is_some();
-        if was_over != now_over {
+        let active_plugin = self.plugins.active_plugin().is_some();
+        if was_over != now_over && (active_plugin || self.plugin_ui.core.has_visible_core_ui()) {
             self.plugin_ui.queue.push(In::ViewportHover(now_over));
         }
-        let active_plugin = self.plugins.active_plugin().is_some();
         if let Some(p) = pointer {
             let ray = self.game.cam.ray(rect, p);
             let core_scale = self.plugin_ui.core.core_scale();
@@ -1541,7 +1585,10 @@ impl Editor {
             let primary_active = ctx.input(|i| {
                 i.pointer.primary_down() || i.pointer.primary_pressed() || i.pointer.primary_released()
             });
-            let need_pick = !camera_orbiting && (active_plugin || primary_active);
+            let over_core_sink = show_gui
+                && (self.plugin_ui.core.pointer_over_sink()
+                    || self.plugin_ui.core.has_interactive_or_opaque_core_at(p));
+            let need_pick = !camera_orbiting && !over_core_sink && (active_plugin || primary_active);
             let hit = if need_pick {
                 let filter = self.plugins.edit_mouse_target_filter();
                 let cam_sig = {
@@ -1600,7 +1647,7 @@ impl Editor {
             if { static NO_GUI: std::sync::OnceLock<bool> = std::sync::OnceLock::new(); !*NO_GUI.get_or_init(|| std::env::var_os("ROSTUDIO_NO_GUI").is_some()) } {
                 plugin_ui.core.draw(
                     ctx,
-                    painter,
+                    &core_painter,
                     rostudio_engine::gui::DrawIn {
                         render_state: render_state.as_ref(),
                         doc,
@@ -1818,7 +1865,7 @@ impl Editor {
             if !icon.is_empty() && !over_gui {
                 let doc_dir = self.game.doc.path.as_ref().and_then(|p| p.parent()).map(|p| p.to_path_buf());
                 let Editor { plugin_ui, game: Game { assets, .. }, .. } = self;
-                if plugin_ui.core.draw_cursor(ctx, painter, assets, doc_dir.as_deref(), &icon, p) {
+                if plugin_ui.core.draw_cursor(ctx, &core_painter, assets, doc_dir.as_deref(), &icon, p) {
                     ctx.set_cursor_icon(egui::CursorIcon::None);
                 }
             }
@@ -2214,8 +2261,21 @@ impl Editor {
             None
         };
         // The editor's view → workspace.CurrentCamera (not while Play shows
-        // its own camera).
-        let cam_now = (self.game.play.is_none()).then(|| {
+        // its own camera, and deferred while orbiting with all plugins dormant
+        // so closed plugins do not wake on every camera-move tick).
+        let camera_orbiting_dormant = (self.game.look_grab.is_some()
+            || self.game.touch.mode().is_some_and(|m| {
+                matches!(
+                    m,
+                    rostudio_engine::touch_input::Mode::Look
+                        | rostudio_engine::touch_input::Mode::Multi
+                )
+            }))
+            && self.plugins.active_plugin().is_none()
+            && !self.plugin_ui.slots.iter().any(|s| s.open)
+            && !self.plugin_ui.core.has_visible_core_ui()
+            && self.plugin_ui.core.adorn_screen_rects().is_empty();
+        let cam_now = (self.game.play.is_none() && !camera_orbiting_dormant).then(|| {
             let c = &self.game.cam;
             let rot = glam::Mat3::from_cols(c.right(), c.up(), -c.forward());
             (rostudio_core::math::Xform { pos: c.pos, rot }, c.focus, c.fov_deg)
@@ -2509,11 +2569,13 @@ fn write_camera(rt: &rostudio_engine::runtime::Runtime, now: &(rostudio_core::ma
             changed.push("FieldOfView");
         }
     }
-    for name in changed {
-        if let Ok(v) = rt.lua.create_string(name) {
-            w.fire(c, "Changed", vec![Value::String(v)]);
+    if !changed.is_empty() && w.listening.contains(&c) {
+        for name in changed {
+            if let Ok(v) = rt.lua.create_string(name) {
+                w.fire(c, "Changed", vec![Value::String(v)]);
+            }
+            w.fire(c, &format!("Changed:{name}"), vec![]);
         }
-        w.fire(c, &format!("Changed:{name}"), vec![]);
     }
 }
 

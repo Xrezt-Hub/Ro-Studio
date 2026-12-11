@@ -380,6 +380,36 @@ impl EditorJoystick {
         }
     }
 
+    pub fn thumb_visual_radius(base_radius: f32, dynamic_mode: bool) -> f32 {
+        if dynamic_mode {
+            (base_radius * 0.36).clamp(18.0, 26.0)
+        } else {
+            base_radius * 0.38
+        }
+    }
+
+    pub fn clamp_visual_pos(pos: Pos2, viewport_rect: Rect, thumb_radius: f32) -> Pos2 {
+        if !viewport_rect.is_positive() {
+            return pos;
+        }
+        let pad = thumb_radius + 4.0;
+        let min_x = viewport_rect.min.x + pad;
+        let max_x = viewport_rect.max.x - pad;
+        let min_y = viewport_rect.min.y + pad;
+        let max_y = viewport_rect.max.y - pad;
+        let x = if min_x <= max_x {
+            pos.x.clamp(min_x, max_x)
+        } else {
+            viewport_rect.center().x
+        };
+        let y = if min_y <= max_y {
+            pos.y.clamp(min_y, max_y)
+        } else {
+            viewport_rect.center().y
+        };
+        Pos2::new(x, y)
+    }
+
     fn clamped_dynamic_thumb(origin: Pos2, thumb: Pos2, radius: f32) -> Pos2 {
         let max_visual_travel = (radius * 2.4).max(128.0);
         let delta = thumb - origin;
@@ -395,20 +425,25 @@ impl EditorJoystick {
         let base = Self::base_rect(viewport_rect, config);
         let center = Self::stick_origin(base, config.dynamic_mode, self.dynamic_origin);
         let radius = base.width() * 0.5;
-        if config.dynamic_mode {
+        let thumb_r = Self::thumb_visual_radius(radius, config.dynamic_mode);
+        let raw_pos = if config.dynamic_mode {
             if let Some(thumb) = self.dynamic_thumb_pos {
-                return Self::clamped_dynamic_thumb(center, thumb, radius);
+                Self::clamped_dynamic_thumb(center, thumb, radius)
+            } else {
+                let max_travel = (radius * 2.2).max(116.0);
+                Pos2::new(
+                    center.x + self.raw_deflection.x * max_travel,
+                    center.y - self.raw_deflection.y * max_travel,
+                )
             }
-        }
-        let max_travel = if config.dynamic_mode {
-            (radius * 2.2).max(116.0)
         } else {
-            radius * 0.72
+            let max_travel = radius * 0.72;
+            Pos2::new(
+                center.x + self.raw_deflection.x * max_travel,
+                center.y - self.raw_deflection.y * max_travel,
+            )
         };
-        Pos2::new(
-            center.x + self.raw_deflection.x * max_travel,
-            center.y - self.raw_deflection.y * max_travel,
-        )
+        Self::clamp_visual_pos(raw_pos, viewport_rect, thumb_r)
     }
 
     pub fn camera_knob_center(&self, viewport_rect: Rect, config: &JoystickConfig) -> Pos2 {
@@ -418,20 +453,25 @@ impl EditorJoystick {
         }
         let center = Self::stick_origin(base, config.dynamic_mode, self.cam_dynamic_origin);
         let radius = base.width() * 0.5;
-        if config.dynamic_mode {
+        let thumb_r = Self::thumb_visual_radius(radius, config.dynamic_mode);
+        let raw_pos = if config.dynamic_mode {
             if let Some(thumb) = self.cam_dynamic_thumb_pos {
-                return Self::clamped_dynamic_thumb(center, thumb, radius);
+                Self::clamped_dynamic_thumb(center, thumb, radius)
+            } else {
+                let max_travel = (radius * 2.2).max(116.0);
+                Pos2::new(
+                    center.x + self.cam_raw_deflection.x * max_travel,
+                    center.y - self.cam_raw_deflection.y * max_travel,
+                )
             }
-        }
-        let max_travel = if config.dynamic_mode {
-            (radius * 2.2).max(116.0)
         } else {
-            radius * 0.72
+            let max_travel = radius * 0.72;
+            Pos2::new(
+                center.x + self.cam_raw_deflection.x * max_travel,
+                center.y - self.cam_raw_deflection.y * max_travel,
+            )
         };
-        Pos2::new(
-            center.x + self.cam_raw_deflection.x * max_travel,
-            center.y - self.cam_raw_deflection.y * max_travel,
-        )
+        Self::clamp_visual_pos(raw_pos, viewport_rect, thumb_r)
     }
 
     pub fn target_velocity(raw_deflection: Vec2, config: &JoystickConfig) -> Vec2 {
@@ -778,7 +818,7 @@ impl EditorJoystick {
             if active {
                 // Match Roblox Player's DynamicThumbstick: compact dark slate disc under the thumb
                 // with up to 6 crisp, evenly spaced fading dots back toward the touch origin.
-                let end_r = (radius * 0.36).clamp(18.0, 26.0);
+                let end_r = Self::thumb_visual_radius(radius, true);
                 let dot_r = (end_r * 0.165).clamp(3.0, 4.2);
                 let delta = knob_pos - origin;
                 let dist = delta.length();
@@ -887,7 +927,7 @@ impl EditorJoystick {
                 );
             }
 
-            let knob_radius = radius * 0.38;
+            let knob_radius = Self::thumb_visual_radius(radius, false);
             let glow_color = if active {
                 with_alpha(pal.joystick_accent, 0.34)
             } else {
@@ -947,7 +987,12 @@ impl EditorJoystick {
         if !base.is_positive() {
             return;
         }
-        let move_origin = Self::stick_origin(base, cfg.dynamic_mode, self.dynamic_origin);
+        let move_thumb_r = Self::thumb_visual_radius(base.width() * 0.5, cfg.dynamic_mode);
+        let move_origin = Self::clamp_visual_pos(
+            Self::stick_origin(base, cfg.dynamic_mode, self.dynamic_origin),
+            viewport_rect,
+            move_thumb_r,
+        );
         let move_knob = self.knob_center(viewport_rect, &cfg);
         Self::draw_thumbstick(
             painter,
@@ -978,8 +1023,13 @@ impl EditorJoystick {
         if cfg.camera_joystick_enabled {
             let cam_base = Self::camera_base_rect(viewport_rect, &cfg);
             if cam_base.is_positive() {
-                let cam_origin =
-                    Self::stick_origin(cam_base, cfg.dynamic_mode, self.cam_dynamic_origin);
+                let cam_thumb_r =
+                    Self::thumb_visual_radius(cam_base.width() * 0.5, cfg.dynamic_mode);
+                let cam_origin = Self::clamp_visual_pos(
+                    Self::stick_origin(cam_base, cfg.dynamic_mode, self.cam_dynamic_origin),
+                    viewport_rect,
+                    cam_thumb_r,
+                );
                 let cam_knob = self.camera_knob_center(viewport_rect, &cfg);
                 Self::draw_thumbstick(
                     painter,
@@ -1309,6 +1359,10 @@ impl TouchLookController {
         self.active_touch
     }
 
+    pub fn owns_touch(&self, id: TouchId) -> bool {
+        self.active_touch == Some(id)
+    }
+
     pub fn consumed_tap(&self) -> bool {
         self.consumed_tap
     }
@@ -1350,8 +1404,9 @@ impl TouchLookController {
 
         match phase {
             TouchPhase::Start => {
+                // Never cancel an already-owned look touch just because a different
+                // finger touched down elsewhere (e.g. joystick or toolbar).
                 if self.active_touch.is_some() && self.active_touch != Some(id) {
-                    self.reset();
                     return Vec2::ZERO;
                 }
                 if !viewport_rect.contains(pos)
@@ -1859,5 +1914,171 @@ mod tests {
             &cfg
         ));
         assert!(stick.is_active());
+    }
+
+    #[test]
+    fn multitouch_look_persists_when_joystick_finger_moves_outside_or_over_ui_and_lifts() {
+        let cfg = enabled_config();
+        let vp = landscape_viewport();
+        let base = EditorJoystick::base_rect(vp, &cfg);
+        let joy_start = Pos2::new(base.center().x + 60.0, base.center().y - 20.0);
+        let look_start = Pos2::new(700.0, 260.0);
+
+        let mut stick = EditorJoystick::new();
+        let mut look = TouchLookController::new();
+        let joy_id = TouchId(101);
+        let look_id = TouchId(102);
+        let toolbar_id = TouchId(103);
+
+        // Left thumb starts in dynamic joystick zone; right thumb starts rotating camera.
+        assert!(stick.handle_touch(joy_id, TouchPhase::Start, joy_start, vp, false, &cfg));
+        assert!(stick.owns_touch(joy_id));
+        assert_eq!(
+            look.handle_touch(look_id, TouchPhase::Start, look_start, vp, false, 1, &cfg),
+            Vec2::ZERO
+        );
+        assert!(look.owns_touch(look_id));
+
+        let d1 = look.handle_touch(
+            look_id,
+            TouchPhase::Move,
+            look_start + EguiVec2::new(20.0, -6.0),
+            vp,
+            false,
+            1,
+            &cfg,
+        );
+        assert!(d1.length() > 0.0);
+        assert!(look.is_rotating());
+
+        // Left thumb slides over left vertical tool strip and outside the viewport border.
+        let outside_left = Pos2::new(vp.min.x - 24.0, vp.max.y + 18.0);
+        assert!(stick.handle_touch(joy_id, TouchPhase::Move, outside_left, vp, false, &cfg));
+        assert!(stick.is_move_active());
+        assert!((stick.raw_deflection().length() - 1.0).abs() < 1e-4);
+
+        // Another finger touches a toolbar button: must NOT kill or freeze look_id.
+        assert_eq!(
+            look.handle_touch(
+                toolbar_id,
+                TouchPhase::Start,
+                Pos2::new(20.0, 20.0),
+                vp,
+                false,
+                1,
+                &cfg
+            ),
+            Vec2::ZERO
+        );
+        assert!(look.owns_touch(look_id));
+        assert!(look.is_rotating());
+
+        // Right thumb continues rotating smoothly while joystick is outside viewport.
+        let d2 = look.handle_touch(
+            look_id,
+            TouchPhase::Move,
+            look_start + EguiVec2::new(44.0, -10.0),
+            vp,
+            false,
+            1,
+            &cfg,
+        );
+        assert!(d2.x > 0.0);
+        assert!(look.owns_touch(look_id));
+
+        // Left thumb lifts: joystick resets cleanly, right thumb camera look persists.
+        assert!(stick.handle_touch(joy_id, TouchPhase::End, outside_left, vp, false, &cfg));
+        assert!(!stick.is_move_active());
+        assert!(look.owns_touch(look_id));
+
+        let d3 = look.handle_touch(
+            look_id,
+            TouchPhase::Move,
+            look_start + EguiVec2::new(68.0, -12.0),
+            vp,
+            false,
+            1,
+            &cfg,
+        );
+        assert!(d3.x > 0.0);
+        assert!(look.is_rotating());
+
+        // Right thumb lifts: look ends cleanly and records consumed tap.
+        assert_eq!(
+            look.handle_touch(
+                look_id,
+                TouchPhase::End,
+                look_start + EguiVec2::new(68.0, -12.0),
+                vp,
+                false,
+                1,
+                &cfg
+            ),
+            Vec2::ZERO
+        );
+        assert!(!look.is_tracking());
+        assert!(look.take_consumed_tap());
+    }
+
+    #[test]
+    fn joystick_knob_visual_clamped_inside_viewport_with_full_deflection() {
+        let vp = landscape_viewport();
+        for dynamic_mode in [true, false] {
+            let cfg = JoystickConfig {
+                enabled: true,
+                dynamic_mode,
+                camera_joystick_enabled: true,
+                ..JoystickConfig::default()
+            };
+            let base = EditorJoystick::base_rect(vp, &cfg);
+            let thumb_r = EditorJoystick::thumb_visual_radius(base.width() * 0.5, dynamic_mode);
+            let pad = thumb_r + 4.0;
+
+            let mut stick = EditorJoystick::new();
+            let id = TouchId(201);
+            assert!(stick.handle_touch(id, TouchPhase::Start, base.center(), vp, false, &cfg));
+
+            for extreme in [
+                Pos2::new(vp.min.x - 180.0, vp.max.y + 180.0),
+                Pos2::new(vp.min.x - 200.0, vp.min.y - 200.0),
+                Pos2::new(vp.max.x + 200.0, vp.max.y + 200.0),
+            ] {
+                assert!(stick.handle_touch(id, TouchPhase::Move, extreme, vp, false, &cfg));
+                assert!(
+                    (stick.raw_deflection().length() - 1.0).abs() < 1e-4,
+                    "full normalized deflection must be preserved when thumb leaves viewport"
+                );
+                let knob = stick.knob_center(vp, &cfg);
+                assert!(knob.x >= vp.min.x + pad - 1e-4, "left clip: {knob:?} pad={pad}");
+                assert!(knob.x <= vp.max.x - pad + 1e-4, "right clip: {knob:?} pad={pad}");
+                assert!(knob.y >= vp.min.y + pad - 1e-4, "top clip: {knob:?} pad={pad}");
+                assert!(knob.y <= vp.max.y - pad + 1e-4, "bottom clip: {knob:?} pad={pad}");
+            }
+
+            let cam_base = EditorJoystick::camera_base_rect(vp, &cfg);
+            let cam_thumb_r =
+                EditorJoystick::thumb_visual_radius(cam_base.width() * 0.5, dynamic_mode);
+            let cam_pad = cam_thumb_r + 4.0;
+            let cam_id = TouchId(202);
+            assert!(stick.handle_touch(cam_id, TouchPhase::Start, cam_base.center(), vp, false, &cfg));
+            assert!(stick.handle_touch(
+                cam_id,
+                TouchPhase::Move,
+                Pos2::new(vp.max.x + 200.0, vp.max.y + 200.0),
+                vp,
+                false,
+                &cfg
+            ));
+            let cam_knob = stick.camera_knob_center(vp, &cfg);
+            assert!(cam_knob.x >= vp.min.x + cam_pad - 1e-4);
+            assert!(cam_knob.x <= vp.max.x - cam_pad + 1e-4);
+            assert!(cam_knob.y >= vp.min.y + cam_pad - 1e-4);
+            assert!(cam_knob.y <= vp.max.y - cam_pad + 1e-4);
+        }
+
+        // Tiny viewport must never panic when clamping visual positions.
+        let tiny = Rect::from_min_size(Pos2::new(10.0, 10.0), EguiVec2::new(20.0, 20.0));
+        let clamped = EditorJoystick::clamp_visual_pos(Pos2::new(-50.0, 90.0), tiny, 24.0);
+        assert_eq!(clamped, tiny.center());
     }
 }

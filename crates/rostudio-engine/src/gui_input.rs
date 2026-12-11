@@ -783,7 +783,7 @@ impl Gui {
         self.memo.retain(|_, memo| {
             memo.segs.iter_mut().all(|seg| {
                 let walk::Seg::Own { items, .. } = seg else { return true };
-                items.iter_mut().all(|it| match Arc::get_mut(&mut it.tess) {
+                items.iter_mut().all(|it| match Arc::get_mut(&mut it.tess.lock) {
                     Some(lock) => {
                         if let Some(Some((_, m))) = lock.get_mut() {
                             mesh(m, s);
@@ -1523,8 +1523,61 @@ impl Gui {
         out
     }
 
+    /// True when `CoreGui` currently has any visible/interactive drawn UI.
+    pub fn has_visible_core_ui(&self) -> bool {
+        !self.hits.is_empty() || !self.cache.is_empty()
+    }
+
+    /// Fast O(CoreGui direct/folder children) check for any enabled `ScreenGui` under `CoreGui`.
+    fn core_gui_has_enabled_screen_gui(d: &Document) -> bool {
+        let Some(core) = d.find_child(d.dom.root_ref(), "CoreGui") else {
+            return false;
+        };
+        let mut stack: Vec<Ref> = children(d, core);
+        while let Some(g) = stack.pop() {
+            let Some(class) = d.class_of(g) else { continue };
+            if class == "ScreenGui" {
+                if boolp(d, g, "Enabled", true) {
+                    return true;
+                }
+            } else if !doc::is_a(&class, "LayerCollector") && !doc::is_a(&class, "GuiObject") {
+                stack.extend(children(d, g));
+            }
+        }
+        false
+    }
+
     /// Draws every GUI in view and remembers what can be clicked.
     pub fn draw(&mut self, ctx: &egui::Context, painter: &egui::Painter, mut inp: DrawIn<'_>) {
+        // Fast path when CoreGui has no enabled ScreenGuis, no adornments, and no
+        // world GUI roots (e.g. plugins closed while orbiting the 3D camera):
+        // skip font-atlas checks, GuiService lookups, and projection matrices.
+        if inp.roots == Roots::CoreGui
+            && self.roots_doc == inp.doc.id
+            && self.adorn_refs().is_empty()
+            && self.world_roots.is_empty()
+            && !Self::core_gui_has_enabled_screen_gui(inp.doc)
+        {
+            self.vf_live.clear();
+            self.world_batches.clear();
+            self.cache_with.adorn_screen_rects.clear();
+            if !self.hits.is_empty() || !self.last_drawn_roots.is_empty() {
+                self.hits.clear();
+                self.last_drawn_roots.clear();
+                self.hits_gen = self.hits_gen.wrapping_add(1);
+            }
+            if !self.layout_from.is_empty() {
+                let stale: Vec<Ref> = self.layout_from.keys().copied().collect();
+                for g in stale {
+                    for r in self.layout_from.remove(&g).unwrap_or_default() {
+                        self.layout.remove(&r);
+                    }
+                    self.layout.remove(&g);
+                }
+                self.layout_changed = true;
+            }
+            return;
+        }
         self.vf_live.clear();
         self.image_use_tick = self.image_use_tick.wrapping_add(1).max(1);
         self.hits.clear();
@@ -2145,8 +2198,14 @@ impl Gui {
             let (out_from, hits_from) = (out.len(), self.hits.len());
             // The walk and the canvas triangles (or the kept ones).
             self.text_fit.set_screen(screen_root);
-            let (citems, lhits) = match reuse.as_mut() {
-                Some(c) => (std::mem::take(&mut c.citems), std::mem::take(&mut c.lhits)),
+            let (citems, lhits): (Vec<(Rect, Arc<Mesh>, egui::Vec2)>, Vec<walk::LocalHit>) = match reuse.as_mut() {
+                Some(c) => (
+                    std::mem::take(&mut c.citems)
+                        .into_iter()
+                        .map(|(b, m)| (b, m, egui::Vec2::ZERO))
+                        .collect(),
+                    std::mem::take(&mut c.lhits),
+                ),
                 None => {
                     self.cache.remove(&g);
                     self.no_cache = None;
@@ -2236,7 +2295,7 @@ impl Gui {
                         let tess_of = |tess: &mut Tessellator, it: &walk::Item| {
                             let mut m = Mesh::default();
                             tess.tessellate_shape(it.shape.clone(), &mut m);
-                            (m.vertices.iter().map(|v| (v.pos, v.uv, v.color)).collect::<Vec<_>>(), m.indices, m.texture_id)
+                            (m.vertices.iter().map(|v| (v.pos + it.tess.translate, v.uv, v.color)).collect::<Vec<_>>(), m.indices, m.texture_id)
                         };
                         let mut bad: Option<String> = None;
                         if items.len() != items2.len() {
@@ -2251,7 +2310,7 @@ impl Gui {
                                 )
                             });
                             for (i, (a, b)) in items.iter().zip(&items2).enumerate() {
-                                if a.z != b.z || a.seq != b.seq || a.clip != b.clip || !a.aff.same(&b.aff) || tess_of(tess_ref, a) != tess_of(tess_ref, b) {
+                                if a.z != b.z || a.seq != b.seq || a.clip.translate(a.tess.translate) != b.clip.translate(b.tess.translate) || !a.aff.same(&b.aff) || tess_of(tess_ref, a) != tess_of(tess_ref, b) {
                                     let path = |r: Ref| {
                                         let mut n = Vec::new();
                                         let mut c = r;
@@ -2301,7 +2360,7 @@ impl Gui {
                     let _tess = rostudio_core::bench::scope("gui_tessellate");
                     let mut citems = Vec::with_capacity(items.len());
                     for it in &items {
-                        let kept = it.tess.get_or_init(|| {
+                        let kept = it.tess.lock.get_or_init(|| {
                             let b = canvas_bounds(it)?;
                             let mut mesh = Mesh::default();
                             let tess_ref = tess.get_or_insert_with(|| {
@@ -2327,11 +2386,16 @@ impl Gui {
                             Some((b, Arc::new(mesh)))
                         });
                         let Some((b, mesh)) = kept else { continue };
+                        let translated_b = if it.tess.translate == egui::Vec2::ZERO {
+                            *b
+                        } else {
+                            b.translate(it.tess.translate)
+                        };
                         // (a ScreenGui's view test needs no camera: done now)
-                        if screen_root && !on_screen(*b) {
+                        if screen_root && !on_screen(translated_b) {
                             continue;
                         }
-                        citems.push((*b, mesh.clone()));
+                        citems.push((translated_b, mesh.clone(), it.tess.translate));
                     }
                     (citems, hits)
                 }
@@ -2349,14 +2413,29 @@ impl Gui {
             let mut world_part: Vec<rostudio_render::world_gui::GuiBatch> = Vec::new();
             // (world SurfaceGuis: reprojected by `SurfaceView::project`
             // after the loop, the same arithmetic)
-            let surface_items: &[(Rect, Arc<Mesh>)] = if let (true, true, Target::Surface { tl, tr, bl }) = (perspective, world, target) {
+            let bake_citems = |src: &[(Rect, Arc<Mesh>, egui::Vec2)]| -> Vec<(Rect, Arc<Mesh>)> {
+                src.iter()
+                    .map(|(b, m, tr)| {
+                        if *tr == egui::Vec2::ZERO {
+                            (*b, m.clone())
+                        } else {
+                            let mut shifted = (**m).clone();
+                            for v in &mut shifted.vertices {
+                                v.pos += *tr;
+                            }
+                            (*b, Arc::new(shifted))
+                        }
+                    })
+                    .collect()
+            };
+            let surface_items: &[(Rect, Arc<Mesh>, egui::Vec2)] = if let (true, true, Target::Surface { tl, tr, bl }) = (perspective, world, target) {
                 world_parts.push(WorldPart::Job(surface_jobs.len()));
-                surface_jobs.push(SurfaceJob { tl, tr, bl, canvas, light, items: citems.clone() });
+                surface_jobs.push(SurfaceJob { tl, tr, bl, canvas, light, items: bake_citems(&citems) });
                 &[]
             } else {
                 &citems
             };
-            for (bounds, retained) in surface_items {
+            for (bounds, retained, translate) in surface_items {
                 if !screen_root && !on_screen(*bounds) {
                     continue;
                 }
@@ -2392,28 +2471,32 @@ impl Gui {
                         alpha_mul: 1.0,
                         ..Default::default()
                     };
+                    let tr = *translate;
                     if let Some(depth) = billboard_depth {
                         // All triangles share the billboard's translation and depth.
                         let verts = mesh.vertices.iter().map(|v| {
-                            vertex(v, billboard_origin + v.pos.to_vec2(), depth)
+                            vertex(v, billboard_origin + (v.pos + tr).to_vec2(), depth)
                         });
                         rostudio_render::world_gui::push(&mut world_part, mesh.texture_id, verts, &mesh.indices);
                     } else {
                         let verts: Option<Vec<_>> = mesh.vertices.iter().enumerate().map(|(i, v)| {
+                            let vp = v.pos + tr;
                             let p = match projected {
-                                Some(p) => p[i],
-                                None => map(v.pos)?,
+                                Some(p) if tr == egui::Vec2::ZERO => p[i],
+                                _ => map(vp)?,
                             };
-                            Some(vertex(v, p, depth_of(v.pos)))
+                            Some(vertex(v, p, depth_of(vp)))
                         }).collect();
                         if let Some(verts) = verts {
                             rostudio_render::world_gui::push(&mut world_part, mesh.texture_id, verts, &mesh.indices);
                         }
                     }
                 } else {
+                    let tr = *translate;
                     // Screen roots are already clipped to the canvas. Retain one
                     // mesh per consecutive texture run, preserving alpha order.
                     if let Target::Screen { origin, scale } = target {
+                        let base = origin + tr * scale;
                         if out.len() > out_from {
                             if let Some(Shape::Mesh(last)) = out.last_mut() {
                                 if last.texture_id == mesh.texture_id {
@@ -2421,7 +2504,7 @@ impl Gui {
                                     let offset = last.vertices.len() as u32;
                                     last.indices.extend(mesh.indices.iter().map(|i| offset + i));
                                     last.vertices.extend(mesh.vertices.iter().map(|vertex| Vertex {
-                                        pos: origin + vertex.pos.to_vec2() * scale,
+                                        pos: base + vertex.pos.to_vec2() * scale,
                                         ..*vertex
                                     }));
                                     ui2d.1 += (mesh.indices.len() / 3) as u64;
@@ -2432,7 +2515,7 @@ impl Gui {
                     }
                     let mut mesh = mesh.clone();
                     if !mesh.vertices.iter_mut().all(|v| {
-                        if let Some(p) = map(v.pos) {
+                        if let Some(p) = map(v.pos + tr) {
                             v.pos = p;
                             true
                         } else {
@@ -2511,13 +2594,14 @@ impl Gui {
             drop(hit_scope);
             if let Some(mut c) = reuse {
                 // (drawn from what was kept: keep it)
-                c.citems = citems;
+                c.citems = bake_citems(&citems);
                 c.lhits = lhits;
                 self.cache.insert(g, c);
                 continue;
             }
             if let Some(k) = kept.take() {
-                self.cache_verify(d, g, &k, screen_root, &out[out_from..], &self.hits[hits_from..], &citems, &lhits);
+                let baked = if screen_root { Vec::new() } else { bake_citems(&citems) };
+                self.cache_verify(d, g, &k, screen_root, &out[out_from..], &self.hits[hits_from..], &baked, &lhits);
             }
             if self.no_cache.is_none() {
                 let (shapes, hits) = if screen_root {
@@ -2525,7 +2609,7 @@ impl Gui {
                 } else {
                     (Vec::new(), Vec::new())
                 };
-                let (citems, lhits) = if screen_root { (Vec::new(), Vec::new()) } else { (citems, lhits) };
+                let (citems, lhits) = if screen_root { (Vec::new(), Vec::new()) } else { (bake_citems(&citems), lhits) };
                 self.cache.insert(
                     g,
                     RootCache {
@@ -5724,5 +5808,201 @@ mod direct_drag_rects_tests {
             "modal Active Frame outside ScrollingFrame must block background scroll: {:?}",
             gui.events
         );
+    }
+}
+
+#[cfg(test)]
+mod core_gui_perf_tests {
+    use super::*;
+    use rbx_dom_weak::types::{Color3, UDim, UDim2};
+    use rbx_dom_weak::{ustr, InstanceBuilder};
+
+    fn udim2_px(x: i32, y: i32) -> UDim2 {
+        UDim2::new(UDim::new(0.0, x), UDim::new(0.0, y))
+    }
+
+    fn draw_core(
+        gui: &mut Gui,
+        ctx: &egui::Context,
+        doc: &Document,
+        cam: &Camera,
+        store: &mut AssetStore,
+        vp: Rect,
+    ) -> Vec<egui::epaint::ClippedShape> {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(vp);
+        let mut out = ctx.run_ui(raw, |ui| {
+            let painter = ui.painter().with_clip_rect(vp);
+            gui.draw(
+                ui.ctx(),
+                &painter,
+                DrawIn {
+                    render_state: None,
+                    doc,
+                    cam,
+                    rect: vp,
+                    store,
+                    doc_dir: None,
+                    playing: false,
+                    fixed_step: true,
+                    roots: Roots::CoreGui,
+                },
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+    }
+
+    #[test]
+    fn dragging_parent_frame_replays_child_memo_with_translation_and_exact_layout_hits() {
+        Gui::set_device_emulator_enabled(false);
+        let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let core = d.insert(root, InstanceBuilder::new("CoreGui"));
+        let sg = d.insert(
+            core,
+            InstanceBuilder::new("ScreenGui")
+                .with_property("Enabled", true)
+                .with_property("IgnoreGuiInset", true),
+        );
+        let frame = d.insert(
+            sg,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", udim2_px(40, 50))
+                .with_property("Size", udim2_px(240, 140))
+                .with_property("ClipsDescendants", true)
+                .with_property("BackgroundColor3", Color3::new(0.15, 0.15, 0.2)),
+        );
+        let label = d.insert(
+            frame,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Position", udim2_px(12, 16))
+                .with_property("Size", udim2_px(180, 32))
+                .with_property("Text", "Inspector".to_string())
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+        let btn = d.insert(
+            frame,
+            InstanceBuilder::new("TextButton")
+                .with_property("Position", udim2_px(12, 60))
+                .with_property("Size", udim2_px(120, 36))
+                .with_property("Text", "Apply".to_string())
+                .with_property("Active", true)
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+
+        let ctx = egui::Context::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let mut gui = Gui::default();
+
+        // Frame 1: cold walk populates memos and tessellation caches.
+        gui.sync_roots(&mut d);
+        let _ = draw_core(&mut gui, &ctx, &d, &cam, &mut store, vp);
+        assert!(gui.has_visible_core_ui());
+
+        let label_pos_0 = gui.layout.get(&label).expect("label layout").pos;
+        let btn_pos_0 = gui.layout.get(&btn).expect("btn layout").pos;
+        assert!((label_pos_0[0] - 52.0).abs() < 0.5 && (label_pos_0[1] - 66.0).abs() < 0.5);
+        assert!((btn_pos_0[0] - 52.0).abs() < 0.5 && (btn_pos_0[1] - 110.0).abs() < 0.5);
+
+        // Snapshot child memo's tessellation Arc pointer so we can assert it was reused.
+        let btn_memo_ptr_before = gui
+            .memo
+            .get(&btn)
+            .and_then(|m| {
+                m.segs.iter().find_map(|s| match s {
+                    walk::Seg::Own { items, .. } => items.first().map(|it| Arc::as_ptr(&it.tess.lock)),
+                    _ => None,
+                })
+            })
+            .expect("btn memo with tess lock");
+
+        let btn_center_0 = Pos2::new(btn_pos_0[0] + 60.0, btn_pos_0[1] + 18.0);
+        assert_eq!(gui.hits.iter().rev().find(|h| point_in_quad(&h.quad, btn_center_0) && h.clip.is_none_or(|c| point_in_quad(&c, btn_center_0))).map(|h| h.r), Some(btn));
+
+        // Frame 2: drag parent Frame by (+90, +45).
+        d.set_prop_live(frame, ustr("Position"), Variant::UDim2(udim2_px(130, 95)));
+        gui.sync_roots(&mut d);
+        let translated_shapes = draw_core(&mut gui, &ctx, &d, &cam, &mut store, vp);
+
+        // Child memo must still hold the exact same tessellation Arc (not rebuilt).
+        let btn_memo_ptr_after = gui
+            .memo
+            .get(&btn)
+            .and_then(|m| {
+                m.segs.iter().find_map(|s| match s {
+                    walk::Seg::Own { items, .. } => items.first().map(|it| Arc::as_ptr(&it.tess.lock)),
+                    _ => None,
+                })
+            })
+            .expect("btn memo after drag");
+        assert_eq!(
+            btn_memo_ptr_before, btn_memo_ptr_after,
+            "child memo tessellation should be reused via translation replay"
+        );
+
+        // Layout and hit-testing must shift by exactly (+90, +45).
+        let label_pos_1 = gui.layout.get(&label).expect("label layout after drag").pos;
+        let btn_pos_1 = gui.layout.get(&btn).expect("btn layout after drag").pos;
+        assert!((label_pos_1[0] - (label_pos_0[0] + 90.0)).abs() < 0.5);
+        assert!((label_pos_1[1] - (label_pos_0[1] + 45.0)).abs() < 0.5);
+        assert!((btn_pos_1[0] - (btn_pos_0[0] + 90.0)).abs() < 0.5);
+        assert!((btn_pos_1[1] - (btn_pos_0[1] + 45.0)).abs() < 0.5);
+
+        assert_ne!(gui.hits.iter().rev().find(|h| point_in_quad(&h.quad, btn_center_0) && h.clip.is_none_or(|c| point_in_quad(&c, btn_center_0))).map(|h| h.r), Some(btn));
+        let btn_center_1 = Pos2::new(btn_center_0.x + 90.0, btn_center_0.y + 45.0);
+        assert_eq!(gui.hits.iter().rev().find(|h| point_in_quad(&h.quad, btn_center_1) && h.clip.is_none_or(|c| point_in_quad(&c, btn_center_1))).map(|h| h.r), Some(btn));
+
+        // Fresh cold walk at the moved position must produce the same layout and shape count.
+        let mut fresh_gui = Gui::default();
+        fresh_gui.sync_roots(&mut d);
+        let fresh_shapes = draw_core(&mut fresh_gui, &ctx, &d, &cam, &mut store, vp);
+        assert_eq!(translated_shapes.len(), fresh_shapes.len());
+        assert_eq!(
+            gui.layout.get(&btn).map(|b| b.pos),
+            fresh_gui.layout.get(&btn).map(|b| b.pos)
+        );
+    }
+
+    #[test]
+    fn disabling_core_screen_gui_hits_early_out_and_clears_stale_hits() {
+        Gui::set_device_emulator_enabled(false);
+        let vp = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let mut d = Document::empty();
+        let root = d.dom.root_ref();
+        let core = d.insert(root, InstanceBuilder::new("CoreGui"));
+        let sg = d.insert(
+            core,
+            InstanceBuilder::new("ScreenGui")
+                .with_property("Enabled", true)
+                .with_property("IgnoreGuiInset", true),
+        );
+        let _frame = d.insert(
+            sg,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", udim2_px(20, 20))
+                .with_property("Size", udim2_px(120, 80))
+                .with_property("Active", true),
+        );
+
+        let ctx = egui::Context::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let mut gui = Gui::default();
+
+        gui.sync_roots(&mut d);
+        let _ = draw_core(&mut gui, &ctx, &d, &cam, &mut store, vp);
+        assert!(gui.has_visible_core_ui());
+        assert!(!gui.hits.is_empty());
+
+        // Disable the only CoreGui ScreenGui -> early-out must clear hits & layout.
+        d.set_prop_live(sg, ustr("Enabled"), Variant::Bool(false));
+        gui.sync_roots(&mut d);
+        let _ = draw_core(&mut gui, &ctx, &d, &cam, &mut store, vp);
+        assert!(gui.hits.is_empty());
+        assert!(gui.layout.is_empty());
+        assert!(!gui.has_visible_core_ui());
     }
 }

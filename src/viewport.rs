@@ -1592,6 +1592,8 @@ impl Editor {
         &mut self,
         ctx: &egui::Context,
         rect: Rect,
+        selector: Rect,
+        native_view_selector: bool,
         tid: egui::TouchId,
         pos: Pos2,
         modal_open: bool,
@@ -1601,6 +1603,7 @@ impl Editor {
             return true;
         }
         if self.game.touch.is_ui_touch(tid)
+            || (native_view_selector && selector.contains(pos))
             || self.is_on_viewport_overlay(ctx, pos)
             || self.mobile_window_rects.iter().any(|r| r.contains(pos))
             || self.mobile_drag_rects.iter().any(|r| r.contains(pos))
@@ -1631,6 +1634,60 @@ impl Editor {
             let _ch = rostudio_engine::gui::share_channel(1);
             rostudio_engine::gui::share().adorn_hot
         }
+    }
+
+    fn touch_look_start_blocked(
+        &mut self,
+        ctx: &egui::Context,
+        rect: Rect,
+        selector: Rect,
+        native_view_selector: bool,
+        tid: egui::TouchId,
+        pos: Pos2,
+        modal_open: bool,
+        context_menu_open: bool,
+    ) -> bool {
+        if modal_open
+            || context_menu_open
+            || gui_drag_active()
+            || self.drag.is_some()
+            || self.part_drag.is_some()
+            || !rect.contains(pos)
+        {
+            return true;
+        }
+        if self.game.touch.is_ui_touch(tid)
+            || (native_view_selector && selector.contains(pos))
+            || self.is_on_viewport_overlay(ctx, pos)
+            || self.mobile_window_rects.iter().any(|r| r.contains(pos))
+            || self.mobile_drag_rects.iter().any(|r| r.contains(pos))
+            || self.plugin_widget_rects().iter().any(|(_, r)| r.contains(pos))
+        {
+            return true;
+        }
+        if self.ui.show_gui {
+            if self.gui_overlay_handle_at(rect, pos).is_some() {
+                return true;
+            }
+            let precise = gui_precise_pointer();
+            if self
+                .selected_gui_objects_oriented(rect)
+                .iter()
+                .any(|(_, ob)| gui_direct_drag_rect(*ob, rect, precise).contains(pos))
+            {
+                return true;
+            }
+            if self.plugin_ui.core_pointer_over_interactive_or_opaque(pos) {
+                return true;
+            }
+        }
+        if !self.plugins.is_idle()
+            && (self.plugin_touch_hits_adornment_cached(rect, pos)
+                || self.plugin_ui.has_active_adorn_interaction())
+        {
+            return true;
+        }
+        false
     }
 
     /// Returns true when a viewport touch or pointer coordinate lands on a visible CoreGui plugin object.
@@ -1691,6 +1748,8 @@ impl Editor {
             || self.part_drag.is_some()
             || self.marquee.is_some()
             || self.game.look_grab.is_some()
+            || self.game.touch.mode() == Some(rostudio_engine::touch_input::Mode::Look)
+            || self.touch_look.is_tracking()
             || gui_drag_active();
         let over_selector = native_view_selector
             && !self.game.is_playing()
@@ -1753,10 +1812,12 @@ impl Editor {
                 }
             }
         }
+        let mut look_grab_rotated = false;
         if (modal_open || press_started_on_overlay) && self.game.look_grab.is_some() {
             let _ = self.game.update_look_grab(&ctx, &resp, Vec2::ZERO);
         }
-        if !driving && !modal_open && !press_started_on_overlay && !ui_pointer && !ui_scrolling && (!hover_on_overlay || self.game.look_grab.is_some()) && (!over_selector || self.game.look_grab.is_some()) {
+        let touch_mode_is_look = self.game.touch.mode() == Some(rostudio_engine::touch_input::Mode::Look);
+        if !driving && !modal_open && !press_started_on_overlay && !ui_pointer && !ui_scrolling && (!hover_on_overlay || self.game.look_grab.is_some() || touch_mode_is_look) && (!over_selector || self.game.look_grab.is_some() || touch_mode_is_look) {
             // Camera look (mouse RMB drag, virtual mouse RMB drag, and Android touch Mode::Look)
             // must ALWAYS remain available even while a plugin like Eclipse Animator is active.
             let cam_prefs = crate::studio_settings::camera_prefs();
@@ -1784,6 +1845,7 @@ impl Editor {
                         look_delta.y * touch_scale,
                         &cam_prefs,
                     );
+                    look_grab_rotated = true;
                 }
             }
             if resp.dragged_by(PointerButton::Middle) {
@@ -1806,7 +1868,7 @@ impl Editor {
         let camera_joystick_zone = (show_joystick && joystick_cfg.camera_joystick_enabled)
             .then(|| crate::editor_joystick::camera_joystick_rect(rect, &joystick_cfg))
             .filter(|r| r.is_positive());
-        if driving || editing_gui || over_selector || modal_open || self.editor_joystick.show_customizer {
+        if driving || editing_gui || modal_open || self.editor_joystick.show_customizer {
             self.editor_joystick.reset();
             self.touch_look.reset();
         } else {
@@ -1820,6 +1882,11 @@ impl Editor {
                     self.editor_joystick.reset_camera();
                 }
             }
+            if let Some(look_id) = self.touch_look.active_touch() {
+                if !self.game.touch.is_touch_active(look_id) {
+                    self.touch_look.reset();
+                }
+            }
             let touch_events: Vec<(egui::TouchId, egui::TouchPhase, Pos2)> = ctx.input(|i| {
                 i.events
                     .iter()
@@ -1830,12 +1897,48 @@ impl Editor {
                     .collect()
             });
             if show_joystick {
-                for (tid, phase, pos) in touch_events {
+                for &(tid, phase, pos) in &touch_events {
                     let owns_joy = self.editor_joystick.owns_touch(tid);
                     if !owns_joy
-                        && self.joystick_touch_blocked(
+                        && (self.touch_look.owns_touch(tid)
+                            || self.joystick_touch_blocked(
+                                &ctx,
+                                rect,
+                                selector,
+                                native_view_selector,
+                                tid,
+                                pos,
+                                modal_open,
+                                context_menu_open,
+                            ))
+                    {
+                        continue;
+                    }
+                    let _ = self.editor_joystick.handle_touch(tid, phase, pos, rect, driving, &joystick_cfg);
+                }
+            } else {
+                self.editor_joystick.reset();
+            }
+            let joystick_touch_count = usize::from(self.editor_joystick.active_touch().is_some())
+                + usize::from(self.editor_joystick.camera_active_touch().is_some());
+            let non_joystick_vp_touches = ctx
+                .input(|i| i.multi_touch())
+                .map_or(0, |mt| mt.num_touches)
+                .saturating_sub(joystick_touch_count);
+            let mut touch_look_delta = glam::Vec2::ZERO;
+            for &(tid, phase, pos) in &touch_events {
+                if self.editor_joystick.owns_touch(tid) {
+                    continue;
+                }
+                let owns_look = self.touch_look.owns_touch(tid);
+                if !owns_look {
+                    if phase != egui::TouchPhase::Start
+                        || self.touch_look.is_tracking()
+                        || self.touch_look_start_blocked(
                             &ctx,
                             rect,
+                            selector,
+                            native_view_selector,
                             tid,
                             pos,
                             modal_open,
@@ -1844,10 +1947,41 @@ impl Editor {
                     {
                         continue;
                     }
-                    let _ = self.editor_joystick.handle_touch(tid, phase, pos, rect, driving, &joystick_cfg);
                 }
-            } else {
-                self.editor_joystick.reset();
+                touch_look_delta += self.touch_look.handle_touch(
+                    tid,
+                    phase,
+                    pos,
+                    rect,
+                    driving,
+                    non_joystick_vp_touches,
+                    &joystick_cfg,
+                );
+            }
+            let other_drag_active = self.drag.is_some()
+                || self.part_drag.is_some()
+                || self.marquee.is_some()
+                || gui_drag_active()
+                || self.plugin_ui.has_active_adorn_interaction();
+            let touch_mode = self.game.touch.mode();
+            let waiting_single_finger_gizmo = !self.editor_joystick.is_active()
+                && matches!(
+                    touch_mode,
+                    Some(rostudio_engine::touch_input::Mode::Pending)
+                        | Some(rostudio_engine::touch_input::Mode::Press)
+                )
+                && (self.game.touch.zones.handle_hover
+                    || self.game.touch.zones.plugin_exclusive_mouse
+                    || touch_mode == Some(rostudio_engine::touch_input::Mode::Pending));
+            if touch_look_delta != glam::Vec2::ZERO
+                && !look_grab_rotated
+                && self.game.look_grab.is_none()
+                && !other_drag_active
+                && !waiting_single_finger_gizmo
+            {
+                if self.touch_look.apply_to_camera(&mut self.game.cam, touch_look_delta) {
+                    ctx.request_repaint();
+                }
             }
             let window_unfocused = ctx.input(|i| {
                 i.events
@@ -1887,8 +2021,10 @@ impl Editor {
         // moving both pans, as the middle button does.
         if !modal_open && !press_started_on_overlay && !self.editor_joystick.is_active() && !self.game.touch.any_ui_touch() && !ui_scrolling {
         if let Some(mt) = ctx.input(|i| i.multi_touch()) {
-            self.touch_look.on_multi_touch(mt.num_touches);
             let on_view = rect.contains(mt.center_pos) && !self.is_on_viewport_overlay(&ctx, mt.center_pos);
+            if on_view && mt.num_touches >= 2 {
+                self.touch_look.on_multi_touch(mt.num_touches);
+            }
             if on_view && mt.num_touches == 2 {
                 let notches = mt.zoom_delta.max(1e-3).ln() / std::f32::consts::LN_2 * mech::PINCH_NOTCHES_PER_DOUBLING;
                 if driving {
@@ -2082,6 +2218,7 @@ impl Editor {
             || (alt && resp.dragged_by(PointerButton::Primary))
             || moving
             || self.editor_joystick.is_active()
+            || self.touch_look.is_rotating()
             || self.game.touch.mode().is_some_and(|m| {
                 matches!(
                     m,
