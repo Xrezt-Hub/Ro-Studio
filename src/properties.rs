@@ -115,6 +115,12 @@ pub struct PropertiesState {
     color_dialog_was_unset: HashSet<Ref>,
     color_seq_was_unset: HashSet<Ref>,
     number_seq_was_unset: HashSet<Ref>,
+    /// Freezes `CanCollide`-dependent layout (`CanQuery` visibility) while a control is
+    /// actively focused or dragged so rows never jump or reorder mid-edit.
+    frozen_can_collide: Option<bool>,
+    /// Tracks an active touch horizontal scrub on `AudioContent.Preview` so vertical
+    /// touch swipes scroll the panel instead of seeking audio.
+    audio_scrub_active: Option<Ref>,
 }
 
 pub(crate) struct RefPicker {
@@ -684,6 +690,39 @@ impl Editor {
             || self.props.ref_picker.is_some()
     }
 
+    /// ScrollSource for Properties panel and its dropdown ScrollAreas.
+    /// On Android with `Touch::filter` enabled, touch swipes are translated into
+    /// `Event::MouseWheel` (with fling momentum); disabling egui's `DragScroll`
+    /// prevents duplicate background `Sense::DRAG` capture from stalling touch scroll.
+    fn props_scroll_source(&self) -> egui::scroll_area::ScrollSource {
+        egui::scroll_area::ScrollSource {
+            drag: if cfg!(target_os = "android") && self.game.touch.enabled() {
+                egui::scroll_area::DragScroll::Never
+            } else {
+                egui::scroll_area::DragScroll::OnTouch
+            },
+            ..Default::default()
+        }
+    }
+
+    /// Finalizes and records any active slider drag as one undo step.
+    fn finish_slider_drag(&mut self) {
+        if let Some(d) = self.props.slider_drag.take() {
+            let prop_u = ustr(&d.prop);
+            let changes: Vec<_> = d
+                .originals
+                .into_iter()
+                .filter_map(|(r, old)| {
+                    let new = self.game.doc.dom.get_by_ref(r)?.properties.get(&prop_u).cloned()?;
+                    (old.as_ref() != Some(&new)).then(|| (r, prop_u, old, new))
+                })
+                .collect();
+            if !changes.is_empty() {
+                self.game.doc.record_props(&format!("Set {}", d.prop), changes);
+            }
+        }
+    }
+
     pub fn properties_ui(&mut self, ui: &mut egui::Ui) {
         let _p = rostudio_core::bench::scope("properties_build");
         // Studio: the filter field always, its shortcut in the hint; the
@@ -708,6 +747,14 @@ impl Editor {
             }
         });
         ui.add_space(2.0);
+        // Never allow a slider or audio scrub drag to stay latched if a touch/pointer
+        // ended off-widget, was cancelled, or scrolled out of view.
+        if !ui.input(|i| i.pointer.primary_down()) {
+            self.props.audio_scrub_active = None;
+            if self.props.slider_drag.is_some() {
+                self.finish_slider_drag();
+            }
+        }
         self.props.drawn.clear();
         self.ui_rects.insert("props.panel", ui.max_rect());
         let sel = self.game.doc.selection.clone();
@@ -722,20 +769,9 @@ impl Editor {
                 self.props.active_row = None;
                 self.props.adding_attr = None;
                 self.props.edit_layout = None;
-                if let Some(d) = self.props.slider_drag.take() {
-                    let prop_u = ustr(&d.prop);
-                    let changes: Vec<_> = d
-                        .originals
-                        .into_iter()
-                        .filter_map(|(r, old)| {
-                            let new = self.game.doc.dom.get_by_ref(r)?.properties.get(&prop_u).cloned()?;
-                            (old.as_ref() != Some(&new)).then(|| (r, prop_u, old, new))
-                        })
-                        .collect();
-                    if !changes.is_empty() {
-                        self.game.doc.record_props(&format!("Set {}", d.prop), changes);
-                    }
-                }
+                self.props.frozen_can_collide = None;
+                self.props.audio_scrub_active = None;
+                self.finish_slider_drag();
             }
             self.hud.property_rows = 0;
             return;
@@ -757,24 +793,19 @@ impl Editor {
             self.props.adding_attr = None;
             self.props.editing = None;
             self.props.edit_layout = None;
-            if let Some(d) = self.props.slider_drag.take() {
-                let prop_u = ustr(&d.prop);
-                let changes: Vec<_> = d
-                    .originals
-                    .into_iter()
-                    .filter_map(|(r, old)| {
-                        let new = self.game.doc.dom.get_by_ref(r)?.properties.get(&prop_u).cloned()?;
-                        (old.as_ref() != Some(&new)).then(|| (r, prop_u, old, new))
-                    })
-                    .collect();
-                if !changes.is_empty() {
-                    self.game.doc.record_props(&format!("Set {}", d.prop), changes);
-                }
-            }
+            self.props.frozen_can_collide = None;
+            self.props.audio_scrub_active = None;
+            self.finish_slider_drag();
         }
-        let can_collide = sel
+        let live_can_collide = sel
             .iter()
             .all(|r| !matches!(self.game.doc.prop(*r, "CanCollide"), Some(Variant::Bool(false))));
+        let can_collide = if self.props.editing.is_some() || self.props.slider_drag.is_some() {
+            *self.props.frozen_can_collide.get_or_insert(live_can_collide)
+        } else {
+            self.props.frozen_can_collide = None;
+            live_can_collide
+        };
         let api_ready = rostudio_core::api::get().is_some();
         let first_cats: std::rc::Rc<Vec<Category>> = if api_ready {
             self.props
@@ -853,6 +884,7 @@ impl Editor {
         }
         let mut scroll_area = egui::ScrollArea::vertical()
             .auto_shrink([false, false])
+            .scroll_source(self.props_scroll_source())
             .id_salt("props_scroll");
         if sel_changed {
             scroll_area = scroll_area.vertical_scroll_offset(0.0);
@@ -1139,12 +1171,22 @@ impl Editor {
             st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
             st.store(&ctx, eid);
         }
-        let out = p
-            .ui
-            .scope_builder(egui::UiBuilder::new().max_rect(v).layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)), |ui| {
-                egui::TextEdit::singleline(&mut text).id(eid).frame(egui::Frame::NONE).font(FontId::proportional(FONT)).show(ui)
-            })
-            .inner;
+        let out = {
+            let mut child_ui = p.ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(v)
+                    .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
+            );
+            child_ui.spacing_mut().interact_size.y = v.height().min(ROW_H);
+            child_ui.set_clip_rect(child_ui.clip_rect().intersect(v));
+            egui::TextEdit::singleline(&mut text)
+                .id(eid)
+                .frame(egui::Frame::NONE)
+                .font(FontId::proportional(FONT))
+                .desired_width(v.width().max(8.0))
+                .clip_text(true)
+                .show(&mut child_ui)
+        };
         let resp = out.response.response.clone();
         // The soft keyboard came up (or changed) under the panel: the row
         // being typed into scrolls into the room left above it.
@@ -1254,15 +1296,17 @@ impl Editor {
     fn prop_row(&mut self, p: &mut Painter, sel: &[Ref], first: Ref, class: &str, name: &str, ro_api: bool, edits: &mut Vec<Edit>) {
         // Fast viewport cull for off-screen non-editing, non-expanded rows:
         // avoids O(rows * sel) DOM reads, String formatting, and 2x painter.text() per offscreen row.
-        let is_editing_this = self.props.editing.as_ref().is_some_and(|e| e.0 == name);
+        let is_editing_this = self.props.editing.as_ref().is_some_and(|e| e.0 == name)
+            || self.props.slider_drag.as_ref().is_some_and(|d| d.prop == name);
         let is_expanded_fold = self.props.open_rows.contains(name)
             || name == "CustomPhysicalProperties"
             || (name == "AudioContent" && matches!(class, "Sound" | "AudioPlayer") && !self.props.open_rows.contains("fold:AudioContent"));
         if !is_editing_this && !is_expanded_fold {
             let cur = p.ui.cursor();
-            let est = Rect::from_min_size(cur.min, egui::Vec2::new(p.ui.available_width().max(1.0), ROW_H + 1.0));
+            let row_w = p.width.max(1.0);
+            let est = Rect::from_min_size(cur.min, egui::Vec2::new(row_w, ROW_H + 1.0));
             if !p.ui.is_rect_visible(est) {
-                let (r, _) = p.ui.allocate_exact_size(egui::Vec2::new(p.ui.available_width().max(1.0), ROW_H + 1.0), egui::Sense::hover());
+                let (r, _) = p.ui.allocate_exact_size(egui::Vec2::new(row_w, ROW_H + 1.0), egui::Sense::hover());
                 self.props.row_rects.insert(name.to_string(), r);
                 self.props.drawn.push(name.to_string());
                 return;
@@ -1608,6 +1652,7 @@ impl Editor {
                     // rows, scrollbar on the right edge, ~12 rows tall.
                     const ITEM_H: f32 = 19.0;
                     let width = v.width().max(120.0);
+                    let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
                         .kind(egui::PopupKind::Menu)
                         .open_memory(None)
@@ -1620,6 +1665,7 @@ impl Editor {
                             egui::ScrollArea::vertical()
                                 .max_height(ITEM_H * 12.0)
                                 .auto_shrink([false, true])
+                                .scroll_source(pop_scroll)
                                 .show(ui, |ui| {
                                     for (k, n) in &items {
                                         let (r, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
@@ -1845,6 +1891,7 @@ impl Editor {
                     let mut picked_fam: Option<&str> = None;
                     const ITEM_H: f32 = 19.0;
                     let width = v.width().max(150.0);
+                    let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
                         .kind(egui::PopupKind::Menu)
                         .open_memory(None)
@@ -1857,6 +1904,7 @@ impl Editor {
                             egui::ScrollArea::vertical()
                                 .max_height(ITEM_H * 12.0)
                                 .auto_shrink([false, true])
+                                .scroll_source(pop_scroll)
                                 .show(ui, |ui| {
                                     for (fid, flabel) in FONT_FAMILIES {
                                         let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ITEM_H), Sense::click());
@@ -2397,6 +2445,7 @@ impl Editor {
                     choices.push(cur_s.clone());
                 }
                 let pop_w = v.width().max(110.0);
+                let pop_scroll = self.props_scroll_source();
                 egui::Popup::new(popup_id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
                     .kind(egui::PopupKind::Menu)
                     .open_memory(None)
@@ -2406,7 +2455,7 @@ impl Editor {
                     .show(|ui| {
                         ui.set_width(pop_w - 4.0);
                         ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                        egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                        egui::ScrollArea::vertical().max_height(240.0).scroll_source(pop_scroll).show(ui, |ui| {
                             for opt in &choices {
                                 let label = if opt.is_empty() { "(None)" } else { opt.as_str() };
                                 let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
@@ -2534,16 +2583,57 @@ impl Editor {
         if slider.width() > 16.0 {
             let frac = if len > 0.0 { (pos / len).clamp(0.0, 1.0) } else { 0.0 };
             crate::prop_slider::paint_slider(&painter, slider, frac);
+            let is_touch = cfg!(target_os = "android") || p.ui.ctx().input(|i| i.any_touches());
+            let scrubbing = self.props.audio_scrub_active == Some(r);
+            let slider_sense = if edit && len > 0.0 {
+                if is_touch && !scrubbing {
+                    Sense::click()
+                } else {
+                    Sense::click_and_drag()
+                }
+            } else {
+                Sense::hover()
+            };
             let sresp = p.ui.interact(
                 slider,
                 p.ui.id().with(("audio_preview_slider", r)),
-                if edit && len > 0.0 { Sense::click_and_drag() } else { Sense::hover() },
+                slider_sense,
             );
-            if edit && len > 0.0 && (sresp.clicked() || sresp.dragged() || sresp.drag_started()) {
-                if let Some(q) = sresp.interact_pointer_pos() {
+            let touch_horiz_start = edit
+                && len > 0.0
+                && is_touch
+                && !scrubbing
+                && p.ui.input(|i| {
+                    i.pointer.primary_down()
+                        && i.pointer
+                            .press_origin()
+                            .is_some_and(|orig| slider.expand2(Vec2::new(4.0, 2.0)).contains(orig))
+                        && i.pointer
+                            .press_origin()
+                            .zip(i.pointer.interact_pos())
+                            .is_some_and(|(orig, cur)| crate::prop_slider::touch_slider_horizontal_intent(orig, cur))
+                });
+            if touch_horiz_start || (edit && len > 0.0 && sresp.drag_started()) {
+                self.props.audio_scrub_active = Some(r);
+            }
+            let now_scrubbing = self.props.audio_scrub_active == Some(r);
+            if edit
+                && len > 0.0
+                && (sresp.clicked()
+                    || sresp.dragged()
+                    || sresp.drag_started()
+                    || (now_scrubbing && p.ui.input(|i| i.pointer.primary_down())))
+            {
+                let pos_opt = sresp
+                    .interact_pointer_pos()
+                    .or_else(|| p.ui.input(|i| i.pointer.interact_pos()));
+                if let Some(q) = pos_opt {
                     let seek = crate::prop_slider::fraction_at(slider, q.x) * len;
                     self.game.edit_audio_preview_seek(r, seek);
                 }
+            }
+            if sresp.drag_stopped() || (now_scrubbing && !p.ui.input(|i| i.pointer.primary_down())) {
+                self.props.audio_scrub_active = None;
             }
         }
         if playing {
@@ -2619,17 +2709,29 @@ impl Editor {
             }
         }
         ps::paint_slider(&painter, slider, spec.fraction(cur));
-        let slider_sense = if cfg!(target_os = "android")
-            && !dragging
-            && !held
-            && self.props.active_row.as_deref() != Some(name)
-        {
+        let is_touch = cfg!(target_os = "android") || p.ui.ctx().input(|i| i.any_touches());
+        // On touch input, keep the slider as `Sense::click()` until a predominantly
+        // horizontal drag is confirmed, so vertical swipes over any slider (even the
+        // active row) always scroll the Properties ScrollArea smoothly.
+        let slider_sense = if is_touch && !dragging {
             Sense::click()
         } else {
             Sense::click_and_drag()
         };
         let sresp = p.ui.interact(slider, p.ui.id().with(("slider", name)), slider_sense);
-        if sresp.drag_started() {
+        let touch_horiz_start = is_touch
+            && !dragging
+            && p.ui.input(|i| {
+                i.pointer.primary_down()
+                    && i.pointer
+                        .press_origin()
+                        .is_some_and(|orig| slider.expand2(Vec2::new(4.0, 2.0)).contains(orig))
+                    && i.pointer
+                        .press_origin()
+                        .zip(i.pointer.interact_pos())
+                        .is_some_and(|(orig, cur_pos)| ps::touch_slider_horizontal_intent(orig, cur_pos))
+            });
+        if sresp.drag_started() || touch_horiz_start {
             let prop_u = ustr(name);
             let originals = self.game
                 .doc
@@ -2646,30 +2748,33 @@ impl Editor {
             self.props.slider_drag = Some(SliderDrag { prop: name.to_string(), originals });
             self.props.active_row = Some(name.to_string());
         }
-        if let Some(q) = sresp.interact_pointer_pos().filter(|_| sresp.dragged() || sresp.drag_started()) {
-            let nv = spec.value_at(ps::fraction_at(slider, q.x));
-            if mixed || (nv - cur).abs() > 1e-9 {
-                let refs: Vec<Ref> = self.props.slider_drag.as_ref().map(|d| d.originals.iter().map(|(r, _)| *r).collect()).unwrap_or_default();
-                for r in refs {
-                    self.game.doc.set_prop_live(r, ustr(name), number_like(value, nv));
+        let active_drag = self.props.slider_drag.as_ref().is_some_and(|d| d.prop == name);
+        let primary_down = p.ui.input(|i| i.pointer.primary_down());
+        let drag_active_now = sresp.dragged()
+            || sresp.drag_started()
+            || touch_horiz_start
+            || (is_touch && active_drag && primary_down);
+        if drag_active_now {
+            let drag_pos = sresp
+                .interact_pointer_pos()
+                .or_else(|| p.ui.input(|i| i.pointer.interact_pos()));
+            if let Some(q) = drag_pos {
+                let nv = spec.value_at(ps::fraction_at(slider, q.x));
+                if mixed || (nv - cur).abs() > 1e-9 {
+                    let refs: Vec<Ref> = self
+                        .props
+                        .slider_drag
+                        .as_ref()
+                        .map(|d| d.originals.iter().map(|(r, _)| *r).collect())
+                        .unwrap_or_default();
+                    for r in refs {
+                        self.game.doc.set_prop_live(r, ustr(name), number_like(value, nv));
+                    }
                 }
             }
         }
-        if sresp.drag_stopped() {
-            if let Some(d) = self.props.slider_drag.take() {
-                let prop_u = ustr(name);
-                let changes: Vec<_> = d
-                    .originals
-                    .into_iter()
-                    .filter_map(|(r, old)| {
-                        let new = self.game.doc.dom.get_by_ref(r)?.properties.get(&prop_u).cloned()?;
-                        (old.as_ref() != Some(&new)).then(|| (r, prop_u, old, new))
-                    })
-                    .collect();
-                if !changes.is_empty() {
-                    self.game.doc.record_props(&format!("Set {name}"), changes);
-                }
-            }
+        if sresp.drag_stopped() || (active_drag && !primary_down) {
+            self.finish_slider_drag();
         } else if sresp.clicked() {
             self.props.active_row = Some(name.to_string());
             if let Some(q) = sresp.interact_pointer_pos() {
@@ -3145,6 +3250,7 @@ impl Editor {
                         }
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
+                            .scroll_source(self.props_scroll_source())
                             .show(ui, |ui| {
                                 for (r, iname, iclass) in &candidates {
                                     let label = format!("{iname} ({iclass})");
@@ -3370,22 +3476,23 @@ impl Editor {
             let (r, v, _) = Self::cells(p, "attr:add:name");
             Self::name_text(p, r, 0.0, "Name", current_pal().text, None);
             let name_id = egui::Id::new("attr_add_name");
-            let out = p
-                .ui
-                .scope_builder(
+            let out = {
+                let mut child_ui = p.ui.new_child(
                     egui::UiBuilder::new()
                         .max_rect(v)
                         .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
-                    |ui| {
-                        egui::TextEdit::singleline(&mut adding.name)
-                            .id(name_id)
-                            .hint_text("Attribute name")
-                            .frame(egui::Frame::NONE)
-                            .font(FontId::proportional(FONT))
-                            .show(ui)
-                    },
-                )
-                .inner;
+                );
+                child_ui.spacing_mut().interact_size.y = v.height().min(ROW_H);
+                child_ui.set_clip_rect(child_ui.clip_rect().intersect(v));
+                egui::TextEdit::singleline(&mut adding.name)
+                    .id(name_id)
+                    .hint_text("Attribute name")
+                    .frame(egui::Frame::NONE)
+                    .font(FontId::proportional(FONT))
+                    .desired_width(v.width().max(8.0))
+                    .clip_text(true)
+                    .show(&mut child_ui)
+            };
             let te = out.response.clone();
             #[cfg(target_os = "android")]
             crate::android::keyboard::reveal_cursor(p.ui, &out);
@@ -3418,6 +3525,7 @@ impl Editor {
                 egui::Popup::open_id(p.ui.ctx(), popup_id);
             }
             let pop_w = type_rect.width().max(96.0);
+            let pop_scroll = self.props_scroll_source();
             egui::Popup::new(popup_id, p.ui.ctx().clone(), egui::PopupAnchor::Position(type_rect.left_bottom()), p.ui.layer_id())
                 .kind(egui::PopupKind::Menu)
                 .open_memory(None)
@@ -3427,7 +3535,7 @@ impl Editor {
                 .show(|ui| {
                     ui.set_width(pop_w - 4.0);
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                    egui::ScrollArea::vertical().max_height(260.0).scroll_source(pop_scroll).show(ui, |ui| {
                         for k in AttrKind::ALL {
                             let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
                             let is_cur = k == adding.kind;
@@ -3658,6 +3766,7 @@ impl Editor {
                     }
                     let mut picked_fam: Option<&str> = None;
                     let width = val_rect.width().max(150.0);
+                    let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(fid_popup, p.ui.ctx().clone(), egui::PopupAnchor::Position(val_rect.left_bottom()), p.ui.layer_id())
                         .kind(egui::PopupKind::Menu)
                         .open_memory(None)
@@ -3670,6 +3779,7 @@ impl Editor {
                             egui::ScrollArea::vertical()
                                 .max_height(19.0 * 12.0)
                                 .auto_shrink([false, true])
+                                .scroll_source(pop_scroll)
                                 .show(ui, |ui| {
                                     for (fid, flabel) in FONT_FAMILIES {
                                         let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
