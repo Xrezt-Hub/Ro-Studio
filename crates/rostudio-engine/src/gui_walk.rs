@@ -2459,9 +2459,14 @@ impl Walk<'_, '_> {
         }
         me.turn += rot;
         if class == "CanvasGroup" {
-            me.alpha = (me.alpha * (1.0 - num(d, r, "GroupTransparency", 0.0))).clamp(0.0, 1.0);
+            let group_alpha = (1.0 - num(d, r, "GroupTransparency", 0.0)).clamp(0.0, 1.0);
+            me.alpha = (me.alpha * group_alpha).clamp(0.0, 1.0);
             let c = color(d, r, "GroupColor3", [1.0, 1.0, 1.0]);
-            me.tint = [me.tint[0] * c[0], me.tint[1] * c[1], me.tint[2] * c[2]];
+            me.tint = [
+                (me.tint[0] * c[0]).clamp(0.0, 1.0),
+                (me.tint[1] * c[1]).clamp(0.0, 1.0),
+                (me.tint[2] * c[2]).clamp(0.0, 1.0),
+            ];
         }
         // Studio's box under turned ancestors: its centre turned with them,
         // the size unturned; AbsoluteRotation is every Rotation summed.
@@ -2487,6 +2492,14 @@ impl Walk<'_, '_> {
             rot: dn.turn + rot,
             ..Default::default()
         };
+
+        // Early-cull hidden CanvasGroups (GroupTransparency >= 1.0 or zero cumulative
+        // alpha): record the group's own layout box and emit zero draw commands.
+        if class == "CanvasGroup" && me.alpha <= 1e-4 {
+            self.gui.layout.insert(r, gb);
+            self.boxes.push((r, gb));
+            return;
+        }
 
         // Cull off-screen GuiObjects inside an axis-aligned ancestor clip rect:
         // still record layout so scripts read accurate AbsolutePosition/AbsoluteSize,
@@ -2594,7 +2607,9 @@ impl Walk<'_, '_> {
         // dialog_*.png 9-sliced over the box (gui_fx.rs), not the colour.
         let chat_style = matches!(frame_style, 1 | 4 | 5);
         if chat_style {
-            self.chat_frame(frame_style, rect, &me);
+            if me.alpha > 1e-4 {
+                self.chat_frame(frame_style, rect, &me);
+            }
             bg_t = 1.0;
         }
         // A ViewportFrame's background is inside its image (vf_render.rs).
@@ -2747,30 +2762,32 @@ impl Walk<'_, '_> {
                 }
             }
         }
-        for &(s, th, st, _) in &border_strokes {
-            let scol = color(d, s, "Color", [0.0, 0.0, 0.0]);
-            let c = rgba(
-                [scol[0] * me.tint[0], scol[1] * me.tint[1], scol[2] * me.tint[2]],
-                (1.0 - st) * me.alpha,
-            );
-            // BorderStrokePosition: 0 = Outer, 1 = Center, 2 = Inner (Roblox Studio enum).
-            let bo = udim(d, s, "BorderOffset");
-            let border_off = bo[0] * rect.width().min(rect.height()) + bo[1] * me.scale;
-            let pos_offset = match enum_u32(d.prop(s, "BorderStrokePosition")).unwrap_or(0) {
-                1 => border_off,
-                2 => -th * 0.5 + border_off,
-                _ => th * 0.5 + border_off,
-            };
-            let line_join = enum_u32(d.prop(s, "LineJoinMode")).unwrap_or(0);
-            let stroke_feather = if has_corner || !me.aff.is_id() || th < 1.0 || line_join != 2 { feather } else { 0.0 };
-            let mesh = match child_of_class(d, s, "UIGradient").filter(|g| boolp(d, *g, "Enabled", true)) {
-                Some(g) => {
-                    let gl = GradLut::new(d, g, rect);
-                    stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, true, &|p| gl.tint(p, c))
-                }
-                None => stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, false, &|_| c),
-            };
-            self.push(Shape::Mesh(mesh.into()), &me);
+        if me.alpha > 1e-4 {
+            for &(s, th, st, _) in &border_strokes {
+                let scol = color(d, s, "Color", [0.0, 0.0, 0.0]);
+                let c = rgba(
+                    [scol[0] * me.tint[0], scol[1] * me.tint[1], scol[2] * me.tint[2]],
+                    (1.0 - st) * me.alpha,
+                );
+                // BorderStrokePosition: 0 = Outer, 1 = Center, 2 = Inner (Roblox Studio enum).
+                let bo = udim(d, s, "BorderOffset");
+                let border_off = bo[0] * rect.width().min(rect.height()) + bo[1] * me.scale;
+                let pos_offset = match enum_u32(d.prop(s, "BorderStrokePosition")).unwrap_or(0) {
+                    1 => border_off,
+                    2 => -th * 0.5 + border_off,
+                    _ => th * 0.5 + border_off,
+                };
+                let line_join = enum_u32(d.prop(s, "LineJoinMode")).unwrap_or(0);
+                let stroke_feather = if has_corner || !me.aff.is_id() || th < 1.0 || line_join != 2 { feather } else { 0.0 };
+                let mesh = match child_of_class(d, s, "UIGradient").filter(|g| boolp(d, *g, "Enabled", true)) {
+                    Some(g) => {
+                        let gl = GradLut::new(d, g, rect);
+                        stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, true, &|p| gl.tint(p, c))
+                    }
+                    None => stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, false, &|_| c),
+                };
+                self.push(Shape::Mesh(mesh.into()), &me);
+            }
         }
         // Inset UIShadow children render on top of the host's background/borders and inside its bounds.
         self.shadow_inset(r, rect, corner.unwrap_or([0.0; 4]), &me);
@@ -2799,9 +2816,11 @@ impl Walk<'_, '_> {
         // ParticleEmitter2D children, over the object, under its children.
         self.particles(r, rect, &me);
         // GuiService.SelectedCoreObject / SelectedObject (keyboard / gamepad selection).
-        if let Some((sel, is_core)) = self.selected_object() {
-            if sel == r {
-                self.draw_selection_cursor(r, is_core, rect, corner.map(|c| c[0]), feather, &me);
+        if me.alpha > 1e-4 {
+            if let Some((sel, is_core)) = self.selected_object() {
+                if sel == r {
+                    self.draw_selection_cursor(r, is_core, rect, corner.map(|c| c[0]), feather, &me);
+                }
             }
         }
 
@@ -2985,7 +3004,7 @@ impl Walk<'_, '_> {
             }
             self.children(r, inner_canvas, child_dn);
             let st = num(d, r, "ScrollBarImageTransparency", 0.0);
-            if scroll_on && th > 0.0 && st < 1.0 {
+            if me.alpha > 1e-4 && scroll_on && th > 0.0 && st < 1.0 {
                 if show_v && canvas.y > rect.height() + 1.0 && canvas.y > window.y + 1.0 {
                     let bar_x = if vpos == 1 { rect.left() } else { rect.right() - th };
                     let track = Rect::from_min_size(Pos2::new(bar_x, rect.top()), egui::vec2(th, window.y));
@@ -3270,7 +3289,11 @@ impl Walk<'_, '_> {
                 if let Some(s) = stroke {
                     let th = num(d, s, "Thickness", 2.0) * me.scale;
                     let st = num(d, s, "Transparency", 0.0).clamp(0.0, 1.0);
-                    let c = rgba(color(d, s, "Color", [1.0, 1.0, 1.0]), (1.0 - st) * me.alpha);
+                    let sc = color(d, s, "Color", [1.0, 1.0, 1.0]);
+                    let c = rgba(
+                        [sc[0] * me.tint[0], sc[1] * me.tint[1], sc[2] * me.tint[2]],
+                        (1.0 - st) * me.alpha,
+                    );
                     let expand = th;
                     let sel_rect = rect.expand(expand);
                     let sel_corner = corner.map(|rad| rad + expand);
@@ -3345,7 +3368,7 @@ impl Walk<'_, '_> {
             chosen
         };
         let it = num(d, r, if video { "VideoTransparency" } else { "ImageTransparency" }, 0.0);
-        if id.is_empty() || it >= 1.0 {
+        if id.is_empty() || it >= 1.0 || me.alpha <= 1e-4 {
             return;
         }
         let pixelated = !video && enum_u32(d.prop(r, "ResampleMode")).unwrap_or(0) == 1;
@@ -3930,9 +3953,9 @@ impl Walk<'_, '_> {
                 let lc_lo = galley.layout_from_cursor(egui::text::CCursor::new(lo_c));
                 let lc_hi = galley.layout_from_cursor(egui::text::CCursor::new(hi_c));
                 let sel_col = Color32::from_rgba_unmultiplied(
-                    107,
-                    161,
-                    249,
+                    (107.0 * me.tint[0]).round().clamp(0.0, 255.0) as u8,
+                    (161.0 * me.tint[1]).round().clamp(0.0, 255.0) as u8,
+                    (249.0 * me.tint[2]).round().clamp(0.0, 255.0) as u8,
                     (255.0 * me.alpha).round().clamp(0.0, 255.0) as u8,
                 );
                 for row_idx in lc_lo.row..=lc_hi.row.min(galley.rows.len().saturating_sub(1)) {
@@ -4279,7 +4302,14 @@ impl Walk<'_, '_> {
             Some(gl) => recolor_galley(&galley, pos, None, |p, c| gl.tint(p, c)),
             None => galley.clone(),
         };
-        self.push(Shape::Text(TextShape::new(pos, fill, rgba(col, (1.0 - tt) * me.alpha))), &text_down);
+        self.push(
+            Shape::Text(TextShape::new(
+                pos,
+                fill,
+                rgba([col[0] * me.tint[0], col[1] * me.tint[1], col[2] * me.tint[2]], (1.0 - tt) * me.alpha),
+            )),
+            &text_down,
+        );
         // Blinking caret in the focused TextBox (1 physical pixel wide, TextColor3,
         // solid for 0.53s after any input so it stays visible while moving/typing).
         if focused {
@@ -4300,7 +4330,14 @@ impl Walk<'_, '_> {
                 };
                 let caret_rect = Rect::from_min_max(Pos2::new(cx, cy0), Pos2::new(cx + caret_w, cy1));
                 self.push(
-                    Shape::rect_filled(caret_rect, 0.0, rgba(text_col, (1.0 - tt) * me.alpha)),
+                    Shape::rect_filled(
+                        caret_rect,
+                        0.0,
+                        rgba(
+                            [text_col[0] * me.tint[0], text_col[1] * me.tint[1], text_col[2] * me.tint[2]],
+                            (1.0 - tt) * me.alpha,
+                        ),
+                    ),
                     &text_down,
                 );
             }
@@ -4355,7 +4392,7 @@ impl Walk<'_, '_> {
     /// an Adornee does).
     fn viewport_frame(&mut self, r: Ref, rect: Rect, me: &Down, gradient: Option<Ref>, corner: Option<[f32; 4]>) {
         let d = self.input.doc;
-        if d.workspace().is_some_and(|w| d.is_ancestor(w, r)) {
+        if me.alpha <= 1e-4 || d.workspace().is_some_and(|w| d.is_ancestor(w, r)) {
             return;
         }
         let it = num(d, r, "ImageTransparency", 0.0);
@@ -5789,4 +5826,389 @@ mod layout_tests {
         out.textures_delta.clear();
     }
 
+    #[test]
+    fn canvas_group_full_transparency_culls_descendants() {
+        use rbx_dom_weak::types::Color3;
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let parent = doc.dom.insert(root, InstanceBuilder::new("Frame"));
+        let cg = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("CanvasGroup")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 10), UDim::new(0.0, 10)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 120), UDim::new(0.0, 80)))
+                .with_property("GroupTransparency", 1.0f32)
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+        let child_frame = doc.dom.insert(
+            cg,
+            InstanceBuilder::new("Frame")
+                .with_property("Size", UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 40)))
+                .with_property("BackgroundTransparency", 0.0f32)
+                .with_property("BorderSizePixel", 2i32),
+        );
+        doc.dom.insert(
+            child_frame,
+            InstanceBuilder::new("UIStroke")
+                .with_property("Thickness", 2.0f32)
+                .with_property("Color", Color3::new(1.0, 0.0, 0.0)),
+        );
+        doc.dom.insert(
+            cg,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Size", UDim2::new(UDim::new(0.0, 80), UDim::new(0.0, 24)))
+                .with_property("Text", "Hidden".to_string())
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+        let nested_cg = doc.dom.insert(
+            cg,
+            InstanceBuilder::new("CanvasGroup")
+                .with_property("Size", UDim2::new(UDim::new(0.0, 50), UDim::new(0.0, 50)))
+                .with_property("GroupTransparency", 0.0f32)
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+        doc.dom.insert(
+            nested_cg,
+            InstanceBuilder::new("UIBlur")
+                .with_property("Enabled", true)
+                .with_property("Transparency", 0.0f32),
+        );
+
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 200.0));
+        let mut input = DrawIn {
+            render_state: None,
+            doc: &doc,
+            cam: &cam,
+            rect,
+            store: &mut store,
+            doc_dir: None,
+            playing: false,
+            fixed_step: true,
+            roots: Default::default(),
+        };
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let mut walk = Walk {
+                gui: &mut gui,
+                ctx,
+                input: &mut input,
+                items: Vec::new(),
+                hits: Vec::new(),
+                seq: 0,
+                boxes: Vec::new(),
+                global_z: false,
+                abs_offset: [0.0; 2],
+                screen: Some(Pos2::ZERO),
+                cur: Ref::none(),
+                rec: Vec::new(),
+                replaying: 0,
+                table_cells: HashMap::new(),
+            };
+            walk.children(
+                parent,
+                rect,
+                Down {
+                    aff: Aff::ID,
+                    clip: rect,
+                    alpha: 1.0,
+                    tint: [1.0; 3],
+                    scale: 1.0,
+                    z: 0,
+                    turn: 0.0,
+                    interactable: true,
+                    scroll_ancestor: None,
+                },
+            );
+            assert!(walk.items.is_empty(), "GroupTransparency=1.0 must emit 0 draw items, got {}", walk.items.len());
+            assert!(walk.boxes.iter().any(|(k, _)| *k == cg), "CanvasGroup layout box should still be recorded");
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn nested_canvas_groups_multiply_tint_alpha_and_clip_descendants() {
+        use rbx_dom_weak::types::Color3;
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let parent = doc.dom.insert(root, InstanceBuilder::new("Frame"));
+        // Outer CanvasGroup: (10..110, 10..110), ClipsDescendants explicitly false (must still clip).
+        let outer = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("CanvasGroup")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 10), UDim::new(0.0, 10)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 100), UDim::new(0.0, 100)))
+                .with_property("ClipsDescendants", false)
+                .with_property("GroupTransparency", 0.5f32)
+                .with_property("GroupColor3", Color3::new(1.0, 0.5, 0.5))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        // Inner CanvasGroup: (30..150, 30..150) -> clipped intersection is (30..110, 30..110).
+        let inner = doc.dom.insert(
+            outer,
+            InstanceBuilder::new("CanvasGroup")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 120), UDim::new(0.0, 120)))
+                .with_property("ClipsDescendants", false)
+                .with_property("GroupTransparency", 0.5f32)
+                .with_property("GroupColor3", Color3::new(0.5, 1.0, 0.5))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        // Visible child with fill + border + UIStroke.
+        let child = doc.dom.insert(
+            inner,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 5), UDim::new(0.0, 5)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 40), UDim::new(0.0, 30)))
+                .with_property("BackgroundColor3", Color3::new(1.0, 1.0, 1.0))
+                .with_property("BackgroundTransparency", 0.0f32)
+                .with_property("BorderSizePixel", 2i32)
+                .with_property("BorderColor3", Color3::new(1.0, 1.0, 1.0)),
+        );
+        // Visible TextLabel child.
+        let label = doc.dom.insert(
+            inner,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 5), UDim::new(0.0, 40)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 20)))
+                .with_property("BackgroundTransparency", 1.0f32)
+                .with_property("Text", "Hi".to_string())
+                .with_property("TextColor3", Color3::new(1.0, 1.0, 1.0))
+                .with_property("TextTransparency", 0.0f32),
+        );
+        // Out-of-bounds child completely outside CanvasGroup clip rect.
+        let outside = doc.dom.insert(
+            inner,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 200), UDim::new(0.0, 200)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20)))
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(400.0, 400.0));
+        let mut input = DrawIn {
+            render_state: None,
+            doc: &doc,
+            cam: &cam,
+            rect,
+            store: &mut store,
+            doc_dir: None,
+            playing: false,
+            fixed_step: true,
+            roots: Default::default(),
+        };
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let mut walk = Walk {
+                gui: &mut gui,
+                ctx,
+                input: &mut input,
+                items: Vec::new(),
+                hits: Vec::new(),
+                seq: 0,
+                boxes: Vec::new(),
+                global_z: false,
+                abs_offset: [0.0; 2],
+                screen: Some(Pos2::ZERO),
+                cur: Ref::none(),
+                rec: Vec::new(),
+                replaying: 0,
+                table_cells: HashMap::new(),
+            };
+            walk.children(
+                parent,
+                rect,
+                Down {
+                    aff: Aff::ID,
+                    clip: rect,
+                    alpha: 1.0,
+                    tint: [1.0; 3],
+                    scale: 1.0,
+                    z: 0,
+                    turn: 0.0,
+                    interactable: true,
+                    scroll_ancestor: None,
+                },
+            );
+
+            // Expected combined alpha = 0.5 * 0.5 = 0.25, tint = [0.5, 0.5, 0.25].
+            let expected = rgba([0.5, 0.5, 0.25], 0.25);
+            let child_items: Vec<&Item> = walk.items.iter().filter(|it| it.by == child).collect();
+            assert!(!child_items.is_empty(), "child frame + border should emit items");
+            for it in &child_items {
+                assert!((it.clip.min.x - 30.0).abs() < 0.01);
+                assert!((it.clip.min.y - 30.0).abs() < 0.01);
+                assert!((it.clip.max.x - 110.0).abs() < 0.01);
+                assert!((it.clip.max.y - 110.0).abs() < 0.01);
+                if let Shape::Mesh(m) = &it.shape {
+                    assert!(m.vertices.iter().any(|v| v.color == expected), "expected tinted/faded vertex color {:?}, got {:?}", expected, m.vertices.first().map(|v| v.color));
+                }
+            }
+
+            let label_items: Vec<&Item> = walk.items.iter().filter(|it| it.by == label).collect();
+            assert!(!label_items.is_empty(), "label should emit text item");
+            for it in &label_items {
+                assert!(it.clip.min.x >= 30.0 - 0.01 && it.clip.max.x <= 110.0 + 0.01);
+                assert!(it.clip.min.y >= 30.0 - 0.01 && it.clip.max.y <= 110.0 + 0.01);
+                if let Shape::Text(ts) = &it.shape {
+                    assert_eq!(ts.fallback_color, expected);
+                }
+            }
+
+            assert!(walk.items.iter().all(|it| it.by != outside), "out-of-bounds CanvasGroup descendant must be culled");
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn uiblur_respects_enabled_transparency_and_canvas_group() {
+        use rbx_dom_weak::types::Color3;
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let parent = doc.dom.insert(root, InstanceBuilder::new("Frame"));
+        // Solid white backdrop behind all UIBlur hosts so desktop blur has behind-items to sample.
+        let backdrop = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("Frame")
+                .with_property("Size", UDim2::new(UDim::new(0.0, 200), UDim::new(0.0, 200)))
+                .with_property("BackgroundColor3", Color3::new(1.0, 1.0, 1.0))
+                .with_property("BackgroundTransparency", 0.0f32),
+        );
+        // Host 1: UIBlur Enabled = false -> 0 items emitted (BackgroundTransparency = 1.0).
+        let host_disabled = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 10), UDim::new(0.0, 10)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 60)))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        doc.dom.insert(
+            host_disabled,
+            InstanceBuilder::new("UIBlur")
+                .with_property("Enabled", false)
+                .with_property("Transparency", 0.0f32),
+        );
+        // Host 2: UIBlur Transparency = 1.0 -> 0 items emitted.
+        let host_transparent = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 80), UDim::new(0.0, 10)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 60), UDim::new(0.0, 60)))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        doc.dom.insert(
+            host_transparent,
+            InstanceBuilder::new("UIBlur")
+                .with_property("Enabled", true)
+                .with_property("Transparency", 1.0f32),
+        );
+        // Host 3: Enabled UIBlur inside a tinted, half-transparent CanvasGroup (clipped to 20..90).
+        let cg = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("CanvasGroup")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 20)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 70), UDim::new(0.0, 70)))
+                .with_property("GroupTransparency", 0.5f32)
+                .with_property("GroupColor3", Color3::new(0.5, 1.0, 0.5))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        let host_active = doc.dom.insert(
+            cg,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 0)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 120), UDim::new(0.0, 120)))
+                .with_property("BackgroundTransparency", 1.0f32),
+        );
+        doc.dom.insert(
+            host_active,
+            InstanceBuilder::new("UIBlur")
+                .with_property("Enabled", true)
+                .with_property("Transparency", 0.0f32)
+                .with_property("Color", Color3::new(1.0, 0.5, 0.5))
+                .with_property("Strength", Enum::from_u32(0)),
+        );
+
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 200.0));
+        let mut input = DrawIn {
+            render_state: None,
+            doc: &doc,
+            cam: &cam,
+            rect,
+            store: &mut store,
+            doc_dir: None,
+            playing: false,
+            fixed_step: true,
+            roots: Default::default(),
+        };
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let mut walk = Walk {
+                gui: &mut gui,
+                ctx,
+                input: &mut input,
+                items: Vec::new(),
+                hits: Vec::new(),
+                seq: 0,
+                boxes: Vec::new(),
+                global_z: false,
+                abs_offset: [0.0; 2],
+                screen: Some(Pos2::ZERO),
+                cur: Ref::none(),
+                rec: Vec::new(),
+                replaying: 0,
+                table_cells: HashMap::new(),
+            };
+            walk.children(
+                parent,
+                rect,
+                Down {
+                    aff: Aff::ID,
+                    clip: rect,
+                    alpha: 1.0,
+                    tint: [1.0; 3],
+                    scale: 1.0,
+                    z: 0,
+                    turn: 0.0,
+                    interactable: true,
+                    scroll_ancestor: None,
+                },
+            );
+
+            assert!(walk.items.iter().all(|it| it.by != host_disabled), "UIBlur Enabled=false must emit 0 items");
+            assert!(walk.items.iter().all(|it| it.by != host_transparent), "UIBlur Transparency=1.0 must emit 0 items");
+
+            // Backdrop sibling clip must remain intact.
+            let bg_item = walk.items.iter().find(|it| it.by == backdrop).expect("backdrop item");
+            assert_eq!(bg_item.clip, rect);
+
+            // Active UIBlur inside CanvasGroup must emit items clipped to CanvasGroup bounds (20..90)
+            // and modulated by combined tint (0.5, 0.5, 0.25) and GroupTransparency (alpha 0.5).
+            let blur_items: Vec<&Item> = walk.items.iter().filter(|it| it.by == host_active).collect();
+            assert!(!blur_items.is_empty(), "enabled UIBlur should emit blur items");
+            for it in &blur_items {
+                assert!(it.clip.min.x >= 20.0 - 0.01 && it.clip.max.x <= 90.0 + 0.01);
+                assert!(it.clip.min.y >= 20.0 - 0.01 && it.clip.max.y <= 90.0 + 0.01);
+            }
+            if let Shape::Mesh(m) = &blur_items[0].shape {
+                let c = m.vertices[0].color;
+                // First tap has a = 0.5, tint = [0.5, 0.5, 0.25] -> premultiplied ~(64, 64, 32, 128) on desktop,
+                // or frosted quad with keep * 0.45 on android. Either way blue < green and alpha <= 128.
+                assert!(c.a() <= 128 && c.a() > 0, "expected attenuated alpha, got {:?}", c);
+                assert!(c.b() < c.g(), "expected CanvasGroup * UIBlur tint attenuation on blue channel, got {:?}", c);
+            }
+        });
+        out.textures_delta.clear();
+    }
 }
+

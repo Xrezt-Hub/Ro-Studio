@@ -21,6 +21,7 @@ pub mod audio;
 pub mod audio_dsp;
 pub mod audio_scene;
 pub mod audio_capture;
+pub mod audio_stream;
 pub mod avatar;
 pub mod gui;
 pub mod gui_modal;
