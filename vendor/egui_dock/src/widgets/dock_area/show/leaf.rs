@@ -1246,9 +1246,9 @@ impl<Tab> DockArea<'_, Tab> {
         };
 
         let alpha_factor = if response.hovered() {
-            0.80 + 0.20 * active_t
+            0.92 + 0.08 * active_t
         } else {
-            0.46 + 0.54 * active_t
+            0.72 + 0.28 * active_t
         };
         let bg_fill = tab_style.bg_fill.linear_multiply(alpha_factor);
         let outline_color = tab_style.outline_color.linear_multiply(alpha_factor);

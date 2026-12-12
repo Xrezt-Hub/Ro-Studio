@@ -765,7 +765,7 @@ impl Editor {
         ui.horizontal(|ui| {
             let row_avail_w = ui.available_width().max(96.0);
             let compact_hdr = row_avail_w < 190.0;
-            ui.spacing_mut().item_spacing.x = if compact_hdr { 3.0 } else { 4.0 };
+            ui.spacing_mut().item_spacing.x = 4.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let active = self.explorer.multi_select;
                 let text_col = if active { pal.text_on_accent } else { pal.text };
@@ -778,7 +778,7 @@ impl Editor {
                 let pad_x = if compact_hdr { 4.0 } else { 6.0 };
                 let gap = if compact_hdr { 3.0 } else { 4.0 };
                 let btn_w = pad_x + box_sz + gap + label_galley.size().x + pad_x;
-                let btn_h = ui.spacing().interact_size.y.max(20.0);
+                let btn_h = 26.0;
                 let (btn_rect, btn_resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
                 let btn_resp = btn_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -795,8 +795,8 @@ impl Editor {
                 } else {
                     Stroke::new(1.0, pal.border)
                 };
-                ui.painter().rect_filled(btn_rect, 4.0, btn_fill);
-                ui.painter().rect_stroke(btn_rect, 4.0, btn_stroke, egui::StrokeKind::Inside);
+                ui.painter().rect_filled(btn_rect, 6.0, btn_fill);
+                ui.painter().rect_stroke(btn_rect, 6.0, btn_stroke, egui::StrokeKind::Inside);
                 let cb_rect = Rect::from_center_size(
                     Pos2::new(btn_rect.min.x + pad_x + box_sz * 0.5, btn_rect.center().y),
                     Vec2::splat(box_sz),
@@ -813,14 +813,14 @@ impl Editor {
                 }
 
                 // Recent searches history popover button (compact icon button right beside search box).
-                let hist_h = ui.spacing().interact_size.y.max(20.0);
-                let (hist_rect, hist_resp) = ui.allocate_exact_size(Vec2::new(20.0, hist_h), Sense::click());
+                let hist_h = 26.0;
+                let (hist_rect, hist_resp) = ui.allocate_exact_size(Vec2::new(22.0, hist_h), Sense::click());
                 let hist_resp = hist_resp
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text("Recent searches & filter syntax");
                 let hist_fill = if hist_resp.hovered() { pal.pill_hover } else { pal.pill_bg };
-                ui.painter().rect_filled(hist_rect, 4.0, hist_fill);
-                ui.painter().rect_stroke(hist_rect, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                ui.painter().rect_filled(hist_rect, 6.0, hist_fill);
+                ui.painter().rect_stroke(hist_rect, 6.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
                 let hist_icon = Rect::from_center_size(hist_rect.center(), Vec2::splat(12.0));
                 rostudio_engine::ti::paint(
                     ui.painter(),
@@ -883,7 +883,9 @@ impl Editor {
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.explorer.filter)
                         .hint_text("Search (is:, Prop=, tag:, Path.**)")
-                        .desired_width(search_w),
+                        .desired_width(search_w)
+                        .min_size(egui::vec2(search_w, 26.0))
+                        .margin(egui::Margin::symmetric(8, 5)),
                 );
                 self.ui_rects.insert("explorer.search", r.rect);
                 if r.lost_focus() && !self.explorer.filter.trim().is_empty() {

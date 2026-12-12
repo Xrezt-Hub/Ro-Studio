@@ -286,7 +286,7 @@ pub fn obsidian_palette() -> ThemePalette {
         // Scrollbars & Controls
         scrollbar_bg: rgb(0x0A, 0x0B, 0x0F),
         scrollbar_thumb: rgb(0x2E, 0x31, 0x42),
-        checkbox_bg: rgb(0x16, 0x18, 0x20),
+        checkbox_bg: rgb(0x22, 0x26, 0x34),
         slider_track: rgb(0x23, 0x25, 0x31),
         slider_fill: rgb(0xF4, 0xF5, 0xF8),
 
@@ -960,7 +960,7 @@ pub fn visuals_for(p: &ThemePalette) -> egui::Visuals {
         &mut v.widgets.active,
         &mut v.widgets.open,
     ] {
-        w.corner_radius = CornerRadius::same(8);
+        w.corner_radius = CornerRadius::same(6);
     }
     v
 }
@@ -1012,8 +1012,9 @@ pub fn dock_style_for_style(style: &egui::Style) -> egui_dock::Style {
         sw: 0,
         se: 0,
     };
-    // Studio's panels have a full-width title bar with the name centred.
-    s.tab_bar.fill_tab_bar = true;
+    // Left-align tabs consistently across single-tab and multi-tab dock panels.
+    s.tab_bar.fill_tab_bar = false;
+    s.tab.spacing = 4.0;
     s.tab.active.bg_fill = p.tab_active;
     s.tab.active.text_color = p.text;
     s.tab.active.outline_color = p.border;

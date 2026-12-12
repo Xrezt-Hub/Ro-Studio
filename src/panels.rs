@@ -101,6 +101,7 @@ pub const PLACEMENTS: &[Placement] = &[
     row("properties", "Properties", Right, &[TabWith("asset_manager"), TabWith("terrain_editor")], 0.24),
     row("asset_manager", "Asset Manager", Right, &[TabWith("properties"), TabWith("terrain_editor")], 0.24),
     row("terrain_editor", "Terrain Editor", Right, &[TabWith("properties"), TabWith("asset_manager")], 0.24),
+    row("assistant", "Assistant", Right, &[TabWith("properties"), TabWith("asset_manager"), TabWith("terrain_editor")], 0.26),
     row("file_sync", "File Sync", Right, &[TabWith("properties")], 0.24),
     row("tag_editor", "Tag Editor", Right, &[], 0.2),
     row("collision_groups", "Collision Groups", Right, &[], 0.24),
@@ -213,6 +214,7 @@ pub fn tab_icon_name(key: &str) -> &'static str {
         "microprofiler" | "perf_diagnostics" => "gauge",
         "find_in_place" | "find_replace" => "search",
         "mcp" => "plug",
+        "assistant" => "sparkles",
         "command_bar" => "terminal",
         "breakpoints" => "point",
         "call_stack" => "stack-2",
@@ -237,6 +239,7 @@ pub fn default_rail_side(key: &str) -> RailSide {
         | "asset_manager"
         | "terrain_editor"
         | "file_sync"
+        | "assistant"
         | "mcp"
         | "avatar_settings"
         | "character_builder"

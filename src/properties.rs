@@ -728,7 +728,8 @@ impl Editor {
         // Studio: the filter field always, its shortcut in the hint; the
         // selection's class and name are in the panel's title.
         ui.horizontal(|ui| {
-            let clear_w = if self.props.filter.is_empty() { 0.0 } else { 28.0 };
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let clear_w = if self.props.filter.is_empty() { 0.0 } else { 30.0 };
             let avail = ui.available_width();
             let filter_w = (avail - clear_w - 2.0).clamp(48.0, avail.max(48.0));
             let hint = if avail < 210.0 {
@@ -740,9 +741,20 @@ impl Editor {
                 egui::TextEdit::singleline(&mut self.props.filter)
                     .id(egui::Id::new(PROPS_FILTER_ID))
                     .hint_text(hint)
-                    .desired_width(filter_w),
+                    .desired_width(filter_w)
+                    .min_size(egui::vec2(filter_w, 26.0))
+                    .margin(egui::Margin::symmetric(8, 5)),
             );
-            if !self.props.filter.is_empty() && ui.small_button("×").on_hover_text("Clear filter").clicked() {
+            if !self.props.filter.is_empty()
+                && ui
+                    .add(
+                        egui::Button::new("×")
+                            .min_size(egui::vec2(26.0, 26.0))
+                            .corner_radius(egui::CornerRadius::same(6)),
+                    )
+                    .on_hover_text("Clear filter")
+                    .clicked()
+            {
                 self.props.filter.clear();
             }
         });
