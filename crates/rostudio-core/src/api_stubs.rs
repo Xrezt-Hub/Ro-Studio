@@ -624,7 +624,7 @@ pub static STUBS: [Stub; 4642] = [
     Stub { class: "AudioStreamReader", member: "WiringChanged", kind: Kind::Event, read_only: false, default: "" },
     Stub { class: "AudioStreamWriter", member: "AvailableSpace", kind: Kind::Property, read_only: true, default: "48000" },
     Stub { class: "AudioStreamWriter", member: "BufferSize", kind: Kind::Property, read_only: false, default: "48000" },
-    Stub { class: "AudioStreamWriter", member: "ChannelCount", kind: Kind: Kind::Property, read_only: false, default: "1" },
+    Stub { class: "AudioStreamWriter", member: "ChannelCount", kind: Kind::Property, read_only: false, default: "1" },
     Stub { class: "AudioStreamWriter", member: "SamplesAvailable", kind: Kind::Property, read_only: true, default: "0" },
     Stub { class: "AudioStreamWriter", member: "SamplingRate", kind: Kind::Property, read_only: false, default: "48000" },
     Stub { class: "AudioStreamWriter", member: "Flush", kind: Kind::Function, read_only: false, default: "nil" },
