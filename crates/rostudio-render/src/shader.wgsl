@@ -811,7 +811,7 @@ fn local_light(l: Light, world: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
         // Spot / surface: inside the cone (Angle is the full cone), fading
         // as the square of the way from its edge to its axis.
         let c = dot(-dir, l.dir.xyz);
-        let cone = clamp((c - l.dir.w) / max(1.0 - l.dir.w, 1e-3), 0.0, 1.0);
+        let cone = clamp((c - l.dir.w) / max(1.0 - l.dir.w, 1e-5), 0.0, 1.0);
         k *= cone * cone;
         if (kind > 1.5) {
             // Surface lights shine from the whole face: wrapped by its size.
