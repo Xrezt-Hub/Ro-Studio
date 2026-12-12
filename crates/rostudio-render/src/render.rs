@@ -1681,6 +1681,10 @@ impl GrassRange {
 struct TerrainChunk {
     grass_ranges: Vec<GrassRange>,
     diagnostic_positions: Vec<[f32; 3]>,
+    /// Retained world-space vertices only for far-origin chunks so they can be
+    /// re-shifted cleanly when the floating render origin moves.
+    world_verts: Vec<rostudio_core::terrain::TerrainVertex>,
+    uploaded_origin: Vec3,
     vbuf: wgpu::Buffer,
     capacity: u64,
     count: u32,
@@ -1743,6 +1747,7 @@ fn upsert_terrain_chunk(
     verts: &[rostudio_core::terrain::TerrainVertex],
     label: &str,
     compute_wind_pad: bool,
+    render_origin: Vec3,
 ) -> bool {
     if verts.is_empty() {
         if let Some(old) = map.remove(&key) {
@@ -1769,7 +1774,24 @@ fn upsert_terrain_chunk(
     }
     static CULL_EXPORT_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let want_diag = *CULL_EXPORT_ON.get_or_init(|| std::env::var_os("ROSTUDIO_CULL_EXPORT").is_some());
-    let bytes: &[u8] = bytemuck::cast_slice(verts);
+    let keep_world = render_origin != Vec3::ZERO
+        || lo.length_squared() > crate::camera::FarOrigin::THRESHOLD_SQ
+        || hi.length_squared() > crate::camera::FarOrigin::THRESHOLD_SQ;
+    let shifted_storage: Vec<rostudio_core::terrain::TerrainVertex>;
+    let upload_verts: &[rostudio_core::terrain::TerrainVertex] = if render_origin != Vec3::ZERO {
+        shifted_storage = verts
+            .iter()
+            .map(|v| {
+                let mut sv = *v;
+                sv.pos = crate::camera::shifted_pos(Vec3::from(v.pos), render_origin).to_array();
+                sv
+            })
+            .collect();
+        &shifted_storage
+    } else {
+        verts
+    };
+    let bytes: &[u8] = bytemuck::cast_slice(upload_verts);
     let needed = bytes.len() as u64;
     let max_keep = needed.saturating_mul(4).max(64 * 1024);
     if let Some(chunk) = map.get_mut(&key) {
@@ -1788,6 +1810,11 @@ fn upsert_terrain_chunk(
         } else {
             chunk.diagnostic_positions.clear();
         }
+        chunk.world_verts.clear();
+        if keep_world {
+            chunk.world_verts.extend_from_slice(verts);
+        }
+        chunk.uploaded_origin = render_origin;
         chunk.count = verts.len() as u32;
         chunk.lo = lo;
         chunk.hi = hi;
@@ -1799,6 +1826,8 @@ fn upsert_terrain_chunk(
             TerrainChunk {
                 grass_ranges: Vec::new(),
                 diagnostic_positions: if want_diag { verts.iter().map(|v| v.pos).collect() } else { Vec::new() },
+                world_verts: if keep_world { verts.to_vec() } else { Vec::new() },
+                uploaded_origin: render_origin,
                 vbuf,
                 capacity,
                 count: verts.len() as u32,
@@ -1809,6 +1838,32 @@ fn upsert_terrain_chunk(
         );
     }
     true
+}
+
+fn sync_terrain_origin(
+    queue: &wgpu::Queue,
+    map: &mut rustc_hash::FxHashMap<[i32; 3], TerrainChunk>,
+    origin: Vec3,
+) {
+    let mut shifted: Vec<rostudio_core::terrain::TerrainVertex> = Vec::new();
+    for chunk in map.values_mut() {
+        if chunk.uploaded_origin == origin || chunk.world_verts.is_empty() {
+            continue;
+        }
+        if origin == Vec3::ZERO {
+            queue.write_buffer(&chunk.vbuf, 0, bytemuck::cast_slice(&chunk.world_verts));
+        } else {
+            shifted.clear();
+            shifted.reserve(chunk.world_verts.len());
+            for v in &chunk.world_verts {
+                let mut sv = *v;
+                sv.pos = crate::camera::shifted_pos(Vec3::from(v.pos), origin).to_array();
+                shifted.push(sv);
+            }
+            queue.write_buffer(&chunk.vbuf, 0, bytemuck::cast_slice(&shifted));
+        }
+        chunk.uploaded_origin = origin;
+    }
 }
 
 /// Layers with their own Studio material constants in `MaterialArrays::params`.
@@ -3999,6 +4054,9 @@ struct FrameScratch {
     lshadow_slots: Vec<(usize, usize)>,
     lshadow_near: Vec<usize>,
     lshadow_near_cutout: Vec<usize>,
+    shifted_lights: Vec<LightRaw>,
+    shifted_lines: Vec<LineVertex>,
+    shifted_static: Vec<InstanceRaw>,
 }
 
 impl FrameScratch {
@@ -4032,6 +4090,9 @@ impl FrameScratch {
         self.lshadow_slots.clear();
         self.lshadow_near.clear();
         self.lshadow_near_cutout.clear();
+        self.shifted_lights.clear();
+        self.shifted_lines.clear();
+        self.shifted_static.clear();
     }
 
     fn shrink(&mut self) {
@@ -4067,6 +4128,9 @@ impl FrameScratch {
         self.lshadow_slots.shrink_to_fit();
         self.lshadow_near.shrink_to_fit();
         self.lshadow_near_cutout.shrink_to_fit();
+        self.shifted_lights.shrink_to_fit();
+        self.shifted_lines.shrink_to_fit();
+        self.shifted_static.shrink_to_fit();
     }
 }
 
@@ -4102,8 +4166,12 @@ pub struct Renderer {
     highlight: [Option<crate::highlight::HighlightPass>; 3],
     /// 3D viewport adornments (collaborator camera gizmos, adorn.rs).
     adorn: [Option<crate::adorn::AdornPass>; 3],
-    /// The last frame's view-projection (Highlights draw with it).
+    /// The last frame's world-space view-projection (adornments / legacy callers).
     last_view_proj: Mat4,
+    /// The last frame's camera-relative view-projection (matches the active depth buffer).
+    last_render_view_proj: Mat4,
+    /// Active floating-origin offset (`Vec3::ZERO` within `FarOrigin::THRESHOLD`).
+    render_origin: Vec3,
     /// SurfaceGuis / BillboardGuis tested against the scene's depth (round 23).
     world_gui: [Option<crate::world_gui::WorldGuiPass>; 3],
     /// Terrain water (round 24, water.rs).
@@ -4939,6 +5007,8 @@ impl Renderer {
             highlight: [None, None, None],
             adorn: [None, None, None],
             last_view_proj: Mat4::IDENTITY,
+            last_render_view_proj: Mat4::IDENTITY,
+            render_origin: Vec3::ZERO,
             glass_layout,
             material_epoch: Instant::now(),
             shadow,
@@ -5788,6 +5858,7 @@ impl Renderer {
             verts,
             "terrain chunk",
             false,
+            self.render_origin,
         ) {
             self.static_gen += 1;
             self.caster_gen += 1;
@@ -5820,6 +5891,7 @@ impl Renderer {
             verts,
             "terrain grass",
             true,
+            self.render_origin,
         ) {
             self.static_gen += 1;
             self.caster_gen += 1;
@@ -6934,7 +7006,7 @@ impl Renderer {
                         continue;
                     }
                     let Some(m) = self.meshes.get(mesh_slot(d)) else { continue };
-                    let raw = to_raw(d, 0.0);
+                    let raw = to_raw_with_origin(d, 0.0, self.render_origin);
                     let bias = item.bias;
                     meshes.push((m, crate::highlight::Inst { r0: raw.r0, r1: raw.r1, r2: raw.r2, size: [raw.size[0], raw.size[1], raw.size[2], bias] }));
                 }
@@ -6944,11 +7016,11 @@ impl Renderer {
             }
         }
         if self.batch_frame_submit {
-            if let Some(cmd) = pass.draw_cmd(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_view_proj, &work) {
+            if let Some(cmd) = pass.draw_cmd(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_render_view_proj, &work) {
                 self.pending_cmds.push(cmd);
             }
         } else {
-            pass.draw(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_view_proj, &work);
+            pass.draw(&rs.device, &rs.queue, t.size, t.samples, &t.depth, &t.display_view, self.last_render_view_proj, &work);
         }
     }
 
@@ -7104,7 +7176,18 @@ impl Renderer {
         // cam_pos.w is unused by the camera math. Keep material animation
         // continuous across scene rebuilds, independently of lighting time.
         let mut globals = frame.globals;
-        self.last_view_proj = Mat4::from_cols_array_2d(&frame.globals.view_proj);
+        let world_view_proj = Mat4::from_cols_array_2d(&frame.globals.view_proj);
+        self.last_view_proj = world_view_proj;
+        let cam = Vec3::new(
+            frame.globals.cam_pos[0],
+            frame.globals.cam_pos[1],
+            frame.globals.cam_pos[2],
+        );
+        let far_origin = crate::camera::FarOrigin::snapped(cam, crate::camera::FarOrigin::SNAP_CELL);
+        let origin = far_origin.origin();
+        let cam_rel = far_origin.shift_pos(cam);
+        let render_view_proj = far_origin.shift_view_proj(world_view_proj);
+        self.last_render_view_proj = render_view_proj;
         static RENDER_DIAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         if *RENDER_DIAG.get_or_init(|| std::env::var_os("ROSTUDIO_RENDER_DIAGNOSTICS").is_some()) {
             static LAST: std::sync::Mutex<Option<[f32; 4]>> = std::sync::Mutex::new(None);
@@ -7152,8 +7235,57 @@ impl Renderer {
         globals.params[0] = globals.params[0].min(n_lights as f32);
         globals.low_outdoor[3] = self.sky_tex.mip_level_count().saturating_sub(1) as f32;
         globals.fog_color[3] = (env_probe_gpu::LEVELS - 1) as f32;
-        queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         self.vf.base = Some(globals);
+        let gpu_cascades = if far_origin.is_active() {
+            frame.sun_cascades.map(|mut c| {
+                c.centre = far_origin.shift_pos(c.centre);
+                c
+            })
+        } else {
+            frame.sun_cascades
+        };
+        if far_origin.is_active() {
+            globals.view_proj = render_view_proj.to_cols_array_2d();
+            globals.cam_pos[0] = cam_rel.x;
+            globals.cam_pos[1] = cam_rel.y;
+            globals.cam_pos[2] = cam_rel.z;
+            if globals.sun_sphere.iter().any(|s| s[3] > 0.0) {
+                let (sun_casc, sun_sphere, _) = crate::sun_shadow::uniforms(&gpu_cascades);
+                globals.sun_casc = sun_casc;
+                globals.sun_sphere = sun_sphere;
+            } else {
+                for ci in 0..crate::sun_shadow::CASCADES {
+                    let m = Mat4::from_cols_array_2d(&globals.sun_casc[ci]);
+                    globals.sun_casc[ci] = far_origin.shift_view_proj(m).to_cols_array_2d();
+                    let s = far_origin.shift_pos(Vec3::from_slice(&globals.sun_sphere[ci][..3]));
+                    globals.sun_sphere[ci][0] = s.x;
+                    globals.sun_sphere[ci][1] = s.y;
+                    globals.sun_sphere[ci][2] = s.z;
+                }
+            }
+            if globals.lightgrid[3] > 0.0 {
+                let lg = glam::DVec3::new(
+                    f64::from(globals.lightgrid[0]),
+                    f64::from(globals.lightgrid[1]),
+                    f64::from(globals.lightgrid[2]),
+                ) - origin.as_dvec3() * 0.25;
+                globals.lightgrid[0] = lg.x as f32;
+                globals.lightgrid[1] = lg.y as f32;
+                globals.lightgrid[2] = lg.z as f32;
+            }
+            if globals.lightocc[3] > 0.0 {
+                let inv_v = 1.0 / f64::from(globals.lightocc[3]);
+                let lo = glam::DVec3::new(
+                    f64::from(globals.lightocc[0]),
+                    f64::from(globals.lightocc[1]),
+                    f64::from(globals.lightocc[2]),
+                ) - origin.as_dvec3() * inv_v;
+                globals.lightocc[0] = lo.x as f32;
+                globals.lightocc[1] = lo.y as f32;
+                globals.lightocc[2] = lo.z as f32;
+            }
+        }
+        queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
         self.gui_fog = Self::gui_fog(&frame.globals);
         self.gui_exposure = frame.globals.params[1];
         self.gui_lightgrid = frame.globals.lightgrid;
@@ -7164,6 +7296,8 @@ impl Renderer {
             ..Default::default()
         };
 
+        let origin_changed = origin != self.render_origin;
+        self.render_origin = origin;
         self.requeue_quiet();
         // New parts join the static batches once they've settled.
         let settled = self
@@ -7182,17 +7316,28 @@ impl Renderer {
             stats.rebuilds += 1;
         }
         self.flush_static_writes(queue);
+        if origin_changed {
+            if !self.st.raw.is_empty() {
+                if origin == Vec3::ZERO {
+                    queue.write_buffer(&self.static_buf, 0, bytemuck::cast_slice(&self.st.raw));
+                } else {
+                    shift_raw_slice(&self.st.raw, origin, &mut self.scratch.shifted_static);
+                    queue.write_buffer(&self.static_buf, 0, bytemuck::cast_slice(&self.scratch.shifted_static));
+                }
+            }
+            sync_terrain_origin(queue, &mut self.terrain_chunks, origin);
+            sync_terrain_origin(queue, &mut self.terrain_grass, origin);
+            self.last_instance_bytes.clear();
+            self.last_lights_bytes.clear();
+            self.last_lines_bytes.clear();
+        }
         let dirty = std::mem::take(&mut self.st.caster_dirty);
         self.sun_cache.invalidate(&dirty);
 
-        let cam = Vec3::new(
-            frame.globals.cam_pos[0],
-            frame.globals.cam_pos[1],
-            frame.globals.cam_pos[2],
-        );
         let planes = frustum(frame.cull_view_proj);
         let tan_half_fov = (frame.fov_y * 0.5).tan();
         let mesh_lod_view = MeshLodView::new(cam, tan_half_fov);
+        let mesh_lod_view_rel = MeshLodView::new(cam_rel, tan_half_fov);
         let scene_lod_in_box = |key: (usize, usize), instances: &[InstanceRaw], bounds: (Vec3, Vec3)| {
             self.meshes.get(key.0).map_or(0, |mesh| mesh.scene_lod_in_box(mesh_lod_view, instances, Some(bounds)))
         };
@@ -7452,7 +7597,7 @@ impl Renderer {
                 } else {
                     item.bias
                 };
-                let raw = to_raw(d, draw_bias);
+                let raw = to_raw_with_origin(d, draw_bias, origin);
                 // (a skinned mesh's vertices can leave its box)
                 let see_bound = |b: &mut SeeBounds| {
                     if self.meshes.get(mesh_slot(d)).is_some_and(|m| m.storage) {
@@ -7504,9 +7649,9 @@ impl Renderer {
         // cycle permutation preserves each scratch Vec's allocated capacity).
         let sort_order = &mut scratch.sort_order;
         let dyn_bucket = |r: &InstanceRaw| -> u32 {
-            let dx = r.r0[3] - cam.x;
-            let dy = r.r1[3] - cam.y;
-            let dz = r.r2[3] - cam.z;
+            let dx = r.r0[3] - cam_rel.x;
+            let dy = r.r1[3] - cam_rel.y;
+            let dz = r.r2[3] - cam_rel.z;
             ((dx * dx + dy * dy + dz * dz).min(1.0e12) as u32) >> 10
         };
         sort_stable_by_with_order(dyn_opaque, sort_order, |a, b| {
@@ -7533,7 +7678,7 @@ impl Renderer {
                 .overlay
                 .iter()
                 .filter(|d| shows(d))
-                .map(|d| (draw_key(d), to_raw(&PartDraw { hover: true, ..*d }, 0.0))),
+                .map(|d| (draw_key(d), to_raw_with_origin(&PartDraw { hover: true, ..*d }, 0.0, origin))),
         );
         let raw_total = dyn_opaque.len()
             + dyn_cutout.len()
@@ -7593,7 +7738,7 @@ impl Renderer {
                     continue;
                 }
                 let at = base + i as u32;
-                let pos = Vec3::new(raw.r0[3], raw.r1[3], raw.r2[3]);
+                let pos = Vec3::new(raw.r0[3], raw.r1[3], raw.r2[3]) + origin;
                 let rad = Vec3::new(raw.size[0], raw.size[1], raw.size[2]).length() * 0.5;
                 match out.last_mut() {
                     Some(l) if l.0 == k && l.2 == at => {
@@ -7655,7 +7800,20 @@ impl Renderer {
             self.last_lines_bytes.clear();
         }
         if !frame.lines.is_empty() {
-            let bytes: &[u8] = bytemuck::cast_slice(frame.lines);
+            let upload_lines: &[LineVertex] = if far_origin.is_active() {
+                scratch.shifted_lines.clear();
+                scratch.shifted_lines.reserve(frame.lines.len());
+                for v in frame.lines {
+                    scratch.shifted_lines.push(LineVertex {
+                        pos: far_origin.shift_pos(Vec3::from_array(v.pos)).to_array(),
+                        color: v.color,
+                    });
+                }
+                &scratch.shifted_lines
+            } else {
+                frame.lines
+            };
+            let bytes: &[u8] = bytemuck::cast_slice(upload_lines);
             if bytes.len() <= 64 * 1024 {
                 if self.last_lines_bytes.as_slice() != bytes {
                     queue.write_buffer(&self.line_buf, 0, bytes);
@@ -7671,7 +7829,22 @@ impl Renderer {
         drop(r_scope);
         self.gui_n_lights = n_lights as u32;
         if n_lights > 0 {
-            let bytes: &[u8] = bytemuck::cast_slice(&frame.lights[..n_lights]);
+            let upload_lights: &[LightRaw] = if far_origin.is_active() {
+                scratch.shifted_lights.clear();
+                scratch.shifted_lights.reserve(n_lights);
+                for l in &frame.lights[..n_lights] {
+                    let mut sl = *l;
+                    let p = far_origin.shift_pos(Vec3::from_slice(&l.pos_range[..3]));
+                    sl.pos_range[0] = p.x;
+                    sl.pos_range[1] = p.y;
+                    sl.pos_range[2] = p.z;
+                    scratch.shifted_lights.push(sl);
+                }
+                &scratch.shifted_lights
+            } else {
+                &frame.lights[..n_lights]
+            };
+            let bytes: &[u8] = bytemuck::cast_slice(upload_lights);
             if self.last_lights_bytes.as_slice() != bytes {
                 queue.write_buffer(&self.lights_buf, 0, bytes);
                 self.last_lights_bytes.clear();
@@ -7707,9 +7880,9 @@ impl Renderer {
         }
         let sun_dyn_gen = self.dyn_caster_gen.wrapping_add(self.grass_shadow_gen);
         let sun_due = if let (true, Some(sun)) = (shadows_on, self.sun.as_mut()) {
-            let due = sun.plan(&frame.sun_cascades, scene_gen, sun_dyn_gen, has_dyn_shadow_casters || grass_cam_moved || skin_active);
+            let due = sun.plan(&gpu_cascades, scene_gen, sun_dyn_gen, has_dyn_shadow_casters || grass_cam_moved || skin_active);
             if due.iter().any(|&d| d) {
-                sun.upload_if_changed(queue, &frame.sun_cascades);
+                sun.upload_if_changed(queue, &gpu_cascades);
             }
             due
         } else {
@@ -7736,7 +7909,7 @@ impl Renderer {
             self.ensure_light_shadow_pipelines();
         }
         let scene_lod = |key: (usize, usize), instances: &[InstanceRaw]| {
-            self.meshes.get(key.0).map_or(0, |mesh| mesh.scene_lod(mesh_lod_view, instances))
+            self.meshes.get(key.0).map_or(0, |mesh| mesh.scene_lod(mesh_lod_view_rel, instances))
         };
 
         let Some(target) = self.target.as_ref() else {
@@ -7776,7 +7949,7 @@ impl Renderer {
         }
         crate::gpu_timing::mark(&mut encoder, "gpu: clouds");
         let r_scope = rostudio_core::bench::scope("r_sun_encode");
-        for (ci, cascade) in frame.sun_cascades.iter().enumerate() {
+        for (ci, (cascade, gpu_cascade)) in frame.sun_cascades.iter().zip(gpu_cascades.iter()).enumerate() {
             if !sun_due[ci] {
                 continue;
             }
@@ -8100,9 +8273,9 @@ impl Renderer {
                     // (in-place caster writes are handled by their spheres)
                     let global = scene_gen.wrapping_sub(self.caster_flushes);
                     (global, side, &shadow_ranges, &shadow_cutout_ranges, self.mesh_gen).hash(&mut h);
-                    cascade.view_proj().to_cols_array().map(f32::to_bits).hash(&mut h);
-                    cascade.caster_view_proj().to_cols_array().map(f32::to_bits).hash(&mut h);
-                    cascade.centre.to_array().map(f32::to_bits).hash(&mut h);
+                    gpu_cascade.view_proj().to_cols_array().map(f32::to_bits).hash(&mut h);
+                    gpu_cascade.caster_view_proj().to_cols_array().map(f32::to_bits).hash(&mut h);
+                    gpu_cascade.centre.to_array().map(f32::to_bits).hash(&mut h);
                     h.finish()
                 };
                 let slot = self.sun_cache.slot(device, ci, side);
@@ -8127,7 +8300,7 @@ impl Renderer {
                 draw_moving(&mut pass);
             }
             crate::gpu_timing::mark(&mut encoder, if ci == 0 { "gpu: sun cascade 0 draw" } else { "gpu: sun cascade 1-3 draw" });
-            sun.blur(&mut encoder, cascade, ci);
+            sun.blur(&mut encoder, gpu_cascade, ci);
             crate::gpu_timing::mark(&mut encoder, "gpu: sun blur");
         }
         crate::gpu_timing::mark(&mut encoder, "gpu: sun shadows");
@@ -8152,6 +8325,7 @@ impl Renderer {
                     use std::hash::{Hash, Hasher};
                     let mut h = std::collections::hash_map::DefaultHasher::new();
                     self.caster_gen.hash(&mut h);
+                    origin.to_array().map(f32::to_bits).hash(&mut h);
                     for &(slot, li) in lshadow_slots.iter() {
                         let light = &frame.lights[li];
                         slot.hash(&mut h);
@@ -8176,11 +8350,11 @@ impl Renderer {
                     let mut slot_faces = Vec::with_capacity(lshadow_slots.len());
                     for &(slot, li) in lshadow_slots.iter() {
                         let light = &frame.lights[li];
-                        let pos = Vec3::from_slice(&light.pos_range[..3]);
+                        let pos = far_origin.shift_pos(Vec3::from_slice(&light.pos_range[..3]));
                         let range = light.pos_range[3];
-                        let (faces, origin, inv, count) =
-                            if let Some((vp, axis, origin, inv)) = LightShadows::surface_face(light, pos, range) {
-                                ([(vp, axis); 6], origin, inv, 1)
+                        let (faces, face_origin, inv, count) =
+                            if let Some((vp, axis, face_origin, inv)) = LightShadows::surface_face(light, pos, range) {
+                                ([(vp, axis); 6], face_origin, inv, 1)
                             } else {
                                 (LightShadows::faces(pos, range), pos, range.max(1e-3).recip(), 6)
                             };
@@ -8188,14 +8362,14 @@ impl Renderer {
                             slot_data[slot * 100 + f * 16..slot * 100 + f * 16 + 16].copy_from_slice(&vp.to_cols_array());
                             let mut u = [0f32; 24];
                             u[..16].copy_from_slice(&vp.to_cols_array());
-                            u[16..20].copy_from_slice(&[origin.x, origin.y, origin.z, inv]);
+                            u[16..20].copy_from_slice(&[face_origin.x, face_origin.y, face_origin.z, inv]);
                             u[20..24].copy_from_slice(&[axis.x, axis.y, axis.z, 0.0]);
                             let o = (slot * 6 + f) * LSHADOW_FACE_STRIDE as usize;
                             face_data[o..o + 96].copy_from_slice(bytemuck::cast_slice(&u));
                         }
                         let signed_inv = if count == 1 { -inv } else { inv };
                         slot_data[slot * 100 + 96..slot * 100 + 100]
-                            .copy_from_slice(&[origin.x, origin.y, origin.z, signed_inv]);
+                            .copy_from_slice(&[face_origin.x, face_origin.y, face_origin.z, signed_inv]);
                         slot_faces.push((faces, count));
                     }
                     queue.write_buffer(&self.lshadow_slots_buf, 0, bytemuck::cast_slice(&slot_data));
@@ -8265,7 +8439,7 @@ impl Renderer {
                             pass.set_bind_group(1, &ls.face_bg, &[k * LSHADOW_FACE_STRIDE as u32]);
                             for &bi in near.iter() {
                                 let b = &self.st.batches[bi];
-                                if !box_visible(&face_planes, b.lo, b.hi) {
+                                if !box_visible(&face_planes, far_origin.shift_pos(b.lo), far_origin.shift_pos(b.hi)) {
                                     continue;
                                 }
                                 let draw_count = if cfg!(target_os = "android") {
@@ -8289,7 +8463,7 @@ impl Renderer {
                                 let mut bound_t = usize::MAX;
                                 for &bi in near_cutout.iter() {
                                     let b = &self.st.batches[bi];
-                                    if !box_visible(&face_planes, b.lo, b.hi) {
+                                    if !box_visible(&face_planes, far_origin.shift_pos(b.lo), far_origin.shift_pos(b.hi)) {
                                         continue;
                                     }
                                     let draw_count = if cfg!(target_os = "android") {
@@ -8411,15 +8585,17 @@ impl Renderer {
                     };
                     let (fwd, up) = env_probe_gpu::face_basis(f);
                     let centre = pf.centre;
+                    let centre_rel = far_origin.shift_pos(centre);
                     let fov = std::f32::consts::FRAC_PI_2;
                     let reverse = Mat4::perspective_rh(fov, 1.0, env_probe_gpu::FAR, rostudio_core::mech::NEAR);
                     let ordinary = Mat4::perspective_rh(fov, 1.0, rostudio_core::mech::NEAR, env_probe_gpu::FAR);
                     let view = Mat4::look_to_rh(centre, fwd, up);
+                    let view_gpu = Mat4::look_to_rh(centre_rel, fwd, up);
                     let view_rel = Mat4::look_to_rh(Vec3::ZERO, fwd, up);
                     let mut pg = globals;
-                    pg.view_proj = (reverse * view).to_cols_array_2d();
+                    pg.view_proj = (reverse * view_gpu).to_cols_array_2d();
                     pg.inv_view_proj = (ordinary.as_dmat4() * view_rel.as_dmat4()).inverse().as_mat4().to_cols_array_2d();
-                    pg.cam_pos = [centre.x, centre.y, centre.z, globals.cam_pos[3]];
+                    pg.cam_pos = [centre_rel.x, centre_rel.y, centre_rel.z, globals.cam_pos[3]];
                     pg.env_spec[3] = 0.0;
                     queue.write_buffer(&self.probe.globals_buf, 0, bytemuck::bytes_of(&pg));
                     let face_planes = frustum(ordinary * view);
@@ -8440,6 +8616,7 @@ impl Renderer {
                         pass.set_bind_group(2, &target.glass_bg, &[]);
                         unbind();
                         let probe_lod_view = MeshLodView::new(centre, 1.0);
+                        let probe_lod_view_rel = MeshLodView::new(centre_rel, 1.0);
                         pass.set_vertex_buffer(1, self.static_buf.slice(..));
                         for b in self.st.batches.iter().filter(|b| b.pass == Pass::Opaque) {
                             if !box_visible(&face_planes, b.lo, b.hi) {
@@ -8472,14 +8649,14 @@ impl Renderer {
                         pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                         for r in opaque_runs {
                             let lod = self.meshes.get(r.0.0).map_or(0, |m| {
-                                m.scene_lod_in_box(probe_lod_view, &raw[r.1 as usize..r.2 as usize], None)
+                                m.scene_lod_in_box(probe_lod_view_rel, &raw[r.1 as usize..r.2 as usize], None)
                             });
                             set_pipe(&mut pass, if self.culls_back(r.0.0) { &pv.opaque } else { &pv.opaque_two_sided });
                             draw_uncounted(&mut pass, r.0, r.1..r.2, lod);
                         }
                         for r in cutout_runs {
                             let lod = self.meshes.get(r.0.0).map_or(0, |m| {
-                                m.scene_lod_in_box(probe_lod_view, &raw[r.1 as usize..r.2 as usize], None)
+                                m.scene_lod_in_box(probe_lod_view_rel, &raw[r.1 as usize..r.2 as usize], None)
                             });
                             set_pipe(&mut pass, if self.culls_back(r.0.0) { &pv.cutout } else { &pv.cutout_two_sided });
                             draw_uncounted(&mut pass, r.0, r.1..r.2, lod);
@@ -10449,9 +10626,16 @@ impl Renderer {
         }
         let start = if resized { 0 } else { static_upload_start(&self.st, &st.raw) };
         if start < st.raw.len() {
-            let bytes = bytemuck::cast_slice(&st.raw[start..]);
-            rostudio_core::bench::add("rs_upload_bytes", 0.0, bytes.len() as u64);
-            queue.write_buffer(&self.static_buf, (start * std::mem::size_of::<InstanceRaw>()) as u64, bytes);
+            if self.render_origin == Vec3::ZERO {
+                let bytes = bytemuck::cast_slice(&st.raw[start..]);
+                rostudio_core::bench::add("rs_upload_bytes", 0.0, bytes.len() as u64);
+                queue.write_buffer(&self.static_buf, (start * std::mem::size_of::<InstanceRaw>()) as u64, bytes);
+            } else {
+                shift_raw_slice(&st.raw[start..], self.render_origin, &mut self.scratch.shifted_static);
+                let bytes = bytemuck::cast_slice(&self.scratch.shifted_static);
+                rostudio_core::bench::add("rs_upload_bytes", 0.0, bytes.len() as u64);
+                queue.write_buffer(&self.static_buf, (start * std::mem::size_of::<InstanceRaw>()) as u64, bytes);
+            }
         }
         drop(scope);
         let scope = rostudio_core::bench::scope("rs_swap");
@@ -10528,11 +10712,24 @@ impl Renderer {
                     }
                     bi += 1;
                 }
-                queue.write_buffer(
-                    &self.static_buf,
-                    start as u64 * size,
-                    bytemuck::cast_slice(&self.st.raw[start as usize..end as usize]),
-                );
+                if self.render_origin == Vec3::ZERO {
+                    queue.write_buffer(
+                        &self.static_buf,
+                        start as u64 * size,
+                        bytemuck::cast_slice(&self.st.raw[start as usize..end as usize]),
+                    );
+                } else {
+                    shift_raw_slice(
+                        &self.st.raw[start as usize..end as usize],
+                        self.render_origin,
+                        &mut self.scratch.shifted_static,
+                    );
+                    queue.write_buffer(
+                        &self.static_buf,
+                        start as u64 * size,
+                        bytemuck::cast_slice(&self.scratch.shifted_static),
+                    );
+                }
             }
         }
     }
@@ -10603,9 +10800,28 @@ pub fn material_reflectance(material: u32, reflectance: f32) -> f32 {
     }
 }
 
+fn shift_raw_slice(src: &[InstanceRaw], origin: Vec3, dst: &mut Vec<InstanceRaw>) {
+    dst.clear();
+    dst.reserve(src.len());
+    for raw in src {
+        let mut r = *raw;
+        if r.size[0] > 0.0 {
+            let p = crate::camera::shifted_pos(Vec3::new(r.r0[3], r.r1[3], r.r2[3]), origin);
+            r.r0[3] = p.x;
+            r.r1[3] = p.y;
+            r.r2[3] = p.z;
+        }
+        dst.push(r);
+    }
+}
+
 fn to_raw(p: &PartDraw, bias: f32) -> InstanceRaw {
+    to_raw_with_origin(p, bias, Vec3::ZERO)
+}
+
+fn to_raw_with_origin(p: &PartDraw, bias: f32, origin: Vec3) -> InstanceRaw {
     let r = p.xf.rot;
-    let pos = p.xf.pos;
+    let pos = crate::camera::shifted_pos(p.xf.pos, origin);
     InstanceRaw {
         r0: [r.x_axis.x, r.x_axis.y, r.x_axis.z, pos.x],
         r1: [r.y_axis.x, r.y_axis.y, r.y_axis.z, pos.y],
