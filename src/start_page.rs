@@ -733,7 +733,7 @@ impl Editor {
             self.start_load_all();
         }
         let mut todo: Vec<Do> = Vec::new();
-        // Ctrl+N / Ctrl+O / Ctrl+Shift+O, as in Studio's start page.
+        // Ctrl+N / Ctrl+O / Alt+S, as in Studio's start page.
         if !ctx.egui_wants_keyboard_input() {
             ctx.input_mut(|i| {
                 use egui::{Key, KeyboardShortcut, Modifiers};
@@ -742,6 +742,9 @@ impl Editor {
                 }
                 if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)) {
                     todo.push(Do::OpenFile(None));
+                }
+                if i.consume_shortcut(&KeyboardShortcut::new(Modifiers::ALT, Key::S)) {
+                    todo.push(Do::Settings);
                 }
             });
         }
@@ -892,7 +895,7 @@ impl Editor {
                 }
                 ui.add_space(8.0);
                 if top_pill_button(ui, Some("settings"), "Settings", true)
-                    .on_hover_text("Studio Settings (Graphics API, Quality, UI Scale)")
+                    .on_hover_text("Studio Settings (Alt+S — Graphics API, Quality, UI Scale)")
                     .clicked()
                 {
                     todo.push(Do::Settings);

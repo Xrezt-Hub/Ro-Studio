@@ -468,8 +468,9 @@ impl Editor {
                     (edit && self.has_selected_parts(), None)
                 }
             }
-            "weld" => {
-                if self.builtin_tools.plugins_enabled
+            "weld" | "weld_selected_parts" => {
+                if a == "weld"
+                    && self.builtin_tools.plugins_enabled
                     && self.builtin_plugin_button("ConstraintTool", Some("WeldConstraint"), Some("Place")).is_some()
                 {
                     let (en, ck) = self.builtin_button_state("ConstraintTool", Some("WeldConstraint"), Some("Place"));
@@ -1290,17 +1291,11 @@ impl Editor {
                     && self.trigger_builtin_plugin_button("ConstraintTool", Some("WeldConstraint"), Some("Place"))
                 {
                 } else {
-                    let parts = self.selected_parts();
-                    if parts.len() >= 2 {
-                        let (p0, p1) = (parts[0], parts[1]);
-                        let builder = rbx_dom_weak::InstanceBuilder::new("WeldConstraint")
-                            .with_name("WeldConstraint")
-                            .with_property("Part0", Variant::Ref(p0))
-                            .with_property("Part1", Variant::Ref(p1));
-                        let w = self.game.doc.insert(p0, builder);
-                        self.select(vec![w]);
-                    }
+                    self.weld_selected_parts();
                 }
+            }
+            "weld_selected_parts" => {
+                self.weld_selected_parts();
             }
             other => {
                 if let Some(class) = other.strip_prefix("class:") {
@@ -2034,9 +2029,70 @@ impl Editor {
         }
     }
 
+    /// Creates `WeldConstraint` instances linking the primary selected `BasePart`
+    /// to every other selected `BasePart` (`Part0` = primary, `Part1` = secondary,
+    /// parented under the primary part) in a single undoable transaction.
+    pub fn weld_selected_parts(&mut self) -> Vec<Ref> {
+        let mut parts: Vec<Ref> = Vec::new();
+        for r in self.selected_parts() {
+            if self.game.doc.exists(r) && !parts.contains(&r) {
+                parts.push(r);
+            }
+        }
+        if parts.len() < 2 {
+            self.warn("Select at least 2 parts to weld");
+            return Vec::new();
+        }
+        let primary = parts[0];
+        let primary_name = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(primary)
+            .map(|i| i.name.clone())
+            .unwrap_or_else(|| "Part".to_string());
+        let mut welds: Vec<Ref> = Vec::with_capacity(parts.len() - 1);
+        let mut created: Vec<(Ref, Ref)> = Vec::with_capacity(parts.len() - 1);
+        for &other in &parts[1..] {
+            let builder = rbx_dom_weak::InstanceBuilder::new("WeldConstraint")
+                .with_name("WeldConstraint")
+                .with_property("Part0", Variant::Ref(primary))
+                .with_property("Part1", Variant::Ref(other))
+                .with_property("Enabled", Variant::Bool(true));
+            let w = self.game.doc.dom.insert(primary, builder);
+            welds.push(w);
+            created.push((w, primary));
+        }
+        self.game.doc.record_drag("Weld", Vec::new(), created);
+        self.select(welds.clone());
+        if welds.len() == 1 {
+            let other_name = self
+                .game
+                .doc
+                .dom
+                .get_by_ref(parts[1])
+                .map(|i| i.name.clone())
+                .unwrap_or_else(|| "Part".to_string());
+            self.info(format!(
+                "Welded {other_name} to {primary_name} (1 WeldConstraint)"
+            ));
+        } else {
+            self.info(format!(
+                "Welded {} parts to {primary_name} ({} WeldConstraints)",
+                welds.len(),
+                welds.len()
+            ));
+        }
+        welds
+    }
+
     /// Native Constraint inserter (works when Roblox built-in ConstraintTool plugin is off).
     fn insert_native_constraint(&mut self, class: &str) {
         let parts = self.selected_parts();
+        if class == "WeldConstraint" && parts.len() >= 2 {
+            self.weld_selected_parts();
+            return;
+        }
         let Some(&p0) = parts.first() else {
             self.warn("Select at least one part to insert a constraint");
             return;
