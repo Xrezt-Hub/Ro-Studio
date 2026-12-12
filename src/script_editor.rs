@@ -1431,7 +1431,6 @@ enum ScriptIcon {
     Cut,
     Copy,
     Paste,
-    SelectAll,
     IndentTab,
     Autocomplete,
     Find,
@@ -1534,27 +1533,6 @@ fn paint_script_icon(p: &egui::Painter, rect: egui::Rect, icon: ScriptIcon, colo
             p.rect_stroke(clip, 1.5, thin, egui::StrokeKind::Middle);
             p.line_segment([pt(-0.28, 0.04), pt(0.28, 0.04)], thin);
             p.line_segment([pt(-0.28, 0.34), pt(0.18, 0.34)], thin);
-        }
-        ScriptIcon::SelectAll => {
-            // Four corner selection brackets + 3 inner code lines.
-            let k = 0.68;
-            let a = 0.32;
-            // Top-left
-            p.line_segment([pt(-k, -k), pt(-k + a, -k)], st);
-            p.line_segment([pt(-k, -k), pt(-k, -k + a)], st);
-            // Top-right
-            p.line_segment([pt(k, -k), pt(k - a, -k)], st);
-            p.line_segment([pt(k, -k), pt(k, -k + a)], st);
-            // Bottom-left
-            p.line_segment([pt(-k, k), pt(-k + a, k)], st);
-            p.line_segment([pt(-k, k), pt(-k, k - a)], st);
-            // Bottom-right
-            p.line_segment([pt(k, k), pt(k - a, k)], st);
-            p.line_segment([pt(k, k), pt(k, k - a)], st);
-            // Inner highlighted lines
-            p.line_segment([pt(-0.34, -0.28), pt(0.34, -0.28)], thin);
-            p.line_segment([pt(-0.34, 0.0), pt(0.34, 0.0)], thin);
-            p.line_segment([pt(-0.34, 0.28), pt(0.18, 0.28)], thin);
         }
         ScriptIcon::IndentTab => {
             // Arrow pointing right to a vertical tab-stop bar (`->|`).
@@ -1932,8 +1910,8 @@ impl Editor {
         let btn_w: f32 = if cfg!(target_os = "android") { 27.0 } else { 26.0 };
         let gap: f32 = 3.0;
         let is_playing = self.game.play.is_some();
-        // 11 core buttons (Undo, Redo | Cut, Copy, Paste, Select All, Tab | AC, Find, Orient, Full) + optional Save.
-        let count: usize = if is_playing { 12 } else { 11 };
+        // 10 core buttons (Undo, Redo | Cut, Copy, Paste, Tab | AC, Find, Orient, Full) + optional Save.
+        let count: usize = if is_playing { 11 } else { 10 };
         let dividers: f32 = 2.0 * (1.0 + gap * 2.0);
         count as f32 * btn_w + (count.saturating_sub(1)) as f32 * gap + dividers
     }
@@ -1956,7 +1934,6 @@ impl Editor {
             .and_then(|s| s.cursor.char_range())
             .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
         let has_selection = !cur_range.is_empty();
-        let can_select_all = total_chars > 0;
         let (can_undo, can_redo) = if let Some(ref st) = te_state {
             let snap = (cur_range, text_snap.to_string());
             let u = st.undoer();
@@ -1980,26 +1957,23 @@ impl Editor {
         let strip_resp = ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
 
-            if script_icon_button(ui, ScriptIcon::Undo, "Undo (Ctrl+Z)", false, can_undo, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Undo, "Undo", false, can_undo, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::Undo);
             }
-            if script_icon_button(ui, ScriptIcon::Redo, "Redo (Ctrl+Y)", false, can_redo, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Redo, "Redo", false, can_redo, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::Redo);
             }
 
             script_bar_divider(ui, 16.0);
 
-            if script_icon_button(ui, ScriptIcon::Cut, "Cut (Ctrl+X)", false, has_selection, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Cut, "Cut", false, has_selection, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::Cut);
             }
-            if script_icon_button(ui, ScriptIcon::Copy, "Copy (Ctrl+C)", false, has_selection, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Copy, "Copy", false, has_selection, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::Copy);
             }
-            if script_icon_button(ui, ScriptIcon::Paste, "Paste (Ctrl+V)", false, true, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Paste, "Paste", false, true, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::Paste);
-            }
-            if script_icon_button(ui, ScriptIcon::SelectAll, "Select All (Ctrl+A)", false, can_select_all, false, btn_size).clicked() {
-                triggered = Some(ScriptBarAction::SelectAll);
             }
             if script_icon_button(ui, ScriptIcon::IndentTab, "Insert 4-space Tab", false, true, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::IndentTab);
@@ -2015,7 +1989,7 @@ impl Editor {
             if script_icon_button(ui, ScriptIcon::Autocomplete, ac_tip, ac_enabled, true, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::ToggleAutocomplete);
             }
-            if script_icon_button(ui, ScriptIcon::Find, "Find & Replace (Ctrl+F)", find_open, true, false, btn_size).clicked() {
+            if script_icon_button(ui, ScriptIcon::Find, "Find & Replace", find_open, true, false, btn_size).clicked() {
                 triggered = Some(ScriptBarAction::ToggleFind);
             }
             let orient_icon = if is_portrait {
@@ -2048,7 +2022,7 @@ impl Editor {
                 if script_icon_button(
                     ui,
                     ScriptIcon::SaveToEdit,
-                    "Save script edits back to Edit mode (Ctrl+S)",
+                    "Save script edits back to Edit mode",
                     false,
                     true,
                     true,

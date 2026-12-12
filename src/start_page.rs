@@ -895,10 +895,17 @@ impl Editor {
                 }
                 ui.add_space(8.0);
                 if top_pill_button(ui, Some("settings"), "Settings", true)
-                    .on_hover_text("Studio Settings (Alt+S — Graphics API, Quality, UI Scale)")
+                    .on_hover_text("Studio Settings (Graphics API, Quality, UI Scale)")
                     .clicked()
                 {
                     todo.push(Do::Settings);
+                }
+                ui.add_space(8.0);
+                if discord_pill_button(ui)
+                    .on_hover_text("Join the official Ro-Studio Discord server")
+                    .clicked()
+                {
+                    crate::browser::open_url(ui.ctx(), "https://discord.gg/WpWHUzXDsR");
                 }
                 ui.add_space(10.0);
                 let search_w = (ui.available_width() - 12.0).clamp(115.0, 260.0);
@@ -920,14 +927,14 @@ impl Editor {
         ui.spacing_mut().item_spacing.y = 0.0;
         let w = ui.available_width();
         if sidebar_action_button(ui, w, 38.0, "plus", "New Experience", true)
-            .on_hover_text(format!("A new Baseplate place ({})", crate::studio_ui::shortcut_label("Ctrl+N")))
+            .on_hover_text("Create a new Baseplate place")
             .clicked()
         {
             todo.push(Do::Template(self.start.default_template()));
         }
         ui.add_space(8.0);
         if sidebar_action_button(ui, w, 36.0, "file-text", "Open from File...", false)
-            .on_hover_text(crate::studio_ui::shortcut_label("Ctrl+O"))
+            .on_hover_text("Open a local .rbxl or .rbxlx place file")
             .clicked()
         {
             todo.push(Do::OpenFile(None));
@@ -1054,8 +1061,13 @@ impl Editor {
                         .color(theme::current().text_dim),
                 );
                 ui.label(RichText::new("·").size(11.5).color(theme::current().text_dim));
+                let discord_link_col = if theme::current().is_light {
+                    Color32::from_rgb(0x58, 0x65, 0xF2)
+                } else {
+                    Color32::from_rgb(0x8B, 0x9C, 0xF7)
+                };
                 if ui
-                    .link(RichText::new("Discord").size(11.5).color(theme::current().text_dim))
+                    .link(RichText::new("Discord").size(11.5).strong().color(discord_link_col))
                     .clicked()
                 {
                     crate::browser::open_url(ui.ctx(), "https://discord.gg/WpWHUzXDsR");
@@ -1917,6 +1929,40 @@ fn ago(now: u64, then: u64) -> String {
 
 /// Lays `n` cards out in rows that fill the width.
 /// Cards per row at the current width.
+fn discord_pill_button(ui: &mut egui::Ui) -> egui::Response {
+    let pal = theme::current();
+    let blurple = if pal.is_light {
+        Color32::from_rgb(0x58, 0x65, 0xF2)
+    } else {
+        Color32::from_rgb(0x72, 0x89, 0xDA)
+    };
+    let font = egui::FontId::proportional(13.0);
+    let label = "Discord";
+    let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x;
+    let icon_w = 20.0;
+    let w = (text_w + icon_w + 24.0).max(88.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    let hov = resp.hovered();
+    let fill = if hov {
+        blurple.gamma_multiply(if pal.is_light { 0.20 } else { 0.30 })
+    } else {
+        blurple.gamma_multiply(if pal.is_light { 0.12 } else { 0.18 })
+    };
+    let border = blurple.gamma_multiply(if hov { 0.90 } else { 0.55 });
+    let p = ui.painter();
+    p.rect_filled(r, CornerRadius::same(8), fill);
+    p.rect_stroke(r, CornerRadius::same(8), Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let total_w = text_w + icon_w;
+    let x = r.center().x - total_w * 0.5;
+    let ir = Rect::from_center_size(Pos2::new(x + 7.5, r.center().y), Vec2::splat(15.0));
+    rostudio_engine::ti::paint(p, ir, "brand-discord", blurple);
+    p.text(Pos2::new(x + icon_w, r.center().y), egui::Align2::LEFT_CENTER, label, font, pal.text);
+    if hov {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
 fn top_pill_button(ui: &mut egui::Ui, icon: Option<&str>, label: &str, enabled: bool) -> egui::Response {
     let font = egui::FontId::proportional(13.0);
     let text_w = ui.painter().layout_no_wrap(label.to_string(), font.clone(), theme::current().text).size().x;

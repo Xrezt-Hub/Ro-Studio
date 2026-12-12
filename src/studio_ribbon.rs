@@ -80,7 +80,7 @@ fn ribbon_icon_color(icon: &str, pal: &theme::ThemePalette) -> Color32 {
         "cube" | "circle-dot" | "link" | "link-plus" | "layers-union" | "layers-subtract" | "layers-intersect" | "layers-off" => {
             if pal.is_light { [124, 58, 237] } else { [183, 135, 242] }
         }
-        "mountain" | "arrows-maximize" | "rs-windowed" => {
+        "mountain" | "arrows-maximize" | "rs-windowed" | "puzzle" => {
             if pal.is_light { [13, 148, 136] } else { [89, 210, 190] }
         }
         "user-plus" | "user-cog" | "accessible" | "hanger" | "shirt" | "checklist" |
@@ -233,7 +233,7 @@ impl Editor {
         let top_ctx = ui.ctx().clone();
         let width_cache = top_bar_cached_widths(ui, &pal);
         let right_spacing = 6.0;
-        let icon_count: f32 = if self.game.doc.cloud.is_some() { 4.0 } else { 3.0 };
+        let icon_count: f32 = if self.game.doc.cloud.is_some() { 5.0 } else { 4.0 };
         let raw_right_w = 28.0 * icon_count + 26.0 + right_spacing * icon_count + 12.0;
         let (left_max_rect, right_rect) = top_bar_right_and_left_bounds(full, raw_right_w, 8.0);
         let left_limit_x = left_max_rect.max.x;
@@ -332,18 +332,12 @@ impl Editor {
                             .response
                     })
                     .inner
-                    .on_hover_text("Simulated client count for Server & Clients (F7)");
+                    .on_hover_text("Simulated client count for Server & Clients");
                     if let Some(count) = chosen_players {
                         self.ui.server_client_count = count;
                     }
                 }
-                let shortcut_hint = match self.ui.run_type {
-                    RunType::Test => " (F5)",
-                    RunType::Run => " (F8)",
-                    RunType::ServerClients => " (F7)",
-                    _ => "",
-                };
-                let play_tip = format!("{}{shortcut_hint}", self.ui.run_type.label());
+                let play_tip = self.ui.run_type.label().to_string();
                 let resp = top_icon(ui, "player-play-filled", pal.accent, mode.is_none()).on_hover_text(play_tip);
                 self.ui_rects.insert("test.play", resp.rect);
                 if mode.is_none() && resp.clicked() {
@@ -352,7 +346,7 @@ impl Editor {
                 let resp = top_icon(ui, "player-pause-filled", pal.text, false).on_hover_text("Pause: not in Ro-Studio yet");
                 self.ui_rects.insert("test.pause", resp.rect);
                 let resp = top_icon(ui, "player-stop-filled", pal.danger, mode.is_some())
-                    .on_hover_text("Stop (Shift+F5)");
+                    .on_hover_text("Stop");
                 self.ui_rects.insert("test.stop", resp.rect);
                 if mode.is_some() && resp.clicked() {
                     self.stop_play();
@@ -488,7 +482,7 @@ impl Editor {
                     if dev_emul {
                         "Device Emulator: On (click to disable)"
                     } else {
-                        "Device Emulator: Preview mobile & desktop screen sizes"
+                        "Device Emulator: Preview screen sizes"
                     },
                 );
                 self.ui_rects.insert("test.device_simulator", dev_resp.rect);
@@ -497,7 +491,7 @@ impl Editor {
                 }
                 let pm_enabled = mode.is_none();
                 let pm_color = if self.plugin_mode && pm_enabled { pal.accent } else { pal.text };
-                let pm_resp = top_icon_toggle(ui, "rs-windowed", pm_color, pm_enabled, self.plugin_mode).on_hover_text(
+                let pm_resp = top_icon_toggle(ui, "puzzle", pm_color, pm_enabled, self.plugin_mode).on_hover_text(
                     if self.plugin_mode {
                         "Plugin Mode: On (click to return to Studio GUI)"
                     } else {
@@ -548,35 +542,35 @@ impl Editor {
                                             ui.add_space(4.0);
 
                                             if top_icon(ui, "arrow-back-up", pal.text, can_undo)
-                                                .on_hover_text("Undo (Ctrl+Z)")
+                                                .on_hover_text("Undo")
                                                 .clicked()
                                                 && can_undo
                                             {
                                                 do_undo = true;
                                             }
                                             if top_icon(ui, "arrow-forward-up", pal.text, can_redo)
-                                                .on_hover_text("Redo (Ctrl+Y)")
+                                                .on_hover_text("Redo")
                                                 .clicked()
                                                 && can_redo
                                             {
                                                 do_redo = true;
                                             }
                                             if top_icon(ui, "copy", pal.text, can_edit_sel)
-                                                .on_hover_text("Duplicate (Ctrl+D)")
+                                                .on_hover_text("Duplicate")
                                                 .clicked()
                                                 && can_edit_sel
                                             {
                                                 do_dup = true;
                                             }
                                             if top_icon(ui, "trash", pal.danger, can_edit_sel)
-                                                .on_hover_text("Delete (Del)")
+                                                .on_hover_text("Delete")
                                                 .clicked()
                                                 && can_edit_sel
                                             {
                                                 do_del = true;
                                             }
                                             if top_icon(ui, "focus-2", pal.accent, can_focus)
-                                                .on_hover_text("Focus Camera (F)")
+                                                .on_hover_text("Focus Camera")
                                                 .clicked()
                                                 && can_focus
                                             {
@@ -670,8 +664,8 @@ impl Editor {
                                 top_act(ui, ed, "user-plus", "Character", "character");
                                 top_act(ui, ed, "app-window", "Insert GUI", "gui");
                                 top_act(ui, ed, "file-code", "Insert Script", "script");
-                                top_act(ui, ed, "file-import", "Import 3D (Ctrl+M)", "import_3d");
-                                top_act(ui, ed, "box-multiple", "Group (Ctrl+G)", "group");
+                                top_act(ui, ed, "file-import", "Import 3D", "import_3d");
+                                top_act(ui, ed, "box-multiple", "Group", "group");
                             }
                             RibbonTab::Model => {
                                 top_act(ui, ed, "cube", "Insert Part", "part");
@@ -708,7 +702,7 @@ impl Editor {
                             RibbonTab::Plugins => {
                                 top_act(ui, ed, "file-import", "Import Plugin", "import_local_plugin");
                                 let pm_col = if ed.plugin_mode { pal.accent } else { pal.text };
-                                if top_icon(ui, "rs-windowed", pm_col, can_edit)
+                                if top_icon(ui, "puzzle", pm_col, can_edit)
                                     .on_hover_text("Plugin Mode")
                                     .clicked()
                                     && can_edit
@@ -721,7 +715,7 @@ impl Editor {
                         }
 
                         if top_icon(ui, "arrow-back-up", pal.text, can_undo)
-                            .on_hover_text("Undo (Ctrl+Z)")
+                            .on_hover_text("Undo")
                             .clicked()
                             && can_undo
                         {
@@ -729,7 +723,7 @@ impl Editor {
                         }
                         if ed.ui.tab != RibbonTab::Plugins {
                             if top_icon(ui, "arrow-forward-up", pal.text, can_redo)
-                                .on_hover_text("Redo (Ctrl+Y)")
+                                .on_hover_text("Redo")
                                 .clicked()
                                 && can_redo
                             {
@@ -952,6 +946,17 @@ impl Editor {
                 if resp.clicked() {
                     self.game.account.open = !self.game.account.open;
                     self.game.account.adding = false;
+                }
+                let discord_col = if pal.is_light {
+                    Color32::from_rgb(0x58, 0x65, 0xF2)
+                } else {
+                    Color32::from_rgb(0x72, 0x89, 0xDA)
+                };
+                let discord_resp = top_icon(ui, "brand-discord", discord_col, true)
+                    .on_hover_text("Join Ro-Studio Discord");
+                self.ui_rects.insert("top.discord", discord_resp.rect);
+                if discord_resp.clicked() {
+                    crate::browser::open_url(ui.ctx(), "https://discord.gg/WpWHUzXDsR");
                 }
                 let tc_live = matches!(
                     (&self.game.doc.cloud, &self.cloud.status),
@@ -1186,7 +1191,7 @@ impl Editor {
                 RibbonTab::Plugins => {
                     self.rb(ui, "file-import", "Import Plugin", "import_local_plugin", false, a);
                     let pm_enabled = self.game.play.is_none();
-                    let pm_resp = ribbon_button(ui, "rs-windowed", "Plugin Mode", self.plugin_mode, pm_enabled)
+                    let pm_resp = ribbon_button(ui, "puzzle", "Plugin Mode", self.plugin_mode, pm_enabled)
                         .on_hover_text("Fullscreen viewport & plugins (hides Studio GUI)");
                     self.ui_rects.insert("plugins.plugin_mode", pm_resp.rect);
                     if pm_enabled && pm_resp.clicked() {
@@ -1377,7 +1382,7 @@ impl Editor {
             *act = Some("import_3d".into());
         }
         egui::Popup::menu(&ar).show(|ui| {
-            if ui.button("Import 3D… (Ctrl+M)").clicked() {
+            if ui.button("Import 3D…").clicked() {
                 *act = Some("import_3d".into());
                 ui.close();
             }
@@ -1932,7 +1937,7 @@ impl Editor {
             .on_hover_text("Drop onto the bounding box of the part under the mouse instead of its shape");
         self.ui_rects.insert("dragger.bbox", r.rect);
         let r = ui.checkbox(&mut self.part_snap, "Snap to Parts")
-            .on_hover_text("Snap the dragged selection's edges and centre to the target's (Shift+C)");
+            .on_hover_text("Snap the dragged selection's edges and centre to the target's");
         self.ui_rects.insert("dragger.part_snap", r.rect);
         ui.add_space(2.0);
     }
@@ -2203,7 +2208,7 @@ impl Editor {
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
                 for (label, a) in [
-                    ("Import 3D… (Ctrl+M)", "import_3d"),
+                    ("Import 3D…", "import_3d"),
                     ("Import Roblox Model…", "import_model"),
                 ] {
                     if ui.button(label).clicked() {
@@ -2809,17 +2814,17 @@ impl Editor {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
                             let a = &mut act;
-                            self.rail_action(ui, "copy", "Duplicate (Ctrl+D)", "duplicate", false, a);
+                            self.rail_action(ui, "copy", "Duplicate", "duplicate", false, a);
                             let del_en = self.action_state("delete").0;
                             if self
-                                .rail_icon_btn(ui, "trash", None, "Delete (Del)", false, del_en, Some(pal.danger))
+                                .rail_icon_btn(ui, "trash", None, "Delete", false, del_en, Some(pal.danger))
                                 .clicked()
                                 && del_en
                             {
                                 *a = Some("delete".into());
                             }
                             if self
-                                .rail_icon_btn(ui, "focus-2", None, "Focus Camera (F)", false, can_focus, Some(pal.accent))
+                                .rail_icon_btn(ui, "focus-2", None, "Focus Camera", false, can_focus, Some(pal.accent))
                                 .clicked()
                                 && can_focus
                             {
@@ -2880,7 +2885,7 @@ mod tests {
                 missing.push(w[1]);
             }
         }
-        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check", "focus-2", "pin", "pinned", "polygon", "plus", "rs-assistant", "rs-windowed"] {
+        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check", "focus-2", "pin", "pinned", "polygon", "plus", "puzzle", "brand-discord", "rs-assistant", "rs-windowed"] {
             if !rostudio_engine::ti::has(i) {
                 missing.push(i);
             }

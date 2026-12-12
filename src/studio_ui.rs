@@ -511,31 +511,11 @@ pub const MENUS: &[(&str, &[M])] = &[
     ("Help", HELP),
 ];
 
-/// A shortcut as this system writes it. The tables use Studio's Windows
-/// names, and "Ctrl" is the command key (egui's COMMAND): on macOS
-/// "Ctrl+Shift+S" shows as "⇧⌘S" and "Alt+P" as "Option+P", in Apple modifier
-/// order, like Studio for Mac; elsewhere unchanged.
-pub fn shortcut_label(s: &str) -> std::borrow::Cow<'_, str> {
-    if !cfg!(target_os = "macos") || s.is_empty() {
-        return s.into();
-    }
-    mac_shortcut_label(s).into()
-}
-
-fn mac_shortcut_label(s: &str) -> String {
-    let parts: Vec<&str> = s.split('+').collect();
-    let (key, mods) = (parts[parts.len() - 1], &parts[..parts.len() - 1]);
-    let mut out = String::new();
-    for (name, sym) in [("Alt", "Option+"), ("Shift", "⇧"), ("Ctrl", "⌘")] {
-        if mods.contains(&name) {
-            out.push_str(sym);
-        }
-    }
-    out.push_str(match key {
-        "Del" => "Delete",
-        k => k,
-    });
-    out
+/// Shortcut text displayed in menus. Ro-Studio is Android-only, so desktop
+/// keyboard shortcut hints are hidden in touch menus while `menu_shortcuts()`
+/// still binds hardware keyboards.
+pub fn shortcut_label(_s: &str) -> std::borrow::Cow<'_, str> {
+    std::borrow::Cow::Borrowed("")
 }
 
 /// Shortcut text ("Ctrl+Shift+V", "Alt+P", "F5", "Del") → egui shortcut.
@@ -642,12 +622,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mac_shortcut_labels() {
-        assert_eq!(mac_shortcut_label("Ctrl+Shift+S"), "⇧⌘S");
-        assert_eq!(mac_shortcut_label("Ctrl+Alt+F6"), "Option+⌘F6");
-        assert_eq!(mac_shortcut_label("Alt+P"), "Option+P");
-        assert_eq!(mac_shortcut_label("F5"), "F5");
-        assert_eq!(mac_shortcut_label("Del"), "Delete");
+    fn shortcut_labels_hidden_on_android_only_ui() {
+        assert_eq!(shortcut_label("Ctrl+Shift+S"), "");
+        assert_eq!(shortcut_label("Alt+P"), "");
+        assert_eq!(shortcut_label("F5"), "");
     }
 
     /// Every menu shortcut parses.

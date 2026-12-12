@@ -732,11 +732,7 @@ impl Editor {
             let clear_w = if self.props.filter.is_empty() { 0.0 } else { 30.0 };
             let avail = ui.available_width();
             let filter_w = (avail - clear_w - 2.0).clamp(48.0, avail.max(48.0));
-            let hint = if avail < 210.0 {
-                "Filter Properties".to_string()
-            } else {
-                format!("Filter Properties ({})", crate::studio_ui::shortcut_label("Ctrl+Shift+P"))
-            };
+            let hint = "Filter Properties";
             ui.add(
                 egui::TextEdit::singleline(&mut self.props.filter)
                     .id(egui::Id::new(PROPS_FILTER_ID))
