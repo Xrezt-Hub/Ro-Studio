@@ -372,18 +372,35 @@ pub fn clear_place_generated() {
     }
 }
 
+/// Strips mesh cache variant fragments (`#partcolor`, `#novc`) to recover the
+/// underlying content URI for generated/cloud/local byte lookup.
+fn strip_mesh_fragment(id: &str) -> &str {
+    let mut s = id.trim();
+    loop {
+        if let Some(base) = s.strip_suffix("#novc") {
+            s = base;
+        } else if let Some(base) = s.strip_suffix("#partcolor") {
+            s = base;
+        } else {
+            return s;
+        }
+    }
+}
+
 pub fn generated(id: &str) -> Option<Arc<Vec<u8>>> {
     if !id.starts_with("rbxtemp://") {
         return None;
     }
-    if let Some(hit) = GENERATED
-        .lock()
-        .ok()
-        .and_then(|g| g.as_ref().and_then(|m| m.get(id).cloned()))
-    {
+    let base = strip_mesh_fragment(id);
+    if let Some(hit) = GENERATED.lock().ok().and_then(|g| {
+        let m = g.as_ref()?;
+        m.get(id)
+            .cloned()
+            .or_else(|| (base != id).then(|| m.get(base).cloned()).flatten())
+    }) {
         return Some(hit);
     }
-    if let Some(path) = import_generated_disk_path(id) {
+    if let Some(path) = import_generated_disk_path(base) {
         if let Ok(bytes) = std::fs::read(&path) {
             let arc = Arc::new(bytes);
             if let Ok(mut g) = GENERATED.lock() {
@@ -406,7 +423,7 @@ pub struct AssetRef {
 
 /// Parses the asset id forms Roblox content uses.
 pub fn asset_ref(content: &str) -> Option<AssetRef> {
-    let s = content.trim();
+    let s = strip_mesh_fragment(content);
     let num = |t: &str| -> Option<u64> {
         t.chars()
             .take_while(|c| c.is_ascii_digit())
@@ -490,7 +507,7 @@ fn legacy_lookup(table: &HashMap<String, u64>, rest: &str) -> Option<u64> {
 
 /// A local file for a non-cloud content id.
 pub fn resolve(id: &str, doc_dir: Option<&Path>) -> Option<PathBuf> {
-    let id = id.trim();
+    let id = strip_mesh_fragment(id);
     if let Some(rest) = id.strip_prefix("rbxasset://") {
         let rest_norm = normalize_rbxasset(rest);
         let rest = rest_norm.as_str();
@@ -2154,7 +2171,7 @@ fn normalize_mesh(m: mesh::MeshData) -> Result<(Vec<Vec3>, Vec<Vec3>, Vec<Vec2>,
     if m.positions.is_empty() {
         return Err("the mesh has no triangles".into());
     }
-    let extent = (m.max - m.min).max(Vec3::splat(1e-4));
+    let extent = m.bounds_extent();
     let center = (m.max + m.min) * 0.5;
     if std::env::var_os("ROSTUDIO_MESH_DENSITY_TRACE").is_some() {
         eprintln!("MESH_BOUNDS {:?}..{:?} extent={:?} authored_uvs={} projection_tags={}", m.min, m.max, extent, m.uvs.len(), m.projection_tags.len());
@@ -2310,7 +2327,7 @@ impl MeshCache {
                 }) {
                 Ok(((pos, nrm, uv, extent, mut colors, planes, center), lods, is_skinned)) => {
                     // A union with UsePartColor: its own Color, not its children's.
-                    if id.ends_with("#partcolor") {
+                    if id.ends_with("#partcolor") || id.contains("#partcolor#") {
                         colors.clear();
                     }
                     if uv.iter().all(|t| *t == Vec2::ZERO) {
@@ -2380,11 +2397,21 @@ impl MeshCache {
         self.entries.get(id).copied().flatten()
     }
 
-    /// Drops `id` so it loads again.
+    /// Drops `id` (and any `#partcolor` / `#novc` cache variants) so it loads again.
     pub fn forget(&mut self, id: &str) {
-        self.entries.remove(id);
+        let base = strip_mesh_fragment(id).to_string();
+        for key in [
+            id.to_string(),
+            base.clone(),
+            format!("{base}#partcolor"),
+            format!("{base}#novc"),
+            format!("{base}#partcolor#novc"),
+        ] {
+            self.entries.remove(&key);
+            self.uvless.remove(&key);
+            self.skinned.remove(&key);
+        }
         bump_mesh_generation();
-        self.uvless.remove(id);
     }
 
     /// Forget entries for assets that just finished downloading.
@@ -4306,6 +4333,68 @@ mod tests {
             })
             .unwrap();
         assert!((uvs[i] - Vec2::new(231.0 / TEMPLATE_W, 74.0 / TEMPLATE_H)).length() < 1e-5);
+    }
+
+    #[test]
+    fn use_part_color_clears_union_vertex_colors_and_caches_separately() {
+        // Minimal CSGMDL v5 triangle with red vertex colors (218, 70, 70, 255).
+        let mut blob = b"CSGMDL".to_vec();
+        blob.extend(5u32.to_le_bytes());
+        let mut x: u32 = 1337;
+        for b in blob.iter_mut() {
+            x = x.wrapping_mul(0x343fd).wrapping_add(0x269ec3);
+            *b ^= (((x >> 16) & 0x7fff) % 127) as u8;
+        }
+        blob.extend(3u16.to_le_bytes());
+        for v in [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 2.0, 0.0] {
+            blob.extend(v.to_le_bytes());
+        }
+        blob.extend(0u16.to_le_bytes()); // normals
+        blob.extend(3u16.to_le_bytes()); // colors
+        for _ in 0..3 {
+            blob.extend([218u8, 70, 70, 255]);
+        }
+        blob.extend(0u16.to_le_bytes()); // tags
+        blob.extend(0u16.to_le_bytes()); // uvs
+        blob.extend(0u16.to_le_bytes()); // tangents
+        blob.extend(3u32.to_le_bytes());
+        blob.extend(3u32.to_le_bytes());
+        blob.extend([0u8, 1, 1]);
+        blob.push(2);
+        blob.extend(0u32.to_le_bytes());
+        blob.extend(3u32.to_le_bytes());
+
+        let base = "rbxtemp://rostudio/union/test_partcolor_override";
+        register_generated(base, blob);
+
+        // generated() resolves `#partcolor` via base fallback without re-registering.
+        let pc_id = format!("{base}#partcolor");
+        assert!(generated(&pc_id).is_some());
+        assert_eq!(asset_ref("12345#partcolor"), Some(AssetRef { id: 12345, version: None }));
+
+        let mut store = AssetStore::default();
+        let mut cache = MeshCache::default();
+        let mut uploaded_colors: Vec<Vec<glam::Vec4>> = Vec::new();
+        let mut next_idx = 1u32;
+        let mut upload = |_p: &[Vec3], _n: &[Vec3], _u: &[Vec2], c: &[glam::Vec4], _pl: &[glam::Vec4], _lods: &mesh::MeshLods| {
+            uploaded_colors.push(c.to_vec());
+            let i = next_idx;
+            next_idx += 1;
+            i
+        };
+
+        // UsePartColor = false -> keeps per-vertex colors.
+        let m_vc = cache.get(base, None, &mut store, &mut upload).unwrap();
+        // UsePartColor = true (`#partcolor`) -> clears vertex colors so Part.Color shows.
+        let m_pc = cache.get(&pc_id, None, &mut store, &mut upload).unwrap();
+        drop(upload);
+        assert_ne!(m_vc.index, m_pc.index);
+        assert_eq!(uploaded_colors.len(), 2);
+        assert_eq!(uploaded_colors[0].len(), 3);
+        assert!(uploaded_colors[0][0].x > 0.8);
+        assert!(uploaded_colors[1].is_empty());
+
+        unregister_generated(base);
     }
 }
 

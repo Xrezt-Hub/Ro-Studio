@@ -41,6 +41,33 @@ pub struct MeshData {
 }
 
 impl MeshData {
+    /// Axis-aligned extent of the parsed mesh vertices, clamped to a small
+    /// positive floor so degenerate or flat axes never divide by zero.
+    pub fn bounds_extent(&self) -> Vec3 {
+        if !self.min.is_finite() || !self.max.is_finite() {
+            return Vec3::splat(1e-4);
+        }
+        (self.max - self.min).max(Vec3::splat(1e-4))
+    }
+
+    /// Per-axis scale from mesh space to `part_size`. When `mesh_size`
+    /// (`MeshSize` / `InitialSize`) is missing or has zero/non-finite axes
+    /// (e.g. imported `UnionOperation`s with `MeshSize: (0, 0, 0)`), falls back
+    /// to the parsed mesh's own vertex bounding box so scaling never divides
+    /// by zero or yields NaN/Inf.
+    pub fn scale_to_part(&self, part_size: Vec3, mesh_size: Option<Vec3>) -> Vec3 {
+        let fallback = self.bounds_extent();
+        let src = match mesh_size {
+            Some(ms) => Vec3::new(
+                if ms.x.is_finite() && ms.x > 1e-4 { ms.x } else { fallback.x },
+                if ms.y.is_finite() && ms.y > 1e-4 { ms.y } else { fallback.y },
+                if ms.z.is_finite() && ms.z > 1e-4 { ms.z } else { fallback.z },
+            ),
+            None => fallback,
+        };
+        part_size / src
+    }
+
     /// `colors` as the renderer's vertex attribute (shader.wgsl `vcol`):
     /// alpha 0 = none, alpha 1 = a union child colour replacing Color, and
     /// alpha in [-2, -1] = a vertex colour tint with alpha `-a - 1`.
@@ -122,12 +149,26 @@ fn parse_impl(bytes: &[u8], lods: Option<&mut MeshLods>, depth: usize) -> Result
         flate2::read::GzDecoder::new(bytes).take(64 * 1024 * 1024).read_to_end(&mut decoded).map_err(|e| e.to_string())?;
         return parse_impl(&decoded, lods, depth + 1);
     }
-    if bytes.starts_with(b"<roblox!") {
-        let dom = crate::doc::Document::decode(bytes)?;
+    if bytes.starts_with(b"<roblox!") || bytes.starts_with(b"<roblox ") || bytes.starts_with(b"<roblox>") {
+        let dom = if bytes.starts_with(b"<roblox!") {
+            crate::doc::Document::decode(bytes)?
+        } else {
+            rbx_xml::from_reader_default(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?
+        };
         for inst in dom.descendants() {
-            if inst.class != "PartOperationAsset" { continue; }
-            if let Some(rbx_dom_weak::types::Variant::BinaryString(blob)) = inst.properties.get(&"MeshData".into()) {
-                return parse_impl(blob.as_ref(), lods, depth + 1);
+            let is_po = matches!(
+                inst.class.as_str(),
+                "PartOperationAsset"
+                    | "UnionOperation"
+                    | "PartOperation"
+                    | "IntersectOperation"
+                    | "NegateOperation"
+            );
+            if !is_po {
+                continue;
+            }
+            if let Some(blob) = extract_part_operation_blob(inst) {
+                return parse_impl(blob, lods, depth + 1);
             }
         }
         return Err("PartOperationAsset: missing MeshData".into());
@@ -162,9 +203,34 @@ fn studio_format_depth(bytes: &[u8], depth: usize) -> bool {
         return studio_format_depth(&head, depth + 1) || !head.is_empty() && head.starts_with(b"<roblox!");
     }
     bytes.starts_with(b"<roblox!")
+        || bytes.starts_with(b"<roblox ")
+        || bytes.starts_with(b"<roblox>")
         || solid_mesh_start(bytes).is_some()
         || is_csgmdl(bytes)
         || bytes.starts_with(b"version ")
+}
+
+fn extract_part_operation_blob<'a>(
+    inst: &'a rbx_dom_weak::Instance,
+) -> Option<&'a [u8]> {
+    for key in ["SolidMeshHolder", "MeshData2", "MeshData"] {
+        let data: Option<&[u8]> = match inst.properties.get(&key.into()) {
+            Some(Variant::NetAssetRef(h)) if !h.data().is_empty() => Some(h.data()),
+            Some(Variant::SharedString(s)) if !s.data().is_empty() => Some(s.data()),
+            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(b).is_empty() => {
+                Some(AsRef::<[u8]>::as_ref(b))
+            }
+            _ => None,
+        };
+        if let Some(raw) = data {
+            // Skip legacy CSG dictionary keys (`CSGK<md5>`); they are not raw mesh bytes.
+            if key == "MeshData" && raw.starts_with(b"CSGK") && raw.len() <= 64 {
+                continue;
+            }
+            return Some(raw);
+        }
+    }
+    None
 }
 
 // ---------------------------------------------------------------------------
@@ -1408,37 +1474,55 @@ fn csgmdl_key() -> [u8; 31] {
 }
 
 /// A legacy union mesh (PartOperation.MeshData2 / MeshData): its first 10
-/// bytes, un-hidden, read `CSGMDL` + u32 version.
-fn csgmdl_header(bytes: &[u8]) -> Option<u32> {
+/// bytes, either XOR-obfuscated with `csgmdl_key()` or plain, read
+/// `CSGMDL` + u32 version. Returns `(version, obfuscated)`.
+fn csgmdl_header_info(bytes: &[u8]) -> Option<(u32, bool)> {
+    let head = bytes.get(..10)?;
+    if &head[..6] == b"CSGMDL" {
+        return Some((u32::from_le_bytes([head[6], head[7], head[8], head[9]]), false));
+    }
     let k = csgmdl_key();
-    let h: Vec<u8> = bytes.get(..10)?.iter().enumerate().map(|(i, b)| b ^ k[i % 31]).collect();
-    (&h[..6] == b"CSGMDL").then(|| u32::from_le_bytes([h[6], h[7], h[8], h[9]]))
+    let h: Vec<u8> = head.iter().enumerate().map(|(i, b)| b ^ k[i % 31]).collect();
+    (&h[..6] == b"CSGMDL").then(|| (u32::from_le_bytes([h[6], h[7], h[8], h[9]]), true))
+}
+
+/// A legacy union mesh (PartOperation.MeshData2 / MeshData): its first 10
+/// bytes, un-hidden or plain, read `CSGMDL` + u32 version.
+fn csgmdl_header(bytes: &[u8]) -> Option<u32> {
+    csgmdl_header_info(bytes).map(|(v, _)| v)
 }
 
 fn is_csgmdl(bytes: &[u8]) -> bool {
-    csgmdl_header(bytes).is_some()
+    csgmdl_header_info(bytes).is_some()
 }
 
-// Legacy cloud PartOperationAsset meshes encrypt the entire stream. Version 2
-// has a 32-byte identifier, then fixed-stride vertices and u32 triangle indices.
-fn parse_csgmdl_legacy(bytes: &[u8], version: u32) -> Result<MeshData, String> {
-    let key = csgmdl_key();
-    let decoded: Vec<u8> = bytes.iter().enumerate().map(|(i, b)| b ^ key[i % key.len()]).collect();
-    let mut r = Reader::new(&decoded);
+// Legacy cloud PartOperationAsset meshes encrypt the entire stream (or store it
+// un-obfuscated). Version 2 has a 32-byte identifier, then fixed-stride
+// vertices and u32 triangle indices.
+fn parse_csgmdl_legacy(bytes: &[u8], version: u32, obfuscated: bool) -> Result<MeshData, String> {
+    let decoded_buf: Vec<u8>;
+    let data: &[u8] = if obfuscated {
+        let key = csgmdl_key();
+        decoded_buf = bytes.iter().enumerate().map(|(i, b)| b ^ key[i % key.len()]).collect();
+        &decoded_buf
+    } else {
+        bytes
+    };
+    let mut r = Reader::new(data);
     r.take(42)?;
     let count = r.u32()? as usize;
     if count > 60000 { return Err("CSGMDL: vertex count over 60000".into()); }
     let stride = r.u32()? as usize;
-    if stride != 84 { return Err(format!("CSGMDL v2: unsupported vertex stride {stride}")); }
+    if !(40..=256).contains(&stride) { return Err(format!("CSGMDL v2: unsupported vertex stride {stride}")); }
     let raw = r.take(count.checked_mul(stride).ok_or("CSGMDL v2: vertex count")?)?;
     let ni = r.u32()? as usize;
-    if ni > 120000 || ni % 3 != 0 { return Err("CSGMDL: index count".into()); }
+    if ni > 600_000 || ni % 3 != 0 { return Err("CSGMDL: index count".into()); }
     let indices = r.take(ni.checked_mul(4).ok_or("CSGMDL v2: index count")?)?;
     // Studio v4 branch: raw u32 indices, followed by
     // a u32-counted LOD offset array, not v5 delta coding.
     let indices = if version == 4 {
         let nl = r.u32()? as usize;
-        if !(2..=20).contains(&nl) { return Err("CSGMDL v4: LOD count".into()); }
+        if nl > 20 { return Err("CSGMDL v4: LOD count".into()); }
         let mut lods = Vec::with_capacity(nl);
         for _ in 0..nl { lods.push(r.u32()? as usize); }
         if lods.iter().any(|&i| i > ni || i % 3 != 0)
@@ -1448,7 +1532,11 @@ fn parse_csgmdl_legacy(bytes: &[u8], version: u32) -> Result<MeshData, String> {
         for ix in indices.chunks_exact(4) {
             if u32_at(ix, 0) as usize >= count { return Err("CSGMDL v4: index out of range".into()); }
         }
-        &indices[lods[0] * 4..lods[1] * 4]
+        match lods.as_slice() {
+            [a, b, ..] if a < b => &indices[*a * 4..*b * 4],
+            [a] if *a < ni => &indices[*a * 4..],
+            _ => indices,
+        }
     } else { indices };
     let mut out = TriBuilder::with_capacity(indices.len() / 12);
     let mut colors = Vec::with_capacity(ni);
@@ -1485,9 +1573,9 @@ fn parse_csgmdl_legacy(bytes: &[u8], version: u32) -> Result<MeshData, String> {
 /// count and that many u32 offsets: LOD 0 is indices[lod0..lod1].
 /// Version 4 uses the legacy reader with an explicit LOD array.
 fn parse_csgmdl(bytes: &[u8]) -> Result<MeshData, String> {
-    let version = csgmdl_header(bytes).ok_or("CSGMDL: bad header")?;
+    let (version, obfuscated) = csgmdl_header_info(bytes).ok_or("CSGMDL: bad header")?;
     if version == 2 || version == 4 {
-        return parse_csgmdl_legacy(bytes, version);
+        return parse_csgmdl_legacy(bytes, version, obfuscated);
     }
     if version != 5 {
         return Err(format!("CSGMDL version {version} isn't read yet"));
@@ -1541,11 +1629,11 @@ fn parse_csgmdl(bytes: &[u8]) -> Result<MeshData, String> {
         packed(&mut r, nt)?;
     }
     let ni = r.u32()? as usize;
-    if ni == 0 || ni > 120000 {
+    if ni == 0 || ni > 600_000 {
         return Err("CSGMDL: index count".into());
     }
     let nb = r.u32()? as usize;
-    let end = r.pos + nb;
+    let end = r.pos.checked_add(nb).ok_or("CSGMDL: index bytes")?;
     let mut idx = Vec::with_capacity(ni);
     let mut prev: u32 = 0;
     for i in 0..ni {
@@ -1556,13 +1644,13 @@ fn parse_csgmdl(bytes: &[u8]) -> Result<MeshData, String> {
     if r.pos != end {
         return Err("CSGMDL: index bytes".into());
     }
-    let nl = r.u8()? as usize;
+    let nl = r.u8().unwrap_or(0) as usize;
     let mut lods = Vec::with_capacity(nl);
     for _ in 0..nl {
         lods.push(r.u32()? as usize);
     }
     let (a, b) = match lods.as_slice() {
-        [a, b, ..] if a <= b && *b <= idx.len() => (*a, *b),
+        [a, b, ..] if a < b && *b <= idx.len() => (*a, *b),
         _ => (0, idx.len()),
     };
     let tris = &idx[a..b - (b - a) % 3];
@@ -3627,39 +3715,59 @@ fn blake3_hex(data: &[u8]) -> String {
 /// UsePartColor the id ends in `#partcolor` and the loader drops the child
 /// colours, so the union's own Color shows.
 pub fn union_mesh(doc: &Document, r: Ref) -> Option<MeshAsset> {
-    let v = doc.prop(r, "SolidMeshHolder");
-    // The solved SolidMesh, else the legacy CSGMDL mesh (MeshData2 / MeshData).
-    let blob: Option<(Vec<u8>, String)> = match &v {
+    let resolve_mesh_data = |raw: &[u8]| -> Option<(Vec<u8>, String)> {
+        if raw.is_empty() {
+            return None;
+        }
+        if raw.starts_with(b"CSGK") && raw.len() <= 64 {
+            // Legacy CSG dictionary key (`CSGK<md5>`), not raw mesh bytes:
+            // resolve via CSGDictionaryService if present, else fall back to Content/AssetId.
+            csg_dictionary_blob(doc, raw).map(|data| {
+                let h = blake3_hex(&data);
+                (data, h)
+            })
+        } else {
+            let data: Vec<u8> = raw.to_vec();
+            let h = blake3_hex(&data);
+            Some((data, h))
+        }
+    };
+    // The solved SolidMesh, else the legacy CSGMDL mesh (MeshData2 / MeshData),
+    // accepting NetAssetRef, SharedString, and BinaryString variants.
+    let blob: Option<(Vec<u8>, String)> = match doc.prop(r, "SolidMeshHolder") {
         Some(Variant::NetAssetRef(h)) if !h.data().is_empty() => Some((
             h.data().to_vec(),
             h.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
         )),
+        Some(Variant::SharedString(s)) if !s.data().is_empty() => Some((
+            s.data().to_vec(),
+            s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
+        )),
+        Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+            let data = AsRef::<[u8]>::as_ref(&b).to_vec();
+            let h = blake3_hex(&data);
+            Some((data, h))
+        }
         _ => match doc.prop(r, "MeshData2") {
             Some(Variant::SharedString(s)) if !s.data().is_empty() => {
                 Some((s.data().to_vec(), s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect()))
             }
+            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+                let data = AsRef::<[u8]>::as_ref(&b).to_vec();
+                let h = blake3_hex(&data);
+                Some((data, h))
+            }
             _ => match doc.prop(r, "MeshData") {
-                Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-                    let raw: &[u8] = AsRef::<[u8]>::as_ref(&b);
-                    if raw.starts_with(b"CSGK") && raw.len() <= 64 {
-                        // Legacy CSG dictionary key (`CSGK<md5>`), not raw mesh bytes:
-                        // resolve via CSGDictionaryService if present, else fall back to Content.
-                        csg_dictionary_blob(doc, raw).map(|data| {
-                            let h = blake3_hex(&data);
-                            (data, h)
-                        })
-                    } else {
-                        let data: Vec<u8> = raw.to_vec();
-                        let h = blake3_hex(&data);
-                        Some((data, h))
-                    }
-                }
+                Some(Variant::BinaryString(b)) => resolve_mesh_data(AsRef::<[u8]>::as_ref(&b)),
+                Some(Variant::SharedString(s)) => resolve_mesh_data(s.data()),
                 _ => None,
             },
         },
     };
     let Some((bytes, hash)) = blob else {
-        let mut id = content_string(doc.prop(r, "Content"))?;
+        let mut id = content_string(doc.prop(r, "Content"))
+            .or_else(|| content_string(doc.prop(r, "SolidModelContent")))
+            .or_else(|| content_string(doc.prop(r, "AssetId")))?;
         if matches!(doc.prop(r, "UsePartColor"), Some(Variant::Bool(true))) {
             id.push_str("#partcolor");
         }
@@ -3715,4 +3823,163 @@ pub struct MeshAsset {
     /// CharacterMesh: Studio 0.747 hangs the Boy torso's crotch below the
     /// Torso box, its top flush with the box top).
     pub origin: bool,
+}
+
+#[cfg(test)]
+mod csg_union_regression_tests {
+    use super::*;
+
+    fn build_csgmdl_v5(obfuscated: bool, lods: &[u32]) -> Vec<u8> {
+        let mut b = b"CSGMDL".to_vec();
+        b.extend(5u32.to_le_bytes());
+        if obfuscated {
+            let key = csgmdl_key();
+            for (i, v) in b.iter_mut().enumerate() {
+                *v ^= key[i % key.len()];
+            }
+        }
+        // 3 vertices forming a 2x4x1 right triangle in local space
+        b.extend(3u16.to_le_bytes());
+        for v in [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0, 0.0, 4.0, 1.0] {
+            b.extend(v.to_le_bytes());
+        }
+        b.extend(0u16.to_le_bytes()); // normals
+        b.extend(3u16.to_le_bytes()); // colors (red)
+        for _ in 0..3 {
+            b.extend([218u8, 70, 70, 255]);
+        }
+        b.extend(3u16.to_le_bytes());
+        b.extend([1u8, 1, 1]); // projection tags
+        b.extend(0u16.to_le_bytes()); // uvs
+        b.extend(0u16.to_le_bytes()); // tangents
+        b.extend(3u32.to_le_bytes()); // index count
+        b.extend(3u32.to_le_bytes()); // delta byte len
+        b.extend([0u8, 1, 1]); // indices [0, 1, 2]
+        b.push(lods.len() as u8);
+        for &l in lods {
+            b.extend(l.to_le_bytes());
+        }
+        b
+    }
+
+    fn build_csgmdl_v2(obfuscated: bool) -> Vec<u8> {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"CSGMDL");
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&[0u8; 32]); // 32-byte id
+        raw.extend_from_slice(&3u32.to_le_bytes()); // vertex count
+        raw.extend_from_slice(&84u32.to_le_bytes()); // vertex stride
+        for p in [[0.0f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]] {
+            let mut v = [0u8; 84];
+            v[0..4].copy_from_slice(&p[0].to_le_bytes());
+            v[4..8].copy_from_slice(&p[1].to_le_bytes());
+            v[8..12].copy_from_slice(&p[2].to_le_bytes());
+            v[20..24].copy_from_slice(&1.0f32.to_le_bytes()); // normal +Z
+            v[24..28].copy_from_slice(&[50, 100, 200, 255]);
+            raw.extend_from_slice(&v);
+        }
+        raw.extend_from_slice(&3u32.to_le_bytes()); // index count
+        for ix in [0u32, 1, 2] {
+            raw.extend_from_slice(&ix.to_le_bytes());
+        }
+        if obfuscated {
+            let key = csgmdl_key();
+            for (i, b) in raw.iter_mut().enumerate() {
+                *b ^= key[i % key.len()];
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn parses_plain_and_obfuscated_csgmdl_v2_and_v5() {
+        for obf in [false, true] {
+            let m5 = parse(&build_csgmdl_v5(obf, &[0, 3])).unwrap();
+            assert_eq!(m5.positions.len(), 3);
+            assert_eq!(m5.bounds_extent(), Vec3::new(2.0, 4.0, 1.0));
+
+            // Degenerate [0, 0] LOD table must fall back to full index list rather than empty mesh.
+            let m5_deg = parse(&build_csgmdl_v5(obf, &[0, 0])).unwrap();
+            assert_eq!(m5_deg.positions.len(), 3);
+
+            let m2 = parse(&build_csgmdl_v2(obf)).unwrap();
+            assert_eq!(m2.positions.len(), 3);
+            assert!((m2.max - m2.min - Vec3::new(2.0, 3.0, 0.0)).length() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn parses_part_operation_asset_with_mesh_data2_shared_string() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        use rbx_dom_weak::types::SharedString;
+
+        let blob = build_csgmdl_v5(true, &[0, 3]);
+        let dom = WeakDom::new(
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("PartOperationAsset")
+                    .with_property("MeshData2", Variant::SharedString(SharedString::new(blob))),
+            ),
+        );
+        let mut rbxm = Vec::new();
+        rbx_binary::to_writer(&mut rbxm, &dom, dom.root().children()).unwrap();
+        let m = parse(&rbxm).unwrap();
+        assert_eq!(m.positions.len(), 3);
+        assert_eq!(m.bounds_extent(), Vec3::new(2.0, 4.0, 1.0));
+    }
+
+    #[test]
+    fn zero_mesh_size_falls_back_to_vertex_bounds() {
+        let m = parse(&build_csgmdl_v5(true, &[0, 3])).unwrap();
+        let part_size = Vec3::new(4.0, 12.0, 2.0);
+        // MeshSize = (0, 0, 0) must not divide by zero or produce NaN/Inf.
+        let s_zero = m.scale_to_part(part_size, Some(Vec3::ZERO));
+        assert!(s_zero.is_finite());
+        assert!((s_zero - Vec3::new(2.0, 3.0, 2.0)).length() < 1e-5);
+
+        // Missing MeshSize also uses vertex bounds.
+        let s_none = m.scale_to_part(part_size, None);
+        assert!((s_none - s_zero).length() < 1e-5);
+
+        // Partial zero axis falls back only on the zero axis.
+        let s_partial = m.scale_to_part(part_size, Some(Vec3::new(4.0, 0.0, 2.0)));
+        assert!((s_partial - Vec3::new(1.0, 3.0, 1.0)).length() < 1e-5);
+    }
+
+    #[test]
+    fn union_mesh_supports_binary_mesh_data2_and_solid_model_content_and_asset_id() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        use rbx_dom_weak::types::{BinaryString, ContentId};
+
+        let blob = build_csgmdl_v5(true, &[0, 3]);
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let u_bin = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData2", Variant::BinaryString(BinaryString::from(blob)))
+                .with_property("UsePartColor", Variant::Bool(true)),
+        );
+        let u_smc = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("SolidModelContent", Variant::ContentId(ContentId::from("rbxassetid://999888")))
+                .with_property("UsePartColor", Variant::Bool(true)),
+        );
+        let u_aid = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("AssetId", Variant::ContentId(ContentId::from("rbxassetid://777666")))
+                .with_property("UsePartColor", Variant::Bool(false)),
+        );
+        let doc = Document::from_play_dom(dom, "union-mesh-test".into());
+
+        let a_bin = union_mesh(&doc, u_bin).expect("BinaryString MeshData2");
+        assert!(a_bin.id.ends_with("#partcolor"));
+
+        let a_smc = union_mesh(&doc, u_smc).expect("SolidModelContent fallback");
+        assert_eq!(a_smc.id, "rbxassetid://999888#partcolor");
+
+        let a_aid = union_mesh(&doc, u_aid).expect("AssetId fallback");
+        assert_eq!(a_aid.id, "rbxassetid://777666");
+    }
 }
