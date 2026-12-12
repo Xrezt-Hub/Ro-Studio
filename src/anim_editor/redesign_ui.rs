@@ -309,6 +309,142 @@ impl Editor {
                                     let (brand_r, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
                                     rostudio_engine::ti::paint(ui.painter(), brand_r, "movie", MAT_LAVENDER);
 
+                                    // Compact Multi-Rig Switcher Pill (Obsidian AMOLED)
+                                    let header_rig_entries = self.anim_rig_combo_entries(&rigs);
+                                    let active_rig_name = rig_r
+                                        .and_then(|r| {
+                                            header_rig_entries
+                                                .iter()
+                                                .find(|(er, _)| *er == r)
+                                                .map(|(_, n)| n.as_str())
+                                                .or_else(|| {
+                                                    self.game
+                                                        .doc
+                                                        .dom
+                                                        .get_by_ref(r)
+                                                        .map(|i| i.name.as_str())
+                                                })
+                                        })
+                                        .unwrap_or("No Rig");
+                                    let mut short_rig = if active_rig_name.chars().count() > 14 {
+                                        let mut s: String = active_rig_name.chars().take(12).collect();
+                                        s.push_str("..");
+                                        s
+                                    } else {
+                                        active_rig_name.to_string()
+                                    };
+                                    if header_rig_entries.len() > 1 {
+                                        short_rig.push_str(&format!(" ({})", header_rig_entries.len()));
+                                    }
+                                    let rig_switcher_resp = {
+                                        let obsidian_bg = egui::Color32::from_rgb(0x0B, 0x0A, 0x10);
+                                        let obsidian_hover = egui::Color32::from_rgb(0x16, 0x14, 0x22);
+                                        let font_size = if pill_h >= 34.0 { 12.0 } else { 11.2 };
+                                        let font = FontId::proportional(font_size);
+                                        let has_any = !header_rig_entries.is_empty();
+                                        let fg = if has_any { MAT_TEXT } else { MAT_TEXT_DIM };
+                                        let galley = ui.painter().layout_no_wrap(short_rig, font, fg);
+                                        let icon_side = (pill_h * 0.44).clamp(12.0, 15.0);
+                                        let chev_side = (pill_h * 0.38).clamp(10.0, 13.0);
+                                        let pad_x = 8.0;
+                                        let gap = 5.0;
+                                        let total_w = (pad_x * 2.0
+                                            + icon_side
+                                            + gap
+                                            + galley.size().x
+                                            + gap
+                                            + chev_side)
+                                            .clamp(78.0, 190.0);
+                                        let (rect, resp) =
+                                            ui.allocate_exact_size(Vec2::new(total_w, pill_h), Sense::click());
+                                        if ui.is_rect_visible(rect) {
+                                            let hovered = resp.hovered();
+                                            let fill = if hovered { obsidian_hover } else { obsidian_bg };
+                                            let stroke_col = if hovered {
+                                                MAT_LAVENDER
+                                            } else if rig_r.is_some() {
+                                                MAT_BORDER
+                                            } else {
+                                                MAT_BORDER_SUBTLE
+                                            };
+                                            let p = ui.painter();
+                                            p.rect_filled(rect, PILL_RADIUS, fill);
+                                            p.rect_stroke(
+                                                rect,
+                                                PILL_RADIUS,
+                                                Stroke::new(1.0, stroke_col),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            let bone_center =
+                                                Pos2::new(rect.min.x + pad_x + icon_side * 0.5, rect.center().y);
+                                            rostudio_engine::ti::paint(
+                                                p,
+                                                Rect::from_center_size(bone_center, Vec2::splat(icon_side)),
+                                                "bone",
+                                                if rig_r.is_some() { MAT_LAVENDER } else { MAT_TEXT_DIM },
+                                            );
+                                            let text_x = rect.min.x + pad_x + icon_side + gap;
+                                            let text_pos =
+                                                Pos2::new(text_x, rect.center().y - galley.size().y * 0.5);
+                                            p.galley(text_pos, galley, fg);
+                                            let chev_center =
+                                                Pos2::new(rect.max.x - pad_x - chev_side * 0.5, rect.center().y);
+                                            rostudio_engine::ti::paint(
+                                                p,
+                                                Rect::from_center_size(chev_center, Vec2::splat(chev_side)),
+                                                "chevron-down",
+                                                if hovered { MAT_LAVENDER } else { MAT_TEXT_MUTED },
+                                            );
+                                        }
+                                        resp.on_hover_text("Switch active rig in Workspace (preserves unsaved tracks & playhead)")
+                                    };
+                                    egui::Popup::menu(&rig_switcher_resp).show(|ui| {
+                                        ui.set_min_width(220.0);
+                                        egui::Frame::new()
+                                            .fill(egui::Color32::from_rgb(0x09, 0x08, 0x0E))
+                                            .stroke(Stroke::new(1.0, MAT_BORDER))
+                                            .corner_radius(10.0)
+                                            .inner_margin(egui::Margin::same(6))
+                                            .show(ui, |ui| {
+                                                ui.label(
+                                                    RichText::new(format!(
+                                                        "Workspace Rigs ({})",
+                                                        header_rig_entries.len()
+                                                    ))
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(MAT_LAVENDER),
+                                                );
+                                                ui.add_space(4.0);
+                                                if header_rig_entries.is_empty() {
+                                                    ui.label(
+                                                        RichText::new("No valid rigs in Workspace")
+                                                            .small()
+                                                            .color(MAT_TEXT_DIM),
+                                                    );
+                                                } else {
+                                                    egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                                                        for (r, name) in header_rig_entries.iter() {
+                                                            let active = self.ui.anim.rig_ref == Some(*r);
+                                                            let display = if let Some(snap) =
+                                                                self.ui.anim.rig_sessions.get(r)
+                                                            {
+                                                                format!("{name}  [{:.2}s]", snap.time)
+                                                            } else {
+                                                                name.clone()
+                                                            };
+                                                            if mat_menu_row(ui, "bone", &display, Some(active)) {
+                                                                self.switch_active_rig(*r);
+                                                                self.game.doc.selection = vec![*r];
+                                                                self.ui.anim.cached_sel_rig = None;
+                                                                ui.close();
+                                                            }
+                                                        }
+                                                    });
+                                                }
+                                            });
+                                    });
+
                                     let is_rot = self.tool == Tool::Rotate;
                                     let is_mov = self.tool == Tool::Move;
                                     if mat_icon_pill(
@@ -773,10 +909,9 @@ impl Editor {
                                             for (r, name) in rig_entries.iter() {
                                                 let active = self.ui.anim.rig_ref == Some(*r);
                                                 if mat_menu_row(ui, "bone", name, Some(active)) {
-                                                    self.stop_anim_preview();
-                                                    self.ui.anim.rig_ref = Some(*r);
-                                                    self.ui.anim.clip_ref = None;
-                                                    self.ui.anim.selected_joint = None;
+                                                    self.switch_active_rig(*r);
+                                                    self.game.doc.selection = vec![*r];
+                                                    self.ui.anim.cached_sel_rig = None;
                                                     ui.close();
                                                 }
                                             }
@@ -792,6 +927,9 @@ impl Editor {
                                                     self.sync_timeline_to_clip(*c);
                                                     if let Some(Variant::Bool(l)) = self.game.doc.prop(*c, "Loop") {
                                                         self.ui.anim.looping = l;
+                                                    }
+                                                    if let Some(Variant::Enum(p)) = self.game.doc.prop(*c, "Priority") {
+                                                        self.ui.anim.clip_priority = p.to_u32();
                                                     }
                                                     self.apply_live_pose(rig_r, *c);
                                                     ui.close();
