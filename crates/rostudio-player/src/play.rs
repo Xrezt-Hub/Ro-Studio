@@ -3675,12 +3675,72 @@ impl Game {
             .unwrap_or(mech::RESPAWN_TIME)
     }
 
+    /// Joint / constraint classes broken when a character dies with
+    /// `BreakJointsOnDeath = true` (matches Roblox `Model:BreakJoints()`).
+    pub(super) fn is_breakable_death_joint(class: &str) -> bool {
+        matches!(
+            class,
+            "Motor6D"
+                | "AnimationConstraint"
+                | "Motor"
+                | "Weld"
+                | "WeldConstraint"
+                | "Snap"
+                | "Glue"
+                | "ManualWeld"
+                | "ManualGlue"
+                | "RigidConstraint"
+                | "Rotate"
+                | "RotateP"
+                | "RotateV"
+                | "VelocityMotor"
+        )
+    }
+
+    /// Computes a deterministic outward scatter velocity and tumble angular
+    /// velocity for a detached body part on death so limbs break apart and
+    /// tumble naturally instead of dropping flat upright into the floor.
+    pub(super) fn death_scatter_motion(
+        doc: &Document,
+        part: Ref,
+        idx: usize,
+        center: Vec3,
+        base_v: Vec3,
+        base_w: Vec3,
+    ) -> (Vec3, Vec3) {
+        let pos = rostudio_render::scene::xform_of(doc, part)
+            .map(|xf| xf.pos)
+            .unwrap_or(center);
+        let delta = pos - center;
+        let horiz = Vec3::new(delta.x, 0.0, delta.z);
+        let dir = if horiz.length_squared() > 1e-4 {
+            horiz.normalize()
+        } else {
+            let angle = (idx as f32) * 2.399_963_2;
+            Vec3::new(angle.cos(), 0.0, angle.sin())
+        };
+        let name = doc.dom.get_by_ref(part).map(|i| i.name.as_str()).unwrap_or("");
+        let (out_speed, up_speed, spin_scale) = match name {
+            "HumanoidRootPart" => (1.8, 1.2, 3.0),
+            "Head" => (3.4, 3.8, 5.5),
+            "Torso" | "UpperTorso" | "LowerTorso" => (2.8, 2.4, 4.2),
+            _ if name.contains("Arm") || name.contains("Hand") => (4.4, 2.8, 5.8),
+            _ if name.contains("Leg") || name.contains("Foot") => (3.8, 2.6, 5.0),
+            _ => (4.0, 3.6, 5.4),
+        };
+        let lin = base_v + dir * out_speed + Vec3::Y * up_speed;
+        let tumble_axis = Vec3::Y.cross(dir).normalize_or(Vec3::X);
+        let yaw_spin = if idx % 2 == 0 { 2.6 } else { -2.6 };
+        let ang = base_w + tumble_axis * (spin_scale + ((idx % 3) as f32) * 0.9) + Vec3::Y * yaw_spin;
+        (lin, ang)
+    }
+
     /// Death: joints break (BreakJointsOnDeath), the parts fall loose, and
     /// the character respawns after Players.RespawnTime.
     fn kill_character(&mut self) {
         let auto = self.character_auto_loads();
         let respawn_time = self.respawn_time();
-        let (model, humanoid, parts) = {
+        let (model, humanoid, prev_state, parts) = {
             let Some(s) = self.play.as_mut() else { return };
             let Some(ch) = s.character.as_mut() else {
                 return;
@@ -3688,6 +3748,7 @@ impl Game {
             if ch.dead {
                 return;
             }
+            let prev_state = ch.state;
             ch.dead = true;
             ch.state = State::Dead;
             s.respawn_at = auto.then(|| s.time + respawn_time as f64);
@@ -3698,8 +3759,22 @@ impl Game {
                 .filter(|i| doc::is_a(&i.class, "BasePart"))
                 .map(|i| i.referent())
                 .collect();
-            (ch.model, ch.humanoid, parts)
+            (ch.model, ch.humanoid, prev_state, parts)
         };
+        if prev_state != State::Dead {
+            let fire_state = |rt: &Runtime, h: Ref| {
+                let item = |st: State| {
+                    LEnumItem::from_name("HumanoidStateType", st.enum_name())
+                        .and_then(|i| rostudio_engine::ltypes::enum_value(&rt.lua, i).ok())
+                        .unwrap_or(Value::Nil)
+                };
+                rt.fire(h, "StateChanged", vec![item(prev_state), item(State::Dead)]);
+            };
+            self.with_side(Side::Server, |rt, _, _| fire_state(rt, humanoid));
+            if let Some(ch_hum) = self.client_of(humanoid) {
+                self.with_side(Side::Client, |rt, _, _| fire_state(rt, ch_hum));
+            }
+        }
         self.unseat_character();
         self.drop_equipped();
         self.unequip_client_tool_dropped();
@@ -3707,18 +3782,18 @@ impl Game {
             self.doc.prop(humanoid, "BreakJointsOnDeath"),
             Some(Variant::Bool(false))
         );
-        let mut motors = Vec::new();
+        let mut joints = Vec::new();
         if break_joints {
-            motors = self
+            joints = self
                 .doc
                 .dom
                 .descendants_of(model)
-                .filter(|i| rostudio_engine::rig::is_animated_joint(&i.class))
+                .filter(|i| Self::is_breakable_death_joint(&i.class))
                 .map(|i| i.referent())
                 .collect();
-            for m in &motors {
-                self.doc.dom.transfer_within(*m, Ref::none());
-                self.doc.mark_tree(*m);
+            for j in &joints {
+                self.doc.dom.transfer_within(*j, Ref::none());
+                self.doc.mark_tree(*j);
             }
             // An upgraded R15 body's ball sockets are disabled with it (Studio).
             for b in rostudio_engine::rig::ball_sockets(&self.doc, model) {
@@ -3739,20 +3814,47 @@ impl Game {
                 self.record(RepOp::Prop(*r, "CanCollide".into()));
             }
         }
-        if let Some(s) = self.play.as_mut() {
-            // The character's assembly splits (BreakJointsOnDeath): each part
-            // its own body, keeping the velocity the assembly had.
-            {
-                let v = s.physics.humanoid_root(model).map(|(_, v, _)| v);
-                s.physics.remove_humanoid(model);
-                if let Some(v) = v {
-                    for r in &parts {
-                        s.physics.set_velocity(*r, v);
-                    }
+        let root_state = self
+            .play
+            .as_ref()
+            .and_then(|s| s.physics.humanoid_root(model));
+        let center = root_state.map(|(xf, _, _)| xf.pos).unwrap_or_else(|| {
+            let mut sum = Vec3::ZERO;
+            let mut n = 0.0f32;
+            for r in &parts {
+                if let Some(xf) = rostudio_render::scene::xform_of(&self.doc, *r) {
+                    sum += xf.pos;
+                    n += 1.0;
                 }
             }
+            if n > 0.0 { sum / n } else { Vec3::ZERO }
+        });
+        let base_v = root_state.map(|(_, v, _)| v).unwrap_or(Vec3::ZERO);
+        let base_w = root_state.map(|(_, _, w)| w).unwrap_or(Vec3::ZERO);
+        let impulses: Vec<(Ref, Vec3, Vec3)> = if break_joints {
+            parts
+                .iter()
+                .enumerate()
+                .map(|(idx, &r)| {
+                    let (lin, ang) = Self::death_scatter_motion(&self.doc, r, idx, center, base_v, base_w);
+                    (r, lin, ang)
+                })
+                .collect()
+        } else {
+            parts.iter().map(|&r| (r, base_v, base_w)).collect()
+        };
+        if let Some(s) = self.play.as_mut() {
+            // The character's assembly splits (BreakJointsOnDeath): each part
+            // becomes its own dynamic body with outward scatter & tumble impulses.
+            s.physics.remove_humanoid(model);
             s.physics.skip.retain(|x| !parts.contains(x));
             s.physics.dead_parts.extend(parts.iter().copied());
+            for (r, lin, ang) in impulses {
+                s.physics.set_velocity(r, lin);
+                if break_joints {
+                    s.physics.set_angular_velocity(r, ang);
+                }
+            }
             // The server takes the loose parts over; the client shows its copy through
             // the interpolation buffer from now on (studio path).
             if s.physics.studio.is_some() && s.client.is_some() {
@@ -3763,8 +3865,8 @@ impl Game {
             }
             s.physics.refresh(parts.iter().copied());
         }
-        for m in motors {
-            self.record(RepOp::Parent(m));
+        for j in joints {
+            self.record(RepOp::Parent(j));
         }
         if auto {
             self.warn(format!(
@@ -3859,6 +3961,10 @@ impl Game {
                 s.physics.remove_humanoid(old);
                 s.physics.skip.retain(|x| !parts.contains(x));
                 s.physics.dead_parts.retain(|x| !parts.contains(x));
+                for r in &parts {
+                    s.handover.remove(r);
+                    s.map.buffered.remove(r);
+                }
                 s.physics.refresh(parts.iter().copied());
             }
             self.with_side(Side::Server, |rt, _, _| {
@@ -5940,18 +6046,34 @@ impl Game {
                 s.swap_loaded_client(idx);
             }
             let my_player = self.play.as_ref().map(|s| s.player).unwrap_or_else(Ref::none);
-            let my_humanoid = self
+            let my_char_info = self
                 .play
                 .as_ref()
                 .and_then(|s| s.character.as_ref())
-                .map(|c| c.humanoid);
-            if my_humanoid.is_some_and(|h| died.contains(&h)) {
-                if idx == active_idx {
-                    if let Some(s) = self.play.as_mut() {
-                        s.push_state_log("Dead".into());
+                .map(|c| (c.humanoid, c.dead, c.state));
+            if let Some((h, dead, st)) = my_char_info {
+                let server_died = died.contains(&h);
+                let health_zero = !dead
+                    && (st == State::Dead
+                        || self.humanoid_f32(h, "Health", 100.0) <= 0.0
+                        || self.owned_humanoid_f32(h, "Health", 100.0) <= 0.0);
+                if server_died || health_zero {
+                    // When death originated on the client (e.g. CoreScripts Reset
+                    // Character or a LocalScript setting Health = 0), sync Health = 0
+                    // on the server so server HealthChanged/Died fire and joints break
+                    // instead of the intact humanoid dropping upright into the floor.
+                    if !server_died && self.humanoid_f32(h, "Health", 100.0) > 0.0 {
+                        self.with_side(Side::Server, |rt, _, _| {
+                            rt.set(h, "Health", Value::Number(0.0));
+                        });
                     }
+                    if idx == active_idx {
+                        if let Some(s) = self.play.as_mut() {
+                            s.push_state_log("Dead".into());
+                        }
+                    }
+                    self.kill_character();
                 }
-                self.kill_character();
             }
             for &(player, model) in &set {
                 if player == my_player {

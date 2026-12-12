@@ -331,10 +331,15 @@ pub(super) fn sync_character_accessories(doc: &mut Document, model: Ref, rig_typ
         let handle_world = compose(&compose(&part_cf, &char_att_cf), &handle_att_cf.inverse());
         if let Some(h) = doc.dom.get_by_ref_mut(handle) {
             h.properties.insert(ustr("CFrame"), Variant::CFrame(handle_world.to_cframe()));
+            h.properties.insert(ustr("CanCollide"), Variant::Bool(false));
+            h.properties.insert(ustr("Massless"), Variant::Bool(true));
         }
         doc.mark_prop(handle, ustr("CFrame"));
+        doc.mark_prop(handle, ustr("CanCollide"));
+        doc.mark_prop(handle, ustr("Massless"));
 
-        // 3. Keep AccessoryWeld C0/C1 aligned with Part0/Part1 orientation (never inverted).
+        // 3. Keep AccessoryWeld C0/C1 aligned with Part0/Part1 orientation (never inverted),
+        //    or create AccessoryWeld if missing (e.g. place-loaded custom accessory).
         if let Some(weld) = child_named(doc, handle, "AccessoryWeld")
             .filter(|w| doc.class_of(*w).is_some_and(|k| matches!(k.as_str(), "Weld" | "ManualWeld" | "Motor6D")))
         {
@@ -357,6 +362,17 @@ pub(super) fn sync_character_accessories(doc: &mut Document, model: Ref, rig_typ
             }
             doc.mark_prop(weld, ustr("C0"));
             doc.mark_prop(weld, ustr("C1"));
+        } else if child_named(doc, handle, "AccessoryRigidConstraint").is_none() {
+            let weld = doc.dom.insert(
+                handle,
+                rbx_dom_weak::InstanceBuilder::new("Weld")
+                    .with_name("AccessoryWeld")
+                    .with_property("Part0", Variant::Ref(handle))
+                    .with_property("Part1", Variant::Ref(target_part))
+                    .with_property("C0", Variant::CFrame(handle_att_cf.to_cframe()))
+                    .with_property("C1", Variant::CFrame(char_att_cf.to_cframe())),
+            );
+            doc.mark_tree(weld);
         }
     }
 }
@@ -398,6 +414,10 @@ pub(crate) struct HumDyn {
     scratch_local: HashMap<Ref, Xform>,
     scratch_rest: HashMap<Ref, Xform>,
     empty_transforms: HashMap<Ref, Xform>,
+    /// Signature of live rig joints & accessory welds for ragdoll/detachment sync.
+    rig_sig: u64,
+    /// Accoutrements already synced/welded on this character (so BreakJoints does not re-weld them).
+    seen_accessories: HashSet<Ref>,
 }
 
 /// Frames from a character part entering a Seat to the Humanoid being
@@ -412,7 +432,7 @@ impl Default for HumDyn {
     /// A new character is in the air (it spawns above its SpawnLocation).
     fn default() -> Self {
         let hum = Humanoid { state: State::Freefall, bal_p: rostudio_physics::humanoid::BAL_P_FREEFALL, ..Default::default() };
-        HumDyn { hum, had_floor: false, floor_part: None, transforms: HashMap::new(), swim_vy: None, seat_wait: None, seat_by_weld: false, seat_left: None, roots_seen: None, script_root: None, deferred_server_root: None, last_walk_to_part: None, walk_to_local: None, scratch_collide: HashMap::new(), scratch_local: HashMap::new(), scratch_rest: HashMap::new(), empty_transforms: HashMap::new() }
+        HumDyn { hum, had_floor: false, floor_part: None, transforms: HashMap::new(), swim_vy: None, seat_wait: None, seat_by_weld: false, seat_left: None, roots_seen: None, script_root: None, deferred_server_root: None, last_walk_to_part: None, walk_to_local: None, scratch_collide: HashMap::new(), scratch_local: HashMap::new(), scratch_rest: HashMap::new(), empty_transforms: HashMap::new(), rig_sig: 0, seen_accessories: HashSet::new() }
     }
 }
 
@@ -1154,6 +1174,7 @@ impl Game {
             root_v,
             root_w,
             torso_up: Some(root_xf.rot.y_axis),
+            ragdoll_joints_detached: rostudio_engine::rig::Rig::has_disabled_motors(doc, model),
         };
         out.active_input = !anchored && health > 0.0 && (mag > 0.0 || jump_req);
         let controller = rostudio_core::bench::scope("hum_controller");
@@ -1520,36 +1541,36 @@ impl Game {
                 *x = *h;
             }
         }
-        let acc_count = self
+        let current_accs: Vec<Ref> = self
             .doc
             .dom
             .get_by_ref(model)
             .map(|m| {
                 m.children()
                     .iter()
-                    .filter(|&&c| self.doc.class_of(c).is_some_and(|k| doc::is_a(&k, "Accoutrement")))
-                    .count()
+                    .copied()
+                    .filter(|&c| self.doc.class_of(c).is_some_and(|k| doc::is_a(&k, "Accoutrement")))
+                    .collect()
             })
-            .unwrap_or(0);
-        let (has_late_parts, accessories_changed, rig_type) = self
+            .unwrap_or_default();
+        let acc_count = current_accs.len();
+        let (has_new_acc, rig_type) = self
             .play
             .as_ref()
             .map(|session| {
-                let late = parts.iter().any(|(part_ref, _)| !session.physics.skip.contains(part_ref));
-                let acc_diff = session
-                    .character
-                    .as_ref()
-                    .is_some_and(|ch| ch.accessories_seen != acc_count);
+                let new_acc = session.character.as_ref().is_some_and(|ch| {
+                    current_accs.iter().any(|a| !ch.dynamic.seen_accessories.contains(a))
+                });
                 let rt = session
                     .character
                     .as_ref()
                     .map(|ch| ch.rig_type)
                     .unwrap_or(RigType::R15);
-                (late, acc_diff, rt)
+                (new_acc, rt)
             })
-            .unwrap_or((false, false, RigType::R15));
+            .unwrap_or((false, RigType::R15));
 
-        if has_late_parts || accessories_changed {
+        if has_new_acc {
             sync_character_accessories(&mut self.doc, model, rig_type);
             for (part_ref, part_xf) in parts.iter_mut() {
                 if !held.contains_key(part_ref) {
@@ -1560,31 +1581,64 @@ impl Game {
             }
         }
 
+        let rig_sig = rostudio_engine::rig::Rig::live_joints_signature(&self.doc, model);
         let Some(s) = self.play.as_mut() else { return };
-        let late_parts: Vec<Ref> = parts
-            .iter()
-            .map(|(part_ref, _)| *part_ref)
-            .filter(|part_ref| !s.physics.skip.contains(part_ref))
-            .collect();
-        if !late_parts.is_empty() {
-            s.physics.skip.extend(late_parts.iter().copied());
-            if let Some(ch) = s.character.as_mut() {
-                ch.carried.extend(late_parts.iter().copied());
-                ch.rig.refresh_attached(&self.doc, model);
+        let current_acc_set: HashSet<Ref> = current_accs.iter().copied().collect();
+        let mut connected: HashSet<Ref> = HashSet::new();
+        if let Some(ch) = s.character.as_mut() {
+            ch.dynamic.seen_accessories.retain(|a| current_acc_set.contains(a));
+            ch.dynamic.seen_accessories.extend(current_accs.iter().copied());
+            if has_new_acc || ch.dynamic.rig_sig != rig_sig || !s.physics.has_humanoid(model) {
+                ch.rig.rebuild_live(&self.doc, model, true);
+                ch.dynamic.rig_sig = rig_sig;
                 ch.accessories_seen = acc_count;
             }
-            s.physics.refresh(late_parts);
-        } else if accessories_changed {
-            if let Some(ch) = s.character.as_mut() {
-                ch.rig.refresh_attached(&self.doc, model);
-                ch.accessories_seen = acc_count;
+            connected = ch.rig.connected_parts();
+        } else {
+            connected.insert(root);
+        }
+        connected.extend(held.keys().copied());
+
+        let mut connected_parts: Vec<(Ref, Xform)> = Vec::with_capacity(parts.len());
+        let mut newly_detached: Vec<Ref> = Vec::new();
+        let mut newly_attached: Vec<Ref> = Vec::new();
+        for &(part_ref, xf) in &parts {
+            if connected.contains(&part_ref) {
+                connected_parts.push((part_ref, xf));
+                if !s.physics.skip.contains(&part_ref) {
+                    newly_attached.push(part_ref);
+                }
+            } else if s.physics.skip.contains(&part_ref) {
+                newly_detached.push(part_ref);
             }
+        }
+        if !newly_detached.is_empty() {
+            let root_vel = s.physics.humanoid_root(model).map(|(_, v, _)| v);
+            for &p in &newly_detached {
+                s.physics.skip.remove(&p);
+                if let Some(ch) = s.character.as_mut() {
+                    ch.carried.remove(&p);
+                }
+            }
+            s.physics.refresh(newly_detached.iter().copied());
+            if let Some(v) = root_vel {
+                for &p in &newly_detached {
+                    s.physics.set_velocity(p, v);
+                }
+            }
+        }
+        if !newly_attached.is_empty() {
+            s.physics.skip.extend(newly_attached.iter().copied());
+            if let Some(ch) = s.character.as_mut() {
+                ch.carried.extend(newly_attached.iter().copied());
+            }
+            s.physics.refresh(newly_attached);
         }
         if s.physics.has_humanoid(model) {
-            s.physics.refresh_humanoid(&self.doc, model, root, &parts);
+            s.physics.refresh_humanoid(&self.doc, model, root, &connected_parts);
             return;
         }
-        s.physics.add_humanoid(&self.doc, model, root, &parts);
+        s.physics.add_humanoid(&self.doc, model, root, &connected_parts);
         if let Some(ch) = s.character.as_mut() {
             ch.last_root = rostudio_render::scene::xform_of(&self.doc, root);
         }
@@ -2750,5 +2804,174 @@ mod accessory_placement_tests {
         // => handle world pos = (0, 5.25, -0.1).
         let want = Vec3::new(0.0, 5.25, -0.1);
         assert!((got.pos - want).length() < 1e-4, "got {:?}, want {:?}", got.pos, want);
+    }
+}
+
+#[cfg(test)]
+mod ragdoll_and_accessory_tests {
+    use crate::game::Game;
+    use rostudio_engine::runtime::{RunMode, Side};
+
+    #[test]
+    fn ragdoll_motor_disable_ballsocket_and_recovery() {
+        let mut game = Game::new(None);
+        game.start_play(RunMode::Play, &mut (), false, None);
+        let ctx = egui::Context::default();
+        let tick = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        tick(&mut game, 30);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local plr = game:GetService("Players"):GetPlayers()[1]
+                if not plr.Character then plr:LoadCharacter() end
+            "#),
+            None
+        );
+        tick(&mut game, 60);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local plr = game:GetService("Players"):GetPlayers()[1]
+                local ch = plr.Character
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                local hrp = ch:FindFirstChild("HumanoidRootPart")
+                assert(hum and hrp, "missing humanoid/hrp")
+                _G.rag = { ch = ch, hum = hum, hrp = hrp, motors = {}, sockets = {}, ncs = {} }
+                for _, d in ipairs(ch:GetDescendants()) do
+                    if d:IsA("Motor6D") and d.Part0 and d.Part1 and d.Name ~= "Root" then
+                        local a0 = Instance.new("Attachment")
+                        a0.CFrame = d.C0
+                        a0.Parent = d.Part0
+                        local a1 = Instance.new("Attachment")
+                        a1.CFrame = d.C1
+                        a1.Parent = d.Part1
+                        local bs = Instance.new("BallSocketConstraint")
+                        bs.Attachment0 = a0
+                        bs.Attachment1 = a1
+                        bs.LimitsEnabled = true
+                        bs.UpperAngle = 45
+                        bs.TwistLimitsEnabled = true
+                        bs.TwistLowerAngle = -30
+                        bs.TwistUpperAngle = 30
+                        bs.Parent = d.Part1
+                        local nc = Instance.new("NoCollisionConstraint")
+                        nc.Part0 = d.Part0
+                        nc.Part1 = d.Part1
+                        nc.Parent = d.Part1
+                        d.Part1.CanCollide = true
+                        d.Enabled = false
+                        table.insert(_G.rag.motors, d)
+                        table.insert(_G.rag.sockets, bs)
+                        table.insert(_G.rag.ncs, nc)
+                    end
+                end
+                assert(#_G.rag.motors > 0, "no motors found")
+                hum:ChangeState(Enum.HumanoidStateType.Ragdoll)
+                hrp.AssemblyAngularVelocity = Vector3.new(4, 0, 2)
+            "#),
+            None
+        );
+        tick(&mut game, 60);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local st = _G.rag.hum:GetState()
+                assert(st == Enum.HumanoidStateType.Ragdoll, "expected Ragdoll state, got " .. tostring(st))
+                local head = _G.rag.ch:FindFirstChild("Head")
+                assert(head and head.Position.Y == head.Position.Y, "NaN head pos")
+                assert(head.Position.Magnitude < 200, "ragdoll exploded: " .. tostring(head.Position))
+                -- Exit ragdoll cleanly
+                for _, bs in ipairs(_G.rag.sockets) do bs:Destroy() end
+                for _, nc in ipairs(_G.rag.ncs) do nc:Destroy() end
+                for _, m in ipairs(_G.rag.motors) do m.Enabled = true end
+                _G.rag.hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+            "#),
+            None
+        );
+        tick(&mut game, 90);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local st = _G.rag.hum:GetState()
+                assert(
+                    st == Enum.HumanoidStateType.Running or st == Enum.HumanoidStateType.GettingUp or st == Enum.HumanoidStateType.Freefall,
+                    "expected recovery from ragdoll, got " .. tostring(st)
+                )
+            "#),
+            None
+        );
+    }
+
+    #[test]
+    fn custom_accessory_parenting_legacy_and_detach() {
+        let mut game = Game::new(None);
+        game.start_play(RunMode::Play, &mut (), false, None);
+        let ctx = egui::Context::default();
+        let tick = |game: &mut Game, n: usize| {
+            for _ in 0..n {
+                game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            }
+        };
+        tick(&mut game, 30);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local plr = game:GetService("Players"):GetPlayers()[1]
+                if not plr.Character then plr:LoadCharacter() end
+            "#),
+            None
+        );
+        tick(&mut game, 30);
+        assert_eq!(
+            game.run_luau(Side::Server, r#"
+                local plr = game:GetService("Players"):GetPlayers()[1]
+                local ch = plr.Character
+                local hum = ch:FindFirstChildOfClass("Humanoid")
+                local head = ch:FindFirstChild("Head")
+                assert(hum and head, "missing character")
+
+                -- 1. Direct parenting of custom Accessory with HatAttachment
+                local acc = Instance.new("Accessory")
+                acc.Name = "CustomCrown"
+                local handle = Instance.new("Part")
+                handle.Name = "Handle"
+                handle.Size = Vector3.new(1, 1, 1)
+                handle.CanCollide = true
+                handle.Massless = false
+                local att = Instance.new("Attachment")
+                att.Name = "HatAttachment"
+                att.CFrame = CFrame.new(0, -0.2, 0)
+                att.Parent = handle
+                handle.Parent = acc
+                acc.Parent = ch
+
+                local weld = handle:FindFirstChild("AccessoryWeld")
+                assert(weld and weld:IsA("Weld"), "AccessoryWeld must be created on parenting")
+                assert(weld.Part0 == handle and weld.Part1 == head, "AccessoryWeld Part0/Part1 mismatch")
+                assert(handle.CanCollide == false, "Handle.CanCollide must be false")
+                assert(handle.Massless == true, "Handle.Massless must be true")
+                local expected = head.CFrame * weld.C1 * weld.C0:Inverse()
+                assert((handle.Position - expected.Position).Magnitude < 1e-3, "Handle not positioned immediately")
+
+                -- 2. Legacy Hat with AttachmentPoint (no Attachment)
+                local hat = Instance.new("Hat")
+                hat.Name = "LegacyTopHat"
+                hat.AttachmentPoint = CFrame.new(0, -0.3, 0)
+                local h2 = Instance.new("Part")
+                h2.Name = "Handle"
+                h2.Size = Vector3.new(1, 1, 1)
+                h2.Parent = hat
+                hum:AddAccessory(hat)
+                local w2 = h2:FindFirstChild("AccessoryWeld")
+                assert(w2 and w2.Part0 == h2 and w2.Part1 == head, "Legacy Hat AccessoryWeld missing")
+                local exp2 = head.CFrame * CFrame.new(0, head.Size.Y * 0.5, 0) * hat.AttachmentPoint:Inverse()
+                assert((h2.Position - exp2.Position).Magnitude < 1e-3, "Legacy Hat position mismatch")
+
+                -- 3. RemoveAccessories removes both cleanly
+                hum:RemoveAccessories()
+                assert(ch:FindFirstChild("CustomCrown") == nil, "CustomCrown not removed")
+                assert(ch:FindFirstChild("LegacyTopHat") == nil, "LegacyTopHat not removed")
+            "#),
+            None
+        );
     }
 }

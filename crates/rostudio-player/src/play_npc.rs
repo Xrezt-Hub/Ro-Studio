@@ -130,25 +130,35 @@ fn refresh_player_character_attachments(
     if !doc.exists(character.model) {
         return;
     }
-    character.rig.refresh_attached(doc, character.model);
+    character.rig.rebuild_live(doc, character.model, true);
     if character.dead {
         return;
     }
-    let current_attached: HashSet<Ref> = character.rig.attached.iter().map(|a| a.handle).collect();
+    let connected = character.rig.connected_parts();
     let mut dirty_parts: Vec<Ref> = Vec::new();
 
-    for &part in &current_attached {
+    for &part in &connected {
         if physics.skip.insert(part) {
             character.carried.insert(part);
             dirty_parts.push(part);
         }
     }
 
+    let in_tool = |r: Ref| {
+        let mut cur = doc.dom.get_by_ref(r).map(|i| i.parent());
+        while let Some(p) = cur.filter(|p| *p != character.model && p.is_some()) {
+            if doc.class_of(p).is_some_and(|k| doc::is_a(&k, "BackpackItem")) {
+                return true;
+            }
+            cur = doc.dom.get_by_ref(p).map(|i| i.parent());
+        }
+        false
+    };
     let detached: Vec<Ref> = character
         .carried
         .iter()
         .copied()
-        .filter(|part| !current_attached.contains(part) && !doc.is_ancestor(character.model, *part))
+        .filter(|part| !connected.contains(part) && !in_tool(*part))
         .collect();
     for part in detached {
         character.carried.remove(&part);
@@ -314,6 +324,80 @@ impl Game {
         }
     }
 
+    /// NPC death: honors `BreakJointsOnDeath`, detaches joints, sets
+    /// `CanCollide = true` on loose limbs, and applies scatter/tumble impulses.
+    pub(super) fn npc_kill(&mut self, model: Ref, humanoid: Ref) {
+        let break_joints = !matches!(
+            self.doc.prop(humanoid, "BreakJointsOnDeath"),
+            Some(Variant::Bool(false))
+        );
+        let parts: Vec<Ref> = self
+            .doc
+            .dom
+            .descendants_of(model)
+            .filter(|i| doc::is_a(&i.class, "BasePart"))
+            .map(|i| i.referent())
+            .collect();
+        let mut joints = Vec::new();
+        if break_joints {
+            joints = self
+                .doc
+                .dom
+                .descendants_of(model)
+                .filter(|i| Self::is_breakable_death_joint(&i.class))
+                .map(|i| i.referent())
+                .collect();
+            for j in &joints {
+                self.doc.dom.transfer_within(*j, Ref::none());
+                self.doc.mark_tree(*j);
+            }
+            for b in rostudio_engine::rig::ball_sockets(&self.doc, model) {
+                if let Some(inst) = self.doc.dom.get_by_ref_mut(b) {
+                    inst.properties.insert(ustr("Enabled"), Variant::Bool(false));
+                }
+                self.doc.mark_prop(b, ustr("Enabled"));
+                self.record(RepOp::Prop(b, "Enabled".into()));
+            }
+            for r in &parts {
+                if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
+                    inst.properties.insert(ustr("CanCollide"), Variant::Bool(true));
+                }
+                self.doc.mark_prop(*r, ustr("CanCollide"));
+                self.record(RepOp::Prop(*r, "CanCollide".into()));
+            }
+        }
+        let root_state = self.play.as_ref().and_then(|s| s.physics.humanoid_root(model));
+        let center = root_state.map(|(xf, _, _)| xf.pos).unwrap_or(Vec3::ZERO);
+        let base_v = root_state.map(|(_, v, _)| v).unwrap_or(Vec3::ZERO);
+        let base_w = root_state.map(|(_, _, w)| w).unwrap_or(Vec3::ZERO);
+        let impulses: Vec<(Ref, Vec3, Vec3)> = if break_joints {
+            parts
+                .iter()
+                .enumerate()
+                .map(|(idx, &r)| {
+                    let (lin, ang) = Self::death_scatter_motion(&self.doc, r, idx, center, base_v, base_w);
+                    (r, lin, ang)
+                })
+                .collect()
+        } else {
+            parts.iter().map(|&r| (r, base_v, base_w)).collect()
+        };
+        self.npc_remove(model);
+        if let Some(s) = self.play.as_mut() {
+            s.physics.dead_parts.extend(parts.iter().copied());
+            for (r, lin, ang) in impulses {
+                s.physics.set_velocity(r, lin);
+                if break_joints {
+                    s.physics.set_angular_velocity(r, ang);
+                }
+            }
+            s.physics.refresh(parts.iter().copied());
+        }
+        for j in joints {
+            self.record(RepOp::Parent(j));
+        }
+    }
+
     /// Hands a character back to the general physics (it died, went away,
     /// was anchored).
     pub(super) fn npc_remove(&mut self, model: Ref) {
@@ -381,7 +465,11 @@ impl Game {
                 Some(Variant::Float64(v)) => v as f32,
                 _ => 100.0,
             };
-            if health <= 0.0 || matches!(self.doc.prop_key(root, rostudio_core::ukey!("Anchored")), Some(Variant::Bool(true))) {
+            if health <= 0.0 {
+                self.npc_kill(model, humanoid);
+                continue;
+            }
+            if matches!(self.doc.prop_key(root, rostudio_core::ukey!("Anchored")), Some(Variant::Bool(true))) {
                 self.npc_remove(model);
                 continue;
             }
@@ -391,7 +479,7 @@ impl Game {
                     // Parts welded on (or taken off) since: the rig carries
                     // them from their limbs (Rig::refresh_attached).
                     if let Some(n) = s.npcs.by_model.get_mut(&model) {
-                        n.rig.refresh_attached(&self.doc, model);
+                        n.rig.rebuild_live(&self.doc, model, false);
                         n.rest = None;
                         n.posed_on = None;
                     }
@@ -407,17 +495,49 @@ impl Game {
                 let s = self.play.as_mut().expect("playing");
                 let Some(n) = s.npcs.by_model.get_mut(&model) else { continue };
                 let view = n.view.as_mut().expect("npc view");
+                let connected = n.rig.connected_parts();
+                let mut npc_detached: Vec<Ref> = Vec::new();
+                let mut npc_attached: Vec<Ref> = Vec::new();
+                let mut active_parts: Vec<Ref> = Vec::with_capacity(view.parts.len());
+                for &part_ref in &view.parts {
+                    if connected.contains(&part_ref) {
+                        active_parts.push(part_ref);
+                        if !s.physics.skip.contains(&part_ref) {
+                            npc_attached.push(part_ref);
+                        }
+                    } else if s.physics.skip.contains(&part_ref) {
+                        npc_detached.push(part_ref);
+                    }
+                }
+                if !npc_detached.is_empty() {
+                    let root_vel = s.physics.humanoid_root(model).map(|(_, v, _)| v);
+                    for &p in &npc_detached {
+                        s.physics.skip.remove(&p);
+                    }
+                    s.physics.refresh(npc_detached.iter().copied());
+                    if let Some(v) = root_vel {
+                        for &p in &npc_detached {
+                            s.physics.set_velocity(p, v);
+                        }
+                    }
+                    view.verified = None;
+                }
+                if !npc_attached.is_empty() {
+                    s.physics.skip.extend(npc_attached.iter().copied());
+                    s.physics.refresh(npc_attached);
+                    view.verified = None;
+                }
                 if !s.physics.has_humanoid(model) {
-                    let parts = posed(&self.doc, &view.parts);
+                    let parts = posed(&self.doc, &active_parts);
                     s.physics.add_humanoid(&self.doc, model, root, &parts);
                     view.verified = None;
                     n.last_root = doc_root;
                 } else {
                     let sig = s.physics.humanoid_sig_of(model);
                     if view.verified.is_none() || view.verified != sig {
-                        let parts = posed(&self.doc, &view.parts);
+                        let parts = posed(&self.doc, &active_parts);
                         s.physics.refresh_humanoid(&self.doc, model, root, &parts);
-                        view.verified = rostudio_physics::physics::Physics::humanoid_parts_settled(&self.doc, &view.parts)
+                        view.verified = rostudio_physics::physics::Physics::humanoid_parts_settled(&self.doc, &active_parts)
                             .then(|| s.physics.humanoid_sig_of(model))
                             .flatten();
                     }
@@ -491,6 +611,7 @@ impl Game {
             let sit = b(rostudio_core::ukey!("Sit"), false);
             let platform = b(rostudio_core::ukey!("PlatformStand"), false);
             let jump_prop = b(rostudio_core::ukey!("Jump"), false);
+            let ragdoll_joints_detached = rostudio_engine::rig::Rig::has_disabled_motors(&self.doc, model);
             let move_dir = match self.doc.prop_key(humanoid, rostudio_core::ukey!("MoveDirection")) {
                 Some(Variant::Vector3(v)) => Vec3::new(v.x, v.y, v.z),
                 _ => Vec3::ZERO,
@@ -540,6 +661,7 @@ impl Game {
                 root_v,
                 root_w,
                 torso_up: Some(root_xf.rot.y_axis),
+                ragdoll_joints_detached,
             };
             let change = n.hum.frame(&inp).changed;
             // Humanoid.Jump is a latch, not a held input: Studio sets it back
