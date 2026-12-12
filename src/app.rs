@@ -4195,6 +4195,9 @@ impl Editor {
     pub fn unlock_camera(&mut self) {
         self.ui.camera_lock_target = None;
         self.game.cam.locked = false;
+        self.game.cam.focus_transition = None;
+        self.game.cam.mode = rostudio_render::camera::CameraMode::Fly;
+        self.ui.anim.orbit_mode = false;
     }
 
     pub fn is_camera_locked(&self) -> bool {
@@ -4212,18 +4215,38 @@ impl Editor {
             }
             return;
         }
-        let Some(target) = self.ui.camera_lock_target else {
-            self.game.cam.locked = false;
-            return;
-        };
-        if self.game.doc.dom.get_by_ref(target).is_none() {
+        let Some(current_target) = self.ui.camera_lock_target else {
             self.unlock_camera();
             return;
-        }
+        };
         if self.ui.anim.anim_open
             && self.ui.anim.cam_track_preview
             && !self.ui.anim.cam_keyframes.is_empty()
         {
+            return;
+        }
+
+        // Keep the lock bound to the active selection (or Animation Editor rig).
+        // When the user unselects the object (selection becomes empty), immediately
+        // release the lock and restore free Fly camera movement without requiring
+        // a manual toggle click. When a different object is selected, smoothly retarget.
+        let target = if self.game.doc.selection.contains(&current_target)
+            && self.game.doc.dom.get_by_ref(current_target).is_some()
+            && self.instance_world_aabb(current_target).is_some()
+        {
+            current_target
+        } else if let Some(next_target) = self.preferred_camera_target_ref() {
+            if next_target != current_target {
+                self.ui.camera_lock_target = Some(next_target);
+            }
+            next_target
+        } else {
+            self.unlock_camera();
+            return;
+        };
+
+        if self.game.doc.dom.get_by_ref(target).is_none() {
+            self.unlock_camera();
             return;
         }
         if let Some((center, _)) = self.instance_world_bounds(target) {
@@ -6260,6 +6283,29 @@ const HIDDEN_MCP_INTERVAL: std::time::Duration = std::time::Duration::from_milli
 impl RoStudioApp {
     /// Unified Android orientation controller across Script Editor portrait mode
     /// and Assistant portrait fullscreen so neither overrides the other.
+    /// Returns the active Script tab `Ref` when Scripting mode is active
+    /// (maximized fullscreen, focused in dock, or active tab in the main viewport leaf).
+    fn active_script_in_dock(&mut self) -> Option<rbx_dom_weak::types::Ref> {
+        if let Some(r) = self.ed.maximized_script() {
+            return Some(r);
+        }
+        if let Some((_, Tab::Script(r))) = self.dock.find_active_focused() {
+            if self.ed.game.doc.dom.get_by_ref(*r).is_some() {
+                return Some(*r);
+            }
+        }
+        if let Some((n, _)) = self.dock.find_main_surface_tab(&Tab::Viewport) {
+            if let egui_dock::Node::Leaf(l) = &self.dock.main_surface()[n] {
+                if let Some(Tab::Script(r)) = l.tabs.get(l.active.0) {
+                    if self.ed.game.doc.dom.get_by_ref(*r).is_some() {
+                        return Some(*r);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn sync_orientation_unified(&mut self, script_active: bool, assistant_fullscreen: bool) {
         let script_portrait =
             script_active && self.ed.game.play.is_none() && self.ed.scripts.script_portrait;
@@ -7024,8 +7070,10 @@ impl RoStudioApp {
         }
         self.watchdog.stage("scene synchronization", "dock UI and GPU viewport preparation");
         ed.shortcuts(&ctx);
-        let script_active = ed.is_script_maximized()
-            || matches!(self.dock.find_active_focused(), Some((_, Tab::Script(_))));
+        self.ed.scripts.top_bar_pointer_active = false;
+        let active_script = self.active_script_in_dock();
+        self.ed.ui.sync_script_ribbon_mode(active_script);
+        let script_active = active_script.is_some();
         let assistant_fullscreen = self.ed.is_assistant_fullscreen() && self.ed.game.play.is_none();
         self.sync_orientation_unified(script_active, assistant_fullscreen);
         if self.ed.is_script_maximized() {
@@ -7176,11 +7224,12 @@ impl RoStudioApp {
                     ed.studio_top_row(ui);
                 });
             ctx.data_mut(|d| d.insert_temp(egui::Id::new("rostudio_testbar_rect"), testbar_resp.response.rect));
-            if hide_ribbon_for_kb || ed.ui.ribbon_collapsed {
+            let effective_ribbon_collapsed = ed.ui.effective_ribbon_collapsed();
+            if hide_ribbon_for_kb || effective_ribbon_collapsed {
                 let tbr = testbar_resp.response.rect;
                 ui.painter().hline(tbr.x_range(), tbr.max.y, egui::Stroke::new(1.0, theme::current().divider));
             }
-            if !hide_ribbon_for_kb && !ed.ui.ribbon_collapsed {
+            if !hide_ribbon_for_kb && !effective_ribbon_collapsed {
                 let toolbar_resp = egui::Panel::top("toolbar")
                     .frame(
                         egui::Frame::new()
@@ -8606,7 +8655,7 @@ impl Editor {
         };
         let slot = if full { 1 } else { 0 };
         let hit = self.play_top_right_button(ui, slot, id, tip, &mut pressed, |painter, r| {
-            let icon = if full { "layout-dashboard" } else { "maximize" };
+            let icon = if full { "rs-windowed" } else { "maximize" };
             rostudio_engine::ti::paint(
                 painter,
                 egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
@@ -8798,7 +8847,7 @@ impl Editor {
                         egui::pos2(r.min.x + 17.0, r.center().y),
                         Vec2::splat(14.0),
                     );
-                    rostudio_engine::ti::paint(p, icon_r, "arrows-minimize", pal.text);
+                    rostudio_engine::ti::paint(p, icon_r, "rs-windowed", pal.text);
                     p.text(
                         egui::pos2(r.min.x + 29.0, r.center().y),
                         egui::Align2::LEFT_CENTER,

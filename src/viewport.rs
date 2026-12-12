@@ -1795,6 +1795,9 @@ impl Editor {
         let _ = scroll;
         // While playing (the client's view), the mouse and keys belong to the
         // game: its camera scripts turn and zoom the view.
+        if !self.game.is_playing() {
+            self.sync_locked_camera();
+        }
         let driving = self.game.play_game_input();
         let ui_scrolling = self.game.touch.is_scroll_from_ui();
         let ui_pointer = self.game.touch.has_ui_pointer();
@@ -2787,6 +2790,9 @@ impl Editor {
                         }
                         (None, false) => self.game.doc.selection.clear(),
                         (None, true) => {}
+                    }
+                    if !self.game.is_playing() {
+                        self.sync_locked_camera();
                     }
                 }
             }

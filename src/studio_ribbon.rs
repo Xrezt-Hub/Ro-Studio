@@ -71,13 +71,16 @@ fn ribbon_dropdown_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bo
 /// Neutral tools follow the active theme's foreground text; disabled icons retain their hue at reduced brightness.
 fn ribbon_icon_color(icon: &str, pal: &theme::ThemePalette) -> Color32 {
     let rgb = match icon {
+        "rs-assistant" => {
+            if pal.is_light { [124, 58, 237] } else { [178, 146, 255] }
+        }
         "sparkles" => {
             if pal.is_light { [124, 58, 237] } else { [0xC4, 0xA7, 0xFF] }
         }
         "cube" | "circle-dot" | "link" | "link-plus" | "layers-union" | "layers-subtract" | "layers-intersect" | "layers-off" => {
             if pal.is_light { [124, 58, 237] } else { [183, 135, 242] }
         }
-        "mountain" | "arrows-maximize" => {
+        "mountain" | "arrows-maximize" | "rs-windowed" => {
             if pal.is_light { [13, 148, 136] } else { [89, 210, 190] }
         }
         "user-plus" | "user-cog" | "accessible" | "hanger" | "shirt" | "checklist" |
@@ -235,10 +238,15 @@ impl Editor {
         let (left_max_rect, right_rect) = top_bar_right_and_left_bounds(full, raw_right_w, 8.0);
         let left_limit_x = left_max_rect.max.x;
 
-        // Cached per-tab widths for Zone 2 (or fixed ~252px quick-action bar when collapsed).
+        // Cached per-tab widths for Zone 2 (script icon strip when scripting, or collapsed quick-actions, or 6 ribbon tabs).
+        let effective_collapsed = self.ui.effective_ribbon_collapsed();
+        let active_script_ref = self.ui.active_script_ref;
+        let show_script_top_bar = active_script_ref.is_some() && effective_collapsed;
         let tab_font = egui::FontId::proportional(13.0);
         let tab_widths = width_cache.tab_widths;
-        let tabs_total: f32 = if self.ui.ribbon_collapsed {
+        let tabs_total: f32 = if show_script_top_bar {
+            self.script_top_bar_width() + 9.0 + 28.0 + 5.0
+        } else if effective_collapsed {
             collapsed_zone2_width(self.ui.tab)
         } else {
             // 6 tabs + "+" (26) + collapse toggle (26) + 7 inter-item gaps (5px).
@@ -489,7 +497,7 @@ impl Editor {
                 }
                 let pm_enabled = mode.is_none();
                 let pm_color = if self.plugin_mode && pm_enabled { pal.accent } else { pal.text };
-                let pm_resp = top_icon_toggle(ui, "arrows-maximize", pm_color, pm_enabled, self.plugin_mode).on_hover_text(
+                let pm_resp = top_icon_toggle(ui, "rs-windowed", pm_color, pm_enabled, self.plugin_mode).on_hover_text(
                     if self.plugin_mode {
                         "Plugin Mode: On (click to return to Studio GUI)"
                     } else {
@@ -503,7 +511,7 @@ impl Editor {
 
                 // Android quick-action strip (Undo, Redo, Duplicate, Delete, Focus):
                 // only shown when expanded so controls are never duplicated with the collapsed Zone 2 bar.
-                if cfg!(target_os = "android") && !self.ui.ribbon_collapsed {
+                if cfg!(target_os = "android") && !effective_collapsed && active_script_ref.is_none() {
                     let cur_x = ui.cursor().min.x;
                     let spare = (right_rect.min.x - 16.0 - tabs_total - cur_x).max(0.0);
                     let avail = spare.min(198.0);
@@ -624,7 +632,18 @@ impl Editor {
                 let fits = tabs_total <= center_rect.width() + 0.5;
                 let paint_zone2 = |ui: &mut egui::Ui, ed: &mut Editor| {
                     ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
-                    if ed.ui.ribbon_collapsed {
+                    if let Some(script_ref) = ed.ui.active_script_ref.filter(|_| ed.ui.effective_ribbon_collapsed()) {
+                        ed.script_top_bar_icons(ui, script_ref, false);
+                        let (dr, _) = ui.allocate_exact_size(Vec2::new(1.0, 16.0), Sense::hover());
+                        ui.painter().rect_filled(dr, 0.0, pal.divider);
+                        let cresp = top_icon(ui, "chevron-down", pal.accent, true);
+                        ed.ui_rects.insert("ribbon.collapse", cresp.rect);
+                        if cresp.on_hover_text("Expand 3D Ribbon Toolbar").clicked() {
+                            ed.ui.ribbon_collapsed = false;
+                            ed.ui.ribbon_script_auto_collapsed = false;
+                            ed.ui.ribbon_script_user_expanded = true;
+                        }
+                    } else if ed.ui.effective_ribbon_collapsed() {
                         // Tab-aware Collapsed Top Bar Zone 2: key creation/tab actions up top
                         // while Left Rail holds gizmos, Right Rail holds styling/panels, and
                         // Bottom Pill holds quick selection actions (zero duplication).
@@ -689,7 +708,7 @@ impl Editor {
                             RibbonTab::Plugins => {
                                 top_act(ui, ed, "file-import", "Import Plugin", "import_local_plugin");
                                 let pm_col = if ed.plugin_mode { pal.accent } else { pal.text };
-                                if top_icon(ui, "arrows-maximize", pm_col, can_edit)
+                                if top_icon(ui, "rs-windowed", pm_col, can_edit)
                                     .on_hover_text("Plugin Mode")
                                     .clicked()
                                     && can_edit
@@ -879,7 +898,12 @@ impl Editor {
                             .on_hover_text("Collapse Toolbar into Floating Viewport Palette")
                             .clicked()
                         {
-                            ed.ui.ribbon_collapsed = true;
+                            if ed.ui.active_script_ref.is_some() {
+                                ed.ui.ribbon_script_user_expanded = false;
+                                ed.ui.ribbon_script_auto_collapsed = true;
+                            } else {
+                                ed.ui.ribbon_collapsed = true;
+                            }
                         }
                     }
                 };
@@ -1033,7 +1057,7 @@ impl Editor {
                     let assets_on = self.ui.panels_open.contains("Asset Manager");
                     self.rb(ui, "folders", "Assets", "asset_manager", assets_on, a);
                     let asst_on = self.ui.panels_open.contains("Assistant");
-                    self.rb(ui, "sparkles", "Assistant", "panel_assistant", asst_on, a);
+                    self.rb(ui, "rs-assistant", "Assistant", "panel_assistant", asst_on, a);
                 }
                 RibbonTab::Model => {
                     self.ribbon_tools(ui, a);
@@ -1162,7 +1186,7 @@ impl Editor {
                 RibbonTab::Plugins => {
                     self.rb(ui, "file-import", "Import Plugin", "import_local_plugin", false, a);
                     let pm_enabled = self.game.play.is_none();
-                    let pm_resp = ribbon_button(ui, "arrows-maximize", "Plugin Mode", self.plugin_mode, pm_enabled)
+                    let pm_resp = ribbon_button(ui, "rs-windowed", "Plugin Mode", self.plugin_mode, pm_enabled)
                         .on_hover_text("Fullscreen viewport & plugins (hides Studio GUI)");
                     self.ui_rects.insert("plugins.plugin_mode", pm_resp.rect);
                     if pm_enabled && pm_resp.clicked() {
@@ -2654,7 +2678,7 @@ impl Editor {
                                             let tb_on = ed.action_state("toolbox").1 == Some(true);
                                             ed.rail_action(ui, "tools", "Toolbox", "toolbox", tb_on, a);
         let asst_on = ed.ui.panels_open.contains("Assistant");
-        ed.rail_action(ui, "sparkles", "Assistant", "panel_assistant", asst_on, a);
+        ed.rail_action(ui, "rs-assistant", "Assistant", "panel_assistant", asst_on, a);
                                             ed.rail_action(ui, "folders", "Assets", "asset_manager", false, a);
                                         }
                                         RibbonTab::Model => {
@@ -2856,7 +2880,7 @@ mod tests {
                 missing.push(w[1]);
             }
         }
-        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check", "focus-2", "pin", "pinned", "polygon", "plus"] {
+        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check", "focus-2", "pin", "pinned", "polygon", "plus", "rs-assistant", "rs-windowed"] {
             if !rostudio_engine::ti::has(i) {
                 missing.push(i);
             }

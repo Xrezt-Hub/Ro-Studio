@@ -98,6 +98,12 @@ pub struct UiState {
     pub tab: RibbonTab,
     /// Collapse the horizontal ribbon into the floating viewport icon palette.
     pub ribbon_collapsed: bool,
+    /// Active Script tab `Ref` when Scripting mode is currently active (transient, not persisted).
+    pub active_script_ref: Option<rbx_dom_weak::types::Ref>,
+    /// True when the 3D ribbon is auto-collapsed because a Script tab is active (transient, not persisted).
+    pub ribbon_script_auto_collapsed: bool,
+    /// True when the user explicitly clicked Expand Toolbar while in Scripting mode (transient).
+    pub ribbon_script_user_expanded: bool,
     /// Screen rects occupied by the floating collapsed viewport toolbar this frame.
     pub collapsed_toolbar_rects: Vec<egui::Rect>,
     pub run_type: RunType,
@@ -160,6 +166,9 @@ impl Default for UiState {
         UiState {
             tab: RibbonTab::Home,
             ribbon_collapsed: false,
+            active_script_ref: None,
+            ribbon_script_auto_collapsed: false,
+            ribbon_script_user_expanded: false,
             collapsed_toolbar_rects: Vec::new(),
             run_type: RunType::Test,
             server_client_count: 2,
@@ -201,6 +210,28 @@ impl Default for UiState {
         }
     }
 }
+
+impl UiState {
+    /// Returns `true` when the horizontal 3D ribbon should be collapsed (either
+    /// explicitly collapsed by the user or auto-collapsed for Scripting mode).
+    pub fn effective_ribbon_collapsed(&self) -> bool {
+        self.ribbon_collapsed || self.ribbon_script_auto_collapsed
+    }
+
+    /// Synchronizes transient Scripting-mode ribbon auto-collapse without
+    /// mutating the user's persisted `ribbon_collapsed` preference.
+    pub fn sync_script_ribbon_mode(&mut self, active_script: Option<rbx_dom_weak::types::Ref>) {
+        self.active_script_ref = active_script;
+        if active_script.is_some() {
+            self.ribbon_script_auto_collapsed =
+                !self.ribbon_collapsed && !self.ribbon_script_user_expanded;
+        } else {
+            self.ribbon_script_auto_collapsed = false;
+            self.ribbon_script_user_expanded = false;
+        }
+    }
+}
+
 
 fn recent_file() -> PathBuf {
     let base = rostudio_core::paths::config();

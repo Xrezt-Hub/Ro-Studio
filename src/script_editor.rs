@@ -1324,9 +1324,32 @@ pub struct ScriptBuf {
     pending_toggle_comment: bool,
 }
 
+/// Action triggered from the top-bar (or fullscreen) Script Editor icon strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptBarAction {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    IndentTab,
+    ToggleAutocomplete,
+    ToggleFind,
+    TogglePortrait,
+    ToggleMaximize,
+    SaveToEdit,
+}
+
 #[derive(Default)]
 pub struct ScriptTabs {
     pub bufs: HashMap<Ref, ScriptBuf>,
+    /// Pending action triggered from the top-bar Script Editor icon strip to be
+    /// executed inside `script_tab_ui` on the same frame with preserved focus.
+    pub pending_bar_action: Option<(Ref, ScriptBarAction)>,
+    /// True on any frame where the pointer interacts with the top-bar Script
+    /// Editor icon strip so `TextEdit` never surrenders focus or drops selection.
+    pub top_bar_pointer_active: bool,
     /// Lines (1-based) to put the cursor on and scroll to once the tab
     /// draws (the profiler's "Open script at line N").
     pub goto: HashMap<Ref, usize>,
@@ -1396,6 +1419,298 @@ impl ScriptTabs {
             buf.pending_toggle_comment = true;
         }
     }
+}
+
+
+// ------------------------------------------------------------------ script editor vector icons & top-bar strip
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScriptIcon {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+    IndentTab,
+    Autocomplete,
+    Find,
+    OrientationPortrait,
+    OrientationLandscape,
+    Maximize,
+    ExitMaximize,
+    SaveToEdit,
+    ArrowLeft,
+    ArrowRight,
+    ArrowUp,
+    ArrowDown,
+    SelectMode,
+}
+
+/// Strictly partitions a single-row Script Editor header into non-overlapping
+/// `[left_path_rect | right_controls_rect]` separated by `gap`.
+pub(crate) fn script_header_partition(
+    full: egui::Rect,
+    raw_right_w: f32,
+    gap: f32,
+    min_left_w: f32,
+) -> (egui::Rect, egui::Rect) {
+    let max_right = (full.width() - min_left_w - gap).max(0.0);
+    let right_w = raw_right_w.min(max_right).max(0.0);
+    let right_min_x = (full.max.x - right_w).max(full.min.x);
+    let right_rect = egui::Rect::from_min_max(egui::pos2(right_min_x, full.min.y), full.max);
+    let left_max_x = if right_w > 0.0 {
+        (right_rect.min.x - gap).max(full.min.x)
+    } else {
+        full.max.x
+    };
+    let left_rect = egui::Rect::from_min_max(full.min, egui::pos2(left_max_x, full.max.y));
+    (left_rect, right_rect)
+}
+
+/// Computes the full-script `CCursorRange` for Select All (`None` when empty).
+pub(crate) fn select_all_cursor_range(text: &str) -> Option<egui::text::CCursorRange> {
+    let total_chars = text.chars().count();
+    (total_chars > 0).then(|| {
+        egui::text::CCursorRange::two(
+            egui::text::CCursor::new(0),
+            egui::text::CCursor::new(total_chars),
+        )
+    })
+}
+
+fn paint_script_icon(p: &egui::Painter, rect: egui::Rect, icon: ScriptIcon, color: Color32) {
+    let c = rect.center();
+    let s = (rect.width().min(rect.height()) * 0.5).max(4.0);
+    let st = Stroke::new((s * 0.21).clamp(1.3, 1.8), color);
+    let thin = Stroke::new((s * 0.16).clamp(1.0, 1.4), color);
+    let pt = |dx: f32, dy: f32| egui::pos2(c.x + dx * s, c.y + dy * s);
+
+    match icon {
+        ScriptIcon::Undo => {
+            // Curved left-pointing undo arrow.
+            p.line_segment([pt(-0.62, -0.18), pt(0.22, -0.18)], st);
+            p.line_segment([pt(0.22, -0.18), pt(0.56, 0.02)], st);
+            p.line_segment([pt(0.56, 0.02), pt(0.62, 0.34)], st);
+            p.line_segment([pt(0.62, 0.34), pt(0.38, 0.58)], st);
+            p.line_segment([pt(0.38, 0.58), pt(-0.18, 0.58)], st);
+            // Arrowhead pointing left.
+            p.line_segment([pt(-0.68, -0.18), pt(-0.26, -0.56)], st);
+            p.line_segment([pt(-0.68, -0.18), pt(-0.26, 0.20)], st);
+        }
+        ScriptIcon::Redo => {
+            // Curved right-pointing redo arrow.
+            p.line_segment([pt(0.62, -0.18), pt(-0.22, -0.18)], st);
+            p.line_segment([pt(-0.22, -0.18), pt(-0.56, 0.02)], st);
+            p.line_segment([pt(-0.56, 0.02), pt(-0.62, 0.34)], st);
+            p.line_segment([pt(-0.62, 0.34), pt(-0.38, 0.58)], st);
+            p.line_segment([pt(-0.38, 0.58), pt(0.18, 0.58)], st);
+            // Arrowhead pointing right.
+            p.line_segment([pt(0.68, -0.18), pt(0.26, -0.56)], st);
+            p.line_segment([pt(0.68, -0.18), pt(0.26, 0.20)], st);
+        }
+        ScriptIcon::Cut => {
+            // Two scissor rings + crossed blades.
+            p.circle_stroke(pt(-0.42, 0.46), s * 0.24, thin);
+            p.circle_stroke(pt(0.42, 0.46), s * 0.24, thin);
+            p.line_segment([pt(-0.26, 0.26), pt(0.48, -0.62)], st);
+            p.line_segment([pt(0.26, 0.26), pt(-0.48, -0.62)], st);
+        }
+        ScriptIcon::Copy => {
+            // Back page + front overlapping page.
+            let back = egui::Rect::from_min_max(pt(-0.58, -0.64), pt(0.22, 0.28));
+            let front = egui::Rect::from_min_max(pt(-0.18, -0.24), pt(0.62, 0.68));
+            p.line_segment([back.left_top(), back.right_top()], thin);
+            p.line_segment([back.left_top(), back.left_bottom()], thin);
+            p.line_segment([back.left_bottom(), pt(-0.18, 0.28)], thin);
+            p.line_segment([back.right_top(), pt(0.22, -0.24)], thin);
+            p.rect_stroke(front, 1.5, st, egui::StrokeKind::Middle);
+        }
+        ScriptIcon::Paste => {
+            // Clipboard body + top clip + two text lines.
+            let board = egui::Rect::from_min_max(pt(-0.56, -0.44), pt(0.56, 0.72));
+            p.rect_stroke(board, 2.0, st, egui::StrokeKind::Middle);
+            let clip = egui::Rect::from_min_max(pt(-0.26, -0.68), pt(0.26, -0.34));
+            p.rect_stroke(clip, 1.5, thin, egui::StrokeKind::Middle);
+            p.line_segment([pt(-0.28, 0.04), pt(0.28, 0.04)], thin);
+            p.line_segment([pt(-0.28, 0.34), pt(0.18, 0.34)], thin);
+        }
+        ScriptIcon::SelectAll => {
+            // Four corner selection brackets + 3 inner code lines.
+            let k = 0.68;
+            let a = 0.32;
+            // Top-left
+            p.line_segment([pt(-k, -k), pt(-k + a, -k)], st);
+            p.line_segment([pt(-k, -k), pt(-k, -k + a)], st);
+            // Top-right
+            p.line_segment([pt(k, -k), pt(k - a, -k)], st);
+            p.line_segment([pt(k, -k), pt(k, -k + a)], st);
+            // Bottom-left
+            p.line_segment([pt(-k, k), pt(-k + a, k)], st);
+            p.line_segment([pt(-k, k), pt(-k, k - a)], st);
+            // Bottom-right
+            p.line_segment([pt(k, k), pt(k - a, k)], st);
+            p.line_segment([pt(k, k), pt(k, k - a)], st);
+            // Inner highlighted lines
+            p.line_segment([pt(-0.34, -0.28), pt(0.34, -0.28)], thin);
+            p.line_segment([pt(-0.34, 0.0), pt(0.34, 0.0)], thin);
+            p.line_segment([pt(-0.34, 0.28), pt(0.18, 0.28)], thin);
+        }
+        ScriptIcon::IndentTab => {
+            // Arrow pointing right to a vertical tab-stop bar (`->|`).
+            p.line_segment([pt(-0.66, 0.0), pt(0.28, 0.0)], st);
+            p.line_segment([pt(0.28, 0.0), pt(-0.04, -0.34)], st);
+            p.line_segment([pt(0.28, 0.0), pt(-0.04, 0.34)], st);
+            p.line_segment([pt(0.56, -0.54), pt(0.56, 0.54)], st);
+        }
+        ScriptIcon::Autocomplete => {
+            // Crisp 4-point IntelliSense sparkle + code chevron.
+            p.line_segment([pt(0.0, -0.72), pt(0.18, -0.18)], thin);
+            p.line_segment([pt(0.18, -0.18), pt(0.72, 0.0)], thin);
+            p.line_segment([pt(0.72, 0.0), pt(0.18, 0.18)], thin);
+            p.line_segment([pt(0.18, 0.18), pt(0.0, 0.72)], thin);
+            p.line_segment([pt(0.0, 0.72), pt(-0.18, 0.18)], thin);
+            p.line_segment([pt(-0.18, 0.18), pt(-0.72, 0.0)], thin);
+            p.line_segment([pt(-0.72, 0.0), pt(-0.18, -0.18)], thin);
+            p.line_segment([pt(-0.18, -0.18), pt(0.0, -0.72)], thin);
+            p.circle_filled(pt(0.0, 0.0), (s * 0.14).max(1.2), color);
+        }
+        ScriptIcon::Find => {
+            // Magnifying glass circle + angled handle.
+            p.circle_stroke(pt(-0.14, -0.14), s * 0.44, st);
+            p.line_segment([pt(0.18, 0.18), pt(0.64, 0.64)], st);
+        }
+        ScriptIcon::OrientationPortrait => {
+            // Upright phone silhouette (click to switch to Landscape).
+            let phone = egui::Rect::from_min_max(pt(-0.38, -0.68), pt(0.38, 0.68));
+            p.rect_stroke(phone, 2.0, st, egui::StrokeKind::Middle);
+            p.line_segment([pt(-0.12, 0.46), pt(0.12, 0.46)], thin);
+        }
+        ScriptIcon::OrientationLandscape => {
+            // Horizontal phone silhouette + tiny rotate cue (click to switch to Portrait).
+            let phone = egui::Rect::from_min_max(pt(-0.68, -0.38), pt(0.68, 0.38));
+            p.rect_stroke(phone, 2.0, st, egui::StrokeKind::Middle);
+            p.line_segment([pt(0.46, -0.12), pt(0.46, 0.12)], thin);
+        }
+        ScriptIcon::Maximize => {
+            // Four outward corner brackets.
+            let k = 0.64;
+            let a = 0.36;
+            p.line_segment([pt(-k, -k), pt(-k + a, -k)], st);
+            p.line_segment([pt(-k, -k), pt(-k, -k + a)], st);
+            p.line_segment([pt(k, -k), pt(k - a, -k)], st);
+            p.line_segment([pt(k, -k), pt(k, -k + a)], st);
+            p.line_segment([pt(-k, k), pt(-k + a, k)], st);
+            p.line_segment([pt(-k, k), pt(-k, k - a)], st);
+            p.line_segment([pt(k, k), pt(k - a, k)], st);
+            p.line_segment([pt(k, k), pt(k, k - a)], st);
+        }
+        ScriptIcon::ExitMaximize => {
+            // Four inward corner brackets.
+            let i = 0.22;
+            let o = 0.66;
+            // Top-left inward
+            p.line_segment([pt(-i, -i), pt(-o, -i)], st);
+            p.line_segment([pt(-i, -i), pt(-i, -o)], st);
+            // Top-right inward
+            p.line_segment([pt(i, -i), pt(o, -i)], st);
+            p.line_segment([pt(i, -i), pt(i, -o)], st);
+            // Bottom-left inward
+            p.line_segment([pt(-i, i), pt(-o, i)], st);
+            p.line_segment([pt(-i, i), pt(-i, o)], st);
+            // Bottom-right inward
+            p.line_segment([pt(i, i), pt(o, i)], st);
+            p.line_segment([pt(i, i), pt(i, o)], st);
+        }
+        ScriptIcon::SaveToEdit => {
+            // Floppy diskette silhouette.
+            let body = egui::Rect::from_min_max(pt(-0.62, -0.62), pt(0.62, 0.62));
+            p.rect_stroke(body, 1.5, st, egui::StrokeKind::Middle);
+            let top = egui::Rect::from_min_max(pt(-0.34, -0.62), pt(0.28, -0.14));
+            p.rect_stroke(top, 0.5, thin, egui::StrokeKind::Middle);
+            let bot = egui::Rect::from_min_max(pt(-0.36, 0.14), pt(0.36, 0.62));
+            p.rect_stroke(bot, 0.5, thin, egui::StrokeKind::Middle);
+        }
+        ScriptIcon::ArrowLeft => {
+            p.line_segment([pt(0.24, -0.48), pt(-0.30, 0.0)], st);
+            p.line_segment([pt(-0.30, 0.0), pt(0.24, 0.48)], st);
+        }
+        ScriptIcon::ArrowRight => {
+            p.line_segment([pt(-0.24, -0.48), pt(0.30, 0.0)], st);
+            p.line_segment([pt(0.30, 0.0), pt(-0.24, 0.48)], st);
+        }
+        ScriptIcon::ArrowUp => {
+            p.line_segment([pt(-0.48, 0.24), pt(0.0, -0.30)], st);
+            p.line_segment([pt(0.0, -0.30), pt(0.48, 0.24)], st);
+        }
+        ScriptIcon::ArrowDown => {
+            p.line_segment([pt(-0.48, -0.24), pt(0.0, 0.30)], st);
+            p.line_segment([pt(0.0, 0.30), pt(0.48, -0.24)], st);
+        }
+        ScriptIcon::SelectMode => {
+            // Highlight bar + I-beam caret.
+            let hi = egui::Rect::from_min_max(pt(-0.56, -0.38), pt(0.16, 0.38));
+            p.rect_filled(hi, 1.5, color.gamma_multiply(0.35));
+            p.rect_stroke(hi, 1.5, thin, egui::StrokeKind::Middle);
+            p.line_segment([pt(0.44, -0.56), pt(0.44, 0.56)], st);
+            p.line_segment([pt(0.26, -0.56), pt(0.62, -0.56)], thin);
+            p.line_segment([pt(0.26, 0.56), pt(0.62, 0.56)], thin);
+        }
+    }
+}
+
+fn script_icon_button(
+    ui: &mut egui::Ui,
+    icon: ScriptIcon,
+    tooltip: &str,
+    active: bool,
+    enabled: bool,
+    solid_accent: bool,
+    size: egui::Vec2,
+) -> egui::Response {
+    let pal = crate::studio_ui::theme::current();
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let radius = egui::CornerRadius::same(6);
+    if solid_accent && enabled {
+        ui.painter().rect_filled(rect, radius, pal.accent);
+    } else if active && enabled {
+        ui.painter().rect_filled(rect, radius, pal.tab_active);
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, pal.accent),
+            egui::StrokeKind::Inside,
+        );
+    } else if enabled && resp.hovered() {
+        ui.painter().rect_filled(rect, radius, pal.hover);
+    }
+    let icon_col = if !enabled {
+        pal.text_dim.gamma_multiply(0.45)
+    } else if solid_accent {
+        pal.text_on_accent
+    } else if active {
+        pal.accent
+    } else {
+        pal.text
+    };
+    let icon_rect = egui::Rect::from_center_size(
+        rect.center(),
+        egui::Vec2::splat((size.y - 10.0).clamp(13.0, 16.0)),
+    );
+    paint_script_icon(ui.painter(), icon_rect, icon, icon_col);
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    resp.on_hover_text(tooltip)
+}
+
+fn script_bar_divider(ui: &mut egui::Ui, h: f32) {
+    let pal = crate::studio_ui::theme::current();
+    let (r, _) = ui.allocate_exact_size(egui::vec2(1.0, h), egui::Sense::hover());
+    ui.painter().rect_filled(r, 0.0, pal.divider);
 }
 
 fn apply_android_orientation(portrait: bool) {
@@ -1611,6 +1926,176 @@ impl Editor {
         }
     }
 
+    /// Estimated pixel width of `script_top_bar_icons` (used by `studio_top_row`
+    /// Zone 2 centering and overflow scroll).
+    pub fn script_top_bar_width(&self) -> f32 {
+        let btn_w: f32 = if cfg!(target_os = "android") { 27.0 } else { 26.0 };
+        let gap: f32 = 3.0;
+        let is_playing = self.game.play.is_some();
+        // 11 core buttons (Undo, Redo | Cut, Copy, Paste, Select All, Tab | AC, Find, Orient, Full) + optional Save.
+        let count: usize = if is_playing { 12 } else { 11 };
+        let dividers: f32 = 2.0 * (1.0 + gap * 2.0);
+        count as f32 * btn_w + (count.saturating_sub(1)) as f32 * gap + dividers
+    }
+
+    /// Renders all Script Editor controls as crisp, compact icon-only buttons
+    /// in the top bar (when docked) or the fullscreen header (when maximized).
+    /// Tapping any button preserves `TextEdit` focus and selection cleanly.
+    pub fn script_top_bar_icons(&mut self, ui: &mut egui::Ui, r: Ref, in_fullscreen: bool) {
+        let editor_id = egui::Id::new(("script_text", r));
+        let te_state = egui::TextEdit::load_state(ui.ctx(), editor_id);
+        let text_snap = self
+            .scripts
+            .bufs
+            .get(&r)
+            .map(|b| b.text.as_str())
+            .unwrap_or("");
+        let total_chars = text_snap.chars().count();
+        let cur_range = te_state
+            .as_ref()
+            .and_then(|s| s.cursor.char_range())
+            .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
+        let has_selection = !cur_range.is_empty();
+        let can_select_all = total_chars > 0;
+        let (can_undo, can_redo) = if let Some(ref st) = te_state {
+            let snap = (cur_range, text_snap.to_string());
+            let u = st.undoer();
+            (u.has_undo(&snap), u.has_redo(&snap))
+        } else {
+            (false, false)
+        };
+        let ac_enabled = crate::studio_settings::flag("Script Editor", "Autocomplete", true);
+        let find_open = self.scripts.bufs.get(&r).is_some_and(|b| b.find.open);
+        let is_portrait = self.scripts.script_portrait;
+        let is_maximized = in_fullscreen || self.scripts.maximized == Some(r);
+        let is_playing = self.game.play.is_some();
+
+        let btn_size = if cfg!(target_os = "android") {
+            egui::vec2(27.0, 26.0)
+        } else {
+            egui::vec2(26.0, 24.0)
+        };
+        let mut triggered: Option<ScriptBarAction> = None;
+
+        let strip_resp = ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+
+            if script_icon_button(ui, ScriptIcon::Undo, "Undo (Ctrl+Z)", false, can_undo, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::Undo);
+            }
+            if script_icon_button(ui, ScriptIcon::Redo, "Redo (Ctrl+Y)", false, can_redo, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::Redo);
+            }
+
+            script_bar_divider(ui, 16.0);
+
+            if script_icon_button(ui, ScriptIcon::Cut, "Cut (Ctrl+X)", false, has_selection, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::Cut);
+            }
+            if script_icon_button(ui, ScriptIcon::Copy, "Copy (Ctrl+C)", false, has_selection, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::Copy);
+            }
+            if script_icon_button(ui, ScriptIcon::Paste, "Paste (Ctrl+V)", false, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::Paste);
+            }
+            if script_icon_button(ui, ScriptIcon::SelectAll, "Select All (Ctrl+A)", false, can_select_all, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::SelectAll);
+            }
+            if script_icon_button(ui, ScriptIcon::IndentTab, "Insert 4-space Tab", false, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::IndentTab);
+            }
+
+            script_bar_divider(ui, 16.0);
+
+            let ac_tip = if ac_enabled {
+                "Autocomplete: On (click to disable)"
+            } else {
+                "Autocomplete: Off (click to enable)"
+            };
+            if script_icon_button(ui, ScriptIcon::Autocomplete, ac_tip, ac_enabled, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::ToggleAutocomplete);
+            }
+            if script_icon_button(ui, ScriptIcon::Find, "Find & Replace (Ctrl+F)", find_open, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::ToggleFind);
+            }
+            let orient_icon = if is_portrait {
+                ScriptIcon::OrientationPortrait
+            } else {
+                ScriptIcon::OrientationLandscape
+            };
+            let orient_tip = if is_portrait {
+                "Portrait Mode (click for Landscape)"
+            } else {
+                "Landscape Mode (click for Portrait)"
+            };
+            if script_icon_button(ui, orient_icon, orient_tip, is_portrait, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::TogglePortrait);
+            }
+            let max_icon = if is_maximized {
+                ScriptIcon::ExitMaximize
+            } else {
+                ScriptIcon::Maximize
+            };
+            let max_tip = if is_maximized {
+                "Exit Fullscreen"
+            } else {
+                "Maximize Script Editor"
+            };
+            if script_icon_button(ui, max_icon, max_tip, is_maximized, true, false, btn_size).clicked() {
+                triggered = Some(ScriptBarAction::ToggleMaximize);
+            }
+            if is_playing {
+                if script_icon_button(
+                    ui,
+                    ScriptIcon::SaveToEdit,
+                    "Save script edits back to Edit mode (Ctrl+S)",
+                    false,
+                    true,
+                    true,
+                    btn_size,
+                )
+                .clicked()
+                {
+                    triggered = Some(ScriptBarAction::SaveToEdit);
+                }
+            }
+        });
+
+        let strip_rect = strip_resp.response.rect;
+        let pointer_in_strip = ui.ctx().input(|i| {
+            (i.pointer.any_down()
+                || i.pointer.any_pressed()
+                || i.pointer.any_released()
+                || i.pointer.any_click())
+                && i.pointer
+                    .interact_pos()
+                    .or_else(|| i.pointer.hover_pos())
+                    .is_some_and(|p| strip_rect.expand(12.0).contains(p))
+        });
+
+        if let Some(action) = triggered {
+            self.scripts.pending_bar_action = Some((r, action));
+            let is_edit_action = matches!(
+                action,
+                ScriptBarAction::Undo
+                    | ScriptBarAction::Redo
+                    | ScriptBarAction::Cut
+                    | ScriptBarAction::Copy
+                    | ScriptBarAction::Paste
+                    | ScriptBarAction::SelectAll
+                    | ScriptBarAction::IndentTab
+            );
+            if is_edit_action {
+                self.scripts.top_bar_pointer_active = true;
+                self.scripts.portrait_bar_keep_kb_frames = 12;
+            }
+            ui.ctx().request_repaint();
+        } else if pointer_in_strip {
+            self.scripts.top_bar_pointer_active = true;
+            self.scripts.portrait_bar_keep_kb_frames = 12;
+        }
+    }
+
     pub fn script_tab_ui(&mut self, ui: &mut egui::Ui, r: Ref) {
         // If a script tab was opened in Edit mode before starting Playtest,
         // seamlessly resolve it to its live Playtest counterpart by path.
@@ -1764,184 +2249,208 @@ impl Editor {
         let pal = crate::studio_ui::theme::current();
         let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
 
-        // Top toolbar: script info + syntax status + Portrait/Landscape toggle + Maximize/Exit Fullscreen.
+        // Ultra-slim Script Editor header:
+        // - Docked mode: ZERO action buttons inside the pane (all actions live in
+        //   the top studio bar) — strictly clipped left path + compact right status.
+        // - Fullscreen mode: single sleek 32px row with clipped left path + right
+        //   icon-only strip (since the main studio chrome is hidden when maximized).
+        let header_h = if is_maximized { 30.0 } else { 20.0 };
+        let err_count = buf
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error)
+            .count();
+        let warn_count = buf
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::luau_intellisense::ScriptDiagSeverity::Warning)
+            .count();
+        let line_count = buf.text.lines().count().max(1);
+        let syntax_err_msg = buf.error.as_ref().map(|(_, m)| m.clone());
+        let diag_preview: Vec<(usize, String, String, bool)> = buf
+            .diagnostics
+            .iter()
+            .take(12)
+            .map(|d| {
+                (
+                    d.line,
+                    d.code.to_string(),
+                    d.message.clone(),
+                    d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error,
+                )
+            })
+            .collect();
+        let diag_total = buf.diagnostics.len();
+
+        let _ = buf;
         egui::Frame::new()
             .fill(pal.bar)
-            .inner_margin(egui::Margin::symmetric(8, 4))
+            .inner_margin(egui::Margin::symmetric(8, if is_maximized { 3 } else { 2 }))
             .show(ui, |ui| {
-        ui.horizontal(|ui| {
-            icons::class_icon(ui, &class, 16.0);
-            ui.label(RichText::new(&full_name).strong().color(pal.text));
-            ui.label(
-                RichText::new(format!("{} lines", buf.text.lines().count().max(1)))
-                    .small()
-                    .color(pal.text_dim),
-            );
-            let err_count = buf
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error)
-                .count();
-            let warn_count = buf
-                .diagnostics
-                .iter()
-                .filter(|d| d.severity == crate::luau_intellisense::ScriptDiagSeverity::Warning)
-                .count();
-            if err_count > 0 || warn_count > 0 {
-                let (pill_bg, pill_fg, pill_text) = if err_count > 0 && warn_count > 0 {
-                    (
-                        Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 36),
-                        pal.danger,
-                        format!("{err_count}E · {warn_count}W"),
-                    )
-                } else if err_count > 0 {
-                    (
-                        Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 36),
-                        pal.danger,
-                        format!("{err_count}E"),
-                    )
+                let (row_rect, _) = ui.allocate_exact_size(
+                    egui::vec2(ui.available_width().max(1.0), header_h),
+                    egui::Sense::hover(),
+                );
+                let right_needed_w = if is_maximized {
+                    self.script_top_bar_width() + 4.0
                 } else {
-                    (
-                        Color32::from_rgba_unmultiplied(pal.warning.r(), pal.warning.g(), pal.warning.b(), 36),
-                        pal.warning,
-                        format!("{warn_count}W"),
-                    )
+                    let mut rw = 36.0; // "{lines}L"
+                    if err_count > 0 || warn_count > 0 {
+                        rw += 62.0;
+                    } else if syntax_err_msg.is_some() {
+                        rw += 28.0;
+                    } else {
+                        rw += 20.0;
+                    }
+                    if active_toast.is_some() {
+                        rw += 140.0;
+                    }
+                    rw
                 };
-                let pill_resp = egui::Frame::new()
-                    .fill(pill_bg)
-                    .stroke(Stroke::new(1.0, pill_fg))
-                    .corner_radius(egui::CornerRadius::same(10))
-                    .inner_margin(egui::Margin::symmetric(7, 2))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(pill_text).small().strong().color(pill_fg))
-                    })
-                    .response;
-                pill_resp.on_hover_ui(|ui| {
-                    for d in buf.diagnostics.iter().take(12) {
-                        let col = if d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
-                            pal.danger
-                        } else {
-                            pal.warning
-                        };
-                        ui.label(
-                            RichText::new(format!("L{} [{}] {}", d.line, d.code, d.message))
-                                .small()
-                                .color(col),
-                        );
-                    }
-                    if buf.diagnostics.len() > 12 {
-                        ui.label(
-                            RichText::new(format!("... +{} more", buf.diagnostics.len() - 12))
-                                .small()
-                                .color(pal.text_dim),
-                        );
-                    }
+                let min_left_w = if is_maximized { 88.0 } else { 96.0 };
+                let (left_rect, right_rect) =
+                    script_header_partition(row_rect, right_needed_w, 8.0, min_left_w);
+
+                // Strictly clipped left zone: class icon + ellipsized script path.
+                ui.scope_builder(egui::UiBuilder::new().max_rect(left_rect), |ui| {
+                    ui.set_clip_rect(left_rect.intersect(ui.clip_rect()));
+                    ui.horizontal_centered(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        icons::class_icon(ui, &class, 14.0);
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&full_name)
+                                    .size(12.0)
+                                    .strong()
+                                    .color(pal.text),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&full_name);
+                    });
                 });
-            }
-            match &buf.error {
-                Some((_, msg)) => {
-                    ui.label(RichText::new(format!("⚠ {msg}")).color(pal.danger));
-                }
-                None if err_count == 0 && warn_count == 0 => {
-                    let color = pal.success;
-                    ui.label(rostudio_engine::ti::text("check", 12.0).color(color));
-                    ui.label(RichText::new("no syntax errors").small().color(color));
-                }
-                None => {}
-            }
-            if let Some((ref toast_msg, is_warn)) = active_toast {
-                let col = if is_warn { pal.warning } else { pal.success };
-                ui.separator();
-                ui.label(RichText::new(toast_msg).small().strong().color(col));
-            }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Keep buttons clear of rounded phone corners / nav bar edge.
-                if cfg!(target_os = "android") {
-                    ui.add_space(16.0);
-                }
-                ui.spacing_mut().item_spacing.x = 8.0;
-                ui.spacing_mut().button_padding = egui::vec2(12.0, 6.0);
-                let btn_h = if cfg!(target_os = "android") { 34.0 } else { 26.0 };
-                let max_btn = if is_maximized {
-                    egui::Button::new(RichText::new("⤡ Exit").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(72.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("⛶ Full").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(72.0, btn_h))
-                };
-                if ui
-                    .add(max_btn)
-                    .on_hover_text(if is_maximized { "Exit fullscreen" } else { "Maximize Script Editor" })
-                    .clicked()
-                {
-                    toggle_maximize = true;
-                }
+                // Strictly clipped right zone: either compact status badges (docked)
+                // or the icon-only Script Editor strip (fullscreen).
+                if right_rect.width() > 4.0 {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(right_rect), |ui| {
+                        ui.set_clip_rect(right_rect.intersect(ui.clip_rect()));
+                        if is_maximized {
+                            let strip_w = self.script_top_bar_width();
+                            if strip_w <= right_rect.width() + 0.5 {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    self.script_top_bar_icons(ui, r, true);
+                                });
+                            } else {
+                                egui::ScrollArea::horizontal()
+                                    .id_salt(("script_fullscreen_top_icons", r))
+                                    .max_width(right_rect.width())
+                                    .max_height(header_h)
+                                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                                    .show(ui, |ui| {
+                                        ui.horizontal_centered(|ui| {
+                                            self.script_top_bar_icons(ui, r, true);
+                                        });
+                                    });
+                            }
+                        } else {
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                if err_count > 0 || warn_count > 0 {
+                                    let (pill_bg, pill_fg, pill_text) = if err_count > 0 && warn_count > 0 {
+                                        (
+                                            Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 36),
+                                            pal.danger,
+                                            format!("{err_count}E · {warn_count}W"),
+                                        )
+                                    } else if err_count > 0 {
+                                        (
+                                            Color32::from_rgba_unmultiplied(pal.danger.r(), pal.danger.g(), pal.danger.b(), 36),
+                                            pal.danger,
+                                            format!("{err_count}E"),
+                                        )
+                                    } else {
+                                        (
+                                            Color32::from_rgba_unmultiplied(pal.warning.r(), pal.warning.g(), pal.warning.b(), 36),
+                                            pal.warning,
+                                            format!("{warn_count}W"),
+                                        )
+                                    };
+                                    let pill_resp = egui::Frame::new()
+                                        .fill(pill_bg)
+                                        .stroke(Stroke::new(1.0, pill_fg))
+                                        .corner_radius(egui::CornerRadius::same(8))
+                                        .inner_margin(egui::Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new(pill_text).size(10.5).strong().color(pill_fg))
+                                        })
+                                        .response;
+                                    pill_resp.on_hover_ui(|ui| {
+                                        for (line, code, message, is_err) in &diag_preview {
+                                            let col = if *is_err { pal.danger } else { pal.warning };
+                                            ui.label(
+                                                RichText::new(format!("L{line} [{code}] {message}"))
+                                                    .small()
+                                                    .color(col),
+                                            );
+                                        }
+                                        if diag_total > 12 {
+                                            ui.label(
+                                                RichText::new(format!("... +{} more", diag_total - 12))
+                                                    .small()
+                                                    .color(pal.text_dim),
+                                            );
+                                        }
+                                    });
+                                } else if let Some(ref msg) = syntax_err_msg {
+                                    ui.label(RichText::new("⚠").size(12.0).color(pal.danger))
+                                        .on_hover_text(msg);
+                                } else {
+                                    ui.label(rostudio_engine::ti::text("check", 12.0).color(pal.success))
+                                        .on_hover_text("No syntax errors");
+                                }
 
-                let orient_btn = if is_portrait {
-                    egui::Button::new(RichText::new("↻ Port").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(74.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("↻ Land").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(74.0, btn_h))
-                };
-                if ui
-                    .add(orient_btn)
-                    .on_hover_text(if is_portrait { "Switch to Landscape" } else { "Switch to Portrait" })
-                    .clicked()
-                {
-                    toggle_portrait = true;
-                }
+                                ui.label(
+                                    RichText::new(format!("{line_count}L"))
+                                        .size(11.0)
+                                        .color(pal.text_dim),
+                                );
 
-                let find_btn = if buf.find.open {
-                    egui::Button::new(RichText::new("Find").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(56.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("Find").size(13.0).color(pal.text))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(56.0, btn_h))
-                };
-                if ui
-                    .add(find_btn)
-                    .on_hover_text("Find & Replace (Ctrl+F / Ctrl+H)")
-                    .clicked()
-                {
-                    if buf.find.open {
-                        buf.find.open = false;
-                    } else {
-                        buf.find.open = true;
-                        buf.find.show_replace = true;
-                        buf.find.focus_find = true;
-                        buf.goto_bar.open = false;
-                        buf.ac.open = false;
-                    }
+                                if let Some((ref toast_msg, is_warn)) = active_toast {
+                                    let col = if is_warn { pal.warning } else { pal.success };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(toast_msg).size(11.0).strong().color(col),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
+                            });
+                        }
+                    });
                 }
+            });
 
-                let ac_enabled = crate::studio_settings::flag("Script Editor", "Autocomplete", true);
-                let ac_btn = if ac_enabled {
-                    egui::Button::new(RichText::new("AC").size(13.0).strong().color(pal.text_on_accent))
-                        .fill(pal.accent)
-                        .min_size(egui::vec2(40.0, btn_h))
-                } else {
-                    egui::Button::new(RichText::new("AC").size(13.0).color(pal.text_dim))
-                        .fill(pal.pill_bg)
-                        .min_size(egui::vec2(40.0, btn_h))
-                };
-                if ui
-                    .add(ac_btn)
-                    .on_hover_text(if ac_enabled {
-                        "Autocomplete: On (click to disable)"
-                    } else {
-                        "Autocomplete: Off (click to enable)"
-                    })
-                    .clicked()
-                {
-                    let next = !ac_enabled;
+        let pending_action = if self
+            .scripts
+            .pending_bar_action
+            .is_some_and(|(target, _)| target == r)
+        {
+            self.scripts.pending_bar_action.take().map(|(_, a)| a)
+        } else {
+            None
+        };
+        let top_bar_active = self.scripts.top_bar_pointer_active;
+
+        let Some(buf) = self.scripts.bufs.get_mut(&r) else { return };
+
+        // Apply non-text toolbar toggles immediately.
+        let mut pending_edit_action: Option<ScriptBarAction> = None;
+        if let Some(action) = pending_action {
+            match action {
+                ScriptBarAction::ToggleAutocomplete => {
+                    let ac_cur = crate::studio_settings::flag("Script Editor", "Autocomplete", true);
+                    let next = !ac_cur;
                     crate::studio_settings::set(
                         "Script Editor",
                         "Autocomplete",
@@ -1952,25 +2461,23 @@ impl Editor {
                         buf.ac.items.clear();
                     }
                 }
-
-                if is_playing {
-                    let save_btn = egui::Button::new(
-                        RichText::new("Save to Edit").size(13.0).strong().color(pal.text_on_accent),
-                    )
-                    .fill(pal.accent)
-                    .min_size(egui::vec2(92.0, btn_h));
-                    if ui
-                        .add(save_btn)
-                        .on_hover_text("Save script edits back to Edit mode (Ctrl+S)")
-                        .clicked()
-                    {
-                        save_to_edit = true;
+                ScriptBarAction::ToggleFind => {
+                    if buf.find.open {
+                        buf.find.open = false;
+                    } else {
+                        buf.find.open = true;
+                        buf.find.show_replace = true;
+                        buf.find.focus_find = true;
+                        buf.goto_bar.open = false;
+                        buf.ac.open = false;
                     }
                 }
-
-            });
-        });
-        });
+                ScriptBarAction::TogglePortrait => toggle_portrait = true,
+                ScriptBarAction::ToggleMaximize => toggle_maximize = true,
+                ScriptBarAction::SaveToEdit => save_to_edit = true,
+                edit => pending_edit_action = Some(edit),
+            }
+        }
 
         for (line, msg) in &buf.plugin_diags {
             ui.label(RichText::new(format!("⚠ line {line}: {msg}")).small().color(pal.danger));
@@ -2452,8 +2959,163 @@ impl Editor {
         let mut bar_slider_rect: Option<egui::Rect> = None;
         let bar_events: Vec<egui::Event> = Vec::new();
         let mut bar_acted = false;
-        let mut bar_keep_kb = false;
+        let mut bar_keep_kb = top_bar_active;
+        let mut applied_select_all = false;
 
+        // Execute top-bar editing actions (Undo, Redo, Cut, Copy, Paste, Select All, Tab)
+        // directly on `buf.text` + `TextEditState` BEFORE `TextEdit::show` renders,
+        // preserving editor focus without triggering spurious IME interruptions.
+        if let Some(edit_action) = pending_edit_action {
+            let mut te_state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+            let total_chars = buf.text.chars().count();
+            let mut cur_range = te_state
+                .cursor
+                .char_range()
+                .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
+            let mut state_dirty = false;
+
+            match edit_action {
+                ScriptBarAction::Undo => {
+                    let cur_state = (cur_range, buf.text.clone());
+                    let mut u = te_state.undoer();
+                    if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
+                        buf.text = prev_t;
+                        buf.edited = Instant::now();
+                        changed = true;
+                        cur_range = prev_r;
+                        te_state.set_undoer(u);
+                        state_dirty = true;
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::Redo => {
+                    let cur_state = (cur_range, buf.text.clone());
+                    let mut u = te_state.undoer();
+                    if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
+                        buf.text = next_t;
+                        buf.edited = Instant::now();
+                        changed = true;
+                        cur_range = next_r;
+                        te_state.set_undoer(u);
+                        state_dirty = true;
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::Cut => {
+                    if !cur_range.is_empty() {
+                        let [lo, hi] = cur_range.sorted_cursors();
+                        let chars: Vec<char> = buf.text.chars().collect();
+                        let a = lo.index.0.min(chars.len());
+                        let b = hi.index.0.min(chars.len());
+                        let selected: String = chars[a..b].iter().collect();
+                        ui.ctx().copy_text(selected);
+                        let mut u = te_state.undoer();
+                        u.add_undo(&(cur_range, buf.text.clone()));
+                        te_state.set_undoer(u);
+                        buf.text = chars[..a].iter().chain(chars[b..].iter()).collect();
+                        buf.edited = Instant::now();
+                        changed = true;
+                        cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(a));
+                        state_dirty = true;
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::Copy => {
+                    if !cur_range.is_empty() {
+                        let [lo, hi] = cur_range.sorted_cursors();
+                        let chars: Vec<char> = buf.text.chars().collect();
+                        let a = lo.index.0.min(chars.len());
+                        let b = hi.index.0.min(chars.len());
+                        let selected: String = chars[a..b].iter().collect();
+                        ui.ctx().copy_text(selected);
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::Paste => {
+                    #[cfg(target_os = "android")]
+                    let text = crate::android::clipboard::text_now()
+                        .or_else(crate::android::clipboard::text)
+                        .unwrap_or_default();
+                    #[cfg(not(target_os = "android"))]
+                    let text = String::new();
+                    if !text.is_empty() {
+                        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                        let [lo, hi] = cur_range.sorted_cursors();
+                        let chars: Vec<char> = buf.text.chars().collect();
+                        let a = lo.index.0.min(chars.len());
+                        let b = hi.index.0.min(chars.len());
+                        let ins: Vec<char> = normalized.chars().collect();
+                        let new_cur = a + ins.len();
+                        let mut u = te_state.undoer();
+                        u.add_undo(&(cur_range, buf.text.clone()));
+                        te_state.set_undoer(u);
+                        buf.text = chars[..a]
+                            .iter()
+                            .chain(ins.iter())
+                            .chain(chars[b..].iter())
+                            .collect();
+                        buf.edited = Instant::now();
+                        changed = true;
+                        cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cur));
+                        state_dirty = true;
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::SelectAll => {
+                    if let Some(full_range) = select_all_cursor_range(&buf.text) {
+                        cur_range = full_range;
+                        state_dirty = true;
+                        applied_select_all = true;
+                    }
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                ScriptBarAction::IndentTab => {
+                    let [lo, hi] = cur_range.sorted_cursors();
+                    let chars: Vec<char> = buf.text.chars().collect();
+                    let a = lo.index.0.min(chars.len());
+                    let b = hi.index.0.min(chars.len());
+                    let ins: Vec<char> = "    ".chars().collect();
+                    let new_cur = a + ins.len();
+                    let mut u = te_state.undoer();
+                    u.add_undo(&(cur_range, buf.text.clone()));
+                    te_state.set_undoer(u);
+                    buf.text = chars[..a]
+                        .iter()
+                        .chain(ins.iter())
+                        .chain(chars[b..].iter())
+                        .collect();
+                    buf.edited = Instant::now();
+                    changed = true;
+                    cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cur));
+                    state_dirty = true;
+                    bar_select_mode = false;
+                    bar_acted = true;
+                }
+                _ => {}
+            }
+
+            if state_dirty {
+                te_state.cursor.set_char_range(Some(cur_range));
+                te_state.store(ui.ctx(), editor_id);
+            }
+            if state_dirty || bar_acted {
+                ui.ctx().memory_mut(|m| {
+                    if !m.has_focus(editor_id) {
+                        m.request_focus(editor_id);
+                    }
+                });
+                bar_keep_kb = true;
+            }
+        }
+
+        // Portrait-only compact bottom cursor-navigation bar (arrows + spring-back
+        // slider + Select mode toggle). All edit actions live in the top icon strip.
         if show_portrait_bar {
             let mut te_state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
             let total_chars = buf.text.chars().count();
@@ -2461,7 +3123,6 @@ impl Editor {
                 .cursor
                 .char_range()
                 .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
-            let has_selection = !cur_range.is_empty();
             let dt = ui.ctx().input(|i| i.stable_dt).clamp(0.001, 0.1);
             let mut cursor_dirty = false;
 
@@ -2502,12 +3163,12 @@ impl Editor {
             };
 
             let bar_panel = egui::Panel::bottom(egui::Id::new(("script_portrait_helper_bar", r)))
-                .exact_size(44.0)
+                .exact_size(40.0)
                 .frame(
                     egui::Frame::new()
                         .fill(pal.bar)
                         .stroke(egui::Stroke::new(1.0, pal.border))
-                        .inner_margin(egui::Margin::symmetric(6, 5)),
+                        .inner_margin(egui::Margin::symmetric(6, 4)),
                 )
                 .show(ui, |ui| {
                     egui::ScrollArea::horizontal()
@@ -2515,38 +3176,38 @@ impl Editor {
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                let btn_h = 32.0;
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                let btn_h = 30.0;
+                                let nav_sz = egui::vec2(32.0, btn_h);
 
-                                // 1. Directional arrows — mutate CCursorRange directly (instant, zero focus race!)
-                                if ui.add(egui::Button::new(RichText::new("◀").size(14.0)).min_size(egui::vec2(36.0, btn_h))).clicked() {
+                                if script_icon_button(ui, ScriptIcon::ArrowLeft, "Move Left", false, true, false, nav_sz).clicked() {
                                     let next = cur_range.primary.index.0.saturating_sub(1);
                                     move_cursor(&mut cur_range, next, bar_select_mode);
                                     cursor_dirty = true;
                                     bar_acted = true;
                                 }
-                                if ui.add(egui::Button::new(RichText::new("▶").size(14.0)).min_size(egui::vec2(36.0, btn_h))).clicked() {
+                                if script_icon_button(ui, ScriptIcon::ArrowRight, "Move Right", false, true, false, nav_sz).clicked() {
                                     let next = (cur_range.primary.index.0 + 1).min(total_chars);
                                     move_cursor(&mut cur_range, next, bar_select_mode);
                                     cursor_dirty = true;
                                     bar_acted = true;
                                 }
-                                if ui.add(egui::Button::new(RichText::new("▲").size(14.0)).min_size(egui::vec2(36.0, btn_h))).clicked() {
+                                if script_icon_button(ui, ScriptIcon::ArrowUp, "Move Up", false, true, false, nav_sz).clicked() {
                                     let next = move_vertical(&buf.text, cur_range.primary.index.0, -1);
                                     move_cursor(&mut cur_range, next, bar_select_mode);
                                     cursor_dirty = true;
                                     bar_acted = true;
                                 }
-                                if ui.add(egui::Button::new(RichText::new("▼").size(14.0)).min_size(egui::vec2(36.0, btn_h))).clicked() {
+                                if script_icon_button(ui, ScriptIcon::ArrowDown, "Move Down", false, true, false, nav_sz).clicked() {
                                     let next = move_vertical(&buf.text, cur_range.primary.index.0, 1);
                                     move_cursor(&mut cur_range, next, bar_select_mode);
                                     cursor_dirty = true;
                                     bar_acted = true;
                                 }
 
-                                // 2. Spring-back center-snap cursor slider — mutates CCursorRange directly!
+                                // Spring-back center-snap cursor slider
                                 let (track_rect, track_resp) = ui.allocate_exact_size(
-                                    egui::vec2(140.0, btn_h),
+                                    egui::vec2(132.0, btn_h),
                                     egui::Sense::click_and_drag(),
                                 );
                                 bar_slider_rect = Some(track_rect.expand(6.0));
@@ -2591,10 +3252,10 @@ impl Editor {
                                 } else {
                                     pal.input_bg
                                 };
-                                p.rect_filled(track_rect, 15.0, track_bg);
+                                p.rect_filled(track_rect, 14.0, track_bg);
                                 p.rect_stroke(
                                     track_rect,
-                                    15.0,
+                                    14.0,
                                     egui::Stroke::new(
                                         1.0,
                                         if track_resp.dragged() { pal.accent } else { pal.border },
@@ -2607,20 +3268,6 @@ impl Editor {
                                     [egui::Pos2::new(cx, track_rect.min.y + 6.0), egui::Pos2::new(cx, track_rect.max.y - 6.0)],
                                     egui::Stroke::new(1.0, pal.border_strong),
                                 );
-                                p.text(
-                                    egui::Pos2::new(track_rect.min.x + 10.0, cy),
-                                    egui::Align2::CENTER_CENTER,
-                                    "‹",
-                                    egui::FontId::proportional(13.0),
-                                    pal.text_dim,
-                                );
-                                p.text(
-                                    egui::Pos2::new(track_rect.max.x - 10.0, cy),
-                                    egui::Align2::CENTER_CENTER,
-                                    "›",
-                                    egui::FontId::proportional(13.0),
-                                    pal.text_dim,
-                                );
                                 let max_travel = (track_rect.width() * 0.5 - 14.0).max(1.0);
                                 let thumb_x = cx + bar_slider_norm * max_travel;
                                 let thumb_color = if bar_select_mode || track_resp.dragged() {
@@ -2628,150 +3275,20 @@ impl Editor {
                                 } else {
                                     pal.text_muted
                                 };
-                                p.circle_filled(egui::Pos2::new(thumb_x, cy), 10.5, thumb_color);
+                                p.circle_filled(egui::Pos2::new(thumb_x, cy), 9.5, thumb_color);
 
-                                // 3. Select toggle (holds selection anchor while sliding or tapping arrows)
-                                let sel_btn = if bar_select_mode {
-                                    egui::Button::new(RichText::new("Select").size(12.5).strong().color(pal.text_on_accent))
-                                        .fill(pal.accent)
-                                        .min_size(egui::vec2(58.0, btn_h))
-                                } else {
-                                    egui::Button::new(RichText::new("Select").size(12.5).color(pal.text))
-                                        .fill(pal.pill_bg)
-                                        .min_size(egui::vec2(58.0, btn_h))
-                                };
-                                if ui.add(sel_btn).clicked() {
+                                if script_icon_button(
+                                    ui,
+                                    ScriptIcon::SelectMode,
+                                    if bar_select_mode { "Selection Mode: On" } else { "Selection Mode: Off" },
+                                    bar_select_mode,
+                                    true,
+                                    bar_select_mode,
+                                    nav_sz,
+                                )
+                                .clicked()
+                                {
                                     bar_select_mode = !bar_select_mode;
-                                    bar_acted = true;
-                                }
-
-                                // 3b. Undo / Redo — direct TextEditUndoer operations!
-                                {
-                                    let cur_state = (cur_range, buf.text.clone());
-                                    let undoer_snap = te_state.undoer();
-                                    let can_undo = undoer_snap.has_undo(&cur_state);
-                                    let can_redo = undoer_snap.has_redo(&cur_state);
-                                    if ui
-                                        .add_enabled(
-                                            can_undo,
-                                            egui::Button::new(RichText::new("Undo").size(12.5)).min_size(egui::vec2(52.0, btn_h)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let mut u = te_state.undoer();
-                                        if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
-                                            buf.text = prev_t;
-                                            buf.edited = Instant::now();
-                                            changed = true;
-                                            cur_range = prev_r;
-                                            te_state.set_undoer(u);
-                                            cursor_dirty = true;
-                                        }
-                                        bar_select_mode = false;
-                                        bar_acted = true;
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            can_redo,
-                                            egui::Button::new(RichText::new("Redo").size(12.5)).min_size(egui::vec2(52.0, btn_h)),
-                                        )
-                                        .clicked()
-                                    {
-                                        let mut u = te_state.undoer();
-                                        if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
-                                            buf.text = next_t;
-                                            buf.edited = Instant::now();
-                                            changed = true;
-                                            cur_range = next_r;
-                                            te_state.set_undoer(u);
-                                            cursor_dirty = true;
-                                        }
-                                        bar_select_mode = false;
-                                        bar_acted = true;
-                                    }
-                                }
-
-                                // 4. Select All, Cut, Copy, Paste — direct buffer & clipboard operations!
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Select All").size(12.5)).min_size(egui::vec2(74.0, btn_h)))
-                                    .clicked()
-                                {
-                                    cur_range = egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(total_chars),
-                                    );
-                                    cursor_dirty = true;
-                                    bar_select_mode = false;
-                                    bar_acted = true;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        has_selection,
-                                        egui::Button::new(RichText::new("Cut").size(12.5)).min_size(egui::vec2(48.0, btn_h)),
-                                    )
-                                    .clicked()
-                                {
-                                    let [lo, hi] = cur_range.sorted_cursors();
-                                    let chars: Vec<char> = buf.text.chars().collect();
-                                    let a = lo.index.0.min(chars.len());
-                                    let b = hi.index.0.min(chars.len());
-                                    let selected: String = chars[a..b].iter().collect();
-                                    ui.ctx().copy_text(selected);
-                                    let mut u = te_state.undoer();
-                                    u.add_undo(&(cur_range, buf.text.clone()));
-                                    te_state.set_undoer(u);
-                                    buf.text = chars[..a].iter().chain(chars[b..].iter()).collect();
-                                    buf.edited = Instant::now();
-                                    changed = true;
-                                    cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(a));
-                                    cursor_dirty = true;
-                                    bar_select_mode = false;
-                                    bar_acted = true;
-                                }
-                                if ui
-                                    .add_enabled(
-                                        has_selection,
-                                        egui::Button::new(RichText::new("Copy").size(12.5)).min_size(egui::vec2(52.0, btn_h)),
-                                    )
-                                    .clicked()
-                                {
-                                    let [lo, hi] = cur_range.sorted_cursors();
-                                    let chars: Vec<char> = buf.text.chars().collect();
-                                    let a = lo.index.0.min(chars.len());
-                                    let b = hi.index.0.min(chars.len());
-                                    let selected: String = chars[a..b].iter().collect();
-                                    ui.ctx().copy_text(selected);
-                                    bar_select_mode = false;
-                                    bar_acted = true;
-                                }
-                                if ui
-                                    .add(egui::Button::new(RichText::new("Paste").size(12.5)).min_size(egui::vec2(54.0, btn_h)))
-                                    .clicked()
-                                {
-                                    #[cfg(target_os = "android")]
-                                    let text = crate::android::clipboard::text_now()
-                                        .or_else(crate::android::clipboard::text)
-                                        .unwrap_or_default();
-                                    #[cfg(not(target_os = "android"))]
-                                    let text = String::new();
-                                    if !text.is_empty() {
-                                        let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                                        let [lo, hi] = cur_range.sorted_cursors();
-                                        let chars: Vec<char> = buf.text.chars().collect();
-                                        let a = lo.index.0.min(chars.len());
-                                        let b = hi.index.0.min(chars.len());
-                                        let ins: Vec<char> = normalized.chars().collect();
-                                        let new_cur = a + ins.len();
-                                        let mut u = te_state.undoer();
-                                        u.add_undo(&(cur_range, buf.text.clone()));
-                                        te_state.set_undoer(u);
-                                        buf.text = chars[..a].iter().chain(ins.iter()).chain(chars[b..].iter()).collect();
-                                        buf.edited = Instant::now();
-                                        changed = true;
-                                        cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cur));
-                                        cursor_dirty = true;
-                                    }
-                                    bar_select_mode = false;
                                     bar_acted = true;
                                 }
                             });
@@ -2782,7 +3299,11 @@ impl Editor {
                 te_state.store(ui.ctx(), editor_id);
             }
             if cursor_dirty || bar_acted {
-                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+                ui.ctx().memory_mut(|m| {
+                    if !m.has_focus(editor_id) {
+                        m.request_focus(editor_id);
+                    }
+                });
             }
             let bar_rect = bar_panel.response.rect;
             let pointer_in_bar = ui.ctx().input(|i| {
@@ -2793,186 +3314,6 @@ impl Editor {
                         .is_some_and(|p| bar_rect.expand(16.0).contains(p))
             });
             if bar_acted || pointer_in_bar {
-                bar_keep_kb = true;
-            }
-        } else if cfg!(target_os = "android") {
-            let mut te_state = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
-            let total_chars = buf.text.chars().count();
-            let mut cur_range = te_state
-                .cursor
-                .char_range()
-                .unwrap_or_else(|| egui::text::CCursorRange::one(egui::text::CCursor::new(total_chars)));
-            let has_selection = !cur_range.is_empty();
-            let cur_state = (cur_range, buf.text.clone());
-            let undoer_snap = te_state.undoer();
-            let can_undo = undoer_snap.has_undo(&cur_state);
-            let can_redo = undoer_snap.has_redo(&cur_state);
-            let mut land_dirty = false;
-
-            let land_bar = egui::ScrollArea::horizontal()
-                .id_salt(("android_land_script_bar", r))
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        let btn_h = 28.0;
-
-                        if ui
-                            .add_enabled(
-                                can_undo,
-                                egui::Button::new(RichText::new("Undo").size(12.0)).min_size(egui::vec2(50.0, btn_h)),
-                            )
-                            .on_hover_text("Undo (Ctrl+Z)")
-                            .clicked()
-                        {
-                            let mut u = te_state.undoer();
-                            if let Some((prev_r, prev_t)) = u.undo(&cur_state).cloned() {
-                                buf.text = prev_t;
-                                buf.edited = Instant::now();
-                                changed = true;
-                                cur_range = prev_r;
-                                te_state.set_undoer(u);
-                                land_dirty = true;
-                            }
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                can_redo,
-                                egui::Button::new(RichText::new("Redo").size(12.0)).min_size(egui::vec2(50.0, btn_h)),
-                            )
-                            .on_hover_text("Redo (Ctrl+Y)")
-                            .clicked()
-                        {
-                            let mut u = te_state.undoer();
-                            if let Some((next_r, next_t)) = u.redo(&cur_state).cloned() {
-                                buf.text = next_t;
-                                buf.edited = Instant::now();
-                                changed = true;
-                                cur_range = next_r;
-                                te_state.set_undoer(u);
-                                land_dirty = true;
-                            }
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                has_selection,
-                                egui::Button::new(RichText::new("Cut").size(12.0)).min_size(egui::vec2(44.0, btn_h)),
-                            )
-                            .clicked()
-                        {
-                            let [lo, hi] = cur_range.sorted_cursors();
-                            let chars: Vec<char> = buf.text.chars().collect();
-                            let a = lo.index.0.min(chars.len());
-                            let b = hi.index.0.min(chars.len());
-                            let selected: String = chars[a..b].iter().collect();
-                            ui.ctx().copy_text(selected);
-                            let mut u = te_state.undoer();
-                            u.add_undo(&(cur_range, buf.text.clone()));
-                            te_state.set_undoer(u);
-                            buf.text = chars[..a].iter().chain(chars[b..].iter()).collect();
-                            buf.edited = Instant::now();
-                            changed = true;
-                            cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(a));
-                            land_dirty = true;
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add_enabled(
-                                has_selection,
-                                egui::Button::new(RichText::new("Copy").size(12.0)).min_size(egui::vec2(48.0, btn_h)),
-                            )
-                            .clicked()
-                        {
-                            let [lo, hi] = cur_range.sorted_cursors();
-                            let chars: Vec<char> = buf.text.chars().collect();
-                            let a = lo.index.0.min(chars.len());
-                            let b = hi.index.0.min(chars.len());
-                            let selected: String = chars[a..b].iter().collect();
-                            ui.ctx().copy_text(selected);
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new("Paste").size(12.0)).min_size(egui::vec2(50.0, btn_h)))
-                            .clicked()
-                        {
-                            #[cfg(target_os = "android")]
-                            let text = crate::android::clipboard::text_now()
-                                .or_else(crate::android::clipboard::text)
-                                .unwrap_or_default();
-                            #[cfg(not(target_os = "android"))]
-                            let text = String::new();
-                            if !text.is_empty() {
-                                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
-                                let [lo, hi] = cur_range.sorted_cursors();
-                                let chars: Vec<char> = buf.text.chars().collect();
-                                let a = lo.index.0.min(chars.len());
-                                let b = hi.index.0.min(chars.len());
-                                let ins: Vec<char> = normalized.chars().collect();
-                                let new_cur = a + ins.len();
-                                let mut u = te_state.undoer();
-                                u.add_undo(&(cur_range, buf.text.clone()));
-                                te_state.set_undoer(u);
-                                buf.text = chars[..a].iter().chain(ins.iter()).chain(chars[b..].iter()).collect();
-                                buf.edited = Instant::now();
-                                changed = true;
-                                cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cur));
-                                land_dirty = true;
-                            }
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new("Select All").size(12.0)).min_size(egui::vec2(70.0, btn_h)))
-                            .clicked()
-                        {
-                            cur_range = egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(total_chars),
-                            );
-                            land_dirty = true;
-                            bar_acted = true;
-                        }
-                        if ui
-                            .add(egui::Button::new(RichText::new("Tab").size(12.0)).min_size(egui::vec2(42.0, btn_h)))
-                            .on_hover_text("Insert 4-space indent")
-                            .clicked()
-                        {
-                            let [lo, hi] = cur_range.sorted_cursors();
-                            let chars: Vec<char> = buf.text.chars().collect();
-                            let a = lo.index.0.min(chars.len());
-                            let b = hi.index.0.min(chars.len());
-                            let ins: Vec<char> = "    ".chars().collect();
-                            let new_cur = a + ins.len();
-                            let mut u = te_state.undoer();
-                            u.add_undo(&(cur_range, buf.text.clone()));
-                            te_state.set_undoer(u);
-                            buf.text = chars[..a].iter().chain(ins.iter()).chain(chars[b..].iter()).collect();
-                            buf.edited = Instant::now();
-                            changed = true;
-                            cur_range = egui::text::CCursorRange::one(egui::text::CCursor::new(new_cur));
-                            land_dirty = true;
-                            bar_acted = true;
-                        }
-                    });
-                });
-            ui.separator();
-            if land_dirty {
-                te_state.cursor.set_char_range(Some(cur_range));
-                te_state.store(ui.ctx(), editor_id);
-            }
-            if land_dirty || bar_acted {
-                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
-            }
-            let land_rect = land_bar.inner_rect;
-            let pointer_in_land = ui.ctx().input(|i| {
-                (i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released() || i.pointer.any_click())
-                    && i.pointer
-                        .interact_pos()
-                        .or_else(|| i.pointer.hover_pos())
-                        .is_some_and(|p| land_rect.expand(16.0).contains(p))
-            });
-            if bar_acted || pointer_in_land {
                 bar_keep_kb = true;
             }
         }
@@ -3242,6 +3583,29 @@ impl Editor {
                         .show(ui);
                     if let Some(prev) = prev_surrender {
                         ui.ctx().options_mut(|o| o.input_options.surrender_focus_on = prev);
+                    }
+                    // Double-lock Select All so focus-gain / click-outside handling can never
+                    // collapse the full-script selection on the tap frame.
+                    if applied_select_all {
+                        if let Some(full_range) = select_all_cursor_range(&buf.text) {
+                            let needs_enforce = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                                .and_then(|st| st.cursor.char_range())
+                                .is_none_or(|cr| {
+                                    let [lo, hi] = cr.sorted_cursors();
+                                    lo.index.0 != 0 || hi.index.0 != buf.text.chars().count()
+                                });
+                            if needs_enforce {
+                                let mut st = egui::TextEdit::load_state(ui.ctx(), editor_id).unwrap_or_default();
+                                st.cursor.set_char_range(Some(full_range));
+                                st.store(ui.ctx(), editor_id);
+                                ui.ctx().request_repaint();
+                            }
+                            ui.ctx().memory_mut(|m| {
+                                if !m.has_focus(editor_id) {
+                                    m.request_focus(editor_id);
+                                }
+                            });
+                        }
                     }
                     if !buf.diagnostics.is_empty() {
                         let te_rect = out.response.rect;
@@ -3726,7 +4090,10 @@ impl Editor {
         if !bar_events.is_empty() {
             self.scripts.portrait_queued_events.extend(bar_events);
         }
-        if keep_kb_active {
+        let other_script_input_focused = ui.ctx().memory(|m| {
+            m.has_focus(find_id) || m.has_focus(replace_id) || m.has_focus(goto_id)
+        });
+        if keep_kb_active && !other_script_input_focused && (bar_acted || bar_keep_kb) {
             ui.ctx().memory_mut(|m| {
                 if !m.has_focus(editor_id) {
                     m.request_focus(editor_id);
@@ -4548,5 +4915,75 @@ end";
             "Autocomplete",
             crate::studio_settings::Val::Bool(orig),
         );
+    }
+
+    #[test]
+    fn select_all_cursor_range_covers_full_utf8_script() {
+        assert!(select_all_cursor_range("").is_none());
+        let src = "local msg = \"hello 🚀\"\nprint(msg)";
+        let cr = select_all_cursor_range(src).expect("non-empty script must select all");
+        let [lo, hi] = cr.sorted_cursors();
+        assert_eq!(lo.index.0, 0);
+        assert_eq!(hi.index.0, src.chars().count());
+        assert!(!cr.is_empty());
+    }
+
+    #[test]
+    fn script_header_partition_never_overlaps_across_mobile_and_tablet_widths() {
+        let widths = [180.0_f32, 240.0, 320.0, 420.0, 640.0, 915.0, 1280.0];
+        let right_needs = [60.0_f32, 120.0, 220.0, 340.0];
+        let gap = 8.0_f32;
+        for w in widths {
+            let full = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(w, 24.0));
+            for rw in right_needs {
+                let (left, right) = script_header_partition(full, rw, gap, 88.0);
+                assert!(left.min.x >= full.min.x);
+                assert!(right.max.x <= full.max.x + 1e-3);
+                assert!(
+                    left.max.x <= right.min.x + 1e-3,
+                    "w={w}, rw={rw}: left {left:?} overlapped right {right:?}"
+                );
+                if right.width() > 0.0 {
+                    assert!(
+                        right.min.x - left.max.x >= gap - 1e-3,
+                        "w={w}, rw={rw}: gap < {gap}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ribbon_auto_collapses_in_scripting_mode_and_restores_for_viewport() {
+        let mut ui_state = crate::studio_ui::UiState::default();
+        assert!(!ui_state.ribbon_collapsed);
+        assert!(!ui_state.effective_ribbon_collapsed());
+
+        // Enter scripting mode -> auto-collapses without mutating persisted ribbon_collapsed.
+        let r = Ref::new();
+        ui_state.sync_script_ribbon_mode(Some(r));
+        assert!(!ui_state.ribbon_collapsed);
+        assert!(ui_state.ribbon_script_auto_collapsed);
+        assert!(ui_state.effective_ribbon_collapsed());
+
+        // User explicitly expands toolbar while scripting -> respected.
+        ui_state.ribbon_script_user_expanded = true;
+        ui_state.sync_script_ribbon_mode(Some(r));
+        assert!(!ui_state.effective_ribbon_collapsed());
+
+        // Returning to 3D viewport clears transient scripting flags & restores expanded ribbon.
+        ui_state.sync_script_ribbon_mode(None);
+        assert!(!ui_state.ribbon_collapsed);
+        assert!(!ui_state.ribbon_script_auto_collapsed);
+        assert!(!ui_state.ribbon_script_user_expanded);
+        assert!(!ui_state.effective_ribbon_collapsed());
+
+        // If user had manually collapsed the ribbon in 3D viewport, leaving scripting keeps it collapsed.
+        ui_state.ribbon_collapsed = true;
+        ui_state.sync_script_ribbon_mode(Some(r));
+        assert!(ui_state.effective_ribbon_collapsed());
+        ui_state.sync_script_ribbon_mode(None);
+        assert!(ui_state.ribbon_collapsed);
+        assert!(ui_state.effective_ribbon_collapsed());
     }
 }
