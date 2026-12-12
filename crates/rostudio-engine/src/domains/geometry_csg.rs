@@ -264,6 +264,25 @@ pub fn subtract(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
     if a.is_empty() || b.is_empty() {
         return a;
     }
+    // Snapshot `a`'s face colors before BSP clipping so cutout walls carved by
+    // `b` (e.g. a red-tinted NegateOperation) inherit the carved solid's color
+    // instead of staying stuck in the cutter's red tint.
+    let a_uniform = a
+        .first()
+        .map(|first| a.iter().all(|p| p.color == first.color))
+        .unwrap_or(false)
+        .then(|| a[0].color);
+    let a_samples: Vec<(DVec3, [f32; 3])> = if a_uniform.is_some() {
+        Vec::new()
+    } else {
+        a.iter()
+            .map(|p| {
+                let c = p.v.iter().copied().fold(DVec3::ZERO, |acc, v| acc + v)
+                    / (p.v.len().max(1) as f64);
+                (c, p.color)
+            })
+            .collect()
+    };
     let mut a = Node::new(a);
     let mut b = Node::new(b);
     a.invert();
@@ -272,7 +291,21 @@ pub fn subtract(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
     b.invert();
     b.clip_to(&a);
     b.invert();
-    a.build(polys_of(&b));
+    let mut cut_polys = polys_of(&b);
+    for p in &mut cut_polys {
+        if let Some(col) = a_uniform {
+            p.color = col;
+        } else if !a_samples.is_empty() {
+            let c = p.v.iter().copied().fold(DVec3::ZERO, |acc, v| acc + v)
+                / (p.v.len().max(1) as f64);
+            if let Some((_, col)) = a_samples.iter().min_by(|(ca, _), (cb, _)| {
+                ca.distance_squared(c).total_cmp(&cb.distance_squared(c))
+            }) {
+                p.color = *col;
+            }
+        }
+    }
+    a.build(cut_polys);
     a.invert();
     polys_of(&a)
 }
@@ -756,5 +789,38 @@ mod tests {
         assert_eq!(m.min, Vec3::splat(-2.0));
         assert_eq!(m.max, Vec3::splat(2.0));
         assert_eq!(m.colors[0].x, 1.0);
+    }
+
+    #[test]
+    fn subtract_paints_cutout_walls_with_carved_solid_color() {
+        let blue = [0.1, 0.4, 0.9];
+        let negate_red = [218.0 / 255.0, 70.0 / 255.0, 70.0 / 255.0];
+        let wall = part_polys(
+            &Shape::Block,
+            &Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY },
+            Vec3::new(6.0, 6.0, 2.0),
+            blue,
+        );
+        let hole = part_polys(
+            &Shape::Block,
+            &Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY },
+            Vec3::new(2.0, 2.0, 4.0),
+            negate_red,
+        );
+        let result = subtract(wall, hole);
+        let tris = triangles(&result);
+        assert!(!tris.is_empty());
+        // Every outer and interior cutout triangle must inherit the blue solid's color, not negate_red.
+        for (_, c) in &tris {
+            assert_eq!(*c, blue, "cutout wall stayed stuck in NegateOperation red");
+        }
+        let local: Vec<([Vec3; 3], [f32; 3])> = tris
+            .into_iter()
+            .map(|(t, c)| (t.map(|p| p.as_vec3()), c))
+            .collect();
+        let blob = csgmdl(&local).unwrap();
+        let m = rostudio_core::mesh::parse(&blob).unwrap();
+        assert!(!m.colors.is_empty());
+        assert!(m.colors.iter().all(|c| c.z > 0.85 && c.x < 0.2));
     }
 }

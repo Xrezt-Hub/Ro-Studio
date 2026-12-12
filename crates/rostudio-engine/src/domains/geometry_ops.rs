@@ -63,15 +63,20 @@ fn arg(args: &MultiValue, i: usize) -> Value {
 }
 
 fn color_of(doc: &Document, r: Ref) -> [f32; 3] {
-    match doc.prop(r, "Color") {
-        Some(Variant::Color3uint8(c)) => [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0],
-        Some(Variant::Color3(c)) => [c.r, c.g, c.b],
-        Some(Variant::BrickColor(b)) => {
-            let c = b.to_color3uint8();
-            [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0]
+    for prop in ["Color", "Color3uint8", "BrickColor"] {
+        match doc.prop(r, prop) {
+            Some(Variant::Color3uint8(c)) => {
+                return [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0];
+            }
+            Some(Variant::Color3(c)) => return [c.r, c.g, c.b],
+            Some(Variant::BrickColor(b)) => {
+                let c = b.to_color3uint8();
+                return [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0];
+            }
+            _ => {}
         }
-        _ => [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0],
     }
+    [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0]
 }
 
 /// A part's CSG shape (Studio's error for anything else).
@@ -198,6 +203,7 @@ fn make_result(lua: &Lua, main: Ref, class: &str, name: &str, p: &Piece, fid: &F
         .with_property("CFrame", Variant::CFrame(xf.to_cframe()))
         .with_property("Size", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))
         .with_property("InitialSize", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))
+        .with_property("MeshSize", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))
         .with_property("MeshData2", Variant::SharedString(SharedString::new(p.blob.clone())))
         .with_property("UsePartColor", Variant::Bool(false))
         .with_property("TriangleCount", Variant::Int32(p.tris as i32))
@@ -909,7 +915,10 @@ pub fn call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<mlua:
                 let s = p.size;
                 store_prop(lua, this, "MeshData2", Variant::SharedString(SharedString::new(p.blob)))?;
                 store_prop(lua, this, "TriangleCount", Variant::Int32(p.tris as i32))?;
-                store_prop(lua, this, "Size", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))?;
+                let v = rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z);
+                store_prop(lua, this, "Size", Variant::Vector3(v))?;
+                store_prop(lua, this, "InitialSize", Variant::Vector3(v))?;
+                store_prop(lua, this, "MeshSize", Variant::Vector3(v))?;
             }
             Ok(MultiValue::new())
         }
