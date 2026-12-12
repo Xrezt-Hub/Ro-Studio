@@ -721,6 +721,7 @@ impl Physics {
         let rb = rp::RigidBodyBuilder::dynamic().pose(root_pose).ccd_enabled(true).can_sleep(false);
         let body = self.world.insert_body(rb.build());
         self.dyn_version += 1;
+        self.no_collide_dirty = true;
         let inv = root_pose.inverse();
         let mut list = Vec::new();
         let sig_hash = Self::humanoid_sig(doc, root, parts);
@@ -1262,6 +1263,7 @@ impl Physics {
         self.hums.foreign_descs.retain(|(_, d)| d.a.body != Some(h.body) && d.b.body != Some(h.body));
         self.world.remove_body(h.body);
         self.dyn_version += 1;
+        self.no_collide_dirty = true;
     }
 
     /// The assembly's mass, centre of mass and inertia are those of its

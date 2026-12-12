@@ -3026,7 +3026,7 @@ pub fn set_parent(lua: &Lua, r: Ref, new_parent: Ref) -> mlua::Result<()> {
 }
 
 fn set_parent_opts(lua: &Lua, r: Ref, new_parent: Ref, replicate: bool, stop_scripts: bool, pose: domains::world::part::EnterPose) -> mlua::Result<()> {
-    let (old, descendants, lost, snaps, enters_ws, stopped, gripped, ungripped, edit_sound) = {
+    let (old, descendants, lost, snaps, enters_ws, stopped, gripped, ungripped, acc_welds, acc_unwelds, edit_sound) = {
         let mut w = world(lua)?;
         let old = w
             .d()
@@ -3132,7 +3132,47 @@ fn set_parent_opts(lua: &Lua, r: Ref, new_parent: Ref, replicate: bool, stop_scr
         let edit_sound = w.mode == RunMode::Edit && w.d().class_of(r).as_deref() == Some("Sound");
         let gripped = if w.mode != RunMode::Edit { crate::tool_grip::gripped_tools(w.d(), r, enters_ws) } else { Vec::new() };
         let ungripped = if w.mode != RunMode::Edit { crate::tool_grip::ungripped_welds(w.d(), r, old) } else { Vec::new() };
-        (old, descendants, lost, snaps, enters_ws, stopped, gripped, ungripped, edit_sound)
+        let (acc_welds, acc_unwelds) = if w.mode != RunMode::Edit {
+            let d = w.d();
+            let has_humanoid = |m: Ref| -> bool {
+                d.class_of(m).is_some_and(|c| c == "Model")
+                    && d.dom.get_by_ref(m).is_some_and(|mi| {
+                        mi.children().iter().any(|c| d.class_of(*c).is_some_and(|k| k == "Humanoid"))
+                    })
+            };
+            let mut welds: Vec<(Ref, Ref)> = Vec::new();
+            let mut unwelds: Vec<Ref> = Vec::new();
+            let is_acc = d.class_of(r).is_some_and(|c| doc::is_a(&c, "Accoutrement"));
+            if is_acc {
+                if has_humanoid(new_parent) {
+                    welds.push((new_parent, r));
+                } else if has_humanoid(old) {
+                    if let Some(handle) = d.find_named(r, "Handle") {
+                        if let Some(hi) = d.dom.get_by_ref(handle) {
+                            for &c in hi.children() {
+                                if d.dom.get_by_ref(c).is_some_and(|ci| {
+                                    ci.name == "AccessoryWeld" && doc::is_a(&ci.class, "JointInstance")
+                                }) {
+                                    unwelds.push(c);
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if d.dom.get_by_ref(r).is_some_and(|i| i.name == "Handle" && doc::is_a(&i.class, "BasePart"))
+                && d.class_of(new_parent).is_some_and(|c| doc::is_a(&c, "Accoutrement"))
+            {
+                if let Some(model) = d.dom.get_by_ref(new_parent).map(|ai| ai.parent()) {
+                    if has_humanoid(model) {
+                        welds.push((model, new_parent));
+                    }
+                }
+            }
+            (welds, unwelds)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        (old, descendants, lost, snaps, enters_ws, stopped, gripped, ungripped, acc_welds, acc_unwelds, edit_sound)
     };
     for (model, pivot) in lost {
         store_prop(lua, model, "PrimaryPart", Variant::Ref(Ref::none()))?;
@@ -3153,8 +3193,62 @@ fn set_parent_opts(lua: &Lua, r: Ref, new_parent: Ref, replicate: bool, stop_scr
     // After the hierarchy signals (Studio: an AncestryChanged handler on the Tool still
     // reads CanCollide true; EquipTool has returned with it false): the queued
     // Immediate fires run first.
-    if !gripped.is_empty() || !ungripped.is_empty() {
+    if !gripped.is_empty() || !ungripped.is_empty() || !acc_welds.is_empty() || !acc_unwelds.is_empty() {
         signal_timing::flush_immediate(lua);
+    }
+    for weld in acc_unwelds {
+        let still_exists = world(lua).is_ok_and(|w| w.d().exists(weld));
+        if still_exists {
+            set_parent_opts(lua, weld, Ref::none(), replicate, false, domains::world::part::EnterPose::Full)?;
+        }
+    }
+    for (model, acc) in acc_welds {
+        let plan = {
+            let w = world(lua)?;
+            let d = w.d();
+            if d.exists(model) && d.exists(acc) && d.dom.get_by_ref(acc).is_some_and(|i| i.parent() == model) {
+                crate::avatar::plan_accessory_weld(&d.dom, model, acc)
+            } else {
+                None
+            }
+        };
+        let Some(plan) = plan else { continue };
+        store_prop(lua, plan.handle, "CanCollide", Variant::Bool(false))?;
+        store_prop(lua, plan.handle, "Massless", Variant::Bool(true))?;
+        store_prop(lua, plan.handle, "CFrame", Variant::CFrame(plan.world.to_cframe()))?;
+        let existing = {
+            let w = world(lua)?;
+            let d = w.d();
+            d.dom.get_by_ref(plan.handle).and_then(|h| {
+                h.children().iter().copied().find(|c| {
+                    d.dom.get_by_ref(*c).is_some_and(|i| {
+                        i.name == "AccessoryWeld" && doc::is_a(&i.class, "Weld")
+                    })
+                })
+            })
+        };
+        if let Some(weld) = existing {
+            store_prop(lua, weld, "Part0", Variant::Ref(plan.handle))?;
+            store_prop(lua, weld, "Part1", Variant::Ref(plan.target_part))?;
+            store_prop(lua, weld, "C0", Variant::CFrame(plan.c0.to_cframe()))?;
+            store_prop(lua, weld, "C1", Variant::CFrame(plan.c1.to_cframe()))?;
+        } else {
+            let weld = {
+                let mut w = world(lua)?;
+                let b = rbx_dom_weak::InstanceBuilder::new("Weld")
+                    .with_name("AccessoryWeld")
+                    .with_property("Part0", Variant::Ref(plan.handle))
+                    .with_property("Part1", Variant::Ref(plan.target_part))
+                    .with_property("C0", Variant::CFrame(plan.c0.to_cframe()))
+                    .with_property("C1", Variant::CFrame(plan.c1.to_cframe()));
+                let root = w.d().dom.root_ref();
+                let wref = w.dm().dom.insert(root, b);
+                w.dm().dom.transfer_within(wref, Ref::none());
+                w.orphans.insert(wref);
+                wref
+            };
+            set_parent_opts(lua, weld, plan.handle, replicate, false, domains::world::part::EnterPose::Full)?;
+        }
     }
     for weld in ungripped {
         let still_exists = world(lua).is_ok_and(|w| w.d().exists(weld));

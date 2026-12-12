@@ -245,6 +245,8 @@ pub struct FrameIn {
     pub root_w: Vec3,
     /// The torso up (the Humanoid's RootPart, Studio) for events 7 / 8.
     pub torso_up: Option<Vec3>,
+    /// True when rig limb Motor6Ds have been disabled/detached for ragdoll.
+    pub ragdoll_joints_detached: bool,
 }
 
 /// What the per-step half reads from the root assembly.
@@ -613,13 +615,21 @@ impl Humanoid {
                 // frame (Studio: GettingUp one frame later, T16). Jump alone
                 // leaves at once through event 2 (measured: a spinning
                 // Ragdoll gets up in the frame Jump is pressed, at 0.1 s).
-                if inp.jump && self.timer <= RAGDOLL_S - RAGDOLL_EARLY_S {
-                    self.timer = 0.0;
-                }
-                if inp.root_v.length_squared() < RAGDOLL_SLOW * RAGDOLL_SLOW
-                    && inp.root_w.length_squared() < RAGDOLL_SLOW * RAGDOLL_SLOW
-                {
-                    self.timer = 0.0;
+                // When limb Motor6Ds are explicitly disabled for an active
+                // ragdoll, hold the Ragdoll state instead of auto-getting-up
+                // until a script calls ChangeState(GettingUp) or re-enables
+                // the joints.
+                if inp.ragdoll_joints_detached {
+                    self.timer = self.timer.max(RAGDOLL_S);
+                } else {
+                    if inp.jump && self.timer <= RAGDOLL_S - RAGDOLL_EARLY_S {
+                        self.timer = 0.0;
+                    }
+                    if inp.root_v.length_squared() < RAGDOLL_SLOW * RAGDOLL_SLOW
+                        && inp.root_w.length_squared() < RAGDOLL_SLOW * RAGDOLL_SLOW
+                    {
+                        self.timer = 0.0;
+                    }
                 }
             }
             _ => {}

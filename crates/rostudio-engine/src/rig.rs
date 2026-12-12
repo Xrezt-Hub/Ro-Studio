@@ -1178,6 +1178,7 @@ impl Rig {
             .descendants_of(model)
             .filter(|i| {
                 matches!(i.class.as_str(), "Motor6D" | "Weld" | "ManualWeld" | "AnimationConstraint")
+                    && rostudio_core::body::joint_enabled(doc, i.referent())
             })
             .filter_map(|i| {
                 let r = i.referent();
@@ -1260,11 +1261,102 @@ impl Rig {
         rig
     }
 
+    /// Returns true if any `Motor6D` or `AnimationConstraint` under `model`
+    /// has been explicitly disabled (`Enabled = false`), as done by ragdoll scripts.
+    pub fn has_disabled_motors(doc: &Document, model: Ref) -> bool {
+        doc.dom.descendants_of(model).any(|i| {
+            matches!(i.class.as_str(), "Motor6D" | "AnimationConstraint")
+                && !rostudio_core::body::joint_enabled(doc, i.referent())
+        })
+    }
+
+    /// Lightweight signature over all rig joints and accessory welds under `model`
+    /// so play loops detect `Motor6D.Enabled` toggles, `BreakJoints`, and new/removed
+    /// accessories without rebuilding every frame.
+    pub fn live_joints_signature(doc: &Document, model: Ref) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut h = rustc_hash::FxHasher::default();
+        let mut count = 0u64;
+        for i in doc.dom.descendants_of(model) {
+            if matches!(
+                i.class.as_str(),
+                "Motor6D" | "Weld" | "ManualWeld" | "AnimationConstraint" | "WeldConstraint" | "RigidConstraint"
+            ) || doc::is_a(&i.class, "Accoutrement")
+            {
+                let r = i.referent();
+                r.hash(&mut h);
+                rostudio_core::body::joint_enabled(doc, r).hash(&mut h);
+                if let Some((p0, p1)) = rostudio_core::body::joint_parts(doc, r) {
+                    p0.hash(&mut h);
+                    p1.hash(&mut h);
+                }
+                count += 1;
+            }
+        }
+        count.hash(&mut h);
+        h.finish()
+    }
+
+    /// Rebuilds the active joint tree from currently enabled joints reachable from
+    /// `self.root` and refreshes attached accessories/welded parts.
+    pub fn rebuild_live(&mut self, doc: &Document, model: Ref, require_accessory_weld: bool) {
+        let mut motors: Vec<Joint> = doc
+            .dom
+            .descendants_of(model)
+            .filter(|i| {
+                matches!(i.class.as_str(), "Motor6D" | "Weld" | "ManualWeld" | "AnimationConstraint")
+                    && rostudio_core::body::joint_enabled(doc, i.referent())
+            })
+            .filter_map(|i| {
+                let r = i.referent();
+                let (part0, part1, c0, c1) = joint_frames(doc, r)?;
+                Some(Joint { motor: r, name: i.name.clone(), part0, part1, c0, c1 })
+            })
+            .collect();
+        let mut placed = vec![self.root];
+        let mut ordered = Vec::new();
+        while !motors.is_empty() {
+            let before = motors.len();
+            let mut i = 0;
+            while i < motors.len() {
+                if placed.contains(&motors[i].part0) {
+                    let j = motors.swap_remove(i);
+                    placed.push(j.part1);
+                    ordered.push(j);
+                } else {
+                    i += 1;
+                }
+            }
+            if motors.len() == before {
+                break;
+            }
+        }
+        self.joints = ordered;
+        self.refresh_attached_inner(doc, model, require_accessory_weld);
+    }
+
+    /// All parts currently rigidly connected to `self.root` (the root itself,
+    /// limbs reached by enabled joints, and welded/attached accessories).
+    pub fn connected_parts(&self) -> std::collections::HashSet<Ref> {
+        let mut set = std::collections::HashSet::with_capacity(self.joints.len() + self.attached.len() + 1);
+        if self.root.is_some() {
+            set.insert(self.root);
+        }
+        for j in &self.joints {
+            set.insert(j.part0);
+            set.insert(j.part1);
+        }
+        for a in &self.attached {
+            set.insert(a.handle);
+        }
+        set
+    }
+
     /// Works the accessory attachments out again (accessories put on or
     /// taken off since the rig was read).
     pub fn refresh_accessories(&mut self, doc: &Document, model: Ref) {
         self.attached.clear();
-        self.attach_accessories(doc, model);
+        self.attach_accessories(doc, model, false);
     }
 
     /// Accessories, then every other part in the model a game welded to the
@@ -1278,7 +1370,12 @@ impl Rig {
     /// and syringes to the limbs: an NPC posed only its Motor6D parts, so
     /// those stayed where the rig was spawned, below the standing body.
     pub fn refresh_attached(&mut self, doc: &Document, model: Ref) -> Vec<Ref> {
-        self.refresh_accessories(doc, model);
+        self.refresh_attached_inner(doc, model, false)
+    }
+
+    fn refresh_attached_inner(&mut self, doc: &Document, model: Ref, require_accessory_weld: bool) -> Vec<Ref> {
+        self.attached.clear();
+        self.attach_accessories(doc, model, require_accessory_weld);
         let mut placed: std::collections::HashSet<Ref> = self
             .joints
             .iter()
@@ -1383,9 +1480,18 @@ impl Rig {
         added
     }
 
-    /// Accessory handles go where their attachment matches a body
-    /// attachment of the same name (as Humanoid:AddAccessory does).
-    fn attach_accessories(&mut self, doc: &Document, model: Ref) {
+    /// Accessory handles go where their AccessoryWeld / AccessoryRigidConstraint
+    /// holds them (or, when `require_weld` is false for edit/preview rigs, where
+    /// their attachment matches a body attachment of the same name). Only body
+    /// parts still connected to `self.root` are eligible targets so accessories
+    /// on ragdolled/detached limbs stay with those limbs in general physics.
+    fn attach_accessories(&mut self, doc: &Document, model: Ref, require_weld: bool) {
+        let placed: std::collections::HashSet<Ref> = self
+            .joints
+            .iter()
+            .flat_map(|j| [j.part0, j.part1])
+            .chain([self.root])
+            .collect();
         let body: Vec<Ref> = doc
             .dom
             .get_by_ref(model)
@@ -1393,7 +1499,10 @@ impl Rig {
                 m.children()
                     .iter()
                     .copied()
-                    .filter(|c| doc.class_of(*c).is_some_and(|k| doc::is_a(&k, "BasePart")))
+                    .filter(|c| {
+                        placed.contains(c)
+                            && doc.class_of(*c).is_some_and(|k| doc::is_a(&k, "BasePart"))
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -1434,6 +1543,68 @@ impl Rig {
             let Some(handle) = doc.find_named(acc, "Handle") else {
                 continue;
             };
+            // Check explicit AccessoryWeld / AccessoryRigidConstraint first:
+            // respects disabled welds, BreakJoints, and detached/ragdolled limbs.
+            let explicit_joint = doc.dom.get_by_ref(handle).and_then(|h| {
+                h.children().iter().copied().find(|&c| {
+                    doc.dom.get_by_ref(c).is_some_and(|ci| {
+                        (ci.name == "AccessoryWeld" && rostudio_core::body::is_rigid_joint(&ci.class))
+                            || (ci.name == "AccessoryRigidConstraint" && ci.class == "RigidConstraint")
+                    })
+                })
+            });
+            if let Some(jw) = explicit_joint {
+                if !rostudio_core::body::joint_enabled(doc, jw) {
+                    continue;
+                }
+                let jclass = doc.class_of(jw).unwrap_or_default();
+                let resolved = if jclass == "RigidConstraint" {
+                    let att_ref = |k: &str| match doc.prop(jw, k) {
+                        Some(Variant::Ref(x)) if x.is_some() => Some(x),
+                        _ => None,
+                    };
+                    if let (Some(a0), Some(a1)) = (att_ref("Attachment0"), att_ref("Attachment1")) {
+                        let p0 = rostudio_core::body::attachment_part(doc, a0);
+                        let p1 = rostudio_core::body::attachment_part(doc, a1);
+                        let xf0 = rostudio_core::attachment::in_part(doc, a0, true)
+                            .map(|(_, x)| x)
+                            .unwrap_or_else(|| cf_prop(doc, a0, "CFrame"));
+                        let xf1 = rostudio_core::attachment::in_part(doc, a1, true)
+                            .map(|(_, x)| x)
+                            .unwrap_or_else(|| cf_prop(doc, a1, "CFrame"));
+                        let bones = rostudio_core::attachment::has_bone_in_chain(doc, a0)
+                            || rostudio_core::attachment::has_bone_in_chain(doc, a1);
+                        if p0 == Some(handle) && p1.is_some_and(|p| placed.contains(&p)) {
+                            p1.map(|p| (p, cf_mul(&xf1, &cf_inv(&xf0)), bones.then_some((a1, a0))))
+                        } else if p1 == Some(handle) && p0.is_some_and(|p| placed.contains(&p)) {
+                            p0.map(|p| (p, cf_mul(&xf0, &cf_inv(&xf1)), bones.then_some((a0, a1))))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else if let Some((p0, p1, c0, c1)) = joint_frames(doc, jw) {
+                    if p0 == handle && placed.contains(&p1) {
+                        Some((p1, cf_mul(&c1, &cf_inv(&c0)), None))
+                    } else if p1 == handle && placed.contains(&p0) {
+                        Some((p0, cf_mul(&c0, &cf_inv(&c1)), None))
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                if let Some((part, offset, bone_atts)) = resolved {
+                    self.attached.push(Attached { handle, part, offset, bone_atts });
+                }
+                continue;
+            }
+            if require_weld {
+                // In live play, accessories without an AccessoryWeld/RigidConstraint
+                // have been detached (e.g. via BreakJoints) and must not re-glue.
+                continue;
+            }
             let atts: Vec<Ref> = doc
                 .dom
                 .get_by_ref(handle)

@@ -101,7 +101,7 @@ impl Physics {
             // A Humanoid's part (its own body, physics_humanoid.rs): the attachment in
             // that body's frame. (Studio: the character is one assembly like any other;
             // a mover on it acts on that assembly's body, JOINT I.13 / I.14.)
-            _ if self.studio.is_some() && self.humanoid_body_of(part).is_some() => {
+            _ if self.humanoid_body_of(part).is_some() => {
                 let hb = self.humanoid_body_of(part)?;
                 let bp = *self.world.bodies.get(hb)?.position();
                 Some(End { body: Some(hb), frame: bp.inverse() * world, world })
@@ -349,14 +349,17 @@ impl Physics {
             }
             "BallSocketConstraint" => {
                 if on("LimitsEnabled") {
-                    let a = deg(n("UpperAngle", 45.0)).abs();
+                    let a = deg(n("UpperAngle", 45.0).clamp(0.0, 180.0));
                     sig.push(a);
                     j = j.limits(Axis::AngY, [-a, a]).limits(Axis::AngZ, [-a, a]);
-                }
-                if on("TwistLimitsEnabled") {
-                    let (lo, hi) = (deg(n("TwistLowerAngle", -45.0)), deg(n("TwistUpperAngle", 45.0)));
-                    sig.extend([lo, hi]);
-                    j = j.limits(Axis::AngX, [lo.min(hi), hi.max(lo)]);
+                    if on("TwistLimitsEnabled") {
+                        let (lo, hi) = (
+                            deg(n("TwistLowerAngle", -45.0).clamp(-180.0, 180.0)),
+                            deg(n("TwistUpperAngle", 45.0).clamp(-180.0, 180.0)),
+                        );
+                        sig.extend([lo, hi]);
+                        j = j.limits(Axis::AngX, [lo.min(hi), hi.max(lo)]);
+                    }
                 }
                 let friction = n("MaxFrictionTorque", 0.0);
                 if friction > 0.0 {

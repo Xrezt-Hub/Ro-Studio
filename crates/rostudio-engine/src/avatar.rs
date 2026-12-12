@@ -529,14 +529,24 @@ pub fn put_on_custom_clips(doc: &mut doc::Document, model: Ref, clips: &[(&str, 
     changed
 }
 
-/// Welds an accessory to the body as Roblox's Humanoid:AddAccessory does:
-/// a Weld "AccessoryWeld" in the Handle (Part0 Handle, Part1 the body part,
-/// C0 / C1 the matching attachments' CFrames), the Handle moved into
-/// place. Models made by CreateHumanoidModelFromDescription carry these,
-/// and display copies of them (Place A's lobby crew) are posed from their
-/// joints alone. Legacy hats with no matching attachment go on the Head by
-/// AttachmentPoint. A Handle that already has an AccessoryWeld is left be.
-pub fn weld_accessory(dom: &mut WeakDom, model: Ref, acc: Ref) {
+/// Computed 1:1 Roblox AccessoryWeld parameters for an `Accoutrement` on a character `Model`.
+#[derive(Clone, Copy)]
+pub struct AccessoryWeldPlan {
+    pub handle: Ref,
+    pub target_part: Ref,
+    pub c0: rostudio_core::math::Xform,
+    pub c1: rostudio_core::math::Xform,
+    pub world: rostudio_core::math::Xform,
+}
+
+/// Resolves the target body part, `C0`, `C1`, and immediate world `CFrame` for an
+/// `Accoutrement` (`Accessory` / `Hat`) attached to `model`, matching Roblox's
+/// `Humanoid:AddAccessory` and direct-parenting rules:
+/// - Matches any `Attachment` on `Handle` to an `Attachment` of the same name on
+///   any character body part (including attachments nested under `Bone`s).
+/// - Falls back for legacy `Accoutrement` / `Hat` to `Head` with
+///   `C1 = CFrame.new(0, Head.Size.Y * 0.5, 0)` and `C0 = acc.AttachmentPoint`.
+pub fn plan_accessory_weld(dom: &WeakDom, model: Ref, acc: Ref) -> Option<AccessoryWeldPlan> {
     use rostudio_core::math::Xform;
     let ident = Xform {
         pos: glam::Vec3::ZERO,
@@ -549,40 +559,46 @@ pub fn weld_accessory(dom: &mut WeakDom, model: Ref, acc: Ref) {
     let kids = |dom: &WeakDom, r: Ref| -> Vec<Ref> {
         dom.get_by_ref(r).map(|i| i.children().to_vec()).unwrap_or_default()
     };
-    let named = |dom: &WeakDom, r: Ref, name: &str| {
-        kids(dom, r)
-            .into_iter()
-            .find(|c| dom.get_by_ref(*c).is_some_and(|i| i.name == name))
-    };
     let cf = |dom: &WeakDom, r: Ref, k: &str| match dom.get_by_ref(r).and_then(|i| i.properties.get(&ustr(k))) {
         Some(Variant::CFrame(c)) => Xform::from_cframe(c),
         _ => ident,
     };
-    let Some(handle) = named(dom, acc, "Handle")
-        .filter(|h| dom.get_by_ref(*h).is_some_and(|i| doc::is_a(&i.class, "BasePart")))
-    else {
-        return;
-    };
-    if named(dom, handle, "AccessoryWeld").is_some() {
-        return;
-    }
+    let handle = kids(dom, acc).into_iter().find(|c| {
+        dom.get_by_ref(*c)
+            .is_some_and(|i| i.name == "Handle" && doc::is_a(&i.class, "BasePart"))
+    })?;
     let body: Vec<Ref> = kids(dom, model)
         .into_iter()
-        .filter(|c| dom.get_by_ref(*c).is_some_and(|i| doc::is_a(&i.class, "BasePart")))
+        .filter(|c| *c != handle && dom.get_by_ref(*c).is_some_and(|i| doc::is_a(&i.class, "BasePart")))
         .collect();
-    let att_named = |dom: &WeakDom, part: Ref, name: &str| {
-        kids(dom, part).into_iter().find(|c| {
-            dom.get_by_ref(*c)
-                .is_some_and(|i| i.class == "Attachment" && i.name == name)
-        })
-    };
+    // Collect attachments on body parts, walking nested Attachment/Bone trees.
+    let mut body_atts: std::collections::HashMap<String, (Ref, Xform)> = std::collections::HashMap::new();
+    for &p in &body {
+        let mut stack: Vec<(Ref, Xform)> = vec![(p, ident)];
+        while let Some((cur, acc_xf)) = stack.pop() {
+            let Some(inst) = dom.get_by_ref(cur) else { continue };
+            for &c in inst.children() {
+                let Some(ci) = dom.get_by_ref(c) else { continue };
+                if ci.class == "Attachment" {
+                    let local = cf(dom, c, "CFrame");
+                    let xf = compose(&acc_xf, &local);
+                    body_atts.entry(ci.name.clone()).or_insert((p, xf));
+                    stack.push((c, xf));
+                } else if ci.class == "Bone" {
+                    let local = cf(dom, c, "CFrame");
+                    let xf = compose(&acc_xf, &local);
+                    stack.push((c, xf));
+                }
+            }
+        }
+    }
     let found = kids(dom, handle)
         .into_iter()
         .filter(|a| dom.get_by_ref(*a).is_some_and(|i| i.class == "Attachment"))
         .find_map(|a| {
             let name = dom.get_by_ref(a)?.name.clone();
-            body.iter()
-                .find_map(|p| att_named(dom, *p, &name).map(|b| (*p, cf(dom, a, "CFrame"), cf(dom, b, "CFrame"))))
+            let &(part, c1) = body_atts.get(&name)?;
+            Some((part, cf(dom, a, "CFrame"), c1))
         });
     let found = found.or_else(|| {
         let head = body
@@ -590,7 +606,7 @@ pub fn weld_accessory(dom: &mut WeakDom, model: Ref, acc: Ref) {
             .copied()
             .find(|p| dom.get_by_ref(*p).is_some_and(|i| i.name == "Head"))?;
         let half = match dom.get_by_ref(head)?.properties.get(&ustr("Size")) {
-            Some(Variant::Vector3(s)) => s.y / 2.0,
+            Some(Variant::Vector3(s)) => s.y * 0.5,
             _ => 0.5,
         };
         let c1 = Xform {
@@ -599,23 +615,78 @@ pub fn weld_accessory(dom: &mut WeakDom, model: Ref, acc: Ref) {
         };
         Some((head, cf(dom, acc, "AttachmentPoint"), c1))
     });
-    let Some((part, c0, c1)) = found else {
+    let (target_part, c0, c1) = found?;
+    let part_cf = cf(dom, target_part, "CFrame");
+    let world = compose(&compose(&part_cf, &c1), &c0.inverse());
+    Some(AccessoryWeldPlan { handle, target_part, c0, c1, world })
+}
+
+/// Welds an accessory to the body as Roblox's Humanoid:AddAccessory does:
+/// a Weld "AccessoryWeld" in the Handle (Part0 Handle, Part1 the body part,
+/// C0 / C1 the matching attachments' CFrames), sets Handle.CanCollide = false
+/// and Handle.Massless = true, and positions Handle immediately at
+/// `limb.CFrame * C1 * C0:Inverse()`. Legacy hats with no matching attachment
+/// go on the Head by AttachmentPoint. A Handle that already has a valid
+/// AccessoryWeld to a part in `model` keeps it.
+pub fn weld_accessory(dom: &mut WeakDom, model: Ref, acc: Ref) {
+    let kids = |dom: &WeakDom, r: Ref| -> Vec<Ref> {
+        dom.get_by_ref(r).map(|i| i.children().to_vec()).unwrap_or_default()
+    };
+    let Some(handle) = kids(dom, acc).into_iter().find(|c| {
+        dom.get_by_ref(*c)
+            .is_some_and(|i| i.name == "Handle" && doc::is_a(&i.class, "BasePart"))
+    }) else {
         return;
     };
-    let part_cf = cf(dom, part, "CFrame");
-    let world = compose(&compose(&part_cf, &c1), &c0.inverse());
-    if let Some(i) = dom.get_by_ref_mut(handle) {
+    let is_in_model = |dom: &WeakDom, p: Ref| -> bool {
+        let mut cur = p;
+        while let Some(i) = dom.get_by_ref(cur) {
+            if cur == model {
+                return true;
+            }
+            cur = i.parent();
+        }
+        false
+    };
+    if let Some(existing) = kids(dom, handle).into_iter().find(|c| {
+        dom.get_by_ref(*c).is_some_and(|i| i.name == "AccessoryWeld")
+    }) {
+        let p0 = dom.get_by_ref(existing).and_then(|i| match i.properties.get(&ustr("Part0")) {
+            Some(Variant::Ref(r)) if r.is_some() => Some(*r),
+            _ => None,
+        });
+        let p1 = dom.get_by_ref(existing).and_then(|i| match i.properties.get(&ustr("Part1")) {
+            Some(Variant::Ref(r)) if r.is_some() => Some(*r),
+            _ => None,
+        });
+        let valid = (p0 == Some(handle) && p1.is_some_and(|p| p != handle && is_in_model(dom, p)))
+            || (p1 == Some(handle) && p0.is_some_and(|p| p != handle && is_in_model(dom, p)));
+        if valid {
+            if let Some(i) = dom.get_by_ref_mut(handle) {
+                i.properties.insert(ustr("CanCollide"), Variant::Bool(false));
+                i.properties.insert(ustr("Massless"), Variant::Bool(true));
+            }
+            return;
+        }
+        dom.destroy(existing);
+    }
+    let Some(plan) = plan_accessory_weld(dom, model, acc) else {
+        return;
+    };
+    if let Some(i) = dom.get_by_ref_mut(plan.handle) {
         i.properties
-            .insert(ustr("CFrame"), Variant::CFrame(world.to_cframe()));
+            .insert(ustr("CFrame"), Variant::CFrame(plan.world.to_cframe()));
+        i.properties.insert(ustr("CanCollide"), Variant::Bool(false));
+        i.properties.insert(ustr("Massless"), Variant::Bool(true));
     }
     dom.insert(
-        handle,
+        plan.handle,
         InstanceBuilder::new("Weld")
             .with_name("AccessoryWeld")
-            .with_property("Part0", Variant::Ref(handle))
-            .with_property("Part1", Variant::Ref(part))
-            .with_property("C0", Variant::CFrame(c0.to_cframe()))
-            .with_property("C1", Variant::CFrame(c1.to_cframe())),
+            .with_property("Part0", Variant::Ref(plan.handle))
+            .with_property("Part1", Variant::Ref(plan.target_part))
+            .with_property("C0", Variant::CFrame(plan.c0.to_cframe()))
+            .with_property("C1", Variant::CFrame(plan.c1.to_cframe())),
     );
 }
 

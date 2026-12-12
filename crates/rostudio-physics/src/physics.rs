@@ -3596,6 +3596,20 @@ impl Physics {
         self.anchored_vel.insert(r, v);
     }
 
+    /// Sets the angular velocity of `r`, queuing it in `pending_spin` if the
+    /// part's dynamic body has not been built yet (e.g. freshly detached limbs
+    /// on character death).
+    pub fn set_angular_velocity(&mut self, r: Ref, w: Vec3) {
+        if !w.is_finite() {
+            return;
+        }
+        if !self.parts.contains_key(&r) && !self.hums.of_part.contains_key(&r) {
+            self.pending_spin.insert(r, (w, 0));
+            return;
+        }
+        self.set_spin(r, w, false);
+    }
+
     /// The loose bodies the given assembly roots are in (the parts a player owns:
     /// SetNetworkOwner(player) on their roots).
     pub fn owned_bodies(&self, roots: &[Ref]) -> HashSet<rp::RigidBodyHandle> {
@@ -3705,20 +3719,6 @@ impl Physics {
     pub fn part_motion(&self, r: Ref) -> Option<(Vec3, Vec3)> {
         let b = self.world.bodies.get(self.body_of(r)?)?;
         b.is_dynamic_or_kinematic().then(|| (gv(b.linvel()), gv(b.angvel())))
-    }
-
-    /// Sets the angular velocity of the body a part rides on.
-    pub fn set_angular_velocity(&mut self, r: Ref, w: Vec3) {
-        if !w.is_finite() {
-            return;
-        }
-        if let Some(body) = self.body_of(r) {
-            if let Some(b) = self.world.bodies.get_mut(body) {
-                if b.is_dynamic() {
-                    b.set_angvel(rv(w), true);
-                }
-            }
-        }
     }
 
     /// Linear velocities of the parts on moving assemblies.
