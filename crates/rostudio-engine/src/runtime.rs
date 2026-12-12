@@ -6174,8 +6174,15 @@ Signal.connect = Signal.Connect
 -- The calling script must sit under an Actor; checked before anything else.
 function Signal:ConnectParallel(fn)
     local s = __rs_caller_script()
-    if not (s and typeof(s) == "Instance" and s:FindFirstAncestorWhichIsA("Actor") ~= nil) then
+    local actor = s and typeof(s) == "Instance" and s:FindFirstAncestorWhichIsA("Actor") or nil
+    if not actor then
         error("Scripts that connect in parallel must be rooted under an Actor.", 0)
+    end
+    if type(fn) == "function" then
+        local cb = fn
+        fn = function(...)
+            return __rs_run_in_phase(actor, true, cb, ...)
+        end
     end
     return connect(self, fn, false)
 end
@@ -13599,5 +13606,161 @@ mod luau_scripting_parity_tests {
             .exec()
             .unwrap();
         rt.leave();
+    }
+
+    #[test]
+    fn actor_send_message_dispatches_serial_and_parallel_and_disconnects() {
+        let mut d = Document::new_place();
+        let root = d.dom.root_ref();
+        let ws = d.find_child(root, "Workspace").unwrap();
+        let actor = d.dom.insert(ws, InstanceBuilder::new("Actor").with_name("WorkerActor"));
+        let s = d.dom.insert(
+            actor,
+            InstanceBuilder::new("Script")
+                .with_name("ActorMsgTest")
+                .with_property(
+                    "Source",
+                    r#"
+                    local actor = script:GetActor()
+                    assert(actor ~= nil and actor:IsA("Actor"), "script should resolve its Actor")
+
+                    local serial_calls = 0
+                    local parallel_calls = 0
+                    local serial_args, parallel_args = nil, nil
+                    local serial_desync, parallel_desync = nil, nil
+
+                    local c_serial = actor:BindToMessage("work", function(a, b, c)
+                        serial_calls += 1
+                        serial_desync = __rs_is_desynchronized()
+                        serial_args = { a, b, c }
+                    end)
+                    local c_parallel = actor:BindToMessageParallel("work", function(a, b, c)
+                        parallel_calls += 1
+                        parallel_desync = __rs_is_desynchronized()
+                        parallel_args = { a, b, c }
+                    end)
+
+                    assert(typeof(c_serial) == "RBXScriptConnection" and c_serial.Connected, "got typeof=" .. tostring(typeof(c_serial)) .. " connected=" .. tostring(c_serial and c_serial.Connected))
+                    assert(typeof(c_parallel) == "RBXScriptConnection" and c_parallel.Connected)
+
+                    actor:SendMessage("work", "hello", nil, 42)
+                    task.wait(0.05)
+
+                    assert(serial_calls == 1, "expected 1 serial delivery, got " .. tostring(serial_calls))
+                    assert(parallel_calls == 1, "expected 1 parallel delivery, got " .. tostring(parallel_calls))
+                    assert(serial_desync == false, "BindToMessage must run in synchronized phase")
+                    assert(parallel_desync == true, "BindToMessageParallel must run in desynchronized phase")
+                    assert(serial_args[1] == "hello" and serial_args[2] == nil and serial_args[3] == 42)
+                    assert(parallel_args[1] == "hello" and parallel_args[2] == nil and parallel_args[3] == 42)
+
+                    c_serial:Disconnect()
+                    assert(not c_serial.Connected, "disconnected connection must report Connected == false")
+
+                    actor:SendMessage("work", "second", true, 99)
+                    task.wait(0.05)
+
+                    assert(serial_calls == 1, "disconnected BindToMessage listener must not run again")
+                    assert(parallel_calls == 2, "connected BindToMessageParallel listener must run again")
+                    assert(parallel_args[1] == "second" and parallel_args[2] == true and parallel_args[3] == 99)
+
+                    c_parallel:Disconnect()
+                    assert(not c_parallel.Connected)
+                    print("OK")
+                    "#
+                    .to_string(),
+                ),
+        );
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Play));
+        rt.bind_globals().unwrap();
+        rt.run_script(s);
+        rt.step(0.06);
+        rt.step(0.06);
+        let out = rt.leave().output;
+        assert_ok(&out);
+    }
+
+    #[test]
+    fn task_desynchronize_and_synchronize_phase_transitions() {
+        let mut d = Document::new_place();
+        let root = d.dom.root_ref();
+        let ws = d.find_child(root, "Workspace").unwrap();
+        let actor = d.dom.insert(ws, InstanceBuilder::new("Actor").with_name("PhaseActor"));
+        let s_outside = d.dom.insert(
+            ws,
+            InstanceBuilder::new("Script")
+                .with_name("OutsideActor")
+                .with_property(
+                    "Source",
+                    r#"
+                    assert(not __rs_is_desynchronized(), "outside script must start synchronized")
+                    task.synchronize()
+                    assert(not __rs_is_desynchronized(), "task.synchronize when already synchronized must be a safe no-op")
+                    local ok, err = pcall(task.desynchronize)
+                    assert(
+                        not ok and string.find(tostring(err), "rooted under an Actor", 1, true),
+                        "expected Actor error outside Actor, got: " .. tostring(err)
+                    )
+                    assert(not __rs_is_desynchronized(), "failed desynchronize must not flip phase")
+                    print("OUTSIDE_OK")
+                    "#
+                    .to_string(),
+                ),
+        );
+        let s_inside = d.dom.insert(
+            actor,
+            InstanceBuilder::new("Script")
+                .with_name("InsideActor")
+                .with_property(
+                    "Source",
+                    r#"
+                    local my_actor = script:GetActor()
+                    assert(my_actor ~= nil, "inside script must have an Actor ancestor")
+                    assert(not __rs_is_desynchronized(), "script must start synchronized")
+
+                    -- Already synchronized: safe no-op.
+                    task.synchronize()
+                    assert(not __rs_is_desynchronized())
+
+                    -- Transition to parallel phase.
+                    task.desynchronize()
+                    assert(__rs_is_desynchronized(), "must be desynchronized after task.desynchronize()")
+
+                    -- Already desynchronized: safe no-op.
+                    task.desynchronize()
+                    assert(__rs_is_desynchronized())
+
+                    -- Transition back to serial phase.
+                    task.synchronize()
+                    assert(not __rs_is_desynchronized(), "must be synchronized after task.synchronize()")
+
+                    -- Phase cleanup on error must never leak desynchronized state.
+                    local ok, err = pcall(__rs_run_in_phase, my_actor, true, function()
+                        assert(__rs_is_desynchronized(), "parallel callback must see desynchronized phase")
+                        error("phase_boom")
+                    end)
+                    assert(not ok and string.find(tostring(err), "phase_boom", 1, true))
+                    assert(not __rs_is_desynchronized(), "phase must be restored after error")
+                    print("INSIDE_OK")
+                    "#
+                    .to_string(),
+                ),
+        );
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(d, RunMode::Play));
+        rt.bind_globals().unwrap();
+        rt.run_script(s_outside);
+        rt.run_script(s_inside);
+        rt.step(0.016);
+        let out = rt.leave().output;
+        assert!(out.iter().all(|(l, _)| *l != Level::Error), "{out:?}");
+        assert!(
+            out.iter().any(|(l, m)| *l == Level::Info && m.starts_with("OUTSIDE_OK")),
+            "{out:?}"
+        );
+        assert!(
+            out.iter().any(|(l, m)| *l == Level::Info && m.starts_with("INSIDE_OK")),
+            "{out:?}"
+        );
     }
 }

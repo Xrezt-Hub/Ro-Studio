@@ -1,7 +1,7 @@
 //! Editor camera: fly (WASD + right-drag look) and orbit (around a focus point).
 
 use egui::{Pos2, Rect};
-use glam::{Mat3, Mat4, Vec3, Vec4};
+use glam::{DMat4, Mat3, Mat4, Vec3, Vec4};
 
 use rostudio_core::math::Ray;
 use rostudio_core::mech;
@@ -10,6 +10,116 @@ use rostudio_core::mech;
 pub enum CameraMode {
     Fly,
     Orbit,
+}
+
+/// Camera-relative floating-origin helper for high-precision 3D rendering far
+/// from the world origin `(0, 0, 0)`.
+///
+/// Within [`Self::THRESHOLD`] studs of the world origin, `origin` is
+/// [`Vec3::ZERO`] so near-origin scenes incur zero overhead and remain
+/// bit-for-bit identical to world-space rendering. Beyond that threshold,
+/// subtracting `origin` in `f64` ([`glam::DVec3`]) before narrowing to `f32` cancels
+/// large translation magnitudes and prevents vertex jitter and depth/Z-fighting.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarOrigin {
+    origin: Vec3,
+}
+
+impl Default for FarOrigin {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
+impl FarOrigin {
+    /// Identity origin (no shift).
+    pub const ZERO: Self = Self { origin: Vec3::ZERO };
+
+    /// Distance from `(0, 0, 0)` (in studs) above which floating-origin
+    /// shifting activates.
+    pub const THRESHOLD: f32 = 4096.0;
+
+    /// Squared activation threshold (`THRESHOLD * THRESHOLD`).
+    pub const THRESHOLD_SQ: f32 = Self::THRESHOLD * Self::THRESHOLD;
+
+    /// Grid snap cell size (in studs) for renderer-side floating origin so
+    /// static instance buffers only re-upload when the camera crosses a cell
+    /// boundary while keeping GPU coordinates within ~886 studs of the local
+    /// origin (sub-millimeter `f32` precision).
+    pub const SNAP_CELL: f32 = 1024.0;
+
+    /// Computes an exact camera-relative origin from `cam_pos`.
+    ///
+    /// Returns [`Self::ZERO`] when `cam_pos` is within [`Self::THRESHOLD`]
+    /// studs of the world origin (or non-finite).
+    #[inline]
+    pub fn from_camera_pos(cam_pos: Vec3) -> Self {
+        if !cam_pos.is_finite() || cam_pos.length_squared() <= Self::THRESHOLD_SQ {
+            Self::ZERO
+        } else {
+            Self { origin: cam_pos }
+        }
+    }
+
+    /// Computes a grid-snapped floating origin from `cam_pos` using `cell_size`
+    /// studs per cell.
+    ///
+    /// Returns [`Self::ZERO`] when `cam_pos` is within [`Self::THRESHOLD`]
+    /// studs of the world origin (or non-finite).
+    #[inline]
+    pub fn snapped(cam_pos: Vec3, cell_size: f32) -> Self {
+        if !cam_pos.is_finite() || cam_pos.length_squared() <= Self::THRESHOLD_SQ {
+            return Self::ZERO;
+        }
+        let step = if cell_size.is_finite() && cell_size > 0.0 {
+            f64::from(cell_size)
+        } else {
+            return Self { origin: cam_pos };
+        };
+        let snapped = (cam_pos.as_dvec3() / step).round() * step;
+        Self { origin: snapped.as_vec3() }
+    }
+
+    /// Returns the world-space origin offset (`Vec3::ZERO` when inactive).
+    #[inline]
+    pub const fn origin(self) -> Vec3 {
+        self.origin
+    }
+
+    /// Returns `true` when floating-origin shifting is active.
+    #[inline]
+    pub fn is_active(self) -> bool {
+        self.origin != Vec3::ZERO
+    }
+
+    /// Shifts a world-space position into this origin's local space using
+    /// `f64` subtraction before narrowing to `f32`.
+    #[inline]
+    pub fn shift_pos(self, world_pos: Vec3) -> Vec3 {
+        shifted_pos(world_pos, self.origin)
+    }
+
+    /// Shifts a world-space view-projection (or shadow-projection) matrix into
+    /// this origin's local space by post-multiplying `T(+origin)` in `f64` so
+    /// high-magnitude translation terms cancel cleanly.
+    #[inline]
+    pub fn shift_view_proj(self, view_proj: Mat4) -> Mat4 {
+        if !self.is_active() {
+            return view_proj;
+        }
+        (view_proj.as_dmat4() * DMat4::from_translation(self.origin.as_dvec3())).as_mat4()
+    }
+}
+
+/// Shifts `world_pos` relative to `origin` using [`glam::DVec3`] subtraction before
+/// casting back to [`Vec3`], so high-magnitude coordinates cancel without
+/// catastrophic `f32` precision loss.
+#[inline]
+pub fn shifted_pos(world_pos: Vec3, origin: Vec3) -> Vec3 {
+    if origin == Vec3::ZERO {
+        return world_pos;
+    }
+    (world_pos.as_dvec3() - origin.as_dvec3()).as_vec3()
 }
 
 /// Studio Settings > Camera, as the editor passes them in (the settings
@@ -314,6 +424,42 @@ impl Camera {
         self.with_ndc_shift(base) * self.view()
     }
 
+    /// Camera-relative view-projection matrix and the active origin shift.
+    ///
+    /// Within [`FarOrigin::THRESHOLD`] studs of `(0, 0, 0)`, returns
+    /// `(self.proj(aspect) * self.view(), Vec3::ZERO)` identically to the
+    /// standard world-space path. Beyond that threshold, shifts the camera to
+    /// the local origin and builds `proj * view_at(cam - origin)` in `f64`
+    /// before narrowing to `f32`.
+    pub fn camera_relative_view_proj(&self, aspect: f32) -> (Mat4, Vec3) {
+        let fo = FarOrigin::from_camera_pos(self.pos);
+        if !fo.is_active() {
+            return (self.proj(aspect) * self.view(), Vec3::ZERO);
+        }
+        let rel_pos = fo.shift_pos(self.pos);
+        let vp = (self.proj(aspect).as_dmat4() * self.view_at(rel_pos).as_dmat4()).as_mat4();
+        (vp, fo.origin())
+    }
+
+    /// Reverse-Z variant of [`Self::camera_relative_view_proj`] for GPU
+    /// rendering (`near = 1`, `far = 0`).
+    pub fn camera_relative_view_proj_reverse_z(&self, rect: Rect) -> (Mat4, Vec3) {
+        let fo = FarOrigin::from_camera_pos(self.pos);
+        if !fo.is_active() {
+            return (self.view_proj_reverse_z(rect), Vec3::ZERO);
+        }
+        let aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let base = if let Some((w, h)) = self.ortho_half(aspect) {
+            Mat4::orthographic_rh(-w, w, -h, h, mech::FAR, 0.0)
+        } else {
+            Mat4::perspective_infinite_reverse_rh(self.fov_deg.to_radians(), aspect, mech::NEAR)
+        };
+        let proj = self.with_ndc_shift(base);
+        let rel_pos = fo.shift_pos(self.pos);
+        let vp = (proj.as_dmat4() * self.view_at(rel_pos).as_dmat4()).as_mat4();
+        (vp, fo.origin())
+    }
+
     pub fn focus_distance(&self) -> f32 {
         let d = (self.focus - self.pos).length();
         if d.is_finite() { d.max(0.5) } else { 10.0 }
@@ -454,14 +600,25 @@ impl Camera {
     pub fn ray(&self, rect: Rect, p: Pos2) -> Ray {
         let ndc_x = (p.x - rect.min.x) / rect.width() * 2.0 - 1.0;
         let ndc_y = 1.0 - (p.y - rect.min.y) / rect.height() * 2.0;
-        let inv = self.view_proj(rect).inverse();
+        let aspect = rect.width() / rect.height().max(1.0);
+        let (vp, origin) = self.camera_relative_view_proj(aspect);
+        let inv = if origin != Vec3::ZERO {
+            vp.as_dmat4().inverse().as_mat4()
+        } else {
+            vp.inverse()
+        };
         let near = inv * Vec4::new(ndc_x, ndc_y, 0.0, 1.0);
         let far = inv * Vec4::new(ndc_x, ndc_y, 1.0, 1.0);
         let near = near.truncate() / near.w;
         let far = far.truncate() / far.w;
         if self.ortho.is_some() {
             // Parallel rays from the camera plane.
-            return Ray { origin: near, dir: self.forward() };
+            let ray_origin = if origin != Vec3::ZERO {
+                (near.as_dvec3() + origin.as_dvec3()).as_vec3()
+            } else {
+                near
+            };
+            return Ray { origin: ray_origin, dir: self.forward() };
         }
         Ray {
             origin: self.pos,
@@ -470,7 +627,9 @@ impl Camera {
     }
 
     pub fn project(&self, rect: Rect, world: Vec3) -> Option<Pos2> {
-        let clip = self.view_proj(rect) * world.extend(1.0);
+        let aspect = rect.width() / rect.height().max(1.0);
+        let (vp, origin) = self.camera_relative_view_proj(aspect);
+        let clip = vp * shifted_pos(world, origin).extend(1.0);
         if clip.w <= 1e-4 {
             return None;
         }
@@ -663,5 +822,113 @@ mod lock_camera_tests {
         assert!(cam.focus_transition.is_none());
         assert_eq!(cam.pos, pos0);
         assert_eq!(cam.focus, focus0);
+    }
+}
+
+#[cfg(test)]
+mod far_origin_tests {
+    use super::*;
+
+    #[test]
+    fn near_origin_keeps_zero_shift_and_matches_view_proj_exactly() {
+        let mut cam = Camera::default();
+        cam.pos = Vec3::new(120.0, 45.0, -300.0);
+        cam.yaw = 0.35;
+        cam.pitch = -0.2;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1280.0, 720.0));
+        let aspect = rect.width() / rect.height();
+
+        let fo = FarOrigin::from_camera_pos(cam.pos);
+        assert!(!fo.is_active());
+        assert_eq!(fo.origin(), Vec3::ZERO);
+        assert_eq!(FarOrigin::snapped(cam.pos, FarOrigin::SNAP_CELL), FarOrigin::ZERO);
+
+        let (rel_vp, origin) = cam.camera_relative_view_proj(aspect);
+        assert_eq!(origin, Vec3::ZERO);
+        assert_eq!(rel_vp, cam.view_proj(rect));
+
+        let (rel_vp_rz, origin_rz) = cam.camera_relative_view_proj_reverse_z(rect);
+        assert_eq!(origin_rz, Vec3::ZERO);
+        assert_eq!(rel_vp_rz, cam.view_proj_reverse_z(rect));
+
+        let part = Vec3::new(122.0, 45.0, -300.0);
+        assert_eq!(shifted_pos(part, origin), part);
+    }
+
+    #[test]
+    fn far_origin_projects_adjacent_part_with_sub_millimeter_precision_and_finite_ndc() {
+        let cam_pos = Vec3::new(100_000.0, 50_000.0, -250_000.0);
+        let part_pos = Vec3::new(100_002.0, 50_000.0, -250_000.0);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let aspect = rect.width() / rect.height();
+
+        // Point the camera straight toward +X so the adjacent part 2 studs away
+        // sits dead-center on the optical axis.
+        let mut far_cam = Camera::default();
+        far_cam.pos = cam_pos;
+        far_cam.yaw = -std::f32::consts::FRAC_PI_2;
+        far_cam.pitch = 0.0;
+        far_cam.focus = part_pos;
+
+        // Reference camera at the world origin with identical relative offset (+2, 0, 0).
+        let mut ref_cam = far_cam.clone();
+        ref_cam.pos = Vec3::ZERO;
+        ref_cam.focus = Vec3::new(2.0, 0.0, 0.0);
+
+        let fo = FarOrigin::from_camera_pos(far_cam.pos);
+        assert!(fo.is_active());
+        assert_eq!(fo.origin(), cam_pos);
+
+        let rel_part = shifted_pos(part_pos, fo.origin());
+        assert!((rel_part - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-6);
+
+        let (far_vp, origin) = far_cam.camera_relative_view_proj(aspect);
+        let ref_vp = ref_cam.view_proj(rect);
+
+        let far_clip = far_vp * shifted_pos(part_pos, origin).extend(1.0);
+        let ref_clip = ref_vp * Vec3::new(2.0, 0.0, 0.0).extend(1.0);
+        assert!(far_clip.is_finite());
+        assert!(far_clip.w > 0.0);
+
+        let far_ndc = far_clip.truncate() / far_clip.w;
+        let ref_ndc = ref_clip.truncate() / ref_clip.w;
+        assert!(far_ndc.is_finite());
+        // Sub-millimeter agreement at 2 studs distance (< 5e-4 NDC error; actual is < 1e-5).
+        assert!(
+            (far_ndc - ref_ndc).length() < 1e-4,
+            "far_ndc={far_ndc:?} diverged from ref_ndc={ref_ndc:?}"
+        );
+
+        // Reverse-Z projection must also remain finite and match reference precision.
+        let (far_vp_rz, origin_rz) = far_cam.camera_relative_view_proj_reverse_z(rect);
+        let ref_vp_rz = ref_cam.view_proj_reverse_z(rect);
+        let far_clip_rz = far_vp_rz * shifted_pos(part_pos, origin_rz).extend(1.0);
+        let ref_clip_rz = ref_vp_rz * Vec3::new(2.0, 0.0, 0.0).extend(1.0);
+        let far_ndc_rz = far_clip_rz.truncate() / far_clip_rz.w;
+        let ref_ndc_rz = ref_clip_rz.truncate() / ref_clip_rz.w;
+        assert!(far_ndc_rz.is_finite());
+        assert!((far_ndc_rz - ref_ndc_rz).length() < 1e-4);
+
+        // Camera::project() and Camera::ray() stay accurate at far origin too.
+        let far_px = far_cam.project(rect, part_pos).expect("adjacent part in front of camera");
+        let ref_px = ref_cam.project(rect, Vec3::new(2.0, 0.0, 0.0)).expect("reference part in front");
+        assert!((far_px.x - ref_px.x).abs() < 1e-2);
+        assert!((far_px.y - ref_px.y).abs() < 1e-2);
+        let ray = far_cam.ray(rect, far_px);
+        assert!(ray.origin == cam_pos && ray.dir.is_finite());
+        assert!((ray.dir - Vec3::X).length() < 1e-4);
+    }
+
+    #[test]
+    fn snapped_far_origin_preserves_sub_millimeter_relative_offsets() {
+        let cam_pos = Vec3::new(100_000.0, 50_000.0, -250_000.0);
+        let part_pos = Vec3::new(100_002.0, 50_000.0, -250_000.0);
+        let fo = FarOrigin::snapped(cam_pos, FarOrigin::SNAP_CELL);
+        assert!(fo.is_active());
+        let rel_cam = fo.shift_pos(cam_pos);
+        let rel_part = fo.shift_pos(part_pos);
+        // Snapped origin keeps both camera and adjacent part within half a cell per axis.
+        assert!(rel_cam.abs().max_element() <= FarOrigin::SNAP_CELL * 0.5 + 1e-3);
+        assert!(((rel_part - rel_cam) - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-4);
     }
 }
