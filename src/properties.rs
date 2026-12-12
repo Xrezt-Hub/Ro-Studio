@@ -696,7 +696,7 @@ impl Editor {
     /// prevents duplicate background `Sense::DRAG` capture from stalling touch scroll.
     fn props_scroll_source(&self) -> egui::scroll_area::ScrollSource {
         egui::scroll_area::ScrollSource {
-            drag: if cfg!(target_os = "android") && self.game.touch.enabled() {
+            drag: if cfg!(target_os = "android") && self.game.touch.is_filtering() {
                 egui::scroll_area::DragScroll::Never
             } else {
                 egui::scroll_area::DragScroll::OnTouch
@@ -1654,9 +1654,9 @@ impl Editor {
                     let width = v.width().max(120.0);
                     let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
-                        .kind(egui::PopupKind::Menu)
+                        .kind(egui::PopupKind::Popup)
                         .open_memory(None)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .width(width)
                         .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                         .show(|ui| {
@@ -1680,6 +1680,7 @@ impl Editor {
                                         }
                                         if resp.clicked() {
                                             picked = Some(*n);
+                                            egui::Popup::close_id(ui.ctx(), id);
                                         }
                                     }
                                 });
@@ -1893,9 +1894,9 @@ impl Editor {
                     let width = v.width().max(150.0);
                     let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
-                        .kind(egui::PopupKind::Menu)
+                        .kind(egui::PopupKind::Popup)
                         .open_memory(None)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .width(width)
                         .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                         .show(|ui| {
@@ -1916,6 +1917,7 @@ impl Editor {
                                         ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *flabel, FontId::proportional(FONT), current_pal().text);
                                         if iresp.clicked() {
                                             picked_fam = Some(*fid);
+                                            egui::Popup::close_id(ui.ctx(), id);
                                         }
                                     }
                                 });
@@ -1941,27 +1943,35 @@ impl Editor {
                         }
                         let mut picked_w: Option<FontWeight> = None;
                         let width = wv.width().max(120.0);
+                        let pop_scroll = self.props_scroll_source();
                         egui::Popup::new(wid, p.ui.ctx().clone(), egui::PopupAnchor::Position(wv.left_bottom()), p.ui.layer_id())
-                            .kind(egui::PopupKind::Menu)
+                            .kind(egui::PopupKind::Popup)
                             .open_memory(None)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .width(width)
                             .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                             .show(|ui| {
                                 ui.set_width(width - 4.0);
                                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                                for (wlabel, fw) in FONT_WEIGHTS {
-                                    let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
-                                    let is_cur = *fw == font.weight;
-                                    if is_cur || iresp.hovered() {
-                                        let bg = if is_cur { current_pal().selection } else { current_pal().hover };
-                                        ui.painter().rect_filled(ir, 0.0, bg);
-                                    }
-                                    ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *wlabel, FontId::proportional(FONT), current_pal().text);
-                                    if iresp.clicked() {
-                                        picked_w = Some(*fw);
-                                    }
-                                }
+                                egui::ScrollArea::vertical()
+                                    .max_height((ui.ctx().content_rect().height() * 0.6).clamp(120.0, 280.0))
+                                    .auto_shrink([false, true])
+                                    .scroll_source(pop_scroll)
+                                    .show(ui, |ui| {
+                                        for (wlabel, fw) in FONT_WEIGHTS {
+                                            let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
+                                            let is_cur = *fw == font.weight;
+                                            if is_cur || iresp.hovered() {
+                                                let bg = if is_cur { current_pal().selection } else { current_pal().hover };
+                                                ui.painter().rect_filled(ir, 0.0, bg);
+                                            }
+                                            ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *wlabel, FontId::proportional(FONT), current_pal().text);
+                                            if iresp.clicked() {
+                                                picked_w = Some(*fw);
+                                                egui::Popup::close_id(ui.ctx(), wid);
+                                            }
+                                        }
+                                    });
                             });
                         if let Some(fw) = picked_w.filter(|w| *w != font.weight) {
                             let mut nf = font.clone();
@@ -1983,27 +1993,35 @@ impl Editor {
                         }
                         let mut picked_s: Option<FontStyle> = None;
                         let width = sv.width().max(110.0);
+                        let pop_scroll = self.props_scroll_source();
                         egui::Popup::new(sid, p.ui.ctx().clone(), egui::PopupAnchor::Position(sv.left_bottom()), p.ui.layer_id())
-                            .kind(egui::PopupKind::Menu)
+                            .kind(egui::PopupKind::Popup)
                             .open_memory(None)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                             .width(width)
                             .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                             .show(|ui| {
                                 ui.set_width(width - 4.0);
                                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                                for (slabel, fs) in FONT_STYLES {
-                                    let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
-                                    let is_cur = *fs == font.style;
-                                    if is_cur || iresp.hovered() {
-                                        let bg = if is_cur { current_pal().selection } else { current_pal().hover };
-                                        ui.painter().rect_filled(ir, 0.0, bg);
-                                    }
-                                    ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *slabel, FontId::proportional(FONT), current_pal().text);
-                                    if iresp.clicked() {
-                                        picked_s = Some(*fs);
-                                    }
-                                }
+                                egui::ScrollArea::vertical()
+                                    .max_height((ui.ctx().content_rect().height() * 0.6).clamp(120.0, 280.0))
+                                    .auto_shrink([false, true])
+                                    .scroll_source(pop_scroll)
+                                    .show(ui, |ui| {
+                                        for (slabel, fs) in FONT_STYLES {
+                                            let (ir, iresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 19.0), Sense::click());
+                                            let is_cur = *fs == font.style;
+                                            if is_cur || iresp.hovered() {
+                                                let bg = if is_cur { current_pal().selection } else { current_pal().hover };
+                                                ui.painter().rect_filled(ir, 0.0, bg);
+                                            }
+                                            ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *slabel, FontId::proportional(FONT), current_pal().text);
+                                            if iresp.clicked() {
+                                                picked_s = Some(*fs);
+                                                egui::Popup::close_id(ui.ctx(), sid);
+                                            }
+                                        }
+                                    });
                             });
                         if let Some(fs) = picked_s.filter(|st| *st != font.style) {
                             let mut nf = font.clone();
@@ -2447,9 +2465,9 @@ impl Editor {
                 let pop_w = v.width().max(110.0);
                 let pop_scroll = self.props_scroll_source();
                 egui::Popup::new(popup_id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
-                    .kind(egui::PopupKind::Menu)
+                    .kind(egui::PopupKind::Popup)
                     .open_memory(None)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .width(pop_w)
                     .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                     .show(|ui| {
@@ -2473,6 +2491,7 @@ impl Editor {
                                 );
                                 if iresp.clicked() {
                                     edits.push(Edit::Prop(name.to_string(), Variant::String(opt.clone())));
+                                    egui::Popup::close_id(ui.ctx(), popup_id);
                                 }
                             }
                         });
@@ -3527,9 +3546,9 @@ impl Editor {
             let pop_w = type_rect.width().max(96.0);
             let pop_scroll = self.props_scroll_source();
             egui::Popup::new(popup_id, p.ui.ctx().clone(), egui::PopupAnchor::Position(type_rect.left_bottom()), p.ui.layer_id())
-                .kind(egui::PopupKind::Menu)
+                .kind(egui::PopupKind::Popup)
                 .open_memory(None)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(pop_w)
                 .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                 .show(|ui| {
@@ -3552,6 +3571,7 @@ impl Editor {
                             );
                             if iresp.clicked() {
                                 adding.kind = k;
+                                egui::Popup::close_id(ui.ctx(), popup_id);
                             }
                         }
                     });
@@ -3768,9 +3788,9 @@ impl Editor {
                     let width = val_rect.width().max(150.0);
                     let pop_scroll = self.props_scroll_source();
                     egui::Popup::new(fid_popup, p.ui.ctx().clone(), egui::PopupAnchor::Position(val_rect.left_bottom()), p.ui.layer_id())
-                        .kind(egui::PopupKind::Menu)
+                        .kind(egui::PopupKind::Popup)
                         .open_memory(None)
-                        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                         .width(width)
                         .frame(egui::Frame::popup(p.ui.style()).inner_margin(egui::Margin::same(2)).corner_radius(0))
                         .show(|ui| {
@@ -3791,6 +3811,7 @@ impl Editor {
                                         ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *flabel, FontId::proportional(FONT), current_pal().text);
                                         if iresp.clicked() {
                                             picked_fam = Some(*fid);
+                                            egui::Popup::close_id(ui.ctx(), fid_popup);
                                         }
                                     }
                                 });

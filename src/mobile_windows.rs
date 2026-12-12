@@ -942,10 +942,9 @@ impl MobileWindowManager {
             return;
         }
         let title_h = self.current_title_bar_height();
-        let edge_in = 2.0_f32;
-        let edge_out = if self.touch_mode { 14.0 } else { 8.0 };
-        let corner_in = 4.0_f32;
-        let corner_out = if self.touch_mode { 18.0 } else { 10.0 };
+        let edge_out = if self.touch_mode { PLACEMENT_GAP } else { 6.0 };
+        let corner_in = 2.0_f32;
+        let corner_out = if self.touch_mode { PLACEMENT_GAP } else { 8.0 };
         for w in self.windows.iter().filter(|w| !w.minimized && filter(w)) {
             let r = w.visible_rect(title_h);
             let title_r = Rect::from_min_max(r.min, Pos2::new(r.max.x, (r.min.y + title_h).min(r.max.y)));
@@ -957,11 +956,11 @@ impl MobileWindowManager {
                     Pos2::new(r.max.x + corner_out, r.max.y + corner_out),
                 );
                 let right_r = Rect::from_min_max(
-                    Pos2::new(r.max.x - edge_in, (r.min.y + title_h).min(r.max.y)),
+                    Pos2::new(r.max.x, (r.min.y + title_h).min(r.max.y)),
                     Pos2::new(r.max.x + edge_out, corner.min.y.max((r.min.y + title_h).min(r.max.y))),
                 );
                 let bottom_r = Rect::from_min_max(
-                    Pos2::new(r.min.x, r.max.y - edge_in),
+                    Pos2::new(r.min.x, r.max.y),
                     Pos2::new(corner.min.x.max(r.min.x), r.max.y + edge_out),
                 );
                 out.push(corner);
@@ -1579,8 +1578,8 @@ impl MobileWindowManager {
                     // Expanded body content & non-occluding resize grips.
                     if show_body {
                         let edge_in = 2.0_f32;
-                        let edge_out = if self.touch_mode { 14.0 } else { 8.0 };
-                        let corner_out = if self.touch_mode { 18.0 } else { 10.0 };
+                        let edge_out = if self.touch_mode { PLACEMENT_GAP } else { 6.0 };
+                        let corner_out = if self.touch_mode { PLACEMENT_GAP } else { 8.0 };
                         let body_rect = Rect::from_min_max(
                             Pos2::new(win_rect.min.x + 2.0, title_rect.max.y + 1.0),
                             Pos2::new(
@@ -1635,9 +1634,9 @@ impl MobileWindowManager {
                             }
                         }
 
-                        // Right edge resize strip outside body_rect.
+                        // Right edge resize strip strictly outside win_rect so child scrollbars stay unobstructed.
                         let right_rect = Rect::from_min_max(
-                            Pos2::new(body_rect.max.x, title_rect.max.y),
+                            Pos2::new(win_rect.max.x, title_rect.max.y),
                             Pos2::new(win_rect.max.x + edge_out, corner_rect.min.y.max(title_rect.max.y)),
                         );
                         if right_rect.is_positive() {
@@ -1671,9 +1670,9 @@ impl MobileWindowManager {
                             }
                         }
 
-                        // Bottom edge resize strip outside body_rect.
+                        // Bottom edge resize strip strictly outside win_rect.
                         let bottom_rect = Rect::from_min_max(
-                            Pos2::new(win_rect.min.x, body_rect.max.y),
+                            Pos2::new(win_rect.min.x, win_rect.max.y),
                             Pos2::new(corner_rect.min.x.max(win_rect.min.x), win_rect.max.y + edge_out),
                         );
                         if bottom_rect.is_positive() {

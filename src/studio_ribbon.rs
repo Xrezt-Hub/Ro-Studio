@@ -2503,7 +2503,7 @@ impl Editor {
         let right_max_h = (rect.max.y - 8.0 - right_top).max(0.0);
         if right_max_h >= 44.0 {
             let (right_icons, right_dividers) = match self.ui.tab {
-                RibbonTab::Home => (8, 1),
+                RibbonTab::Home => (9, 1),
                 RibbonTab::Model => (12, 2),
                 RibbonTab::Avatar => (5, 0),
                 RibbonTab::Ui => (4, 1),

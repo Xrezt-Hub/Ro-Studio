@@ -357,6 +357,7 @@ pub struct OutputState {
     pub(crate) log_generation: u64,
     copied_until: Option<f64>,
     follow_bottom: bool,
+    last_scroll_y: f32,
 }
 
 #[derive(Default)]
@@ -434,6 +435,7 @@ impl Default for OutputState {
             log_generation: 0,
             copied_until: None,
             follow_bottom: true,
+            last_scroll_y: 0.0,
         }
     }
 }
@@ -888,8 +890,10 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
     let mut widest = index.width;
     let area_rect = ui.available_rect_before_wrap();
     let scrolling_up_now = ui.input(|i| {
-        i.smooth_scroll_delta.y > 0.0
-            && i.pointer.latest_pos().is_some_and(|p| area_rect.contains(p))
+        let in_area = i.pointer.latest_pos().is_some_and(|p| area_rect.contains(p));
+        in_area
+            && (i.smooth_scroll_delta.y > 0.0
+                || (i.pointer.any_down() && i.pointer.delta().y > 0.5))
     });
     if scrolling_up_now {
         st.follow_bottom = false;
@@ -1126,13 +1130,15 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
             }
         });
     let max_y = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    let offset_decreased = out.state.offset.y + 0.5 < st.last_scroll_y;
     if max_y <= 1.0 {
         st.follow_bottom = true;
-    } else if out.state.offset.y < max_y - 2.0 {
+    } else if offset_decreased || out.state.offset.y < max_y - 2.0 {
         st.follow_bottom = false;
     } else if !scrolling_up_now && out.state.offset.y >= max_y - 1.0 {
         st.follow_bottom = true;
     }
+    st.last_scroll_y = out.state.offset.y;
 
     // Keys while the Output has the keyboard: Ctrl+A, Ctrl+C, Esc.
     if ui.memory(|m| m.has_focus(id)) {

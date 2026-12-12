@@ -1304,9 +1304,9 @@ impl Dialog {
                 let width = vr.width().clamp(140.0, 320.0);
                 let mut picked = None;
                 egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
-                    .kind(egui::PopupKind::Menu)
+                    .kind(egui::PopupKind::Popup)
                     .open_memory(None)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .width(width)
                     .frame(
                         egui::Frame::popup(ui.style())
@@ -1318,20 +1318,26 @@ impl Dialog {
                     .show(|ui| {
                         ui.set_width(width - 6.0);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
-                        for (opt_idx, (_, n, s)) in items.iter().enumerate() {
-                            let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
-                            let iresp = ui.interact(ir, egui::Id::new(("studio_settings_enum_opt", i, opt_idx)), Sense::click());
-                            if *n == *e {
-                                ui.painter().rect_filled(ir, 4.0, t.selection);
-                            } else if iresp.hovered() {
-                                ui.painter().rect_filled(ir, 4.0, t.hover);
-                            }
-                            let itc = if *n == *e { t.selection_text } else { t.text };
-                            ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), itc);
-                            if iresp.clicked() {
-                                picked = Some(*n);
-                            }
-                        }
+                        egui::ScrollArea::vertical()
+                            .max_height((ui.ctx().content_rect().height() * 0.6).clamp(120.0, 280.0))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (opt_idx, (_, n, s)) in items.iter().enumerate() {
+                                    let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
+                                    let iresp = ui.interact(ir, egui::Id::new(("studio_settings_enum_opt", i, opt_idx)), Sense::click());
+                                    if *n == *e {
+                                        ui.painter().rect_filled(ir, 4.0, t.selection);
+                                    } else if iresp.hovered() {
+                                        ui.painter().rect_filled(ir, 4.0, t.hover);
+                                    }
+                                    let itc = if *n == *e { t.selection_text } else { t.text };
+                                    ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), itc);
+                                    if iresp.clicked() {
+                                        picked = Some(*n);
+                                        egui::Popup::close_id(ui.ctx(), id);
+                                    }
+                                }
+                            });
                     });
                 if let Some(n) = picked {
                     set(d.class, d.prop, Val::Enum(n));
@@ -1358,7 +1364,7 @@ impl Dialog {
                     }
                 }
                 let mut picked: Option<[f32; 3]> = None;
-                egui::Popup::new(
+                if let Some(pop_resp) = egui::Popup::new(
                     pop_id,
                     ui.ctx().clone(),
                     egui::PopupAnchor::Position(sw.left_bottom() + Vec2::new(0.0, 2.0)),
@@ -1369,18 +1375,24 @@ impl Dialog {
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(egui::Frame::popup(ui.style()).fill(t.popup_bg).stroke(egui::Stroke::new(1.0, t.border)).inner_margin(egui::Margin::same(8)))
                 .show(|ui| {
-                    if egui::color_picker::color_picker_color32(
-                        ui,
-                        &mut srgb,
-                        egui::color_picker::Alpha::Opaque,
-                    ) {
-                        picked = Some([
-                            srgb.r() as f32 / 255.0,
-                            srgb.g() as f32 / 255.0,
-                            srgb.b() as f32 / 255.0,
-                        ]);
-                    }
-                });
+                    egui::ScrollArea::vertical()
+                        .max_height((ui.ctx().content_rect().height() - 32.0).max(160.0))
+                        .show(ui, |ui| {
+                            if egui::color_picker::color_picker_color32(
+                                ui,
+                                &mut srgb,
+                                egui::color_picker::Alpha::Opaque,
+                            ) {
+                                picked = Some([
+                                    srgb.r() as f32 / 255.0,
+                                    srgb.g() as f32 / 255.0,
+                                    srgb.b() as f32 / 255.0,
+                                ]);
+                            }
+                        });
+                }) {
+                    crate::color_editors::push_modal_direct_drag(ui.ctx(), pop_resp.response.rect);
+                }
                 if let Some(rgb) = picked {
                     set(d.class, d.prop, Val::Color(rgb));
                 }
@@ -2036,9 +2048,9 @@ impl Dialog {
                             let width = vr.width().clamp(140.0, 320.0);
                             let mut picked = None;
                             egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
-                                .kind(egui::PopupKind::Menu)
+                                .kind(egui::PopupKind::Popup)
                                 .open_memory(None)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                 .width(width)
                                 .frame(
                                     egui::Frame::popup(ui.style())
@@ -2050,21 +2062,27 @@ impl Dialog {
                                 .show(|ui| {
                                     ui.set_width(width - 6.0);
                                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                    for (n, (v, s)) in items.iter().enumerate() {
-                                        let sel = rs::parse_fps(v) == current;
-                                        let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
-                                        let iresp = ui.interact(ir, egui::Id::new(("rostudio_option_choice_opt", i, n)), Sense::click());
-                                        if sel {
-                                            ui.painter().rect_filled(ir, 4.0, t.selection);
-                                        } else if iresp.hovered() {
-                                            ui.painter().rect_filled(ir, 4.0, t.hover);
-                                        }
-                                        let itc = if sel { t.selection_text } else { t.text };
-                                        ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), itc);
-                                        if iresp.clicked() {
-                                            picked = Some(n);
-                                        }
-                                    }
+                                    egui::ScrollArea::vertical()
+                                        .max_height((ui.ctx().content_rect().height() * 0.6).clamp(120.0, 280.0))
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            for (n, (v, s)) in items.iter().enumerate() {
+                                                let sel = rs::parse_fps(v) == current;
+                                                let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
+                                                let iresp = ui.interact(ir, egui::Id::new(("rostudio_option_choice_opt", i, n)), Sense::click());
+                                                if sel {
+                                                    ui.painter().rect_filled(ir, 4.0, t.selection);
+                                                } else if iresp.hovered() {
+                                                    ui.painter().rect_filled(ir, 4.0, t.hover);
+                                                }
+                                                let itc = if sel { t.selection_text } else { t.text };
+                                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, *s, FontId::proportional(FONT), itc);
+                                                if iresp.clicked() {
+                                                    picked = Some(n);
+                                                    egui::Popup::close_id(ui.ctx(), id);
+                                                }
+                                            }
+                                        });
                                 });
                             if let Some(n) = picked {
                                 rs::set_choice(o.key, items[n].0, items[0].0);
@@ -2105,9 +2123,9 @@ impl Dialog {
                             let width = vr.width().clamp(210.0, 340.0);
                             let mut picked = None;
                             egui::Popup::new(id, ui.ctx().clone(), egui::PopupAnchor::Position(vr.left_bottom()), ui.layer_id())
-                                .kind(egui::PopupKind::Menu)
+                                .kind(egui::PopupKind::Popup)
                                 .open_memory(None)
-                                .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                                 .width(width)
                                 .frame(
                                     egui::Frame::popup(ui.style())
@@ -2119,21 +2137,27 @@ impl Dialog {
                                 .show(|ui| {
                                     ui.set_width(width - 6.0);
                                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                                    for (n, (val, s)) in items.iter().enumerate() {
-                                        let label = fmt_item(val, s);
-                                        let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
-                                        let iresp = ui.interact(ir, egui::Id::new(("rostudio_option_choice_opt", i, n)), Sense::click());
-                                        if n == sel {
-                                            ui.painter().rect_filled(ir, 4.0, t.selection);
-                                        } else if iresp.hovered() {
-                                            ui.painter().rect_filled(ir, 4.0, t.hover);
-                                        }
-                                        let itc = if n == sel { t.selection_text } else { t.text };
-                                        ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, &label, FontId::proportional(FONT), itc);
-                                        if iresp.clicked() {
-                                            picked = Some(n);
-                                        }
-                                    }
+                                    egui::ScrollArea::vertical()
+                                        .max_height((ui.ctx().content_rect().height() * 0.6).clamp(120.0, 280.0))
+                                        .auto_shrink([false, true])
+                                        .show(ui, |ui| {
+                                            for (n, (val, s)) in items.iter().enumerate() {
+                                                let label = fmt_item(val, s);
+                                                let (_, ir) = ui.allocate_space(Vec2::new(ui.available_width(), 21.0));
+                                                let iresp = ui.interact(ir, egui::Id::new(("rostudio_option_choice_opt", i, n)), Sense::click());
+                                                if n == sel {
+                                                    ui.painter().rect_filled(ir, 4.0, t.selection);
+                                                } else if iresp.hovered() {
+                                                    ui.painter().rect_filled(ir, 4.0, t.hover);
+                                                }
+                                                let itc = if n == sel { t.selection_text } else { t.text };
+                                                ui.painter().text(Pos2::new(ir.min.x + 6.0, ir.center().y), egui::Align2::LEFT_CENTER, &label, FontId::proportional(FONT), itc);
+                                                if iresp.clicked() {
+                                                    picked = Some(n);
+                                                    egui::Popup::close_id(ui.ctx(), id);
+                                                }
+                                            }
+                                        });
                                 });
                             if let Some(n) = picked {
                                 rs::set_choice(o.key, items[n].0, items[0].0);

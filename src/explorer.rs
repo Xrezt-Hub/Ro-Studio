@@ -1386,9 +1386,11 @@ impl Editor {
 
         let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
         let vis_right = rect.max.x.min(ui.clip_rect().max.x);
-        // Dedicated touch drag handle on the right edge of a selected row so touch users
-        // can still reparent via DnD without the full row stealing vertical ScrollArea swipes.
+        // On Android touch, omit the right-edge drag handle so right-thumb vertical
+        // scrolling over selected Explorer rows is never hijacked by row drag-and-drop.
+        let android_touch = cfg!(target_os = "android") && !rostudio_engine::touch_input::kbm_active();
         let show_touch_drag_handle = touch_scroll_mode
+            && !android_touch
             && selected
             && !self.explorer.multi_select
             && !renaming

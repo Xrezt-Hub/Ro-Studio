@@ -1501,19 +1501,12 @@ impl Editor {
         let mut chosen: Option<String> = None;
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, items) in MENUS {
-                let max_h = (ctx.content_rect().height() - 48.0).max(160.0);
                 let r = ui.menu_button(*title, |ui| {
-                    egui::ScrollArea::vertical()
-                        .id_salt(("menu_bar_scroll", *title))
-                        .max_height(max_h)
-                        .auto_shrink([true, true])
-                        .show(ui, |ui| {
-                            self.menu_items(ui, items, &mut chosen);
-                            if *title == "Plugins" {
-                                // One submenu per plugin toolbar (src/plugin_host/ui_ribbon.rs).
-                                self.plugins_menu_toolbars(ui);
-                            }
-                        });
+                    self.menu_items(ui, items, &mut chosen);
+                    if *title == "Plugins" {
+                        // One submenu per plugin toolbar (src/plugin_host/ui_ribbon.rs).
+                        self.plugins_menu_toolbars(ui);
+                    }
                 });
                 self.ui_rects.insert(menu_rect_key(title), r.response.rect);
             }
