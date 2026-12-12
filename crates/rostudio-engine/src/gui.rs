@@ -412,6 +412,10 @@ struct Hit {
     painted: bool,
     /// Non-None when this hit represents a ScrollingFrame's scrollbar thumb.
     scrollbar: Option<ScrollBarHit>,
+    /// GuiButton.Modal: blocks touch/pointer propagation to controls behind it.
+    modal: bool,
+    /// Belongs to CoreGui rather than PlayerGui / StarterGui.
+    is_core: bool,
     opaque_core: bool,
 }
 

@@ -2274,13 +2274,23 @@ impl Editor {
             // With touch identity the game has the fingers on the view
             // (its own thumbstick and jump button, its GUIs' touch events:
             // play_game.rs "Fingers in Play"); the in-game menu is egui's.
-            let menu_open = self.game.play.as_ref().is_some_and(|s| s.game.menu_open);
-            let game = driving && !menu_open && rostudio_engine::touch_input::game_touch();
+            let egui_menu_open = self.game.play.as_ref().is_some_and(|s| s.game.menu_open);
+            let core_menu_open = rostudio_engine::gui::share().core_menu_open;
+            let game = driving && !egui_menu_open && rostudio_engine::touch_input::game_touch();
             // The open menu covers the view: no stick or jump button under
             // it, and its fingers are the chrome's (a finger that moves
             // scrolls its page, as a ScrollingFrame; a tap clicks), not the
             // view's right-button look.
-            let (stick, jump) = if driving && !game && !menu_open && !rostudio_engine::touch_input::kbm_active() { rostudio_engine::touch_input::play_zones(rect) } else { (None, None) };
+            let (stick, jump) = if driving
+                && !game
+                && !egui_menu_open
+                && !core_menu_open
+                && !rostudio_engine::touch_input::kbm_active()
+            {
+                rostudio_engine::touch_input::play_zones(rect)
+            } else {
+                (None, None)
+            };
             // The editor's widgets over the view are this frame's: game_viewport
             // (the top bar's buttons, the hotbar, the chat box) and the Stop
             // button of a filled screen (app.rs play_stop_button) add theirs
@@ -2385,7 +2395,7 @@ impl Editor {
                 Vec::new()
             };
             self.game.touch.zones = rostudio_engine::touch_input::Zones {
-                viewport: if menu_open { egui::Rect::NOTHING } else { visible },
+                viewport: if egui_menu_open || (core_menu_open && !game) { egui::Rect::NOTHING } else { visible },
                 playing: driving,
                 game,
                 ui,

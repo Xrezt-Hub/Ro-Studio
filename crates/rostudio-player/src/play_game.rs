@@ -1077,7 +1077,8 @@ impl Game {
         // Also handle Backspace directly from hotbar_taps when running without the UI viewport.
         if !drop_requested {
             if let Some(s) = self.play.as_mut() {
-                if !s.game.menu_open {
+                let any_menu_open = s.game.menu_open || rostudio_engine::gui::share().core_menu_open;
+                if !any_menu_open {
                     if let Some(pos) = s.game.hotbar_taps.iter().position(|k| *k == egui::Key::Backspace) {
                         s.game.hotbar_taps.remove(pos);
                         drop_requested = true;
@@ -3046,10 +3047,7 @@ impl Game {
         }
         // The open menu has the mouse and keys: none of it reaches the game
         // (SettingsHub's Modal shield and RbxSettingsHubStopCharacter).
-        let menu = self.play.as_ref().is_some_and(|s| s.game.menu_open);
-        if core_menu {
-            slots.clear();
-        }
+        let menu = self.play.as_ref().is_some_and(|s| s.game.menu_open) || core_menu;
         if menu {
             clicks.clear();
             ray_clicks.clear();

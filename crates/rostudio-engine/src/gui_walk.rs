@@ -605,6 +605,8 @@ pub(super) struct LocalHit {
     pub painted: bool,
     /// Non-None when this hit represents a ScrollingFrame's scrollbar thumb.
     pub scrollbar: Option<ScrollBarHit>,
+    /// GuiButton.Modal: blocks touch/pointer propagation to controls behind it.
+    pub modal: bool,
     pub z: i32,
     pub seq: usize,
 }
@@ -624,6 +626,7 @@ pub(super) struct Memo {
     global_z: bool,
     bounds: Rect,
     has_textbox: bool,
+    culled: bool,
     pub(super) segs: Vec<Seg>,
 }
 
@@ -682,6 +685,8 @@ impl Memo {
             && (dn.clip.max - self.dn.clip.max - delta).length_sq() <= 1e-4
         {
             true
+        } else if self.culled {
+            false
         } else if self.bounds == Rect::NOTHING {
             true
         } else {
@@ -712,6 +717,7 @@ pub(super) struct Rec {
     vfs: usize,
     bounds: Rect,
     has_textbox: bool,
+    culled: bool,
 }
 
 /// Laying out one GUI root.
@@ -783,7 +789,7 @@ impl Walk<'_, '_> {
         }
         let Some(pill) = self.hits.iter().rev().find(|h| h.r == group).cloned() else { return };
         self.seq += 1;
-        self.hits.push(LocalHit { r: tb, button: false, textbox: true, sink: true, drag: false, painted: false, seq: self.seq, ..pill });
+        self.hits.push(LocalHit { r: tb, button: false, textbox: true, sink: true, drag: false, painted: false, modal: false, seq: self.seq, ..pill });
     }
 
     fn push(&mut self, shape: Shape, dn: &Down) {
@@ -2134,6 +2140,7 @@ impl Walk<'_, '_> {
                 m.bounds.translate(delta)
             };
             let child_has_textbox = m.has_textbox;
+            let child_culled = m.culled;
             self.replaying += 1;
             for s in &m.segs {
                 match s {
@@ -2210,6 +2217,7 @@ impl Walk<'_, '_> {
                     top.bounds = top.bounds.union(child_bounds);
                 }
                 top.has_textbox |= child_has_textbox;
+                top.culled |= child_culled;
             }
             self.gui.memo_hits += 1;
         } else {
@@ -2222,6 +2230,7 @@ impl Walk<'_, '_> {
                 vfs: self.gui.walk_vfs.len(),
                 bounds: Rect::NOTHING,
                 has_textbox: false,
+                culled: false,
             });
             let cur = std::mem::replace(&mut self.cur, k);
             self.object(k, parent, laid, dn);
@@ -2230,6 +2239,7 @@ impl Walk<'_, '_> {
             let rec = self.rec.pop().unwrap();
             let rec_bounds = rec.bounds;
             let rec_has_textbox = rec.has_textbox;
+            let rec_culled = rec.culled;
             if self.gui.no_cache.is_none() && self.gui.walk_vfs.len() == rec.vfs {
                 self.gui.memo.insert(
                     k,
@@ -2242,6 +2252,7 @@ impl Walk<'_, '_> {
                         global_z: self.global_z,
                         bounds: rec_bounds,
                         has_textbox: rec_has_textbox,
+                        culled: rec_culled,
                         segs: rec.segs,
                     },
                 );
@@ -2253,6 +2264,7 @@ impl Walk<'_, '_> {
                     top.bounds = top.bounds.union(rec_bounds);
                 }
                 top.has_textbox |= rec_has_textbox;
+                top.culled |= rec_culled;
             }
             self.gui.no_cache = rec.no_cache.or(self.gui.no_cache);
             self.replaying = replaying;
@@ -2493,14 +2505,6 @@ impl Walk<'_, '_> {
             ..Default::default()
         };
 
-        // Early-cull hidden CanvasGroups (GroupTransparency >= 1.0 or zero cumulative
-        // alpha): record the group's own layout box and emit zero draw commands.
-        if class == "CanvasGroup" && me.alpha <= 1e-4 {
-            self.gui.layout.insert(r, gb);
-            self.boxes.push((r, gb));
-            return;
-        }
-
         // Cull off-screen GuiObjects inside an axis-aligned ancestor clip rect:
         // still record layout so scripts read accurate AbsolutePosition/AbsoluteSize,
         // and preserve invalidation reads (already recorded above).
@@ -2531,6 +2535,9 @@ impl Walk<'_, '_> {
                 }
             }
             if !rect.expand(max_stroke_pad + 2.0).intersects(dn.clip) {
+                if let Some(top) = self.rec.last_mut() {
+                    top.culled = true;
+                }
                 self.gui.layout.insert(r, gb);
                 self.boxes.push((r, gb));
                 let scrolling = class == "ScrollingFrame";
@@ -2581,10 +2588,12 @@ impl Walk<'_, '_> {
         if frame_style == 3 {
             corner = Some([8.0 * me.scale; 4]);
         }
-        // UIBlur: what's behind, blurred, under the object's own background (respects UICorner).
-        self.blur(r, rect, corner, &me);
-        // UIShadow: the box's drop shadow, under its background.
-        self.shadow(r, rect, corner.unwrap_or([0.0; 4]), &me);
+        if me.alpha > 1e-4 {
+            // UIBlur: what's behind, blurred, under the object's own background (respects UICorner).
+            self.blur(r, rect, corner, &me);
+            // UIShadow: the box's drop shadow, under its background.
+            self.shadow(r, rect, corner.unwrap_or([0.0; 4]), &me);
+        }
         let gradient = child_of_class(d, r, "UIGradient").filter(|g| boolp(d, *g, "Enabled", true));
         let is_button = doc::is_a(&class, "GuiButton");
         let mut bg_t = num(d, r, "BackgroundTransparency", 0.0);
@@ -2789,8 +2798,10 @@ impl Walk<'_, '_> {
                 self.push(Shape::Mesh(mesh.into()), &me);
             }
         }
-        // Inset UIShadow children render on top of the host's background/borders and inside its bounds.
-        self.shadow_inset(r, rect, corner.unwrap_or([0.0; 4]), &me);
+        if me.alpha > 1e-4 {
+            // Inset UIShadow children render on top of the host's background/borders and inside its bounds.
+            self.shadow_inset(r, rect, corner.unwrap_or([0.0; 4]), &me);
+        }
         if matches!(class.as_str(), "ImageLabel" | "ImageButton") {
             self.image(r, rect, &me, gradient, corner);
         }
@@ -2813,8 +2824,10 @@ impl Walk<'_, '_> {
             gb.text = tb;
             gb.text_fits = fits;
         }
-        // ParticleEmitter2D children, over the object, under its children.
-        self.particles(r, rect, &me);
+        if me.alpha > 1e-4 {
+            // ParticleEmitter2D children, over the object, under its children.
+            self.particles(r, rect, &me);
+        }
         // GuiService.SelectedCoreObject / SelectedObject (keyboard / gamepad selection).
         if me.alpha > 1e-4 {
             if let Some((sel, is_core)) = self.selected_object() {
@@ -2854,6 +2867,7 @@ impl Walk<'_, '_> {
                             .is_some_and(|dd| boolp(d, dd, "Enabled", true))),
                 painted: self.items.len() > items_before,
                 scrollbar: None,
+                modal: interactable && is_button && boolp(d, r, "Modal", false),
                 z: me.z,
                 seq: self.seq,
             });
@@ -3016,7 +3030,7 @@ impl Walk<'_, '_> {
                     self.scroll_bar(r, track, canvas.x, cp[0], th, st, &me, false, scrolling_enabled);
                 }
             }
-        } else if class == "CanvasGroup" && (has_corner || gradient.is_some()) {
+        } else if class == "CanvasGroup" && me.alpha > 1e-4 && (has_corner || gradient.is_some()) {
             let desc_start = self.items.len();
             self.replaying += 1;
             self.children(r, content, me);
@@ -3229,6 +3243,7 @@ impl Walk<'_, '_> {
                         thumb_len: len,
                         current_cp: cp,
                     }),
+                    modal: false,
                     z: me.z,
                     seq: self.seq,
                 });

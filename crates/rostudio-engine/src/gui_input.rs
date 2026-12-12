@@ -2587,6 +2587,8 @@ impl Gui {
                     drag: h.drag,
                     painted: h.painted,
                     scrollbar: h.scrollbar,
+                    modal: h.modal,
+                    is_core: root.is_core,
                     opaque_core,
                 });
             }
@@ -2865,20 +2867,27 @@ impl Gui {
                 ((p.x - active_rect.left()) / scale, (p.y - active_rect.top() - inset) / scale)
             }
         };
+        let core_menu_open = self.input_inset.is_none() && super::share().core_menu_open;
         let mut out = Vec::with_capacity(touches.len());
         for t in touches {
             let (x, y) = gui_xy(t.pos);
             let all_under: Vec<Hit> = self
                 .hits
                 .iter()
-                .filter(|h| h.scrollbar.is_none() && point_in_quad(&h.quad, t.pos) && h.clip.is_none_or(|c| point_in_quad(&c, t.pos)))
+                .filter(|h| {
+                    (!core_menu_open || h.is_core)
+                        && h.scrollbar.is_none()
+                        && point_in_quad(&h.quad, t.pos)
+                        && h.clip.is_none_or(|c| point_in_quad(&c, t.pos))
+                })
                 .cloned()
                 .collect();
-            // Stop touch propagation behind the topmost modal blocker (a TextBox or
-            // non-button, non-scrolling Active frame) so overlays occlude controls beneath.
+            // Stop touch propagation behind the topmost modal blocker (a TextBox,
+            // Modal GuiButton, or non-button, non-scrolling Active frame) so overlays
+            // occlude controls beneath.
             let barrier_start = all_under
                 .iter()
-                .rposition(|hit| hit.textbox || (hit.active && !hit.button && !hit.scrolling))
+                .rposition(|hit| hit.textbox || hit.modal || (hit.active && !hit.button && !hit.scrolling))
                 .unwrap_or(0);
             let under: Vec<Hit> = all_under[barrier_start..].to_vec();
             let now: HashSet<Ref> = under.iter().map(|h| h.r).collect();
@@ -2889,7 +2898,12 @@ impl Gui {
                         .hits
                         .iter()
                         .rev()
-                        .find(|h| h.scrollbar.is_some() && point_in_quad(&h.quad, t.pos) && h.clip.is_none_or(|c| point_in_quad(&c, t.pos)))
+                        .find(|h| {
+                            (!core_menu_open || h.is_core)
+                                && h.scrollbar.is_some()
+                                && point_in_quad(&h.quad, t.pos)
+                                && h.clip.is_none_or(|c| point_in_quad(&c, t.pos))
+                        })
                         .cloned();
                     let max_w = active_rect.width() * 0.95;
                     let max_h = active_rect.height() * 0.95;
@@ -3269,25 +3283,30 @@ impl Gui {
                     .then(|| ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.latest_pos())))
                     .flatten()
             });
+        let core_menu_open = self.input_inset.is_none() && super::share().core_menu_open;
         let pointer = raw_pointer.filter(|p| active_rect.contains(*p));
-        let under: Vec<Hit> = match pointer {
+        let all_under: Vec<Hit> = match pointer {
             Some(p) => self
                 .hits
                 .iter()
                 .filter(|h| {
-                    point_in_quad(&h.quad, p) && h.clip.is_none_or(|c| point_in_quad(&c, p))
+                    (!core_menu_open || h.is_core)
+                        && point_in_quad(&h.quad, p)
+                        && h.clip.is_none_or(|c| point_in_quad(&c, p))
                 })
                 .cloned()
                 .collect(),
             None => Vec::new(),
         };
+        let modal_barrier = all_under.iter().rposition(|h| h.modal).unwrap_or(0);
+        let under: Vec<Hit> = all_under[modal_barrier..].to_vec();
         let top_sink = under.iter().rev().find(|h| h.sink).cloned();
         let top = if top_sink.as_ref().is_some_and(|h| h.scrollbar.is_some()) {
             top_sink.clone()
         } else {
             let barrier = under
                 .iter()
-                .rposition(|h| h.sink && !h.button && !h.textbox && !h.scrolling)
+                .rposition(|h| h.modal || (h.sink && !h.button && !h.textbox && !h.scrolling))
                 .unwrap_or(0);
             under[barrier..]
                 .iter()
@@ -5448,6 +5467,8 @@ mod touch_scroll_tests {
             drag: false,
             painted: true,
             scrollbar: None,
+            modal: false,
+            is_core: false,
             opaque_core: false,
         }
     }
@@ -5661,6 +5682,8 @@ mod direct_drag_rects_tests {
             drag: false,
             painted: true,
             scrollbar: None,
+            modal: false,
+            is_core: false,
             opaque_core: false,
         }
     }

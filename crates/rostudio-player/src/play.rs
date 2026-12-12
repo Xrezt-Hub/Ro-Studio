@@ -4240,8 +4240,9 @@ impl Game {
         let textbox = keyboard.textbox;
         // No-UI runs report every key Roblox has a KeyCode for (F5–F12, /).
         let all_keys = keyboard.no_ui;
-        let blocked = keyboard.blocked
-            || self.play.as_ref().is_some_and(|s| s.game.menu_open);
+        let any_menu_open = self.play.as_ref().is_some_and(|s| s.game.menu_open)
+            || rostudio_engine::gui::share().core_menu_open;
+        let blocked = keyboard.blocked || any_menu_open;
         let typing = blocked || textbox;
         let raw_keys: HashSet<String> = if blocked {
             HashSet::new()
@@ -5171,7 +5172,7 @@ impl Game {
                         std::mem::take(&mut s.game.gui_layout),
                         std::mem::take(&mut s.game.uis_mouse),
                         std::mem::take(&mut s.game.menu_events),
-                        s.game.menu_open,
+                        s.game.menu_open || rostudio_engine::gui::share().core_menu_open,
                     ),
                     None => Default::default(),
                 };
