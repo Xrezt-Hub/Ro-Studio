@@ -115,6 +115,131 @@ fn anr_flag_paths(store_root: &std::path::Path) -> Vec<std::path::PathBuf> {
     paths
 }
 
+
+/// Stall timeout before the "Plugins are loading" dialog stops waiting so it
+/// can never get stuck if a plugin or background download hangs.
+pub const PLUGIN_LOAD_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// Hard upper bound for a single plugin loading batch.
+pub const PLUGIN_LOAD_MAX_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Real-time state backing the "Plugins are loading" dialog.
+#[derive(Debug, Default)]
+pub struct PluginLoadingState {
+    pub active: bool,
+    pub total: usize,
+    pub completed: usize,
+    pub current: Option<String>,
+    pub failed: Vec<(String, String)>,
+    pub timed_out: bool,
+    pub dismissed: bool,
+    pub started_at: Option<std::time::Instant>,
+    pub last_progress_at: Option<std::time::Instant>,
+}
+
+impl PluginLoadingState {
+    pub fn begin(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        if !self.active || self.dismissed || self.timed_out {
+            self.active = true;
+            self.total = count;
+            self.completed = 0;
+            self.current = None;
+            self.failed.clear();
+            self.timed_out = false;
+            self.dismissed = false;
+            self.started_at = Some(now);
+            self.last_progress_at = Some(now);
+        } else {
+            self.total = self.total.saturating_add(count);
+            self.last_progress_at = Some(now);
+        }
+    }
+
+    pub fn set_current(&mut self, name: impl Into<String>) {
+        self.current = Some(name.into());
+        if self.active {
+            self.last_progress_at = Some(std::time::Instant::now());
+        }
+    }
+
+    pub fn record_finished(&mut self, name: &str, err: Option<String>) {
+        if !self.active {
+            return;
+        }
+        self.completed = self.completed.saturating_add(1).min(self.total.max(1));
+        if let Some(e) = err {
+            if !self.failed.iter().any(|(n, _)| n == name) {
+                self.failed.push((name.to_string(), e));
+            }
+        }
+        self.last_progress_at = Some(std::time::Instant::now());
+    }
+
+    pub fn record_error(&mut self, name: &str, err: String) {
+        if !self.failed.iter().any(|(n, _)| n == name) {
+            self.failed.push((name.to_string(), err));
+        }
+        if !self.active && !self.dismissed {
+            self.active = true;
+        }
+        self.last_progress_at = Some(std::time::Instant::now());
+    }
+
+    /// Evaluates completion and hard timeouts. Returns `true` on the tick a
+    /// timeout first trips so the caller can log it once.
+    pub fn check_finish_or_timeout(
+        &mut self,
+        remaining_startup: usize,
+        remaining_busy: usize,
+        now: std::time::Instant,
+    ) -> bool {
+        if !self.active {
+            return false;
+        }
+        if remaining_startup == 0 && remaining_busy == 0 {
+            self.current = None;
+            if self.failed.is_empty() && !self.timed_out {
+                self.active = false;
+            }
+            return false;
+        }
+        if self.timed_out {
+            return false;
+        }
+        let stalled = self
+            .last_progress_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= PLUGIN_LOAD_STALL_TIMEOUT);
+        let exceeded = self
+            .started_at
+            .is_some_and(|t| now.saturating_duration_since(t) >= PLUGIN_LOAD_MAX_TIMEOUT);
+        if stalled || exceeded {
+            self.timed_out = true;
+            return true;
+        }
+        false
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.active && !self.dismissed
+    }
+
+    pub fn dismiss(&mut self) {
+        self.dismissed = true;
+        self.active = false;
+        self.current = None;
+    }
+
+    pub fn progress(&self) -> f32 {
+        if self.total == 0 {
+            return 1.0;
+        }
+        (self.completed as f32 / self.total as f32).clamp(0.0, 1.0)
+    }
+}
+
 pub struct PluginManager {
     pub store: Store,
     pub runtime: Box<dyn PluginRuntime>,
@@ -147,6 +272,7 @@ pub struct PluginManager {
     pub safe_mode_suspect: Option<String>,
     boot_guard_frames: u8,
     boot_guard_active: bool,
+    pub loading: PluginLoadingState,
 }
 
 impl Default for PluginManager {
@@ -231,6 +357,7 @@ impl PluginManager {
             safe_mode_suspect,
             boot_guard_frames: 0,
             boot_guard_active: false,
+            loading: PluginLoadingState::default(),
         }
     }
 
@@ -284,6 +411,7 @@ impl PluginManager {
             return;
         }
         self.startup = self.store.enabled().into_iter().collect();
+        self.loading.begin(self.startup.len());
     }
 
     /// Queues any enabled, present plugin that is neither loaded in the runtime
@@ -294,11 +422,18 @@ impl PluginManager {
         }
         let loaded: HashSet<String> = self.runtime.loaded().into_iter().collect();
         let queued: HashSet<String> = self.startup.iter().map(|p| p.id.clone()).collect();
+        let mut added = 0usize;
         for p in self.store.enabled() {
             if !loaded.contains(&p.id) && !queued.contains(&p.id) {
                 self.startup.push_back(p);
+                added += 1;
             }
         }
+        self.loading.begin(added);
+    }
+
+    pub fn record_host_load_error(&mut self, name: &str, err: String) {
+        self.loading.record_error(name, err);
     }
 
     /// Asset ids of enabled installed plugins whose local `.rbxm` payload is
@@ -400,6 +535,7 @@ impl PluginManager {
         let mut armed_this_tick = false;
         if frame_no >= 2 && can_execute_plugins {
             if let Some(p) = self.startup.pop_front() {
+                self.loading.set_current(p.name.clone());
                 if !self.runtime.loaded().contains(&p.id) {
                     if p.kind == PluginKind::Installed && !super::is_valid_model_file(&p.path) {
                         let _ = std::fs::remove_file(&p.path);
@@ -407,9 +543,14 @@ impl PluginManager {
                         if let Some(aid) = p.asset_id {
                             if client.is_some() {
                                 self.repair(client.clone(), aid);
+                                self.loading.record_finished(&p.name, None);
                             } else {
-                                self.errors.insert(p.id.clone(), "Plugin file damaged — sign in and click Repair.".into());
+                                let msg = "Plugin file damaged — sign in and click Repair.".to_string();
+                                self.errors.insert(p.id.clone(), msg.clone());
+                                self.loading.record_finished(&p.name, Some(msg));
                             }
+                        } else {
+                            self.loading.record_finished(&p.name, Some("Plugin file damaged.".into()));
                         }
                     } else {
                         self.arm_boot_guard(&p);
@@ -417,15 +558,28 @@ impl PluginManager {
                         match self.runtime.load(&p) {
                             Ok(()) => {
                                 self.errors.remove(&p.id);
+                                self.loading.record_finished(&p.name, None);
                             }
                             Err(e) => {
                                 self.errors.insert(p.id.clone(), e.clone());
                                 self.error(format!("Plugin {} failed to load: {e}", p.id));
+                                self.loading.record_finished(&p.name, Some(e));
                             }
                         }
                     }
+                } else {
+                    self.loading.record_finished(&p.name, None);
                 }
             }
+        }
+        if can_execute_plugins
+            && self.loading.check_finish_or_timeout(
+                self.startup.len(),
+                self.busy.len(),
+                std::time::Instant::now(),
+            )
+        {
+            self.lines.push(Line { level: watcher::Level::Warn, text: "Plugin loading timed out; remaining plugins will continue in the background.".into() });
         }
         if self.boot_guard_active && !armed_this_tick && can_execute_plugins {
             self.boot_guard_frames = self.boot_guard_frames.saturating_add(1);
@@ -1664,4 +1818,44 @@ mod tests {
         assert_eq!(m.runtime.loaded(), ["user_alpha.lua", "user_beta.lua"]);
         assert!(alpha.exists() && beta.exists());
     }
+
+    #[test]
+    fn plugin_loading_dialog_tracks_progress_auto_closes_and_handles_errors_and_timeouts() {
+        let mut st = PluginLoadingState::default();
+        // Zero plugins: never activates (zero fake delay).
+        st.begin(0);
+        assert!(!st.is_visible());
+
+        // Real batch of 2 plugins: activates, advances, auto-closes immediately on completion.
+        st.begin(2);
+        assert!(st.is_visible());
+        assert_eq!(st.total, 2);
+        st.set_current("Alpha");
+        st.record_finished("Alpha", None);
+        assert!((st.progress() - 0.5).abs() < 1e-4);
+        assert!(st.is_visible());
+        st.set_current("Beta");
+        st.record_finished("Beta", None);
+        assert!(!st.check_finish_or_timeout(0, 0, std::time::Instant::now()));
+        assert!(!st.is_visible(), "dialog must close immediately once all plugins succeed");
+
+        // Failure case: stays visible with error list until dismissed.
+        st.begin(1);
+        st.set_current("BrokenPlugin");
+        st.record_finished("BrokenPlugin", Some("syntax error".into()));
+        st.check_finish_or_timeout(0, 0, std::time::Instant::now());
+        assert!(st.is_visible(), "dialog should surface plugin load failures");
+        assert_eq!(st.failed.len(), 1);
+        st.dismiss();
+        assert!(!st.is_visible());
+
+        // Timeout case: trips after stall timeout so dialog can never get stuck.
+        st.begin(1);
+        let past = std::time::Instant::now() + PLUGIN_LOAD_STALL_TIMEOUT + std::time::Duration::from_secs(1);
+        assert!(st.check_finish_or_timeout(1, 0, past));
+        assert!(st.timed_out);
+        st.dismiss();
+        assert!(!st.is_visible());
+    }
+
 }

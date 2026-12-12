@@ -1314,3 +1314,121 @@ fn import_plugin_dialog(ctx: &egui::Context, m: &mut PluginManager) {
         }
     }
 }
+
+
+/// Obsidian-styled "Plugins are loading" modal dialog backed by real
+/// `PluginManager::loading` state. Auto-closes immediately on clean completion
+/// and exposes Dismiss / Manage Plugins controls on error or timeout so it can
+/// never get stuck.
+pub fn show_loading_dialog(ctx: &egui::Context, m: &mut PluginManager) {
+    if !m.loading.is_visible() {
+        return;
+    }
+    let pal = theme::current();
+    let has_errors = !m.loading.failed.is_empty();
+    let timed_out = m.loading.timed_out;
+    let still_working = !timed_out && (m.loading.completed < m.loading.total || !m.busy.is_empty());
+    if still_working {
+        ctx.request_repaint();
+    }
+    let elapsed_secs = m
+        .loading
+        .started_at
+        .map(|t| t.elapsed().as_secs_f32())
+        .unwrap_or(0.0);
+
+    egui::Window::new("rostudio_plugins_loading_dialog")
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .movable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+        .default_width(340.0)
+        .max_width(340.0)
+        .frame(
+            egui::Frame::new()
+                .fill(pal.panel_alt)
+                .stroke(egui::Stroke::new(1.0, pal.border_strong))
+                .corner_radius(12.0)
+                .inner_margin(egui::Margin::same(18)),
+        )
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if still_working {
+                    ui.add(egui::Spinner::new().size(18.0).color(pal.accent));
+                }
+                let heading = if timed_out {
+                    "Plugin loading timed out"
+                } else if has_errors && !still_working {
+                    "Some plugins failed to load"
+                } else {
+                    "Plugins are loading"
+                };
+                ui.label(RichText::new(heading).size(15.0).strong().color(pal.text));
+            });
+
+            ui.add_space(8.0);
+
+            if still_working {
+                let subtitle = match m.loading.current.as_deref() {
+                    Some(name) if m.loading.total > 0 => {
+                        format!("Loading {} ({}/{})…", name, m.loading.completed.min(m.loading.total), m.loading.total)
+                    }
+                    _ if m.loading.total > 0 => {
+                        format!("Loading plugins ({}/{})…", m.loading.completed.min(m.loading.total), m.loading.total)
+                    }
+                    _ => "Finishing plugin setup…".to_string(),
+                };
+                ui.label(RichText::new(subtitle).size(12.5).color(pal.text_dim));
+                ui.add_space(10.0);
+
+                let bar_w = ui.available_width();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 6.0), Sense::hover());
+                ui.painter().rect_filled(rect, 3.0, pal.border_strong);
+                let frac = m.loading.progress().clamp(0.06, 1.0);
+                let fill = egui::Rect::from_min_size(rect.min, Vec2::new(rect.width() * frac, rect.height()));
+                ui.painter().rect_filled(fill, 3.0, pal.accent);
+            } else if timed_out {
+                ui.label(
+                    RichText::new("One or more plugins took too long to respond. You can keep editing while they finish in the background.")
+                        .size(12.5)
+                        .color(pal.warning),
+                );
+            }
+
+            if has_errors {
+                ui.add_space(8.0);
+                for (name, err) in m.loading.failed.iter().take(4) {
+                    ui.label(
+                        RichText::new(format!("• {name}: {err}"))
+                            .size(11.5)
+                            .color(pal.danger),
+                    );
+                }
+                if m.loading.failed.len() > 4 {
+                    ui.label(
+                        RichText::new(format!("…and {} more (see Output)", m.loading.failed.len() - 4))
+                            .size(11.5)
+                            .color(pal.text_dim),
+                    );
+                }
+            }
+
+            let show_actions = !still_working || timed_out || has_errors || elapsed_secs >= 2.0;
+            if show_actions {
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let close_label = if still_working && !timed_out { "Hide" } else { "Close" };
+                    if ui.button(RichText::new(close_label).color(pal.text)).clicked() {
+                        m.loading.dismiss();
+                    }
+                    if has_errors || timed_out {
+                        if ui.button(RichText::new("Manage Plugins").color(pal.accent)).clicked() {
+                            m.loading.dismiss();
+                            m.ui.open = true;
+                        }
+                    }
+                });
+            }
+        });
+}
