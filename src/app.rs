@@ -521,6 +521,10 @@ pub struct RoStudioApp {
     cpu_usage: Option<f32>,
     /// Animated Obsidian splash/loading screen fade-out state.
     splash: crate::obsidian_chrome::SplashAnimState,
+    /// Whether the left telemetry text in the bottom status bar is collapsed.
+    status_info_collapsed: bool,
+    /// Last applied Android portrait orientation state (unified across Script Editor & Assistant).
+    last_applied_portrait: Option<bool>,
 }
 
 /// Studio's starting layout, from the placement table (src/panels.rs):
@@ -926,6 +930,8 @@ impl RoStudioApp {
             refresh_hz: display_refresh_hz(),
             cpu_usage: None,
             splash: initial_splash,
+            status_info_collapsed: false,
+            last_applied_portrait: None,
         }
     }
 }
@@ -4539,60 +4545,325 @@ impl Editor {
 
 // --------------------------------------------------------------- menus & bars
 
+enum StatusMinimizedItem {
+    Docked { tab: Tab, label: String, icon: &'static str },
+    Floating { id: String, label: String, icon: &'static str },
+}
+
+fn status_bar_divider(ui: &mut egui::Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(5.0, 14.0), egui::Sense::hover());
+    ui.painter().vline(rect.center().x, rect.y_range(), egui::Stroke::new(1.0, color));
+}
+
 impl Editor {
-    fn status_bar(&mut self, ui: &mut egui::Ui) {
+    fn status_bar(
+        &mut self,
+        ui: &mut egui::Ui,
+        info_collapsed: &mut bool,
+        minimized_items: &[StatusMinimizedItem],
+        restore_floating_ids: &mut Vec<String>,
+    ) {
         self.hud.status_drawn = true;
-        ui.horizontal(|ui| {
-            self.live_status_ui(ui);
-            let sel = self.game.doc.selection.len();
-            if let Some(s) = self.game.play_status() {
-                ui.label(RichText::new(format!("● {s}")).color(theme::current().danger).strong());
-                ui.separator();
-            }
-            let tool_label = if self.builtin_tools.use_roblox(rostudio_core::rostudio_settings::BuiltinTool::Draggers)
-                && self.tool == Tool::None
-            {
-                self.active_roblox_dragger_label().unwrap_or(self.tool.label())
+        let pal = theme::current();
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+
+            // 1. Collapsible Telemetry Section (Left)
+            let (tog_rect, tog_resp) = ui.allocate_exact_size(egui::vec2(22.0, 22.0), egui::Sense::click());
+            let tog_resp = tog_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if *info_collapsed {
+                    "Show status telemetry"
+                } else {
+                    "Hide status telemetry"
+                });
+            let tog_bg = if tog_resp.is_pointer_button_down_on() {
+                pal.tab_active
+            } else if tog_resp.hovered() {
+                pal.pill_hover
             } else {
-                self.tool.label()
+                pal.pill_bg
             };
-            ui.label(RichText::new(format!("{tool_label} tool")).color(theme::current().accent));
-            ui.separator();
-            ui.label(format!("{sel} selected"));
-            ui.separator();
-            ui.label(format!("{} parts", self.game.scene.parts.len()));
-            ui.separator();
-            let p = self.game.cam.pos;
-            ui.label(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z));
-            ui.separator();
-            ui.label(if self.game.snap_move {
-                format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
-            } else {
-                "Snap off".into()
-            });
+            ui.painter().rect_filled(tog_rect, egui::CornerRadius::same(6), tog_bg);
+            ui.painter().rect_stroke(
+                tog_rect,
+                egui::CornerRadius::same(6),
+                egui::Stroke::new(1.0, if tog_resp.hovered() { pal.accent } else { pal.border_subtle }),
+                egui::StrokeKind::Inside,
+            );
+            let tog_icon = if *info_collapsed { "chevron-right" } else { "chevron-left" };
+            rostudio_engine::ti::paint(
+                ui.painter(),
+                egui::Rect::from_center_size(tog_rect.center(), egui::Vec2::splat(13.0)),
+                tog_icon,
+                if tog_resp.hovered() { pal.text } else { pal.text_muted },
+            );
+            if tog_resp.clicked() {
+                *info_collapsed = !*info_collapsed;
+            }
+
+            if !*info_collapsed {
+                self.live_status_ui(ui);
+                let sel = self.game.doc.selection.len();
+                if let Some(s) = self.game.play_status() {
+                    ui.label(RichText::new(format!("● {s}")).size(11.5).color(pal.danger).strong());
+                    status_bar_divider(ui, pal.divider);
+                }
+                let tool_label = if self.builtin_tools.use_roblox(rostudio_core::rostudio_settings::BuiltinTool::Draggers)
+                    && self.tool == Tool::None
+                {
+                    self.active_roblox_dragger_label().unwrap_or(self.tool.label())
+                } else {
+                    self.tool.label()
+                };
+                ui.label(RichText::new(format!("{tool_label} tool")).size(11.5).color(pal.accent));
+                status_bar_divider(ui, pal.divider);
+                ui.label(RichText::new(format!("{sel} selected")).size(11.5).color(pal.text_muted));
+                status_bar_divider(ui, pal.divider);
+                ui.label(RichText::new(format!("{} parts", self.game.scene.parts.len())).size(11.5).color(pal.text_muted));
+                status_bar_divider(ui, pal.divider);
+                let p = self.game.cam.pos;
+                ui.label(
+                    RichText::new(format!("Camera {:.1}, {:.1}, {:.1}", p.x, p.y, p.z))
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+                status_bar_divider(ui, pal.divider);
+                ui.label(
+                    RichText::new(if self.game.snap_move {
+                        format!("Snap {} st / {}°", self.game.move_inc, self.game.rotate_inc)
+                    } else {
+                        "Snap off".into()
+                    })
+                    .size(11.5)
+                    .color(pal.text_muted),
+                );
+            }
+
+            // 3. Right Section (FPS + Crisp VSync Pill) & 2. Middle Swipeable Minimized Icons
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(if self.fps >= 0.5 { format!("{:.0} fps", self.fps) } else { "idle".into() }).color(theme::current().text_dim));
-                ui.separator();
-                let mut vsync = matches!(rostudio_core::rostudio_settings::performance_value("present"), "fifo" | "vsync");
-                let resp = ui
-                    .checkbox(&mut vsync, RichText::new("VSync").small().color(theme::current().text_dim))
+                ui.spacing_mut().item_spacing.x = 5.0;
+
+                // FPS readout
+                ui.label(
+                    RichText::new(if self.fps >= 0.5 { format!("{:.0} fps", self.fps) } else { "idle".into() })
+                        .size(11.5)
+                        .color(pal.text_muted),
+                );
+                status_bar_divider(ui, pal.divider);
+
+                // Crisp VSync pill toggle button
+                let vsync = matches!(rostudio_core::rostudio_settings::performance_value("present"), "fifo" | "vsync");
+                let vsync_font = egui::FontId::proportional(11.5);
+                let vsync_galley = ui.painter().layout_no_wrap(
+                    "VSync".to_string(),
+                    vsync_font,
+                    if vsync { pal.text } else { pal.text_muted },
+                );
+                let dot_space = if vsync { 10.0 } else { 0.0 };
+                let pill_w = 8.0 + dot_space + vsync_galley.size().x + 8.0;
+                let (vrect, vresp) = ui.allocate_exact_size(egui::vec2(pill_w, 22.0), egui::Sense::click());
+                let vresp = vresp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(if vsync {
                         "VSync: On (AutoVsync / FIFO). Click to switch to uncapped AutoNoVsync."
                     } else {
                         "VSync: Off (AutoNoVsync / Uncapped). Click to enable AutoVsync."
                     });
-                if resp.changed() {
+                let vbg = if vresp.is_pointer_button_down_on() {
+                    pal.selection
+                } else if vsync {
+                    if vresp.hovered() { pal.pill_hover } else { pal.tab_active }
+                } else if vresp.hovered() {
+                    pal.pill_hover
+                } else {
+                    pal.pill_bg
+                };
+                let vstroke = if vresp.hovered() {
+                    pal.accent
+                } else if vsync {
+                    pal.border
+                } else {
+                    pal.border_subtle
+                };
+                ui.painter().rect_filled(vrect, egui::CornerRadius::same(6), vbg);
+                ui.painter().rect_stroke(
+                    vrect,
+                    egui::CornerRadius::same(6),
+                    egui::Stroke::new(1.0, vstroke),
+                    egui::StrokeKind::Inside,
+                );
+                let mut text_x = vrect.min.x + 8.0;
+                if vsync {
+                    ui.painter().circle_filled(
+                        egui::pos2(text_x + 3.0, vrect.center().y),
+                        3.0,
+                        pal.success,
+                    );
+                    text_x += dot_space;
+                }
+                ui.painter().galley(
+                    egui::pos2(text_x, vrect.center().y - vsync_galley.size().y * 0.5),
+                    vsync_galley,
+                    if vsync { pal.text } else { pal.text_muted },
+                );
+                if vresp.clicked() {
+                    let next_vsync = !vsync;
                     rostudio_core::rostudio_settings::set_choice(
                         "present",
-                        if vsync { "fifo" } else { "novsync" },
+                        if next_vsync { "fifo" } else { "novsync" },
                         if cfg!(target_os = "android") { "novsync" } else { "mailbox" },
                     );
                     eframe::egui_wgpu::winit::set_runtime_present_mode(crate::offscreen::present_mode(false));
-                    self.info(if vsync {
+                    self.info(if next_vsync {
                         "VSync enabled (AutoVsync)."
                     } else {
                         "VSync disabled (AutoNoVsync / Uncapped)."
                     });
+                }
+
+                // 2. Dedicated Horizontally-Swipeable Minimized Panels Icon Section (Middle)
+                if !minimized_items.is_empty() {
+                    status_bar_divider(ui, pal.divider);
+                    let scroll_w = ui.available_width().max(24.0);
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(scroll_w, 24.0),
+                        egui::Layout::left_to_right(egui::Align::Center),
+                        |ui| {
+                            ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                            egui::ScrollArea::horizontal()
+                                .id_salt("status_minimized_scroll")
+                                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.horizontal_centered(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        let now = ui.input(|i| i.time);
+                                        let screen = ui.ctx().viewport_rect();
+                                        for (idx, item) in minimized_items.iter().enumerate() {
+                                            let (label, icon) = match item {
+                                                StatusMinimizedItem::Docked { label, icon, .. }
+                                                | StatusMinimizedItem::Floating { label, icon, .. } => (label.as_str(), *icon),
+                                            };
+                                            let icon_id = ui.make_persistent_id(("status_min_icon", idx, label));
+                                            let hold_start_id = icon_id.with("hold_start");
+                                            let long_pressed_id = icon_id.with("long_pressed");
+                                            let (r, resp) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::click());
+                                            let resp = resp
+                                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                .on_hover_text(label);
+
+                                            let mut show_hold_tooltip = false;
+                                            if resp.is_pointer_button_down_on() {
+                                                let start = ui.ctx().data_mut(|d| {
+                                                    if let Some(t) = d.get_temp::<f64>(hold_start_id) {
+                                                        t
+                                                    } else {
+                                                        d.insert_temp(hold_start_id, now);
+                                                        d.insert_temp(long_pressed_id, false);
+                                                        now
+                                                    }
+                                                });
+                                                ui.ctx().request_repaint();
+                                                if (now - start) >= 1.5 {
+                                                    ui.ctx().data_mut(|d| d.insert_temp(long_pressed_id, true));
+                                                    show_hold_tooltip = true;
+                                                }
+                                            } else {
+                                                ui.ctx().data_mut(|d| d.remove_temp::<f64>(hold_start_id));
+                                            }
+
+                                            let bg = if resp.is_pointer_button_down_on() {
+                                                pal.tab_active
+                                            } else if resp.hovered() {
+                                                pal.pill_hover
+                                            } else {
+                                                pal.pill_bg
+                                            };
+                                            let stroke_col = if resp.hovered() || show_hold_tooltip {
+                                                pal.accent
+                                            } else {
+                                                pal.border_subtle
+                                            };
+                                            let p = ui.painter();
+                                            p.rect_filled(r, egui::CornerRadius::same(6), bg);
+                                            p.rect_stroke(
+                                                r,
+                                                egui::CornerRadius::same(6),
+                                                egui::Stroke::new(1.0, stroke_col),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            let icon_rect = egui::Rect::from_center_size(r.center(), egui::Vec2::splat(15.0));
+                                            rostudio_engine::ti::paint(
+                                                p,
+                                                icon_rect,
+                                                icon,
+                                                if resp.hovered() || show_hold_tooltip { pal.accent } else { pal.text_muted },
+                                            );
+
+                                            if show_hold_tooltip {
+                                                let tip_painter = ui.ctx().layer_painter(egui::LayerId::new(
+                                                    egui::Order::Tooltip,
+                                                    icon_id.with("tooltip"),
+                                                ));
+                                                let tip_text_col = egui::Color32::from_rgb(0xF4, 0xF5, 0xF8);
+                                                let tip_galley = tip_painter.layout_no_wrap(
+                                                    label.to_string(),
+                                                    egui::FontId::proportional(12.0),
+                                                    tip_text_col,
+                                                );
+                                                let tip_sz = tip_galley.size() + egui::vec2(16.0, 8.0);
+                                                let min_cx = screen.min.x + tip_sz.x * 0.5 + 4.0;
+                                                let max_cx = (screen.max.x - tip_sz.x * 0.5 - 4.0).max(min_cx);
+                                                let cx = r.center().x.clamp(min_cx, max_cx);
+                                                let tip_rect = egui::Rect::from_min_size(
+                                                    egui::pos2(cx - tip_sz.x * 0.5, r.min.y - tip_sz.y - 6.0),
+                                                    tip_sz,
+                                                );
+                                                tip_painter.rect_filled(
+                                                    tip_rect,
+                                                    egui::CornerRadius::same(6),
+                                                    egui::Color32::from_rgb(0x16, 0x18, 0x20),
+                                                );
+                                                tip_painter.rect_stroke(
+                                                    tip_rect,
+                                                    egui::CornerRadius::same(6),
+                                                    egui::Stroke::new(1.0, egui::Color32::from_rgb(0x36, 0x3A, 0x4C)),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                                tip_painter.galley(
+                                                    tip_rect.center() - tip_galley.size() * 0.5,
+                                                    tip_galley,
+                                                    tip_text_col,
+                                                );
+                                            }
+
+                                            if resp.clicked() {
+                                                let was_long_press = ui.ctx().data_mut(|d| {
+                                                    let v = d.get_temp::<bool>(long_pressed_id).unwrap_or(false);
+                                                    d.remove_temp::<bool>(long_pressed_id);
+                                                    v
+                                                });
+                                                if !was_long_press {
+                                                    match item {
+                                                        StatusMinimizedItem::Docked { tab, .. } => {
+                                                            self.ui.restore_requests.push(*tab);
+                                                        }
+                                                        StatusMinimizedItem::Floating { id, .. } => {
+                                                            restore_floating_ids.push(id.clone());
+                                                        }
+                                                    }
+                                                }
+                                            } else if !resp.is_pointer_button_down_on()
+                                                && !ui.input(|i| i.pointer.any_down())
+                                            {
+                                                ui.ctx().data_mut(|d| d.remove_temp::<bool>(long_pressed_id));
+                                            }
+                                        }
+                                    });
+                                });
+                        },
+                    );
                 }
             });
         });
@@ -5987,6 +6258,19 @@ const HIDDEN_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_mill
 const HIDDEN_MCP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl RoStudioApp {
+    /// Unified Android orientation controller across Script Editor portrait mode
+    /// and Assistant portrait fullscreen so neither overrides the other.
+    fn sync_orientation_unified(&mut self, script_active: bool, assistant_fullscreen: bool) {
+        let script_portrait =
+            script_active && self.ed.game.play.is_none() && self.ed.scripts.script_portrait;
+        let want_portrait = script_portrait || (assistant_fullscreen && self.ed.game.play.is_none());
+        if self.last_applied_portrait != Some(want_portrait) {
+            self.last_applied_portrait = Some(want_portrait);
+            #[cfg(target_os = "android")]
+            crate::android::orientation::set_portrait(want_portrait);
+        }
+    }
+
     /// Drives non-visual work between frames: idle plugin/audio ticks, plus hidden-window
     /// simulation, Team Create sync, and background MCP execution when no frames are presented.
     pub fn tick_between_frames(&mut self, now: Instant, hidden: bool) -> Option<Instant> {
@@ -6700,7 +6984,6 @@ impl RoStudioApp {
         // The Start Page replaces the editor's chrome until something opens.
         if ed.start_page_ui(ui) {
             ed.virtual_mouse.show(&ctx, egui::Rect::NOTHING, true, &mut ed.game.touch.zones);
-            ed.sync_orientation(false);
             ed.confirm_ui(&ctx);
             ed.import_error_modal(&ctx);
             ed.local_load_modal(&ctx);
@@ -6719,6 +7002,7 @@ impl RoStudioApp {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
             let _ = ed;
+            self.sync_orientation_unified(false, false);
             self.paint_obsidian_loading_overlay(&ctx);
             self.publish_accessibility_nodes(&ctx);
             #[cfg(target_os = "android")]
@@ -6742,7 +7026,8 @@ impl RoStudioApp {
         ed.shortcuts(&ctx);
         let script_active = ed.is_script_maximized()
             || matches!(self.dock.find_active_focused(), Some((_, Tab::Script(_))));
-        self.ed.sync_orientation(script_active);
+        let assistant_fullscreen = self.ed.is_assistant_fullscreen() && self.ed.game.play.is_none();
+        self.sync_orientation_unified(script_active, assistant_fullscreen);
         if self.ed.is_script_maximized() {
             #[cfg(target_os = "android")]
             let top_notch: i8 = {
@@ -6789,6 +7074,58 @@ impl RoStudioApp {
                     self.ed.game.touch.zones.direct_drag.push(sr);
                 }
                 self.keyboard.end_frame(&ctx, false, self.ed.scripts.portrait_bar_keep_kb);
+            }
+            self.watchdog.complete();
+            return;
+        }
+        if self.ed.is_assistant_fullscreen() && self.ed.game.play.is_none() {
+            self.ed.assistant_tick(&ctx);
+            self.ed.mcp_tick(&ctx);
+            #[cfg(target_os = "android")]
+            let top_notch: i8 = {
+                let screen = ctx.viewport_rect();
+                let mode = rostudio_core::rostudio_settings::display_cutout_mode();
+                let already_padded = if mode == "safe_pad" {
+                    let ppp = ctx.pixels_per_point().max(0.5);
+                    (crate::android::jni::display_cutout_insets()[1].max(0) as f32) / ppp
+                } else {
+                    0.0
+                };
+                if screen.height() > screen.width() && mode != "fullscreen_ignore" {
+                    (self.android_insets.0[1].max(24.0) - already_padded)
+                        .max(0.0)
+                        .round()
+                        .clamp(0.0, i8::MAX as f32) as i8
+                } else {
+                    0
+                }
+            };
+            #[cfg(not(target_os = "android"))]
+            let top_notch: i8 = 0;
+            // `self.keyboard.shrink(ui)` already ran on the root `ui` above so the
+            // fullscreen Assistant layout shifts cleanly above the Android keyboard.
+            egui::CentralPanel::default()
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::current().canvas)
+                        .inner_margin(egui::Margin { top: top_notch, left: 0, right: 0, bottom: 0 }),
+                )
+                .show(ui, |ui| {
+                    self.ed.assistant_ui(ui);
+                });
+            self.ed.game.touch.zones.viewport = egui::Rect::NOTHING;
+            self.ed.game.touch.zones.frame = self.ed.game.frame_no;
+            #[cfg(target_os = "android")]
+            {
+                crate::android::clipboard::after_frame(&ctx);
+                self.text_menu.end_frame(&ctx);
+                let want = crate::android::keyboard::wanted(&ctx, false);
+                self.text_bar.end_frame(&ctx, &self.keyboard, want);
+                self.ed.game.touch.zones.direct_drag.clear();
+                if let Some(sr) = self.text_bar.slider_rect {
+                    self.ed.game.touch.zones.direct_drag.push(sr);
+                }
+                self.keyboard.end_frame(&ctx, false, false);
             }
             self.watchdog.complete();
             return;
@@ -6880,17 +7217,8 @@ impl RoStudioApp {
                 // Keep ribbon color popup interactive even while the ribbon is collapsed.
                 ed.ribbon_color_popup(&ctx);
             }
-            let status_resp = egui::Panel::bottom("status")
-                .frame(
-                    egui::Frame::new()
-                        .fill(theme::current().bar)
-                        .inner_margin(egui::Margin::symmetric(10, 4)),
-                )
-                .show(ui, |ui| ed.status_bar(ui));
-            let sr = status_resp.response.rect;
-            ui.painter().hline(sr.x_range(), sr.min.y, egui::Stroke::new(1.0, theme::current().divider));
-            // Keep any currently-open tab out of minimized_tabs, and surface missing
-            // default panels on their corresponding side-edge collapse rails.
+            // Keep any currently-open tab out of minimized_tabs, and collect all minimized
+            // panels (from every side) into the swipeable icon strip inside the bottom status bar.
             let is_tab_open = |t: &Tab| {
                 self.dock.find_tab(t).is_some()
                     || self.panels.popped.iter().any(|w| w.dock.find_tab(t).is_some())
@@ -6914,231 +7242,48 @@ impl RoStudioApp {
                 Vec::new()
             };
 
-            let mut restore_floating_ids: Vec<String> = Vec::new();
-            // Side-Edge Collapsible Icon Rails (hidden in Plugin Mode and Play mode).
+            let mut minimized_items: Vec<StatusMinimizedItem> = Vec::new();
             if !self.ed.plugin_mode && self.ed.game.play.is_none() {
-                enum RailEntry {
-                    Docked { tab: Tab, label: String, icon: &'static str },
-                    Floating { id: String, label: String, icon: &'static str },
-                }
-                let mut left_items: Vec<RailEntry> = Vec::new();
-                let mut right_items: Vec<RailEntry> = Vec::new();
-                let mut bottom_items: Vec<RailEntry> = Vec::new();
-
                 for tab in &tray_tabs {
                     let label = match *tab {
                         Tab::Plugin(n) => self.ed.plugin_widget_title(n),
                         _ => tab.title().to_string(),
                     };
-                    let entry = RailEntry::Docked { tab: *tab, label, icon: tab.icon_name() };
-                    match self.panels.rail_side_for(tab) {
-                        crate::panels::RailSide::Left => left_items.push(entry),
-                        crate::panels::RailSide::Right => right_items.push(entry),
-                        crate::panels::RailSide::Bottom => bottom_items.push(entry),
-                    }
+                    minimized_items.push(StatusMinimizedItem::Docked {
+                        tab: *tab,
+                        label,
+                        icon: tab.icon_name(),
+                    });
                 }
-                for (id, title, tab, side) in &min_floating {
-                    let entry = RailEntry::Floating {
+                for (id, title, tab, _side) in &min_floating {
+                    minimized_items.push(StatusMinimizedItem::Floating {
                         id: id.clone(),
                         label: title.clone(),
                         icon: tab.icon_name(),
-                    };
-                    match side {
-                        crate::panels::RailSide::Left => left_items.push(entry),
-                        crate::panels::RailSide::Right => right_items.push(entry),
-                        crate::panels::RailSide::Bottom => bottom_items.push(entry),
-                    }
+                    });
                 }
-
-                let pal = theme::current();
-
-                // Bottom-Left Corner Tab Strip (compact ~24px height).
-                if !bottom_items.is_empty() {
-                    let rail_resp = egui::Panel::bottom("bottom_collapse_rail")
-                        .exact_size(24.0)
-                        .resizable(false)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(6, 2)),
-                        )
-                        .show(ui, |ui| {
-                            egui::ScrollArea::horizontal()
-                                .id_salt("bottom_collapse_rail_scroll")
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for item in &bottom_items {
-                                            let (label, icon) = match item {
-                                                RailEntry::Docked { label, icon, .. }
-                                                | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
-                                            };
-                                            let font = egui::FontId::proportional(11.5);
-                                            let text_w = ui.fonts_mut(|f| {
-                                                f.layout_no_wrap(label.to_string(), font.clone(), pal.text).size().x
-                                            });
-                                            let chip_sz = egui::vec2(text_w + 26.0, 20.0);
-                                            let (r, resp) = ui.allocate_exact_size(chip_sz, egui::Sense::click());
-                                            let resp = resp.on_hover_text(format!("Restore {label}"));
-                                            let bg = if resp.is_pointer_button_down_on() {
-                                                pal.tab_active
-                                            } else if resp.hovered() {
-                                                pal.pill_hover
-                                            } else {
-                                                pal.pill_bg
-                                            };
-                                            let p = ui.painter();
-                                            p.rect_filled(r, egui::CornerRadius::same(4), bg);
-                                            p.rect_stroke(
-                                                r,
-                                                egui::CornerRadius::same(4),
-                                                egui::Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border_subtle }),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            let icon_r = egui::Rect::from_center_size(
-                                                egui::pos2(r.min.x + 11.0, r.center().y),
-                                                egui::Vec2::splat(13.0),
-                                            );
-                                            rostudio_engine::ti::paint(
-                                                p,
-                                                icon_r,
-                                                icon,
-                                                if resp.hovered() { pal.accent } else { pal.text_muted },
-                                            );
-                                            p.text(
-                                                egui::pos2(r.min.x + 21.0, r.center().y),
-                                                egui::Align2::LEFT_CENTER,
-                                                label,
-                                                font,
-                                                if resp.hovered() { pal.text } else { pal.text_muted },
-                                            );
-                                            if resp.clicked() {
-                                                match item {
-                                                    RailEntry::Docked { tab, .. } => self.ed.ui.restore_requests.push(*tab),
-                                                    RailEntry::Floating { id, .. } => restore_floating_ids.push(id.clone()),
-                                                }
-                                            }
-                                        }
-                                    });
-                                });
-                        });
-                    let rr = rail_resp.response.rect;
-                    ui.painter().hline(rr.x_range(), rr.min.y, egui::Stroke::new(1.0, pal.divider));
-                    self.ed.game.touch.zones.ui.push(rr);
-                }
-
-                // Left Edge Icon Rail (~34px wide).
-                if !left_items.is_empty() {
-                    let rail_resp = egui::Panel::left("left_collapse_rail")
-                        .exact_size(34.0)
-                        .resizable(false)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(3, 6)),
-                        )
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                for item in &left_items {
-                                    let (label, icon) = match item {
-                                        RailEntry::Docked { label, icon, .. }
-                                        | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
-                                    };
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
-                                    let resp = resp.on_hover_text(format!("Restore {label}"));
-                                    let bg = if resp.is_pointer_button_down_on() {
-                                        pal.tab_active
-                                    } else if resp.hovered() {
-                                        pal.pill_hover
-                                    } else {
-                                        pal.pill_bg
-                                    };
-                                    let p = ui.painter();
-                                    p.rect_filled(r, egui::CornerRadius::same(6), bg);
-                                    p.rect_stroke(
-                                        r,
-                                        egui::CornerRadius::same(6),
-                                        egui::Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border_subtle }),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    rostudio_engine::ti::paint(
-                                        p,
-                                        r.shrink(5.0),
-                                        icon,
-                                        if resp.hovered() { pal.accent } else { pal.text },
-                                    );
-                                    if resp.clicked() {
-                                        match item {
-                                            RailEntry::Docked { tab, .. } => self.ed.ui.restore_requests.push(*tab),
-                                            RailEntry::Floating { id, .. } => restore_floating_ids.push(id.clone()),
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    let rr = rail_resp.response.rect;
-                    ui.painter().vline(rr.max.x, rr.y_range(), egui::Stroke::new(1.0, pal.divider));
-                    self.ed.game.touch.zones.ui.push(rr);
-                }
-
-                // Right Edge Icon Rail (~34px wide).
-                if !right_items.is_empty() {
-                    let rail_resp = egui::Panel::right("right_collapse_rail")
-                        .exact_size(34.0)
-                        .resizable(false)
-                        .frame(
-                            egui::Frame::new()
-                                .fill(pal.bar)
-                                .inner_margin(egui::Margin::symmetric(3, 6)),
-                        )
-                        .show(ui, |ui| {
-                            ui.vertical_centered(|ui| {
-                                ui.spacing_mut().item_spacing.y = 6.0;
-                                for item in &right_items {
-                                    let (label, icon) = match item {
-                                        RailEntry::Docked { label, icon, .. }
-                                        | RailEntry::Floating { label, icon, .. } => (label.as_str(), *icon),
-                                    };
-                                    let (r, resp) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::click());
-                                    let resp = resp.on_hover_text(format!("Restore {label}"));
-                                    let bg = if resp.is_pointer_button_down_on() {
-                                        pal.tab_active
-                                    } else if resp.hovered() {
-                                        pal.pill_hover
-                                    } else {
-                                        pal.pill_bg
-                                    };
-                                    let p = ui.painter();
-                                    p.rect_filled(r, egui::CornerRadius::same(6), bg);
-                                    p.rect_stroke(
-                                        r,
-                                        egui::CornerRadius::same(6),
-                                        egui::Stroke::new(1.0, if resp.hovered() { pal.accent } else { pal.border_subtle }),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    rostudio_engine::ti::paint(
-                                        p,
-                                        r.shrink(5.0),
-                                        icon,
-                                        if resp.hovered() { pal.accent } else { pal.text },
-                                    );
-                                    if resp.clicked() {
-                                        match item {
-                                            RailEntry::Docked { tab, .. } => self.ed.ui.restore_requests.push(*tab),
-                                            RailEntry::Floating { id, .. } => restore_floating_ids.push(id.clone()),
-                                        }
-                                    }
-                                }
-                            });
-                        });
-                    let rr = rail_resp.response.rect;
-                    ui.painter().vline(rr.min.x, rr.y_range(), egui::Stroke::new(1.0, pal.divider));
-                    self.ed.game.touch.zones.ui.push(rr);
-                }
-
             }
+
+            let mut restore_floating_ids: Vec<String> = Vec::new();
+            let status_resp = egui::Panel::bottom("status")
+                .exact_size(30.0)
+                .resizable(false)
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::current().bar)
+                        .inner_margin(egui::Margin::symmetric(8, 3)),
+                )
+                .show(ui, |ui| {
+                    self.ed.status_bar(
+                        ui,
+                        &mut self.status_info_collapsed,
+                        &minimized_items,
+                        &mut restore_floating_ids,
+                    );
+                });
+            let sr = status_resp.response.rect;
+            ui.painter().hline(sr.x_range(), sr.min.y, egui::Stroke::new(1.0, theme::current().divider));
+            self.ed.game.touch.zones.ui.push(sr);
             if !restore_floating_ids.is_empty() {
                 ctx.data_mut(|d| {
                     d.insert_temp(egui::Id::new("rostudio_restore_floating_ids"), restore_floating_ids);
@@ -7151,7 +7296,7 @@ impl RoStudioApp {
             self.ed.set_script_maximized(None);
             self.ed.scripts.portrait_bar_keep_kb = false;
             self.ed.scripts.portrait_bar_keep_kb_frames = 0;
-            self.ed.sync_orientation(false);
+            self.sync_orientation_unified(false, false);
             if let Some(loc) = self.dock.find_tab(&Tab::Viewport) {
                 let _ = self.dock.set_active_tab(loc);
             }
@@ -7444,7 +7589,7 @@ impl RoStudioApp {
                     w.focus = true;
                 }
                 (None, true) => {
-                    if self.panels.restore_window(&self.dock, tab) {
+                    if tab != Tab::Assistant && self.panels.restore_window(&self.dock, tab) {
                         // Restored the hidden panel in its original OS window.
                     } else if matches!(tab, Tab::Plugin(_))
                         && (cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows())
@@ -7905,7 +8050,7 @@ impl RoStudioApp {
         // (Shift+F5 stops, and the game's keys)
         ed.shortcuts(ctx);
         // (the dock's 3D view tab is the one drawn here: the same state)
-        ed.sync_orientation(false);
+        self.sync_orientation_unified(false, false);
         self.ed.ui.viewport_hidden = false;
         self.ed.mobile_window_rects.clear();
         if let Some(vm_r) = self.ed.virtual_mouse.active_rect() {
