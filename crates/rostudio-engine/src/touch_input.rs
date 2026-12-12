@@ -82,6 +82,9 @@ const HANDLE_HOVER_DEFER_MAX: Duration = Duration::from_millis(60);
 /// Movement distance (points) before `HOLD` that distinguishes a slow UI panel scroll
 /// from a motionless hold-then-drag.
 const UI_SLOW_SCROLL_DETECT: f32 = 4.0;
+/// Maximum finger wobble (points) allowed during a steady hold on a `hold_drag`
+/// item (Toolbox card or movable Explorer row) before it is treated as a scroll.
+const HOLD_DRAG_TOLERANCE: f32 = 10.0;
 /// Still for this long on the chrome: a right click (a context menu).
 pub const LONG_PRESS: Duration = Duration::from_millis(mech::TOUCH_LONG_PRESS_MS);
 /// A fling slower than this (points / s) stops.
@@ -159,6 +162,88 @@ pub struct Zones {
 impl Default for Zones {
     fn default() -> Self {
         Self { viewport: Rect::NOTHING, playing: false, game: false, ui: Vec::new(), direct_drag: Vec::new(), core_scroll: Vec::new(), stick: None, jump: None, handle_hover: false, joystick: None, joystick_touch: None, plugin_exclusive_mouse: false, virtual_mouse_pad: None, virtual_mouse_pill: None, frame: 0 }
+    }
+}
+
+/// Frame-tagged screen rects of UI items that support touch hold-then-drag
+/// (e.g. Toolbox item cards and movable Explorer tree rows). Stored in egui
+/// context temp data so stale rects expire automatically without changing `Zones`.
+#[derive(Clone, Default)]
+struct HoldDragZones {
+    frame: u64,
+    rects: Vec<Rect>,
+}
+
+/// One-shot trigger emitted by [`Touch::filter`] when a steady touch hold on a
+/// registered `hold_drag` rect satisfies [`HOLD`] and enters [`Mode::Press`].
+#[derive(Clone, Copy)]
+struct HoldDragTrigger {
+    frame: u64,
+    pos: Pos2,
+}
+
+fn hold_drag_zones_id() -> egui::Id {
+    egui::Id::new("rostudio_touch_hold_drag_zones")
+}
+
+fn hold_drag_trigger_id() -> egui::Id {
+    egui::Id::new("rostudio_touch_hold_drag_trigger")
+}
+
+/// Registers a screen-space rect that supports touch hold-then-drag (Toolbox cards,
+/// movable Explorer rows). Normal swipes still scroll smoothly via `MouseWheel`;
+/// holding steady for [`HOLD`] within `HOLD_DRAG_TOLERANCE` enters `Mode::Press`
+/// and signals [`take_hold_drag_triggered`].
+pub fn register_hold_drag_rect(ctx: &egui::Context, rect: Rect) {
+    if !rect.is_positive() {
+        return;
+    }
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        let zones = d.get_temp_mut_or_default::<HoldDragZones>(hold_drag_zones_id());
+        if zones.frame != frame {
+            zones.frame = frame;
+            zones.rects.clear();
+        }
+        zones.rects.push(rect);
+    });
+}
+
+fn is_in_hold_drag(ctx: &egui::Context, pos: Pos2) -> bool {
+    let cur = ctx.cumulative_frame_nr();
+    ctx.data(|d| {
+        d.get_temp::<HoldDragZones>(hold_drag_zones_id())
+            .is_some_and(|z| cur.saturating_sub(z.frame) <= 1 && z.rects.iter().any(|r| r.contains(pos)))
+    })
+}
+
+fn mark_hold_drag_triggered(ctx: &egui::Context, pos: Pos2) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|d| {
+        d.insert_temp(hold_drag_trigger_id(), HoldDragTrigger { frame, pos });
+    });
+}
+
+/// Consumes and returns the touch-down position if [`Touch::filter`] just promoted
+/// a steady hold inside a registered `hold_drag` rect into `Mode::Press` and
+/// `predicate(pos)` matches the caller's widget rect.
+pub fn take_hold_drag_triggered(
+    ctx: &egui::Context,
+    predicate: impl FnOnce(Pos2) -> bool,
+) -> Option<Pos2> {
+    let cur = ctx.cumulative_frame_nr();
+    let pos = ctx.data(|d| {
+        d.get_temp::<HoldDragTrigger>(hold_drag_trigger_id())
+            .filter(|t| cur.saturating_sub(t.frame) <= 1)
+            .map(|t| t.pos)
+    })?;
+    if predicate(pos) {
+        ctx.data_mut(|d| {
+            d.remove::<HoldDragTrigger>(hold_drag_trigger_id());
+        });
+        Some(pos)
+    } else {
+        None
     }
 }
 
@@ -818,7 +903,12 @@ impl Touch {
                     Mode::Pending => {
                         let dist = (pos - p.start).length();
                         let elapsed = now.duration_since(p.since);
-                        if !p.in_view && elapsed < HOLD && dist >= UI_SLOW_SCROLL_DETECT {
+                        let slow_scroll_thresh = if !p.in_view && is_in_hold_drag(ctx, p.start) {
+                            HOLD_DRAG_TOLERANCE
+                        } else {
+                            UI_SLOW_SCROLL_DETECT
+                        };
+                        if !p.in_view && elapsed < HOLD && dist >= slow_scroll_thresh {
                             p.moved_before_hold = true;
                         }
                         // Immediately lock into gizmo drag once `handle_hover` becomes true
@@ -891,12 +981,21 @@ impl Touch {
                                     out.push(Event::PointerMoved(pos));
                                     p.mode = Mode::Look;
                                 }
-                            } else if in_direct {
-                                // Explicit direct_drag handle (slider/splitter/title bar).
+                            } else if in_direct
+                                || (elapsed >= HOLD
+                                    && !p.moved_before_hold
+                                    && !egui::Popup::is_any_open(ctx)
+                                    && is_in_hold_drag(ctx, p.start))
+                            {
+                                // Explicit direct_drag handle (slider/splitter/title bar), or
+                                // motionless hold >= HOLD on a hold_drag item (Toolbox card / Explorer row).
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Primary, true));
                                 out.push(Event::PointerMoved(pos));
                                 p.mode = Mode::Press;
+                                if !in_direct {
+                                    mark_hold_drag_triggered(ctx, p.start);
+                                }
                             } else {
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(wheel(Vec2::ZERO, TouchPhase::Start));
@@ -1076,6 +1175,24 @@ impl Touch {
                         out.push(Event::PointerMoved(p.pos));
                         p.mode = Mode::Look;
                     }
+                } else if !p.in_view
+                    && held >= HOLD
+                    && !p.moved_before_hold
+                    && (p.pos - p.start).length() <= HOLD_DRAG_TOLERANCE
+                    && !egui::Popup::is_any_open(ctx)
+                    && is_in_hold_drag(ctx, p.start)
+                {
+                    // Steady hold >= HOLD on a hold_drag item (Toolbox card or movable
+                    // Explorer row): immediately enter Primary press and signal the
+                    // widget so drag-and-drop ghost feedback appears right away.
+                    out.push(Event::PointerMoved(p.start));
+                    out.push(button(p.start, PointerButton::Primary, true));
+                    if p.pos != p.start {
+                        out.push(Event::PointerMoved(p.pos));
+                    }
+                    p.mode = Mode::Press;
+                    mark_hold_drag_triggered(ctx, p.start);
+                    ctx.request_repaint();
                 } else if !p.in_view && held >= LONG_PRESS {
                     // On the chrome a still finger is a right click where
                     // it landed (context menus); the press for a drag waits
@@ -1088,7 +1205,11 @@ impl Touch {
                 } else if p.in_view && (p.pos - p.start).length() > SLOP {
                     ctx.request_repaint();
                 } else {
-                    let next = if p.in_view { HOLD } else { LONG_PRESS };
+                    let hold_drag_eligible = !p.in_view
+                        && !p.moved_before_hold
+                        && !egui::Popup::is_any_open(ctx)
+                        && is_in_hold_drag(ctx, p.start);
+                    let next = if p.in_view || hold_drag_eligible { HOLD } else { LONG_PRESS };
                     ctx.request_repaint_after(next.saturating_sub(held).max(Duration::from_millis(16)));
                 }
             }
@@ -1869,6 +1990,41 @@ mod tests {
         let next = run(&mut t, &ctx, vec![]);
         assert!(matches!(next.first(), Some(Event::MouseWheel { phase: TouchPhase::End, .. })), "{next:?}");
         assert!(next.iter().any(|e| matches!(e, Event::PointerGone)), "{next:?}");
+    }
+
+    #[test]
+    fn hold_drag_rect_promotes_steady_hold_to_primary_drag_while_swipe_still_scrolls() {
+        let ctx = egui::Context::default();
+        let card = Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(120.0, 120.0));
+
+        // 1. Immediate swipe over a hold_drag rect still scrolls smoothly.
+        let mut t = Touch::default();
+        register_hold_drag_rect(&ctx, card);
+        let at = Pos2::new(40.0, 40.0);
+        run(&mut t, &ctx, vec![touch(1, TouchPhase::Start, at)]);
+        let out = run(&mut t, &ctx, vec![touch(1, TouchPhase::Move, Pos2::new(40.0, 80.0))]);
+        assert_eq!(t.mode(), Some(Mode::Scroll));
+        assert!(buttons(&out).is_empty(), "{out:?}");
+        assert!(out.iter().any(|e| matches!(e, Event::MouseWheel { phase: TouchPhase::Move, .. })), "{out:?}");
+        assert!(take_hold_drag_triggered(&ctx, |p| card.contains(p)).is_none());
+
+        // 2. Steady hold >= HOLD within tolerance promotes to Mode::Press and sets trigger.
+        let mut t2 = Touch::default();
+        register_hold_drag_rect(&ctx, card);
+        run(&mut t2, &ctx, vec![touch(2, TouchPhase::Start, at)]);
+        // Slight finger wobble (< 10px) must not cancel the hold.
+        run(&mut t2, &ctx, vec![touch(2, TouchPhase::Move, Pos2::new(45.0, 44.0))]);
+        std::thread::sleep(HOLD + Duration::from_millis(25));
+        let out = run(&mut t2, &ctx, vec![]);
+        assert_eq!(t2.mode(), Some(Mode::Press), "steady hold on hold_drag rect must enter Mode::Press");
+        assert_eq!(buttons(&out), vec![(PointerButton::Primary, true)], "{out:?}");
+        assert_eq!(take_hold_drag_triggered(&ctx, |p| card.contains(p)), Some(at));
+        // Subsequent finger motion emits PointerMoved, not MouseWheel.
+        let move_out = run(&mut t2, &ctx, vec![touch(2, TouchPhase::Move, Pos2::new(300.0, 200.0))]);
+        assert!(move_out.iter().any(|e| matches!(e, Event::PointerMoved(p) if *p == Pos2::new(300.0, 200.0))), "{move_out:?}");
+        assert!(!move_out.iter().any(|e| matches!(e, Event::MouseWheel { .. })), "{move_out:?}");
+        let end_out = run(&mut t2, &ctx, vec![touch(2, TouchPhase::End, Pos2::new(300.0, 200.0))]);
+        assert_eq!(buttons(&end_out), vec![(PointerButton::Primary, false)], "{end_out:?}");
     }
 
     #[test]

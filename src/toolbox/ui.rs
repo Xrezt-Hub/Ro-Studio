@@ -86,6 +86,11 @@ pub struct UiState {
     pub inv_draft: String,
     pub inv_draft_synced: bool,
     pub inv_debounce_at: Option<std::time::Instant>,
+    /// Pending steady-hold drag candidate on a Toolbox card/row: `(asset_id, start_pos, since)`.
+    pub drag_hold: Option<(u64, Pos2, std::time::Instant)>,
+    /// Set once a card drag starts on the current press so lifting the pointer
+    /// never also fires a stray tap-to-insert click.
+    pub drag_suppress_click: bool,
 }
 
 /// Column counts the store drew (per kind of row), and the panel width.
@@ -166,6 +171,9 @@ fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
 fn allow_card_drag() -> bool {
     !cfg!(target_os = "android") || rostudio_engine::touch_input::kbm_active()
 }
+
+const CARD_HOLD_DRAG_S: f32 = 0.32;
+const CARD_HOLD_MOVE_TOLERANCE: f32 = 10.0;
 
 fn card_sense(allow_drag: bool) -> Sense {
     if allow_drag { Sense::click_and_drag() } else { Sense::click() }
@@ -336,6 +344,10 @@ impl Editor {
         self.toolbox_inserts_line(ui, &mut cmds);
         self.toolbox_dialogs(ui.ctx(), &mut cmds);
         self.toolbox_drag_ghost(ui.ctx());
+        if !ui.ctx().input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.toolbox.ui.drag_hold = None;
+            self.toolbox.ui.drag_suppress_click = false;
+        }
         for c in cmds {
             self.toolbox_cmd(ui.ctx(), c);
         }
@@ -626,7 +638,11 @@ impl Editor {
     /// (across hiding and restarts) and reports when the end is near.
     fn scroll_view(&mut self, ui: &mut egui::Ui, add: impl FnOnce(&mut Self, &mut egui::Ui, Rect) -> ()) -> bool {
         let key = self.view_key();
-        let mut sa = egui::ScrollArea::vertical().id_salt(("tbscroll", key.clone())).auto_shrink([false, false]).scroll_source(toolbox_scroll_source());
+        let mut ss = toolbox_scroll_source();
+        if egui::DragAndDrop::has_payload_of_type::<ToolboxDrag>(ui.ctx()) {
+            ss.drag = egui::scroll_area::DragScroll::Never;
+        }
+        let mut sa = egui::ScrollArea::vertical().id_salt(("tbscroll", key.clone())).auto_shrink([false, false]).scroll_source(ss);
         if self.toolbox.ui.scroll_to_top {
             sa = sa.vertical_scroll_offset(0.0);
             self.toolbox.ui.scroll_to_top = false;
@@ -1147,10 +1163,11 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if allow_drag && resp.drag_started() {
-            egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
-        }
-        if resp.clicked() {
+        self.handle_card_drag(ui, id, r, &resp, allow_drag);
+        if resp.clicked()
+            && !self.toolbox.ui.drag_suppress_click
+            && !egui::DragAndDrop::has_payload_of_type::<ToolboxDrag>(ui.ctx())
+        {
             cmds.push(Cmd::Insert(id));
         }
         if resp.secondary_clicked() {
@@ -1203,10 +1220,15 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if allow_drag && resp.drag_started() {
-            egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
+        if !pb.hovered() && !pb.is_pointer_button_down_on() {
+            self.handle_card_drag(ui, id, r, &resp, allow_drag);
         }
-        if resp.clicked() && !pb.clicked() && !pb.hovered() {
+        if resp.clicked()
+            && !pb.clicked()
+            && !pb.hovered()
+            && !self.toolbox.ui.drag_suppress_click
+            && !egui::DragAndDrop::has_payload_of_type::<ToolboxDrag>(ui.ctx())
+        {
             cmds.push(Cmd::Insert(id));
         }
         if resp.secondary_clicked() {
@@ -1866,10 +1888,11 @@ impl Editor {
                             ui.painter().rect_stroke(r.expand(1.0), 8.0, Stroke::new(1.5, pal.accent), StrokeKind::Outside);
                         }
                         self.toolbox.ui.card_rects.push((id, resp.rect));
-                        if allow_drag && resp.drag_started() {
-                            egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
-                        }
-                        if resp.clicked() {
+                        self.handle_card_drag(ui, id, r, &resp, allow_drag);
+                        if resp.clicked()
+                            && !self.toolbox.ui.drag_suppress_click
+                            && !egui::DragAndDrop::has_payload_of_type::<ToolboxDrag>(ui.ctx())
+                        {
                             cmds.push(Cmd::Insert(id));
                         }
                         let tip = format!("{}\n{} · {}", a.name, kind.noun(), id);
@@ -2097,15 +2120,108 @@ impl Editor {
         });
     }
 
+    /// Handles both desktop immediate drag and touch/pointer hold-to-drag (~320ms)
+    /// for Toolbox cards and audio rows so dragging into the 3D viewport or Explorer
+    /// works cleanly on Android touch without breaking vertical scroll swipes.
+    fn handle_card_drag(
+        &mut self,
+        ui: &egui::Ui,
+        id: u64,
+        r: Rect,
+        resp: &egui::Response,
+        allow_drag: bool,
+    ) {
+        let ctx = ui.ctx();
+        let any_payload = egui::DragAndDrop::has_any_payload(ctx);
+        if !any_payload && !egui::Popup::is_any_open(ctx) {
+            let vis = r.intersect(ui.clip_rect());
+            if vis.is_positive() {
+                rostudio_engine::touch_input::register_hold_drag_rect(ctx, vis);
+            }
+        }
+        if allow_drag && resp.drag_started() {
+            egui::DragAndDrop::set_payload(ctx, ToolboxDrag(id));
+            self.toolbox.ui.drag_hold = None;
+            self.toolbox.ui.drag_suppress_click = true;
+            return;
+        }
+        if !any_payload
+            && rostudio_engine::touch_input::take_hold_drag_triggered(ctx, |pos| r.contains(pos)).is_some()
+        {
+            egui::DragAndDrop::set_payload(ctx, ToolboxDrag(id));
+            self.toolbox.ui.drag_hold = None;
+            self.toolbox.ui.drag_suppress_click = true;
+            ctx.request_repaint();
+            return;
+        }
+        if !any_payload && resp.is_pointer_button_down_on() {
+            if let Some(pos) = ctx.pointer_latest_pos() {
+                match self.toolbox.ui.drag_hold {
+                    Some((cid, start, since)) if cid == id => {
+                        if (pos - start).length() > CARD_HOLD_MOVE_TOLERANCE {
+                            self.toolbox.ui.drag_hold = None;
+                        } else if since.elapsed().as_secs_f32() >= CARD_HOLD_DRAG_S {
+                            egui::DragAndDrop::set_payload(ctx, ToolboxDrag(id));
+                            self.toolbox.ui.drag_hold = None;
+                            self.toolbox.ui.drag_suppress_click = true;
+                            ctx.request_repaint();
+                        } else {
+                            ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                        }
+                    }
+                    _ => {
+                        self.toolbox.ui.drag_hold = Some((id, pos, std::time::Instant::now()));
+                        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                }
+            }
+        } else if self.toolbox.ui.drag_hold.is_some_and(|(cid, _, _)| cid == id)
+            && !resp.is_pointer_button_down_on()
+        {
+            self.toolbox.ui.drag_hold = None;
+        }
+    }
+
     fn toolbox_drag_ghost(&mut self, ctx: &egui::Context) {
         let Some(p) = egui::DragAndDrop::payload::<ToolboxDrag>(ctx) else { return };
-        let Some(pos) = ctx.pointer_hover_pos() else { return };
-        let t = self.toolbox.thumbs.get(p.0, thumbs::SIZE);
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tbdragghost")));
-        let r = Rect::from_min_size(pos + Vec2::new(8.0, 8.0), Vec2::splat(56.0));
-        painter.rect_filled(r, 4.0, current_pal().card.gamma_multiply(0.9));
-        if let Thumb::Ready(t) = t {
-            painter.image(t.id(), r.shrink(3.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(0.86));
+        if let Some(pos) = ctx.pointer_hover_pos().or_else(|| ctx.pointer_latest_pos()) {
+            let pal = current_pal();
+            let t = self.toolbox.thumbs.get(p.0, thumbs::SIZE);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("tbdragghost")));
+            let offset = if cfg!(target_os = "android") && !rostudio_engine::touch_input::kbm_active() {
+                Vec2::new(10.0, -68.0)
+            } else {
+                Vec2::new(10.0, 10.0)
+            };
+            let screen = ctx.content_rect();
+            let card_sz = Vec2::splat(58.0);
+            let min = Pos2::new(
+                (pos.x + offset.x).clamp(screen.min.x + 4.0, (screen.max.x - card_sz.x - 4.0).max(screen.min.x + 4.0)),
+                (pos.y + offset.y).clamp(screen.min.y + 4.0, (screen.max.y - card_sz.y - 4.0).max(screen.min.y + 4.0)),
+            );
+            let r = Rect::from_min_size(min, card_sz);
+            painter.rect_filled(r, 6.0, pal.popup_bg.gamma_multiply(0.95));
+            painter.rect_stroke(r, 6.0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+            if let Thumb::Ready(t) = t {
+                painter.image(t.id(), r.shrink(4.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE.gamma_multiply(0.92));
+            } else {
+                icon(&painter, r.shrink(14.0), "box", pal.accent);
+            }
+            if let Some(a) = self.toolbox.asset(p.0) {
+                if !a.name.is_empty() {
+                    let galley = painter.layout_no_wrap(
+                        a.name.chars().take(24).collect(),
+                        FontId::proportional(11.5),
+                        pal.text,
+                    );
+                    let pill_w = galley.size().x + 12.0;
+                    let pill_h = galley.size().y + 6.0;
+                    let pill_r = Rect::from_min_size(Pos2::new(r.min.x, r.max.y + 3.0), Vec2::new(pill_w, pill_h));
+                    painter.rect_filled(pill_r, 4.0, pal.popup_bg.gamma_multiply(0.94));
+                    painter.rect_stroke(pill_r, 4.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                    painter.galley(Pos2::new(pill_r.min.x + 6.0, pill_r.min.y + 3.0), galley, pal.text);
+                }
+            }
         }
         if !ctx.input(|i| i.pointer.any_down()) {
             // Released outside a drop target.

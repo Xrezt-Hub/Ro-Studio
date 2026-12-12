@@ -21,6 +21,10 @@ const INDENT: f32 = 14.0;
 const AUTO_EXPAND_S: f32 = 0.6;
 /// Dragging within this many points of the list's top or bottom scrolls it.
 const AUTO_SCROLL_EDGE: f32 = 24.0;
+/// Holding a pointer steady on a movable Explorer row this long enters drag-reparent mode.
+const LONG_PRESS_DRAG_S: f32 = 0.36;
+/// Maximum pointer drift (points) allowed during a long-press hold before cancelling it.
+const LONG_PRESS_MOVE_TOLERANCE: f32 = 10.0;
 /// Maximum number of recent Explorer search queries retained in history.
 const MAX_SEARCH_HISTORY: usize = 8;
 
@@ -60,6 +64,12 @@ pub struct ExplorerState {
     search_match_idx: usize,
     /// Recent non-empty search queries (most recent first, capped at `MAX_SEARCH_HISTORY`).
     pub search_history: Vec<String>,
+    /// Pending Godot-style long-press drag candidate: `(row_ref, start_pos, started_at)`.
+    long_press: Option<(Ref, Pos2, Instant)>,
+    /// Suppresses stray row click on pointer release immediately after a drag-reparent.
+    drag_suppress_click: bool,
+    /// Hovered target parent while dragging: `(target_ref, can_reparent)`.
+    drag_target_info: Option<(Ref, bool)>,
 }
 
 /// Order-independent fingerprint of the expanded set.
@@ -81,6 +91,21 @@ struct DragRefs(Vec<Ref>);
 /// PluginDrag* drag (plugin_host/widgets_ui.rs `explorer_drag_widget`).
 pub fn explorer_drag_active(ctx: &egui::Context) -> bool {
     egui::DragAndDrop::has_payload_of_type::<DragRefs>(ctx)
+}
+
+/// Returns true iff at least one instance in `refs` can legally be reparented
+/// into `new_parent` (rejecting services, Terrain, DataModel root, self-drops,
+/// ancestor-into-descendant cycles, and no-op same-parent drops).
+pub(crate) fn can_reparent_any(doc: &Document, refs: &[Ref], new_parent: Ref) -> bool {
+    if !doc.exists(new_parent) {
+        return false;
+    }
+    doc.top_level(refs).into_iter().any(|r| {
+        r != new_parent
+            && !doc.is_ancestor(r, new_parent)
+            && doc.can_edit_structure(r)
+            && doc.dom.get_by_ref(r).is_some_and(|i| i.parent() != new_parent)
+    })
 }
 
 /// Where a drop lands relative to the row under the pointer.
@@ -764,9 +789,10 @@ impl Editor {
         }
         ui.horizontal(|ui| {
             let row_avail_w = ui.available_width().max(96.0);
-            let compact_hdr = row_avail_w < 190.0;
+            let compact_hdr = row_avail_w < 220.0;
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(2.0);
                 let active = self.explorer.multi_select;
                 let text_col = if active { pal.text_on_accent } else { pal.text };
                 let label_galley = ui.painter().layout_no_wrap(
@@ -879,12 +905,18 @@ impl Editor {
                     }
                 });
 
-                let search_w = (ui.available_width() - 2.0).max(40.0);
+                let search_outer_w = (ui.available_width() - 2.0).max(40.0);
+                let search_inner_w = (search_outer_w - 16.0).max(24.0);
+                let hint = if compact_hdr {
+                    "Search..."
+                } else {
+                    "Search (is:, Prop=, tag:, Path.**)"
+                };
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.explorer.filter)
-                        .hint_text("Search (is:, Prop=, tag:, Path.**)")
-                        .desired_width(search_w)
-                        .min_size(egui::vec2(search_w, 26.0))
+                        .hint_text(hint)
+                        .desired_width(search_inner_w)
+                        .min_size(egui::vec2(search_outer_w, 26.0))
                         .margin(egui::Margin::symmetric(8, 5)),
                 );
                 self.ui_rects.insert("explorer.search", r.rect);
@@ -1134,12 +1166,19 @@ impl Editor {
         // spacing so row i sits exactly at i * ROW_H.
         ui.spacing_mut().item_spacing.y = 0.0;
         let dragging = egui::DragAndDrop::has_payload_of_type::<DragRefs>(ui.ctx());
+        let toolbox_dragging =
+            egui::DragAndDrop::has_payload_of_type::<crate::toolbox::ui::ToolboxDrag>(ui.ctx());
+        self.explorer.drag_target_info = None;
         let touch_mode = cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows();
         let touch_scroll_mode = !rostudio_engine::touch_input::kbm_active()
             && (touch_mode || ui.ctx().input(|i| i.has_touch_screen()));
+        let mut scroll_source = explorer_scroll_source(touch_scroll_mode);
+        if dragging || toolbox_dragging {
+            scroll_source.drag = egui::scroll_area::DragScroll::Never;
+        }
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
-            .scroll_source(explorer_scroll_source(touch_scroll_mode))
+            .scroll_source(scroll_source)
             .id_salt("explorer_scroll");
         if let Some(target) = self.explorer.scroll_to.take() {
             if let Some(idx) = rows.iter().position(|(r, _)| *r == target) {
@@ -1192,18 +1231,34 @@ impl Editor {
             let rest = ui.available_rect_before_wrap();
             if rest.height() > 4.0 {
                 let resp = ui.allocate_rect(rest, Sense::click());
-                if let Some(p) = resp.dnd_release_payload::<DragRefs>() {
+                let ptr_pos = ui.ctx().pointer_hover_pos().or_else(|| ui.ctx().pointer_latest_pos());
+                let released_here = resp.dnd_release_payload::<DragRefs>().or_else(|| {
+                    if dragging
+                        && ui.ctx().input(|i| i.pointer.any_released())
+                        && ptr_pos.is_some_and(|p| rest.contains(p) && ui.clip_rect().contains(p))
+                    {
+                        egui::DragAndDrop::take_payload::<DragRefs>(ui.ctx())
+                    } else {
+                        None
+                    }
+                });
+                if let Some(p) = released_here {
                     actions.push(RowAction::Reparent(p.0.clone(), self.game.doc.default_parent()));
                 }
-                if resp.clicked() && !self.explorer.multi_select {
+                if resp.clicked() && !self.explorer.multi_select && !self.explorer.drag_suppress_click {
                     actions.push(RowAction::ClearSelection);
                 }
             }
         });
         if dragging {
+            self.draw_explorer_drag_ghost(ui.ctx(), touch_scroll_mode);
             ui.ctx().request_repaint();
         } else {
             self.explorer.drag_hover = None;
+        }
+        if !ui.ctx().input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+            self.explorer.long_press = None;
+            self.explorer.drag_suppress_click = false;
         }
         self.explorer.offset = out.state.offset.y;
         self.explorer.view_h = out.inner_rect.height();
@@ -1325,15 +1380,35 @@ impl Editor {
                 Drop::Into
             }
         };
-        let drop = resp.dnd_hover_payload::<DragRefs>().map(|_| {
-            let pos = resp
-                .interact_pointer_pos()
-                .or_else(|| ui.ctx().pointer_latest_pos())
-                .unwrap_or(rect.center());
-            drop_at(pos.y)
+        let drag_payload = egui::DragAndDrop::payload::<DragRefs>(ui.ctx());
+        let ptr_pos = resp
+            .interact_pointer_pos()
+            .or_else(|| ui.ctx().pointer_hover_pos())
+            .or_else(|| ui.ctx().pointer_latest_pos());
+        let hovered_by_drag = drag_payload.is_some()
+            && (resp.dnd_hover_payload::<DragRefs>().is_some()
+                || ptr_pos.is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p)));
+        let drop = if hovered_by_drag {
+            let pos = ptr_pos.unwrap_or(rect.center());
+            Some(drop_at(pos.y))
+        } else {
+            None
+        };
+        let drop_target = drop.map(|d| match d {
+            Drop::Into => r,
+            Drop::Above | Drop::Below => parent,
         });
+        let drop_valid = match (&drag_payload, drop_target) {
+            (Some(p), Some(tgt)) => can_reparent_any(&self.game.doc, &p.0, tgt),
+            _ => false,
+        };
+        if let Some(tgt) = drop_target {
+            self.explorer.drag_target_info = Some((tgt, drop_valid));
+        }
         if selected {
             painter.rect_filled(rect, 3.0, pal.explorer_selected);
+        } else if drop.is_some() && drop_valid {
+            painter.rect_filled(rect, 3.0, pal.accent.gamma_multiply(0.22));
         } else if resp.hovered() || drop.is_some() {
             painter.rect_filled(rect, 3.0, pal.hover);
         } else if row_idx % 2 == 1 {
@@ -1349,14 +1424,15 @@ impl Editor {
             paint_checkbox(&painter, cb_rect, selected);
         }
         let x0 = rect.min.x + left_pad + cb_w + depth as f32 * INDENT;
+        let indicator_col = if drop_valid { pal.accent } else { pal.border_strong };
         match drop {
             Some(Drop::Into) => {
-                painter.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
+                painter.rect_stroke(rect.shrink(1.0), 3.0, Stroke::new(1.5, indicator_col), egui::StrokeKind::Inside);
             }
             Some(d) => {
                 let y = if d == Drop::Above { rect.min.y + 1.0 } else { rect.max.y - 1.0 };
-                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x - 4.0, y)], Stroke::new(2.0, pal.accent));
-                painter.circle_filled(Pos2::new(x0, y), 3.0, pal.accent);
+                painter.line_segment([Pos2::new(x0, y), Pos2::new(rect.max.x - 4.0, y)], Stroke::new(2.0, indicator_col));
+                painter.circle_filled(Pos2::new(x0, y), 3.0, indicator_col);
             }
             None => {}
         }
@@ -1519,7 +1595,86 @@ impl Editor {
         }
         let tri_pad = if cfg!(target_os = "android") { 6.0 } else { 3.0 };
         let on_tri = has_children && resp.interact_pointer_pos().is_some_and(|p| tri_rect.expand(tri_pad).contains(p));
-        if resp.clicked() {
+        let any_dnd = egui::DragAndDrop::has_any_payload(ui.ctx());
+        let can_drag_row = self.game.doc.can_edit_structure(r) && !renaming;
+
+        // Register movable Explorer rows for touch hold-to-drag so normal swipes
+        // still scroll smoothly while holding steady (~320-360ms) enters drag-reparent.
+        if can_drag_row && !any_dnd && !egui::Popup::is_any_open(ui.ctx()) {
+            let vis = rect.intersect(ui.clip_rect());
+            if vis.is_positive() {
+                rostudio_engine::touch_input::register_hold_drag_rect(ui.ctx(), vis);
+            }
+        }
+
+        let mut start_drag = false;
+        if can_drag_row && !any_dnd && !touch_scroll_mode && resp.drag_started() {
+            start_drag = true;
+        }
+        if can_drag_row
+            && !any_dnd
+            && rostudio_engine::touch_input::take_hold_drag_triggered(ui.ctx(), |pos| rect.contains(pos)).is_some()
+        {
+            start_drag = true;
+        }
+        // Godot-style steady long-press fallback (desktop mouse hold or non-filtered touch).
+        if can_drag_row && !any_dnd && !start_drag && resp.is_pointer_button_down_on() && !on_tri {
+            if let Some(pos) = ptr_pos {
+                match self.explorer.long_press {
+                    Some((cand, start, since)) if cand == r => {
+                        if (pos - start).length() > LONG_PRESS_MOVE_TOLERANCE {
+                            self.explorer.long_press = None;
+                        } else {
+                            let elapsed = since.elapsed().as_secs_f32();
+                            if elapsed >= LONG_PRESS_DRAG_S {
+                                start_drag = true;
+                                self.explorer.long_press = None;
+                            } else {
+                                if elapsed > 0.12 {
+                                    let frac = ((elapsed - 0.12) / (LONG_PRESS_DRAG_S - 0.12)).clamp(0.0, 1.0);
+                                    let bar = Rect::from_min_size(
+                                        Pos2::new(rect.min.x, rect.max.y - 2.0),
+                                        Vec2::new(rect.width() * frac, 2.0),
+                                    );
+                                    painter.rect_filled(bar, 1.0, pal.accent);
+                                }
+                                ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                            }
+                        }
+                    }
+                    _ => {
+                        self.explorer.long_press = Some((r, pos, Instant::now()));
+                        ui.ctx().request_repaint_after(std::time::Duration::from_millis(16));
+                    }
+                }
+            }
+        } else if self.explorer.long_press.is_some_and(|(cand, _, _)| cand == r)
+            && !resp.is_pointer_button_down_on()
+        {
+            self.explorer.long_press = None;
+        }
+
+        if start_drag {
+            // Several selected objects drag together (Studio & Godot). An unselected
+            // row becomes the selection as its drag starts: Studio selects the
+            // pressed row, and a drop on a plugin widget carries no instances
+            // (Data "", MimeType "roblox/selection"), so plugins read Selection
+            // (checks/plugins/ref/captures/xdrag.txt S1, S5, S7).
+            let refs = if selected {
+                self.game.doc.selection.clone()
+            } else {
+                vec![r]
+            };
+            if !selected && !self.explorer.multi_select && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
+                actions.push(RowAction::Click(r, false, false));
+            }
+            egui::DragAndDrop::set_payload(ui.ctx(), DragRefs(refs));
+            self.explorer.long_press = None;
+            self.explorer.drag_suppress_click = true;
+            ui.ctx().request_repaint();
+        }
+
+        if resp.clicked() && !self.explorer.drag_suppress_click && !any_dnd {
             if on_tri {
                 actions.push(RowAction::Toggle(r));
             } else {
@@ -1528,43 +1683,50 @@ impl Editor {
                 actions.push(RowAction::Click(r, toggle, m.shift));
             }
         }
-        if resp.double_clicked() && !on_tri && !self.explorer.multi_select {
+        if resp.double_clicked() && !on_tri && !self.explorer.multi_select && !self.explorer.drag_suppress_click {
             if matches!(class.as_str(), "Script" | "LocalScript" | "ModuleScript") {
                 actions.push(RowAction::OpenScript(r));
             } else {
                 actions.push(RowAction::StartRename(r));
             }
         }
-        if !touch_scroll_mode && resp.drag_started() {
-            // Several selected objects drag together (Studio). An unselected
-            // row becomes the selection as its drag starts: Studio selects the
-            // pressed row, and a drop on a plugin widget carries no instances
-            // (Data "", MimeType "roblox/selection"), so plugins read Selection
-            // (checks/plugins/ref/captures/xdrag.txt S1, S5, S7).
-            let refs = if selected { self.game.doc.selection.clone() } else { vec![r] };
-            if !selected && !self.explorer.multi_select && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
-                actions.push(RowAction::Click(r, false, false));
-            }
-            resp.dnd_set_drag_payload(DragRefs(refs));
-        }
-        // A Toolbox card dropped on this row: inserted into it.
-        if resp.dnd_hover_payload::<crate::toolbox::ui::ToolboxDrag>().is_some() {
+
+        // A Toolbox card dropped on this row: inserted into it (desktop + Android touch).
+        let tb_payload_active =
+            egui::DragAndDrop::has_payload_of_type::<crate::toolbox::ui::ToolboxDrag>(ui.ctx());
+        let tb_hovered = tb_payload_active
+            && (resp.dnd_hover_payload::<crate::toolbox::ui::ToolboxDrag>().is_some()
+                || ptr_pos.is_some_and(|p| rect.contains(p) && ui.clip_rect().contains(p)));
+        if tb_hovered {
             painter.rect_stroke(rect, 3.0, egui::Stroke::new(1.5, pal.accent), egui::StrokeKind::Inside);
         }
         // (egui's dnd_release_payload takes whatever payload there is, of
         // any type: ask only for the kind being carried, or an Explorer drag
         // released here would be eaten by the Toolbox's check)
-        if egui::DragAndDrop::has_payload_of_type::<crate::toolbox::ui::ToolboxDrag>(ui.ctx()) {
-            if let Some(p) = resp.dnd_release_payload::<crate::toolbox::ui::ToolboxDrag>() {
+        if tb_payload_active {
+            let released_tb = resp
+                .dnd_release_payload::<crate::toolbox::ui::ToolboxDrag>()
+                .or_else(|| {
+                    if tb_hovered && ui.ctx().input(|i| i.pointer.any_released()) {
+                        egui::DragAndDrop::take_payload::<crate::toolbox::ui::ToolboxDrag>(ui.ctx())
+                    } else {
+                        None
+                    }
+                });
+            if let Some(p) = released_tb {
                 self.toolbox_insert(p.0, crate::toolbox::insert::Target::Parent(r));
             }
         }
-        if let Some(p) = resp.dnd_release_payload::<DragRefs>() {
+        let released_refs = resp.dnd_release_payload::<DragRefs>().or_else(|| {
+            if hovered_by_drag && ui.ctx().input(|i| i.pointer.any_released()) {
+                egui::DragAndDrop::take_payload::<DragRefs>(ui.ctx())
+            } else {
+                None
+            }
+        });
+        if let Some(p) = released_refs {
             let rel_drop = drop.unwrap_or_else(|| {
-                let pos = resp
-                    .interact_pointer_pos()
-                    .or_else(|| ui.ctx().pointer_latest_pos())
-                    .unwrap_or(rect.center());
+                let pos = ptr_pos.unwrap_or(rect.center());
                 drop_at(pos.y)
             });
             let target = match rel_drop {
@@ -1751,6 +1913,85 @@ impl Editor {
         resp.on_hover_text_at_pointer(RichText::new(class).small());
     }
 
+    /// Renders a crisp Godot-style floating ghost badge for the dragged Explorer
+    /// item(s) and clears any orphaned payload released outside the Explorer tree.
+    fn draw_explorer_drag_ghost(&mut self, ctx: &egui::Context, touch_scroll_mode: bool) {
+        let Some(payload) = egui::DragAndDrop::payload::<DragRefs>(ctx) else {
+            return;
+        };
+        if let Some(pos) = ctx.pointer_hover_pos().or_else(|| ctx.pointer_latest_pos()) {
+            let pal = crate::studio_ui::theme::current();
+            let first = payload.0.first().copied();
+            let (first_name, first_class, first_shape) = first
+                .and_then(|r| {
+                    let inst = self.game.doc.dom.get_by_ref(r)?;
+                    let shape = self.game.doc.prop(r, "Shape").and_then(|v| match v {
+                        rbx_types::Variant::Enum(e) => Some(e.to_u32()),
+                        rbx_types::Variant::EnumItem(e) => Some(e.value),
+                        _ => None,
+                    });
+                    Some((inst.name.clone(), inst.class.to_string(), shape))
+                })
+                .unwrap_or_else(|| ("Object".to_string(), "Instance".to_string(), None));
+            let count = payload.0.len();
+            let mut label = if count > 1 {
+                format!("{first_name} (+{})", count - 1)
+            } else {
+                first_name
+            };
+            let mut border_col = pal.accent;
+            if let Some((tgt, valid)) = self.explorer.drag_target_info {
+                if valid {
+                    if let Some(tname) = self.game.doc.dom.get_by_ref(tgt).map(|i| i.name.as_str()) {
+                        label.push_str(&format!("  → {tname}"));
+                    }
+                } else {
+                    border_col = pal.border_strong;
+                }
+            }
+            let painter = ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Tooltip,
+                egui::Id::new("explorer_drag_ghost"),
+            ));
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(12.5), pal.text);
+            let badge_w = (26.0 + galley.size().x + 10.0).min(280.0);
+            let badge_h = 26.0;
+            let offset = if touch_scroll_mode {
+                Vec2::new(10.0, -38.0)
+            } else {
+                Vec2::new(14.0, 10.0)
+            };
+            let screen = ctx.content_rect();
+            let min = Pos2::new(
+                (pos.x + offset.x).clamp(screen.min.x + 4.0, (screen.max.x - badge_w - 4.0).max(screen.min.x + 4.0)),
+                (pos.y + offset.y).clamp(screen.min.y + 4.0, (screen.max.y - badge_h - 4.0).max(screen.min.y + 4.0)),
+            );
+            let badge_rect = Rect::from_min_size(min, Vec2::new(badge_w, badge_h));
+            painter.rect_filled(badge_rect, 6.0, pal.popup_bg.gamma_multiply(0.95));
+            painter.rect_stroke(badge_rect, 6.0, Stroke::new(1.5, border_col), egui::StrokeKind::Inside);
+            let icon_rect = Rect::from_center_size(Pos2::new(badge_rect.min.x + 14.0, badge_rect.center().y), Vec2::splat(15.0));
+            if !icons::paint_part_icon(&painter, icon_rect, &first_class, first_shape) {
+                icons::paint_class_icon(&painter, icon_rect, &first_class);
+            }
+            let text_clip = Rect::from_min_max(
+                Pos2::new(badge_rect.min.x + 25.0, badge_rect.min.y),
+                Pos2::new(badge_rect.max.x - 6.0, badge_rect.max.y),
+            );
+            painter.with_clip_rect(text_clip).galley(
+                Pos2::new(badge_rect.min.x + 25.0, badge_rect.center().y - galley.size().y * 0.5),
+                galley,
+                pal.text,
+            );
+        }
+        if !ctx.input(|i| i.pointer.any_down()) {
+            if ctx.input(|i| i.pointer.any_released()) {
+                ctx.request_repaint();
+            } else {
+                egui::DragAndDrop::clear_payload(ctx);
+            }
+        }
+    }
+
     fn apply_row_action(&mut self, a: RowAction, rows: &[(Ref, usize)]) {
         match a {
             RowAction::Toggle(r) => {
@@ -1793,8 +2034,8 @@ impl Editor {
                 }
             }
             RowAction::Reparent(refs, parent) => {
-                if refs.iter().all(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| i.parent() == parent)) {
-                    return; // dropped beside itself: nothing moves
+                if refs.iter().all(|r| *r == parent || self.game.doc.dom.get_by_ref(*r).is_some_and(|i| i.parent() == parent)) {
+                    return; // dropped on itself or beside itself: nothing moves
                 }
                 let n = self.game.doc.reparent(&refs, parent);
                 if n > 0 {
@@ -2296,5 +2537,31 @@ mod tests {
         assert_eq!(st.search_history.len(), MAX_SEARCH_HISTORY);
         assert_eq!(st.search_history[0], "q5");
         assert_eq!(st.search_history.iter().filter(|q| q.as_str() == "q5").count(), 1);
+    }
+
+    #[test]
+    fn reparent_safety_rejects_cycles_services_and_self_and_supports_undo() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let folder_a = doc.insert(ws, InstanceBuilder::new("Folder").with_name("FolderA"));
+        let folder_b = doc.insert(ws, InstanceBuilder::new("Folder").with_name("FolderB"));
+        let child_part = doc.insert(folder_a, InstanceBuilder::new("Part").with_name("Part1"));
+
+        // Services (Workspace) cannot be reparented.
+        assert!(!can_reparent_any(&doc, &[ws], folder_a));
+        // Self-drop and same-parent drop are rejected.
+        assert!(!can_reparent_any(&doc, &[folder_a], folder_a));
+        assert!(!can_reparent_any(&doc, &[child_part], folder_a));
+        // Cycle (parent into its own descendant) is rejected.
+        assert!(!can_reparent_any(&doc, &[folder_a], child_part));
+        // Valid reparent into sibling folder is allowed.
+        assert!(can_reparent_any(&doc, &[child_part], folder_b));
+
+        assert_eq!(doc.reparent(&[child_part], folder_b), 1);
+        assert_eq!(doc.dom.get_by_ref(child_part).unwrap().parent(), folder_b);
+        assert!(doc.undo().is_some());
+        assert_eq!(doc.dom.get_by_ref(child_part).unwrap().parent(), folder_a);
+        assert!(doc.redo().is_some());
+        assert_eq!(doc.dom.get_by_ref(child_part).unwrap().parent(), folder_b);
     }
 }
