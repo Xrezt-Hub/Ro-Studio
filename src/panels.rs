@@ -214,7 +214,7 @@ pub fn tab_icon_name(key: &str) -> &'static str {
         "microprofiler" | "perf_diagnostics" => "gauge",
         "find_in_place" | "find_replace" => "search",
         "mcp" => "plug",
-        "assistant" => "sparkles",
+        "assistant" => "rs-assistant",
         "command_bar" => "terminal",
         "breakpoints" => "point",
         "call_stack" => "stack-2",
@@ -1676,7 +1676,9 @@ mod tests {
                 "duplicate core Tabler icon `{icon}` for {tab:?}"
             );
         }
-        for key in ["find_in_place", "find_replace", "mcp", "character_builder", "command_bar"] {
+        assert_eq!(Tab::Assistant.icon_name(), "rs-assistant");
+        assert!(rostudio_engine::ti::glyph(Tab::Assistant.icon_name()).is_some());
+        for key in ["find_in_place", "find_replace", "mcp", "assistant", "character_builder", "command_bar"] {
             let icon = tab_icon_name(key);
             assert!(rostudio_engine::ti::has(icon), "missing Tabler icon `{icon}` for `{key}`");
         }

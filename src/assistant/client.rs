@@ -584,23 +584,31 @@ fn wire_to_openai_messages(messages: &[WireMessage]) -> Vec<J> {
     out
 }
 
-fn run_openai_compat(
+fn build_openai_compat_body(
     settings: &AssistantSettings,
+    model: &str,
     messages: &[WireMessage],
-    tx: &mpsc::Sender<StreamEvent>,
-    cancel: &AtomicBool,
-    ctx: &egui::Context,
-) -> Result<(), String> {
-    let agent = build_agent();
-    let endpoint = settings.endpoint();
-    let model = settings.effective_model();
+    include_tools: bool,
+) -> J {
     let mut body = json!({
         "model": model,
         "messages": wire_to_openai_messages(messages),
-        "tools": openai_tool_schemas(),
-        "tool_choice": "auto",
         "stream": true,
     });
+    if include_tools {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("tools".into(), json!(openai_tool_schemas()));
+            obj.insert("tool_choice".into(), json!("auto"));
+        }
+    }
+    if settings.provider == Provider::OpenRouter
+        && model.ends_with(":free")
+        && model != "openrouter/free"
+    {
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("models".into(), json!([model, "openrouter/free"]));
+        }
+    }
     let is_openai_reasoning = settings.provider == Provider::OpenAi
         && (model.starts_with("o1") || model.starts_with("o3") || model.starts_with("o4"));
     if !is_openai_reasoning {
@@ -611,28 +619,77 @@ fn run_openai_compat(
             );
         }
     }
+    body
+}
 
-    let mut req = agent
-        .post(&endpoint)
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream");
-    let key = settings.api_key.trim();
-    if !key.is_empty() {
-        req = req.header("Authorization", &format!("Bearer {key}"));
-    }
-    if settings.provider == Provider::OpenRouter {
-        req = req
-            .header("HTTP-Referer", "https://github.com/ro-stud/Ro-Studio")
-            .header("X-Title", "Ro-Studio Assistant");
-    }
+fn run_openai_compat(
+    settings: &AssistantSettings,
+    messages: &[WireMessage],
+    tx: &mpsc::Sender<StreamEvent>,
+    cancel: &AtomicBool,
+    ctx: &egui::Context,
+) -> Result<(), String> {
+    let agent = build_agent();
+    let endpoint = settings.endpoint();
+    let model = settings.effective_model();
+    let mut body = build_openai_compat_body(settings, &model, messages, true);
 
-    let mut resp = req
-        .send_json(&body)
-        .map_err(|e| format!("Request failed: {e}"))?;
-    let status = resp.status().as_u16();
-    if !(200..300).contains(&status) {
-        let err_body = resp.body_mut().read_to_string().unwrap_or_default();
-        return Err(format!("HTTP {status}: {}", summarize_api_error(&err_body)));
+    let send_once = |payload: &J| -> Result<ureq::http::Response<ureq::Body>, String> {
+        let mut req = agent
+            .post(&endpoint)
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream");
+        let key = settings.api_key.trim();
+        if !key.is_empty() {
+            req = req.header("Authorization", &format!("Bearer {key}"));
+        }
+        if settings.provider == Provider::OpenRouter {
+            req = req
+                .header("HTTP-Referer", "https://github.com/ro-stud/Ro-Studio")
+                .header("X-Title", "Ro-Studio Assistant");
+        }
+        req.send_json(payload)
+            .map_err(|e| format!("Request failed: {e}"))
+    };
+
+    let mut resp = send_once(&body)?;
+    let mut status = resp.status().as_u16();
+
+    // OpenRouter upstream free-tier pools (e.g. Google AI Studio for gemma-4-31b-it:free)
+    // frequently return HTTP 429/503 or reject tool schemas on certain free endpoints.
+    // Automatically retry once with `openrouter/free` (and without tools if the endpoint
+    // explicitly rejects tool use) so chat stays responsive instead of dead-ending.
+    if !(200..300).contains(&status) && !cancel.load(Ordering::Acquire) {
+        let mut err_body = resp.body_mut().read_to_string().unwrap_or_default();
+        let is_openrouter = settings.provider == Provider::OpenRouter;
+        let err_lower = err_body.to_ascii_lowercase();
+        let tool_unsupported = matches!(status, 400 | 404 | 422)
+            && (err_lower.contains("tool") || err_lower.contains("function"));
+
+        if tool_unsupported {
+            body = build_openai_compat_body(settings, &model, messages, false);
+            resp = send_once(&body)?;
+            status = resp.status().as_u16();
+            if !(200..300).contains(&status) {
+                err_body = resp.body_mut().read_to_string().unwrap_or_default();
+            }
+        } else if matches!(status, 429 | 502 | 503) {
+            std::thread::sleep(Duration::from_millis(800));
+            if !cancel.load(Ordering::Acquire) {
+                if is_openrouter && model != "openrouter/free" && model.ends_with(":free") {
+                    body = build_openai_compat_body(settings, "openrouter/free", messages, true);
+                }
+                resp = send_once(&body)?;
+                status = resp.status().as_u16();
+                if !(200..300).contains(&status) {
+                    err_body = resp.body_mut().read_to_string().unwrap_or_default();
+                }
+            }
+        }
+
+        if !(200..300).contains(&status) {
+            return Err(format!("HTTP {status}: {}", summarize_api_error(&err_body)));
+        }
     }
 
     let reader = BufReader::new(resp.into_body().into_reader());
@@ -667,11 +724,8 @@ fn run_openai_compat(
             continue;
         };
         if let Some(err) = val.get("error") {
-            let msg = err
-                .get("message")
-                .and_then(|m| m.as_str())
-                .unwrap_or("Unknown provider error");
-            return Err(msg.to_string());
+            return Err(extract_error_object_message(err)
+                .unwrap_or_else(|| "Unknown provider error".to_string()));
         }
         let Some(choice) = val.get("choices").and_then(|c| c.get(0)) else {
             continue;
@@ -978,14 +1032,37 @@ fn run_anthropic(
     Ok(())
 }
 
+fn extract_error_object_message(err: &J) -> Option<String> {
+    let raw = err
+        .get("metadata")
+        .and_then(|m| m.get("raw"))
+        .and_then(|r| r.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let msg = err
+        .get("message")
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match (msg, raw) {
+        (Some(m), Some(r)) if m.eq_ignore_ascii_case("Provider returned error") => {
+            Some(r.chars().take(240).collect())
+        }
+        (Some(m), Some(r)) if !m.contains(r) => {
+            Some(format!("{m} — {}", r.chars().take(180).collect::<String>()))
+        }
+        (Some(m), _) => Some(m.chars().take(240).collect()),
+        (None, Some(r)) => Some(r.chars().take(240).collect()),
+        (None, None) => None,
+    }
+}
+
 fn summarize_api_error(body: &str) -> String {
     if let Ok(val) = serde_json::from_str::<J>(body) {
-        if let Some(msg) = val
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-        {
-            return msg.to_string();
+        if let Some(err) = val.get("error") {
+            if let Some(msg) = extract_error_object_message(err) {
+                return msg;
+            }
         }
         if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
             return msg.to_string();
@@ -1049,5 +1126,26 @@ mod tests {
         assert!(merged.iter().any(|m| m.id == "gemini-2.5-flash" && m.available));
         assert!(merged.iter().any(|m| m.id == "gemini-experimental" && m.available));
         assert!(merged.iter().any(|m| m.id == "gemini-2.5-pro" && !m.available));
+    }
+
+    #[test]
+    fn summarize_api_error_surfaces_openrouter_metadata_raw() {
+        let body = r#"{"error":{"message":"Provider returned error","code":429,"metadata":{"raw":"google/gemma-4-31b-it:free is temporarily rate-limited upstream."}}}"#;
+        let out = summarize_api_error(body);
+        assert!(out.contains("temporarily rate-limited upstream"), "got: {out}");
+    }
+
+    #[test]
+    fn openrouter_free_model_adds_auto_fallback_chain() {
+        let mut s = AssistantSettings::default();
+        s.provider = Provider::OpenRouter;
+        let body = build_openai_compat_body(&s, "google/gemma-4-31b-it:free", &[], true);
+        let models = body
+            .get("models")
+            .and_then(|v| v.as_array())
+            .expect("models fallback array");
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].as_str(), Some("google/gemma-4-31b-it:free"));
+        assert_eq!(models[1].as_str(), Some("openrouter/free"));
     }
 }
