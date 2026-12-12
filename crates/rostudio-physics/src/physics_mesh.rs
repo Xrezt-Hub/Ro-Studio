@@ -279,19 +279,41 @@ fn registry() -> &'static Mutex<Registry> {
     C.get_or_init(Default::default)
 }
 
-/// A part's collision geometry from its PhysicalConfigData (decoded once per
-/// distinct blob) and its registry id for `pieces` / `shapes` (0: none), or
-/// None when it has no blob this reads.
+fn blob_hex(data: &[u8]) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    data.hash(&mut h);
+    format!("{:016x}{:08x}", h.finish(), data.len())
+}
+
+fn physics_blob(d: &Document, r: Ref) -> Option<(Vec<u8>, Vec<u8>)> {
+    for prop in ["PhysicalConfigData", "PhysicsData"] {
+        match d.prop(r, prop) {
+            Some(Variant::SharedString(s)) if !s.data().is_empty() => {
+                return Some((s.hash().as_bytes().to_vec(), s.data().to_vec()));
+            }
+            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+                let data = AsRef::<[u8]>::as_ref(&b).to_vec();
+                let mut key = b"bin:".to_vec();
+                key.extend_from_slice(blob_hex(&data).as_bytes());
+                return Some((key, data));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// A part's collision geometry from its PhysicalConfigData / PhysicsData
+/// (decoded once per distinct blob) and its registry id for `pieces` / `shapes`
+/// (0: none), or None when it has no blob this reads.
 pub fn of_part_id(d: &Document, r: Ref) -> Option<(Geometry, u32)> {
-    let Some(Variant::SharedString(s)) = d.prop(r, "PhysicalConfigData") else {
-        return None;
-    };
-    let key = s.hash().as_bytes().to_vec();
+    let (key, data) = physics_blob(d, r)?;
     let mut reg = registry().lock().ok()?;
     if let Some((g, id)) = reg.by_blob.get(&key) {
         return g.clone().map(|g| (g, *id));
     }
-    let g = decode(s.data()).ok();
+    let g = decode(&data).ok();
     let id = match &g {
         Some(Geometry::Pieces(p)) => {
             reg.pieces.push(p.clone());
@@ -301,6 +323,43 @@ pub fn of_part_id(d: &Document, r: Ref) -> Option<(Geometry, u32)> {
     };
     reg.by_blob.insert(key, (g.clone(), id));
     g.map(|g| (g, id))
+}
+
+/// Resolves a PartOperation's triangle mesh asset id for physics and spatial
+/// queries, delegating to `rostudio_core::mesh::union_mesh` first and also
+/// accepting BinaryString `MeshData2` and SharedString `MeshData` blobs.
+pub fn union_mesh_id(d: &Document, r: Ref) -> Option<String> {
+    if let Some(m) = rostudio_core::mesh::union_mesh(d, r) {
+        return Some(m.id);
+    }
+    let blob: Option<(Vec<u8>, String)> = match d.prop(r, "MeshData2") {
+        Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+            let data = AsRef::<[u8]>::as_ref(&b).to_vec();
+            let h = blob_hex(&data);
+            Some((data, h))
+        }
+        _ => match d.prop(r, "MeshData") {
+            Some(Variant::SharedString(s)) if !s.data().is_empty() => Some((
+                s.data().to_vec(),
+                s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
+            )),
+            _ => None,
+        },
+    };
+    let (bytes, hash) = blob?;
+    let base = format!("rbxtemp://rostudio/union/{hash}");
+    if rostudio_core::assets::generated(&base).is_none() {
+        rostudio_core::assets::register_generated(&base, bytes.clone());
+    }
+    if matches!(d.prop(r, "UsePartColor"), Some(Variant::Bool(true))) {
+        let id = format!("{base}#partcolor");
+        if rostudio_core::assets::generated(&id).is_none() {
+            rostudio_core::assets::register_generated(&id, bytes);
+        }
+        Some(id)
+    } else {
+        Some(base)
+    }
 }
 
 pub fn of_part(d: &Document, r: Ref) -> Option<Geometry> {
@@ -693,5 +752,63 @@ pub(crate) mod tests {
         let col = collider_shape(id, Vec3::new(0.02, 0.02, 0.02), false, true)
             .expect("tiny-scale collider_shape");
         assert!(col.as_convex_polyhedron().is_some() || col.as_compound().is_some());
+    }
+
+    #[test]
+    fn of_part_id_reads_physics_data_and_binary_string() {
+        use rbx_dom_weak::types::{BinaryString, SharedString};
+        use rbx_dom_weak::InstanceBuilder;
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let u_bin = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("PhysicsData", BinaryString::from(cube_blob())),
+        );
+        let (geo, id) = of_part_id(&doc, u_bin).expect("PhysicsData BinaryString must decode");
+        assert_eq!(geo.fidelity(), FIDELITY_DEFAULT);
+        assert_ne!(id, 0);
+
+        let u_shared = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("PhysicsData", SharedString::new(cube_blob())),
+        );
+        let (geo2, id2) = of_part_id(&doc, u_shared).expect("PhysicsData SharedString must decode");
+        assert_eq!(geo2.fidelity(), FIDELITY_DEFAULT);
+        assert_ne!(id2, 0);
+    }
+
+    #[test]
+    fn union_mesh_id_reads_mesh_data2_shared_and_binary() {
+        use rbx_dom_weak::types::{BinaryString, SharedString};
+        use rbx_dom_weak::InstanceBuilder;
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let obj = crate::collision::wall_with_hole_obj().into_bytes();
+
+        let u_shared = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData2", SharedString::new(obj.clone())),
+        );
+        let id_shared = union_mesh_id(&doc, u_shared).expect("MeshData2 SharedString");
+        assert!(rostudio_core::assets::mesh_triangles(&id_shared).is_some());
+
+        let u_bin = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData2", BinaryString::from(obj.clone())),
+        );
+        let id_bin = union_mesh_id(&doc, u_bin).expect("MeshData2 BinaryString");
+        assert!(rostudio_core::assets::mesh_triangles(&id_bin).is_some());
+
+        let u_md_shared = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData", SharedString::new(obj)),
+        );
+        let id_md = union_mesh_id(&doc, u_md_shared).expect("MeshData SharedString");
+        assert!(rostudio_core::assets::mesh_triangles(&id_md).is_some());
     }
 }

@@ -291,7 +291,6 @@ impl Stick {
     }
 }
 
-#[derive(Default)]
 pub struct Touch {
     pub zones: Zones,
     /// Fingers on the screen now.
@@ -307,6 +306,9 @@ pub struct Touch {
     pub last_touch: Option<Instant>,
     /// Switched off ([`Touch::set_enabled`]): events pass as they come.
     off: bool,
+    /// When true, single-finger camera orbit (`Mode::Look`) on the 3D view is
+    /// locked off. Persists across frames, focus loss, and gesture restarts.
+    rotation_locked: bool,
     /// A `PointerGone` owed to egui at the next frame (the module comment).
     gone: bool,
     /// Fingers that landed while switched off (or were down when it was
@@ -331,6 +333,36 @@ pub struct Touch {
     /// Last activity timestamp per `foreign` `TouchId` so a missed lift during
     /// Start-Page -> Editor transition never permanently disables `Touch::filter`.
     foreign_last_seen: BTreeMap<TouchId, Instant>,
+}
+
+impl Default for Touch {
+    fn default() -> Self {
+        #[cfg(not(test))]
+        let rotation_locked = touch_rotation_lock();
+        #[cfg(test)]
+        let rotation_locked = false;
+        Self {
+            zones: Zones::default(),
+            active: BTreeSet::new(),
+            pointer: None,
+            fling: None,
+            stick: None,
+            jump: None,
+            held: BTreeSet::new(),
+            last_touch: None,
+            off: false,
+            rotation_locked,
+            gone: false,
+            foreign: BTreeSet::new(),
+            game_fingers: BTreeSet::new(),
+            game_events: Vec::new(),
+            ui_fingers: BTreeSet::new(),
+            owners: BTreeMap::new(),
+            viewport_multi_lock: false,
+            last_seen: BTreeMap::new(),
+            foreign_last_seen: BTreeMap::new(),
+        }
+    }
 }
 
 fn key_event(key: Key, pressed: bool) -> Event {
@@ -829,10 +861,23 @@ impl Touch {
                                 // handle_hover at p.start before falling back to Mode::Look.
                                 ctx.request_repaint();
                             } else if p.in_view {
-                                out.push(Event::PointerMoved(p.start));
-                                out.push(button(p.start, PointerButton::Secondary, true));
-                                out.push(Event::PointerMoved(pos));
-                                p.mode = Mode::Look;
+                                if self.rotation_locked {
+                                    if elapsed >= HOLD && !p.moved_before_hold {
+                                        out.push(Event::PointerMoved(p.start));
+                                        out.push(button(p.start, PointerButton::Primary, true));
+                                        out.push(Event::PointerMoved(pos));
+                                        p.mode = Mode::Press;
+                                    } else {
+                                        // Camera rotation is locked: suppress right-button orbit
+                                        // without turning the swipe into a tap on lift.
+                                        p.mode = Mode::Done;
+                                    }
+                                } else {
+                                    out.push(Event::PointerMoved(p.start));
+                                    out.push(button(p.start, PointerButton::Secondary, true));
+                                    out.push(Event::PointerMoved(pos));
+                                    p.mode = Mode::Look;
+                                }
                             } else if in_direct || (elapsed >= HOLD && !p.moved_before_hold) {
                                 // Explicit direct_drag handle (slider/splitter/title bar), or
                                 // motionless hold >= HOLD followed by a drag from where it landed.
@@ -983,7 +1028,11 @@ impl Touch {
             self.cancel_game_fingers();
         }
         if let Some(p) = self.pointer.as_mut() {
-            if p.mode == Mode::Pending {
+            if self.rotation_locked && p.mode == Mode::Look {
+                out.push(Event::PointerMoved(p.pos));
+                out.push(button(p.pos, PointerButton::Secondary, false));
+                p.mode = Mode::Done;
+            } else if p.mode == Mode::Pending {
                 let held = now.duration_since(p.since);
                 let on_handle = p.in_view && self.zones.frame == frame_no && self.zones.handle_hover;
                 let defer_for_handle = frame_no <= p.start_frame.saturating_add(1)
@@ -1001,11 +1050,15 @@ impl Touch {
                     p.mode = Mode::Press;
                 } else if p.in_view && (p.pos - p.start).length() > SLOP && !defer_for_handle {
                     // Deferral window expired with no handle_hover confirmation:
-                    // transition cleanly to Mode::Look even if no new Move arrived.
-                    out.push(Event::PointerMoved(p.start));
-                    out.push(button(p.start, PointerButton::Secondary, true));
-                    out.push(Event::PointerMoved(p.pos));
-                    p.mode = Mode::Look;
+                    // transition cleanly to Mode::Look (or suppress if rotation_locked).
+                    if self.rotation_locked {
+                        p.mode = Mode::Done;
+                    } else {
+                        out.push(Event::PointerMoved(p.start));
+                        out.push(button(p.start, PointerButton::Secondary, true));
+                        out.push(Event::PointerMoved(p.pos));
+                        p.mode = Mode::Look;
+                    }
                 } else if !p.in_view && held >= LONG_PRESS {
                     // On the chrome a still finger is a right click where
                     // it landed (context menus); the press for a drag waits
@@ -1097,6 +1150,38 @@ impl Touch {
     /// Whether the layer is rewriting events (not switched off).
     pub fn enabled(&self) -> bool {
         !self.off
+    }
+
+    /// Whether touch camera rotation (`Mode::Look`) is locked off.
+    pub fn rotation_locked(&self) -> bool {
+        self.rotation_locked
+    }
+
+    /// Sets touch camera rotation lock. Persists across frames, gesture restarts,
+    /// and (on non-test builds) across sessions via [`set_touch_rotation_lock`].
+    pub fn set_rotation_locked(&mut self, locked: bool) {
+        self.rotation_locked = locked;
+        #[cfg(not(test))]
+        set_touch_rotation_lock(locked);
+    }
+
+    /// Toggles touch camera rotation lock and returns the new locked state.
+    pub fn toggle_rotation_locked(&mut self) -> bool {
+        let next = !self.rotation_locked;
+        self.set_rotation_locked(next);
+        next
+    }
+
+    /// Loads the rotation lock preference from `path` into this `Touch` instance.
+    pub fn load_rotation_lock(&mut self, path: &std::path::Path) -> bool {
+        let locked = load_rotation_lock_from(path);
+        self.rotation_locked = locked;
+        locked
+    }
+
+    /// Saves this `Touch` instance's rotation lock preference to `path`.
+    pub fn save_rotation_lock(&self, path: &std::path::Path) -> std::io::Result<()> {
+        save_rotation_lock_to(path, self.rotation_locked)
     }
 
     /// Ends whatever is in progress the way a lift would, without a tap:
@@ -1490,6 +1575,78 @@ pub fn set_soft_keyboard(k: Option<SoftKeyboard>) {
 /// Where the soft keyboard lies over the game's view (`None`: it is down).
 pub fn soft_keyboard() -> Option<SoftKeyboard> {
     *SOFT_KEYBOARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+static TOUCH_ROTATION_LOCK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static TOUCH_ROTATION_LOCK_INIT: std::sync::Once = std::sync::Once::new();
+
+/// Path to the persisted touch rotation lock preference file.
+pub fn rotation_lock_pref_path() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("ROSTUDIO_CONFIG_DIR").filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(dir).join("touch_rotation_lock"));
+    }
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(dir).join("rostudio").join("touch_rotation_lock"));
+    }
+    if let Some(dir) = std::env::var_os("APPDATA").filter(|s| !s.is_empty()) {
+        return Some(std::path::PathBuf::from(dir).join("rostudio").join("touch_rotation_lock"));
+    }
+    std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(|h| std::path::PathBuf::from(h).join(".config").join("rostudio").join("touch_rotation_lock"))
+}
+
+/// Reads the persisted rotation lock boolean from `path` (defaults to `false`).
+pub fn load_rotation_lock_from(path: &std::path::Path) -> bool {
+    std::fs::read_to_string(path)
+        .ok()
+        .map(|s| {
+            let trimmed = s.trim();
+            trimmed == "1" || trimmed.eq_ignore_ascii_case("true")
+        })
+        .unwrap_or(false)
+}
+
+/// Writes the rotation lock boolean to `path`, creating parent directories as needed.
+pub fn save_rotation_lock_to(path: &std::path::Path, locked: bool) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, if locked { "1
+" } else { "0
+" })
+}
+
+fn ensure_touch_rotation_lock_loaded() {
+    TOUCH_ROTATION_LOCK_INIT.call_once(|| {
+        if let Some(path) = rotation_lock_pref_path() {
+            let locked = load_rotation_lock_from(&path);
+            TOUCH_ROTATION_LOCK.store(locked, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+}
+
+/// Process-wide persisted touch rotation lock preference.
+pub fn touch_rotation_lock() -> bool {
+    ensure_touch_rotation_lock_loaded();
+    TOUCH_ROTATION_LOCK.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Updates and persists the process-wide touch rotation lock preference.
+pub fn set_touch_rotation_lock(locked: bool) {
+    ensure_touch_rotation_lock_loaded();
+    TOUCH_ROTATION_LOCK.store(locked, std::sync::atomic::Ordering::Relaxed);
+    if let Some(path) = rotation_lock_pref_path() {
+        let _ = save_rotation_lock_to(&path, locked);
+    }
+}
+
+/// Toggles and persists the process-wide touch rotation lock preference,
+/// returning the new locked state.
+pub fn toggle_touch_rotation_lock() -> bool {
+    let next = !touch_rotation_lock();
+    set_touch_rotation_lock(next);
+    next
 }
 
 /// Speed over the last ~100 ms of samples (points / s).
@@ -2589,5 +2746,89 @@ mod tests {
         t.filter(&ctx, &mut raw6, 6);
         assert_eq!(buttons(&raw6.events), vec![(PointerButton::Primary, false)], "{:?}", raw6.events);
         assert_eq!(t.mode(), None);
+    }
+
+    #[test]
+    fn rotation_lock_blocks_view_orbit_and_persists_across_frames_and_restarts() {
+        let ctx = egui::Context::default();
+        let mut t = Touch::default();
+        t.zones = Zones { viewport: Rect::from_min_max(Pos2::ZERO, Pos2::new(500.0, 500.0)), frame: 1, ..Default::default() };
+        assert!(!t.rotation_locked());
+        assert!(t.toggle_rotation_locked());
+        assert!(t.rotation_locked());
+
+        // Fast drag on the 3D view (past HANDLE_HOVER_DEFER_FRAMES) does not start a secondary-button orbit drag or tap on lift.
+        run(&mut t, &ctx, vec![touch(1, TouchPhase::Start, Pos2::new(100.0, 100.0))]);
+        t.zones.frame = 5;
+        let mut raw_m1 = egui::RawInput { events: vec![touch(1, TouchPhase::Move, Pos2::new(140.0, 100.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_m1, 5);
+        assert!(buttons(&raw_m1.events).is_empty(), "{:?}", raw_m1.events);
+        assert_ne!(t.mode(), Some(Mode::Look));
+        let mut raw_e1 = egui::RawInput { events: vec![touch(1, TouchPhase::End, Pos2::new(140.0, 100.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_e1, 5);
+        assert!(buttons(&raw_e1.events).is_empty(), "{:?}", raw_e1.events);
+
+        // Persists across frame changes, focus loss, disable/re-enable, and gesture restarts.
+        t.zones.frame = 6;
+        let mut raw = egui::RawInput::default();
+        t.set_enabled(false, &mut raw);
+        t.set_enabled(true, &mut raw);
+        let mut raw_focus = egui::RawInput { events: vec![Event::WindowFocused(false)], ..Default::default() };
+        t.filter(&ctx, &mut raw_focus, 6);
+        assert!(t.rotation_locked());
+
+        let mut raw_start = egui::RawInput { events: vec![touch(2, TouchPhase::Start, Pos2::new(120.0, 120.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_start, 6);
+        t.zones.frame = 10;
+        let mut raw_move = egui::RawInput { events: vec![touch(2, TouchPhase::Move, Pos2::new(180.0, 120.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_move, 10);
+        assert!(buttons(&raw_move.events).is_empty(), "{:?}", raw_move.events);
+        let mut raw_end = egui::RawInput { events: vec![touch(2, TouchPhase::End, Pos2::new(180.0, 120.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_end, 10);
+
+        // Unlocking restores normal right-drag camera orbit after deferral window.
+        assert!(!t.toggle_rotation_locked());
+        t.zones.frame = 11;
+        let mut raw_s = egui::RawInput { events: vec![touch(3, TouchPhase::Start, Pos2::new(100.0, 100.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_s, 11);
+        t.zones.frame = 15;
+        let mut raw_m = egui::RawInput { events: vec![touch(3, TouchPhase::Move, Pos2::new(150.0, 100.0))], ..Default::default() };
+        t.filter(&ctx, &mut raw_m, 15);
+        assert_eq!(buttons(&raw_m.events), vec![(PointerButton::Secondary, true)]);
+        assert_eq!(t.mode(), Some(Mode::Look));
+
+        // Locking mid-orbit cleanly releases the secondary button on next tick.
+        t.set_rotation_locked(true);
+        t.zones.frame = 16;
+        let mut raw_tick = egui::RawInput::default();
+        t.filter(&ctx, &mut raw_tick, 16);
+        assert_eq!(buttons(&raw_tick.events), vec![(PointerButton::Secondary, false)]);
+        assert_eq!(t.mode(), Some(Mode::Done));
+    }
+
+    #[test]
+    fn rotation_lock_preference_round_trips_on_disk() {
+        let dir = std::env::temp_dir().join(format!("rostudio_touch_rot_lock_{}", std::process::id()));
+        let path = dir.join("touch_rotation_lock");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(!load_rotation_lock_from(&path));
+
+        let mut t1 = Touch::default();
+        t1.set_rotation_locked(true);
+        t1.save_rotation_lock(&path).unwrap();
+
+        let mut t2 = Touch::default();
+        assert!(t2.load_rotation_lock(&path));
+        assert!(t2.rotation_locked());
+
+        t2.set_rotation_locked(false);
+        t2.save_rotation_lock(&path).unwrap();
+
+        let mut t3 = Touch::default();
+        assert!(!t3.load_rotation_lock(&path));
+        assert!(!t3.rotation_locked());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
