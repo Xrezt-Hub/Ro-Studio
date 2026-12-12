@@ -2781,13 +2781,16 @@ impl Editor {
                 te_state.cursor.set_char_range(Some(cur_range));
                 te_state.store(ui.ctx(), editor_id);
             }
+            if cursor_dirty || bar_acted {
+                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+            }
             let bar_rect = bar_panel.response.rect;
             let pointer_in_bar = ui.ctx().input(|i| {
                 (i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released() || i.pointer.any_click())
                     && i.pointer
                         .interact_pos()
                         .or_else(|| i.pointer.hover_pos())
-                        .is_some_and(|p| bar_rect.expand(8.0).contains(p))
+                        .is_some_and(|p| bar_rect.expand(16.0).contains(p))
             });
             if bar_acted || pointer_in_bar {
                 bar_keep_kb = true;
@@ -2958,13 +2961,16 @@ impl Editor {
                 te_state.cursor.set_char_range(Some(cur_range));
                 te_state.store(ui.ctx(), editor_id);
             }
+            if land_dirty || bar_acted {
+                ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+            }
             let land_rect = land_bar.inner_rect;
             let pointer_in_land = ui.ctx().input(|i| {
                 (i.pointer.any_down() || i.pointer.any_pressed() || i.pointer.any_released() || i.pointer.any_click())
                     && i.pointer
                         .interact_pos()
                         .or_else(|| i.pointer.hover_pos())
-                        .is_some_and(|p| land_rect.expand(8.0).contains(p))
+                        .is_some_and(|p| land_rect.expand(16.0).contains(p))
             });
             if bar_acted || pointer_in_land {
                 bar_keep_kb = true;
@@ -3215,7 +3221,7 @@ impl Editor {
                             ui.fonts_mut(|fonts| fonts.layout_job(job))
                         })
                     };
-                    let prev_surrender = if bar_keep_kb && focused {
+                    let prev_surrender = if bar_acted || bar_keep_kb {
                         Some(ui.ctx().options_mut(|o| {
                             std::mem::replace(
                                 &mut o.input_options.surrender_focus_on,
@@ -3593,6 +3599,51 @@ impl Editor {
                 egui::text::CCursor::new(a),
             )));
             st.store(ui.ctx(), editor_id);
+        }
+
+        #[cfg(target_os = "android")]
+        if ui.ctx().memory(|m| m.has_focus(editor_id)) {
+            if let Some(cr) = egui::TextEdit::load_state(ui.ctx(), editor_id)
+                .and_then(|st| st.cursor.char_range())
+            {
+                let [lo, hi] = cr.sorted_cursors();
+                let total = buf.text.chars().count();
+                let a = lo.index.0.min(total);
+                let b = hi.index.0.min(total);
+                let half = 64usize;
+                let (win_start, win_end) = if b.saturating_sub(a) <= 128 {
+                    (a.saturating_sub(half), b.saturating_add(half).min(total))
+                } else {
+                    let primary = cr.primary.index.0.min(total);
+                    let s = primary.saturating_sub(half);
+                    (s, s.saturating_add(128).min(total))
+                };
+                let clamped_a = a.clamp(win_start, win_end);
+                let clamped_b = b.clamp(win_start, win_end);
+                let mut win_start_byte = buf.text.len();
+                let mut win_end_byte = buf.text.len();
+                let mut a_byte = buf.text.len();
+                let mut b_byte = buf.text.len();
+                for (ci, (bi, _)) in buf.text.char_indices().enumerate() {
+                    if ci == win_start {
+                        win_start_byte = bi;
+                    }
+                    if ci == clamped_a {
+                        a_byte = bi;
+                    }
+                    if ci == clamped_b {
+                        b_byte = bi;
+                    }
+                    if ci == win_end {
+                        win_end_byte = bi;
+                        break;
+                    }
+                }
+                let window = &buf.text[win_start_byte..win_end_byte];
+                let sel_start_utf16 = buf.text[win_start_byte..a_byte].encode_utf16().count();
+                let sel_end_utf16 = sel_start_utf16 + buf.text[a_byte..b_byte].encode_utf16().count();
+                crate::android::ime_bridge::sync_surrounding_text(window, sel_start_utf16, sel_end_utf16);
+            }
         }
 
         if changed {

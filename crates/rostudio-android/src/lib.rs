@@ -120,6 +120,16 @@ pub extern "C" fn Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeIm
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+pub extern "C" fn Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeImeMoveCursor(
+    _env: *mut c_void,
+    _class: *mut c_void,
+    delta: i32,
+) {
+    rostudio::android::ime_bridge::on_cursor_move(delta);
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
 pub extern "C" fn Java_com_logosforge_studios_rostudio_RoStudioActivity_nativeHardwareKey(
     _env: *mut c_void,
     _class: *mut c_void,

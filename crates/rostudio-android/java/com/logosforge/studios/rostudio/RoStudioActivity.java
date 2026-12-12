@@ -62,6 +62,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.ExtractedText;
+import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
@@ -131,6 +133,7 @@ public class RoStudioActivity extends NativeActivity {
     static native void nativeImeDelete(int before, int after);
     static native void nativeImeKey(int keyCode, boolean down);
     static native void nativeImeAction(int action);
+    private static native void nativeImeMoveCursor(int deltaChars);
     static native void nativeHardwareKey(int keyCode, int metaState, boolean down, boolean repeat);
     static native void nativeMouseCapture(int action, float dx, float dy, int buttonState, int actionButton, float scrollX, float scrollY, float absX, float absY, boolean isCaptured);
     static native void nativeHardwareMouseDetected(boolean active);
@@ -1586,6 +1589,12 @@ public class RoStudioActivity extends NativeActivity {
                     activeShortcutKeys.remove(code);
                     nativeHardwareKey(code, event.getMetaState(), false, false);
                     return true;
+                } else if ((action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)
+                        && (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                        && !event.isShiftPressed() && !event.isCtrlPressed()
+                        && !event.isAltPressed() && !event.isMetaPressed()) {
+                    nativeImeKey(code, action == KeyEvent.ACTION_DOWN);
+                    return true;
                 }
             } else if ((action == KeyEvent.ACTION_DOWN || action == KeyEvent.ACTION_UP)
                     && code != KeyEvent.KEYCODE_BACK
@@ -1681,9 +1690,43 @@ public class RoStudioActivity extends NativeActivity {
         });
     }
 
+    /**
+     * Called from Rust (src/android/ime_bridge.rs) when the focused editor's
+     * surrounding text or cursor selection changes so Gboard spacebar cursor
+     * sliding has accurate surrounding text and selection bounds.
+     */
+    public void updateSurroundingText(final String text, final int start, final int end) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                if (imeView == null) {
+                    return;
+                }
+                imeView.setSyncedSurroundingText(text, start, end);
+                InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (imm != null && imeOpen) {
+                    imm.updateSelection(imeView, imeView.selStart, imeView.selEnd, -1, -1);
+                }
+            }
+        });
+    }
+
     private static final class ImeProxyView extends View {
+        private static final int VIRTUAL_BUFFER_LEN = 128;
+        private static final int VIRTUAL_CENTER = 64;
+        private static final String VIRTUAL_BUFFER;
+        static {
+            char[] spaces = new char[VIRTUAL_BUFFER_LEN];
+            Arrays.fill(spaces, ' ');
+            VIRTUAL_BUFFER = new String(spaces);
+        }
+
         private int composingLen = 0;
         private String composingText = "";
+        private String surroundingText = VIRTUAL_BUFFER;
+        private int selStart = VIRTUAL_CENTER;
+        private int selEnd = VIRTUAL_CENTER;
+        private boolean usingVirtualBuffer = true;
 
         ImeProxyView(Context ctx) {
             super(ctx);
@@ -1691,6 +1734,26 @@ public class RoStudioActivity extends NativeActivity {
 
         void resetComposing() {
             composingLen = 0;
+            composingText = "";
+            surroundingText = VIRTUAL_BUFFER;
+            selStart = VIRTUAL_CENTER;
+            selEnd = VIRTUAL_CENTER;
+            usingVirtualBuffer = true;
+        }
+
+        void setSyncedSurroundingText(String text, int start, int end) {
+            if (text == null) {
+                surroundingText = VIRTUAL_BUFFER;
+                selStart = VIRTUAL_CENTER;
+                selEnd = VIRTUAL_CENTER;
+                usingVirtualBuffer = true;
+                return;
+            }
+            surroundingText = text;
+            int len = text.length();
+            selStart = Math.max(0, Math.min(start, len));
+            selEnd = Math.max(selStart, Math.min(end, len));
+            usingVirtualBuffer = false;
         }
 
         @Override
@@ -1707,20 +1770,92 @@ public class RoStudioActivity extends NativeActivity {
         @Override
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             outAttrs.inputType = InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
                     | InputType.TYPE_TEXT_FLAG_MULTI_LINE
                     | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS;
             outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
                     | EditorInfo.IME_FLAG_NO_FULLSCREEN
                     | EditorInfo.IME_ACTION_NONE;
-            outAttrs.initialSelStart = -1;
-            outAttrs.initialSelEnd = -1;
+            outAttrs.initialSelStart = selStart;
+            outAttrs.initialSelEnd = selEnd;
+            if (Build.VERSION.SDK_INT >= 30) {
+                outAttrs.setInitialSurroundingText(surroundingText);
+            }
             return new RoStudioInputConnection(this);
         }
 
         private final class RoStudioInputConnection extends BaseInputConnection {
             RoStudioInputConnection(View targetView) {
                 super(targetView, false);
+            }
+
+            @Override
+            public CharSequence getTextBeforeCursor(int n, int flags) {
+                if (n <= 0 || surroundingText == null) {
+                    return "";
+                }
+                int end = Math.max(0, Math.min(selStart, surroundingText.length()));
+                int start = Math.max(0, end - n);
+                return surroundingText.substring(start, end);
+            }
+
+            @Override
+            public CharSequence getTextAfterCursor(int n, int flags) {
+                if (n <= 0 || surroundingText == null) {
+                    return "";
+                }
+                int start = Math.max(0, Math.min(selEnd, surroundingText.length()));
+                int end = Math.min(surroundingText.length(), start + n);
+                return surroundingText.substring(start, end);
+            }
+
+            @Override
+            public CharSequence getSelectedText(int flags) {
+                if (surroundingText == null) {
+                    return null;
+                }
+                int start = Math.max(0, Math.min(selStart, surroundingText.length()));
+                int end = Math.max(0, Math.min(selEnd, surroundingText.length()));
+                if (start < end) {
+                    return surroundingText.substring(start, end);
+                }
+                return null;
+            }
+
+            @Override
+            public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
+                ExtractedText et = new ExtractedText();
+                et.text = surroundingText != null ? surroundingText : "";
+                et.startOffset = 0;
+                et.partialStartOffset = -1;
+                et.partialEndOffset = -1;
+                et.selectionStart = selStart;
+                et.selectionEnd = selEnd;
+                et.flags = 0;
+                return et;
+            }
+
+            @Override
+            public boolean setSelection(int start, int end) {
+                int len = surroundingText != null ? surroundingText.length() : 0;
+                int clampedStart = Math.max(0, Math.min(start, len));
+                int clampedEnd = Math.max(0, Math.min(end, len));
+                int delta = clampedEnd - selEnd;
+                selStart = clampedStart;
+                selEnd = clampedEnd;
+                if (delta != 0) {
+                    nativeImeMoveCursor(delta);
+                }
+                InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+                if (usingVirtualBuffer && (selEnd < 8 || selEnd > VIRTUAL_BUFFER_LEN - 8)) {
+                    selStart = VIRTUAL_CENTER;
+                    selEnd = VIRTUAL_CENTER;
+                    if (imm != null) {
+                        imm.updateSelection(ImeProxyView.this, VIRTUAL_CENTER, VIRTUAL_CENTER, -1, -1);
+                    }
+                } else if (imm != null) {
+                    imm.updateSelection(ImeProxyView.this, selStart, selEnd, -1, -1);
+                }
+                return true;
             }
 
             private void applyComposingDiff(String nextText, boolean keepComposing) {

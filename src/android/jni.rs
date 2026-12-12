@@ -1239,3 +1239,19 @@ pub fn set_mcp_foreground_service_active(active: bool) {
         MCP_FOREGROUND_SERVICE_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
     }
 }
+
+/// Updates `RoStudioActivity`'s `ImeProxyView` surrounding text window and
+/// UTF-16 selection bounds so Gboard spacebar cursor sliding tracks the real
+/// editor caret.
+pub fn update_surrounding_text(text: &str, start: i32, end: i32) -> Result<()> {
+    with_activity(|env, activity| {
+        let jtext = env.new_string(text)?;
+        env.call_method(
+            activity,
+            jni_str!("updateSurroundingText"),
+            jni_sig!("(Ljava/lang/String;II)V"),
+            &[JValue::Object(&jtext), JValue::Int(start), JValue::Int(end)],
+        )?;
+        Ok(())
+    })
+}

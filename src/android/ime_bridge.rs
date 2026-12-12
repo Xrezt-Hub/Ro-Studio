@@ -15,6 +15,7 @@ enum ImeOp {
     Key { code: i32, down: bool },
     HardwareKey { code: i32, meta: i32, down: bool, repeat: bool },
     Action(i32),
+    MoveCursor(i32),
     HardwareMouseDetected(bool),
     PointerCaptureChanged(bool),
     SoftVirtualMouse(bool),
@@ -256,6 +257,13 @@ pub fn on_action(action: i32) {
     push_op(ImeOp::Action(action));
 }
 
+/// Called from JNI `RoStudioActivity.nativeImeMoveCursor` (Gboard spacebar cursor sliding).
+pub fn on_cursor_move(delta: i32) {
+    if delta != 0 {
+        push_op(ImeOp::MoveCursor(delta));
+    }
+}
+
 /// Called from JNI `RoStudioActivity.nativeHardwareKey` for hardware keyboard shortcuts.
 pub fn on_hardware_key(code: i32, meta: i32, down: bool, repeat: bool) {
     push_op(ImeOp::HardwareKey { code, meta, down, repeat });
@@ -400,7 +408,28 @@ pub fn ime_visibility() -> Option<(bool, i32)> {
 /// Asks `RoStudioActivity.setNativeImeOpen(open)` to attach or detach the soft
 /// keyboard directly to `ImeProxyView`'s `InputConnection`. Returns `true` if
 /// the call succeeded (false falls back to stock `AndroidApp::show_soft_input`).
+static LAST_SURROUNDING: Mutex<Option<(String, usize, usize)>> = Mutex::new(None);
+
+/// Syncs a surrounding text window and UTF-16 selection offsets to
+/// `RoStudioActivity.updateSurroundingText(String, int, int)` for Gboard
+/// spacebar cursor sliding. Deduplicated so JNI is only crossed on change.
+pub fn sync_surrounding_text(text: &str, sel_start_utf16: usize, sel_end_utf16: usize) {
+    {
+        let mut last = LAST_SURROUNDING.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((ref prev_text, prev_start, prev_end)) = *last {
+            if prev_text == text && prev_start == sel_start_utf16 && prev_end == sel_end_utf16 {
+                return;
+            }
+        }
+        *last = Some((text.to_string(), sel_start_utf16, sel_end_utf16));
+    }
+    let _ = super::jni::update_surrounding_text(text, sel_start_utf16 as i32, sel_end_utf16 as i32);
+}
+
 pub fn set_ime_open(open: bool) -> bool {
+    if let Ok(mut last) = LAST_SURROUNDING.lock() {
+        *last = None;
+    }
     let res = super::jni::with_activity(|env, activity| {
         env.call_method(
             activity,
@@ -422,6 +451,9 @@ pub fn set_ime_open(open: bool) -> bool {
 /// Resets `ImeProxyView.composingLen` and restarts input when focus switches
 /// between text fields while the soft keyboard stays open.
 pub fn reset_composing() {
+    if let Ok(mut last) = LAST_SURROUNDING.lock() {
+        *last = None;
+    }
     let _ = super::jni::with_activity(|env, activity| {
         env.call_method(
             activity,
@@ -683,6 +715,13 @@ pub fn before_frame(ctx: &egui::Context, raw: &mut egui::RawInput) {
                 }
                 _ => {}
             },
+            ImeOp::MoveCursor(delta) => {
+                let key = if delta < 0 { Key::ArrowLeft } else { Key::ArrowRight };
+                let steps = delta.unsigned_abs().min(64);
+                for _ in 0..steps {
+                    push_key_tap(&mut raw.events, key);
+                }
+            }
             ImeOp::HardwareMouseDetected(active) => {
                 rostudio_engine::touch_input::set_captured_hardware_mouse(active);
                 let mut vm = VIRTUAL_MOUSE.lock().unwrap_or_else(|e| e.into_inner());
