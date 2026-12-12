@@ -12186,6 +12186,7 @@ mod tests {
             "trash", "zoom-out", "zoom-in", "arrows-maximize",
             "flag", "diamond-filled", "chevron-right", "chevron-down",
             "eye", "eye-off", "lock", "lock-open", "x",
+            "360", "hand-move", "focus-2", "pin", "pinned",
         ] {
             assert!(ti::has(icon), "Missing Tabler vector icon: {icon}");
         }

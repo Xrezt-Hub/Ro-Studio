@@ -6,9 +6,9 @@ use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::{Ref, Variant};
 use rbx_dom_weak::ustr;
 use rostudio_core::math::Xform;
-use rostudio_engine::ti;
 
 use crate::app::{Editor, Tool};
+use rostudio_render::camera::CameraMode;
 
 use super::cache::TimelineDrawScratch;
 use super::theme_ui::*;
@@ -116,7 +116,7 @@ impl Editor {
 
         if !self.ui.anim.fullscreen_expanded {
             let pill_h = 40.0;
-            let pill_w = 88.0;
+            let pill_w = 128.0;
             let pill_pos = Pos2::new(
                 (open_3d_rect.max.x - pill_w - 14.0).max(open_3d_rect.min.x + 8.0),
                 (open_3d_rect.max.y - pill_h - 14.0).max(open_3d_rect.min.y + 8.0),
@@ -134,7 +134,11 @@ impl Editor {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
-                                let orbit_on = self.ui.anim.orbit_mode;
+                                let cam_locked = self.is_camera_locked();
+                                let orbit_on = self.game.cam.mode == CameraMode::Orbit || cam_locked;
+                                let has_rig = self.ui.anim.rig_ref.is_some_and(|r| self.game.doc.exists(r));
+                                let can_focus = has_rig || self.can_focus_or_lock_camera();
+                                let can_lock = cam_locked || can_focus;
                                 let mode_icon = if orbit_on { "360" } else { "hand-move" };
                                 if mat_icon_pill(
                                     ui,
@@ -147,20 +151,67 @@ impl Editor {
                                 )
                                 .clicked()
                                 {
-                                    self.ui.anim.orbit_mode = !self.ui.anim.orbit_mode;
+                                    if cam_locked {
+                                        self.toggle_camera_lock();
+                                        self.game.cam.mode = CameraMode::Fly;
+                                        self.ui.anim.orbit_mode = false;
+                                    } else {
+                                        let next_orbit = self.game.cam.mode != CameraMode::Orbit;
+                                        self.game.cam.mode = if next_orbit {
+                                            CameraMode::Orbit
+                                        } else {
+                                            CameraMode::Fly
+                                        };
+                                        self.ui.anim.orbit_mode = next_orbit;
+                                    }
                                 }
                                 if mat_icon_pill(
                                     ui,
-                                    "focus",
-                                    "Recenter camera on rig",
+                                    "focus-2",
+                                    "Focus Camera on Rig / Selection (F)",
                                     false,
                                     MAT_LAVENDER,
-                                    true,
+                                    can_focus,
                                     Vec2::new(34.0, 32.0),
                                 )
                                 .clicked()
+                                    && can_focus
                                 {
-                                    self.focus_anim_target();
+                                    if has_rig {
+                                        self.focus_anim_target();
+                                    } else {
+                                        self.focus_camera_on_selection();
+                                    }
+                                }
+                                let lock_icon = if cam_locked { "pinned" } else { "pin" };
+                                let lock_tip = if cam_locked {
+                                    "Unlock Camera"
+                                } else {
+                                    "Lock Camera to Rig / Selection"
+                                };
+                                if mat_icon_pill(
+                                    ui,
+                                    lock_icon,
+                                    lock_tip,
+                                    cam_locked,
+                                    MAT_LAVENDER,
+                                    can_lock,
+                                    Vec2::new(34.0, 32.0),
+                                )
+                                .clicked()
+                                    && can_lock
+                                {
+                                    let was_locked = self.is_camera_locked();
+                                    self.toggle_camera_lock();
+                                    if !was_locked && !self.is_camera_locked() {
+                                        if let Some(rig_r) = self.ui.anim.rig_ref.filter(|r| self.game.doc.exists(*r)) {
+                                            let prev_sel = std::mem::replace(&mut self.game.doc.selection, vec![rig_r]);
+                                            self.toggle_camera_lock();
+                                            self.game.doc.selection = prev_sel;
+                                        }
+                                    }
+                                    self.ui.anim.orbit_mode =
+                                        self.game.cam.mode == CameraMode::Orbit || self.is_camera_locked();
                                 }
                             });
                         });

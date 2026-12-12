@@ -712,6 +712,10 @@ impl EditorJoystick {
         if !self.is_active_in_editor(playing, config) {
             return false;
         }
+        if cam.locked {
+            self.velocity = Vec2::ZERO;
+            return false;
+        }
         let mv = self.update_and_move(dt, config);
         if mv == Vec3::ZERO {
             return false;
@@ -726,6 +730,8 @@ impl EditorJoystick {
         let curved = if mag > 1e-4 { mv * mag.powf(0.5) } else { Vec3::ZERO };
         let speed = base_fly_speed.max(0.0) * MOBILE_FLY_SPEED_SCALE * cfg.move_speed;
         let delta = (cam.right() * curved.x + cam.forward() * curved.z) * speed * dt;
+        cam.focus_transition = None;
+        cam.mode = rostudio_render::camera::CameraMode::Fly;
         cam.pos += delta;
         cam.focus += delta;
         true
