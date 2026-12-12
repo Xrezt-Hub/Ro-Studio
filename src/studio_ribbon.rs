@@ -21,37 +21,60 @@ fn divider(ui: &mut egui::Ui) {
     ui.add_space(4.0);
 }
 
-/// Studio's ribbon button: a 24-px icon over an 11-px label.
-pub fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, enabled: bool) -> egui::Response {
+fn ribbon_button_impl(
+    ui: &mut egui::Ui,
+    icon: &str,
+    label: &str,
+    active: bool,
+    enabled: bool,
+    has_chevron: bool,
+) -> egui::Response {
     let pal = theme::current();
     let font = egui::FontId::proportional(11.5);
     let col = if !enabled { pal.text_dim } else { pal.text };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, col);
     let gsz = galley.size();
-    let w = (gsz.x + 10.0).max(48.0);
+    let chev_w = if has_chevron { 10.0 } else { 0.0 };
+    let min_w = if has_chevron { 62.0 } else { 54.0 };
+    let w = (gsz.x + 14.0 + chev_w).max(min_w);
     let sense = if enabled { Sense::click() } else { Sense::hover() };
     let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
     let p = ui.painter();
-    let icon_r = Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(24.0));
+    let content_cx = r.left() + (r.width() - chev_w) * 0.5;
+    let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
     let pill_r = r.shrink(1.0);
+    let pill_radius = egui::CornerRadius::same(7);
     if active {
-        p.rect_filled(pill_r, 6.0, pal.tab_active);
-        p.rect_stroke(pill_r, 6.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+        p.rect_filled(pill_r, pill_radius, pal.tab_active);
+        p.rect_stroke(pill_r, pill_radius, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
     } else if enabled && resp.hovered() {
-        p.rect_filled(pill_r, 6.0, pal.hover);
+        p.rect_filled(pill_r, pill_radius, pal.hover);
     }
     let icon_color = ribbon_icon_color(icon, &pal);
     let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
     rostudio_engine::ti::paint(p, icon_r, icon, icon_color);
-    p.galley(egui::pos2(r.center().x - gsz.x * 0.5, r.max.y - 7.0 - gsz.y * 0.5), galley, col);
+    p.galley(egui::pos2(content_cx - gsz.x * 0.5, r.max.y - 7.0 - gsz.y * 0.5), galley, col);
     resp
+}
+
+/// Studio's ribbon button: a 24-px icon over an 11-px label.
+pub fn ribbon_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, enabled: bool) -> egui::Response {
+    ribbon_button_impl(ui, icon, label, active, enabled, false)
+}
+
+/// Ribbon button reserving extra right space so an overlaid dropdown chevron never collides with the icon or label.
+fn ribbon_dropdown_button(ui: &mut egui::Ui, icon: &str, label: &str, active: bool, enabled: bool) -> egui::Response {
+    ribbon_button_impl(ui, icon, label, active, enabled, true)
 }
 
 /// Palette audited against ../checks/ui/studio/ribbon-{Home,Model,Avatar,UI,Script,Plugins}.png.
 /// Neutral tools follow the active theme's foreground text; disabled icons retain their hue at reduced brightness.
 fn ribbon_icon_color(icon: &str, pal: &theme::ThemePalette) -> Color32 {
     let rgb = match icon {
-        "cube" | "circle-dot" | "link" | "link-plus" | "sparkles" | "layers-union" | "layers-subtract" | "layers-intersect" | "layers-off" => {
+        "sparkles" => {
+            if pal.is_light { [124, 58, 237] } else { [0xC4, 0xA7, 0xFF] }
+        }
+        "cube" | "circle-dot" | "link" | "link-plus" | "layers-union" | "layers-subtract" | "layers-intersect" | "layers-off" => {
             if pal.is_light { [124, 58, 237] } else { [183, 135, 242] }
         }
         "mountain" | "arrows-maximize" => {
@@ -74,17 +97,32 @@ fn ribbon_icon_color(icon: &str, pal: &theme::ThemePalette) -> Color32 {
     Color32::from_rgb(rgb[0], rgb[1], rgb[2])
 }
 
-/// A top-row icon button (Play, Pause, Stop, Notifications…).
-fn top_icon(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool) -> egui::Response {
+/// A top-row icon button with unified 28x26 sizing, 6px corner radius, and optional active pill styling.
+fn top_icon_toggle(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool, active: bool) -> egui::Response {
     let pal = theme::current();
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 24.0), sense);
-    if enabled && resp.hovered() {
-        ui.painter().rect_filled(r, 6.0, pal.hover);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(28.0, 26.0), sense);
+    let radius = egui::CornerRadius::same(6);
+    if active && enabled {
+        ui.painter().rect_filled(r, radius, pal.tab_active);
+        ui.painter().rect_stroke(
+            r,
+            radius,
+            egui::Stroke::new(1.0, pal.border_strong),
+            egui::StrokeKind::Inside,
+        );
+    } else if enabled && resp.hovered() {
+        ui.painter().rect_filled(r, radius, pal.hover);
     }
     let col = if enabled { color } else { color.gamma_multiply(0.35) };
-    rostudio_engine::ti::paint(ui.painter(), r.shrink2(Vec2::new(6.0, 4.0)), icon, col);
+    let icon_r = Rect::from_center_size(r.center(), Vec2::splat(16.0));
+    rostudio_engine::ti::paint(ui.painter(), icon_r, icon, col);
     resp
+}
+
+/// A top-row icon button (Play, Pause, Stop, Collaborate…).
+fn top_icon(ui: &mut egui::Ui, icon: &str, color: Color32, enabled: bool) -> egui::Response {
+    top_icon_toggle(ui, icon, color, enabled, false)
 }
 
 fn tool_key(t: Tool) -> &'static str {
@@ -191,9 +229,9 @@ impl Editor {
         // ── Measure Zone 3 (Right Cluster) using cached static widths ─────────
         let top_ctx = ui.ctx().clone();
         let width_cache = top_bar_cached_widths(ui, &pal);
-        let right_spacing = if compact_right { 4.0 } else { 5.0 };
-        let icon_count: f32 = if compact_right { 4.0 } else { 5.0 };
-        let raw_right_w = 28.0 * icon_count + 24.0 + right_spacing * icon_count + 12.0;
+        let right_spacing = 6.0;
+        let icon_count: f32 = if self.game.doc.cloud.is_some() { 4.0 } else { 3.0 };
+        let raw_right_w = 28.0 * icon_count + 26.0 + right_spacing * icon_count + 12.0;
         let (left_max_rect, right_rect) = top_bar_right_and_left_bounds(full, raw_right_w, 8.0);
         let left_limit_x = left_max_rect.max.x;
 
@@ -203,8 +241,8 @@ impl Editor {
         let tabs_total: f32 = if self.ui.ribbon_collapsed {
             collapsed_zone2_width(self.ui.tab)
         } else {
-            // 6 tabs + "+" (24) + collapse toggle (24) + 7 inter-item gaps (4px).
-            tab_widths.iter().sum::<f32>() + 24.0 + 24.0 + 4.0 * 7.0
+            // 6 tabs + "+" (26) + collapse toggle (26) + 7 inter-item gaps (5px).
+            tab_widths.iter().sum::<f32>() + 26.0 + 26.0 + 5.0 * 7.0
         };
 
         // ── Zone 1: Left Cluster (Run type, Play/Pause/Stop, Device, Plugin Mode) ──
@@ -212,14 +250,20 @@ impl Editor {
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(left_max_rect), |ui| {
             ui.set_clip_rect(left_max_rect.intersect(ui.clip_rect()));
-            let resp = ui.horizontal(|ui| {
+            let resp = ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
                 let mut picked = None;
                 let combo_w = if compact_right { 68.0 } else { 80.0 };
                 let resp = ui
                     .scope(|ui| {
+                        let r = egui::CornerRadius::same(6);
+                        let w = &mut ui.visuals_mut().widgets;
+                        w.inactive.corner_radius = r;
+                        w.hovered.corner_radius = r;
+                        w.active.corner_radius = r;
+                        w.open.corner_radius = r;
                         ui.spacing_mut().interact_size.y = 26.0;
-                        ui.spacing_mut().button_padding = egui::vec2(8.0, 5.0);
+                        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
                         egui::ComboBox::from_id_salt("run_type")
                             .width(combo_w)
                             .selected_text(self.ui.run_type.label())
@@ -256,8 +300,14 @@ impl Editor {
                     };
                     let mut chosen_players = None;
                     ui.scope(|ui| {
+                        let r = egui::CornerRadius::same(6);
+                        let w = &mut ui.visuals_mut().widgets;
+                        w.inactive.corner_radius = r;
+                        w.hovered.corner_radius = r;
+                        w.active.corner_radius = r;
+                        w.open.corner_radius = r;
                         ui.spacing_mut().interact_size.y = 26.0;
-                        ui.spacing_mut().button_padding = egui::vec2(6.0, 5.0);
+                        ui.spacing_mut().button_padding = egui::vec2(6.0, 4.0);
                         egui::ComboBox::from_id_salt("server_client_count")
                             .width(if compact_right { 38.0 } else { 78.0 })
                             .selected_text(combo_text)
@@ -426,42 +476,26 @@ impl Editor {
                 let dev_emul = rostudio_engine::gui::Gui::device_emulator_enabled();
                 let dev_enabled = true;
                 let dev_color = if dev_emul && dev_enabled { pal.accent } else { pal.text };
-                let dev_resp = top_icon(ui, "device-mobile", dev_color, dev_enabled).on_hover_text(
+                let dev_resp = top_icon_toggle(ui, "device-mobile", dev_color, dev_enabled, dev_emul).on_hover_text(
                     if dev_emul {
                         "Device Emulator: On (click to disable)"
                     } else {
                         "Device Emulator: Preview mobile & desktop screen sizes"
                     },
                 );
-                if dev_emul && dev_enabled {
-                    ui.painter().rect_stroke(
-                        dev_resp.rect,
-                        4.0,
-                        egui::Stroke::new(1.5, pal.accent),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 self.ui_rects.insert("test.device_simulator", dev_resp.rect);
                 if dev_enabled && dev_resp.clicked() {
                     rostudio_engine::gui::Gui::toggle_device_emulator();
                 }
                 let pm_enabled = mode.is_none();
                 let pm_color = if self.plugin_mode && pm_enabled { pal.accent } else { pal.text };
-                let pm_resp = top_icon(ui, "arrows-maximize", pm_color, pm_enabled).on_hover_text(
+                let pm_resp = top_icon_toggle(ui, "arrows-maximize", pm_color, pm_enabled, self.plugin_mode).on_hover_text(
                     if self.plugin_mode {
                         "Plugin Mode: On (click to return to Studio GUI)"
                     } else {
                         "Plugin Mode: Fullscreen viewport & plugins (hides Studio GUI)"
                     },
                 );
-                if self.plugin_mode && pm_enabled {
-                    ui.painter().rect_stroke(
-                        pm_resp.rect,
-                        4.0,
-                        egui::Stroke::new(1.5, pal.accent),
-                        egui::StrokeKind::Inside,
-                    );
-                }
                 self.ui_rects.insert("test.plugin_mode", pm_resp.rect);
                 if pm_enabled && pm_resp.clicked() {
                     self.plugin_mode = !self.plugin_mode;
@@ -489,14 +523,14 @@ impl Editor {
                         let mut do_toggle_cam_lock = false;
 
                         ui.allocate_ui_with_layout(
-                            Vec2::new(avail, 24.0),
+                            Vec2::new(avail, 26.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
                                 ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
                                 egui::ScrollArea::horizontal()
                                     .id_salt("android_top_quick_actions")
                                     .max_width(avail)
-                                    .max_height(24.0)
+                                    .max_height(26.0)
                                     .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
@@ -542,20 +576,13 @@ impl Editor {
                                             }
                                             let lock_icon = if cam_locked { "pinned" } else { "pin" };
                                             let lock_tip = if cam_locked { "Unlock Camera" } else { "Lock Camera" };
-                                            let lock_resp = top_icon(
+                                            let lock_resp = top_icon_toggle(
                                                 ui,
                                                 lock_icon,
                                                 if cam_locked { pal.accent } else { pal.text },
                                                 can_lock_cam,
+                                                cam_locked,
                                             );
-                                            if cam_locked {
-                                                ui.painter().rect_stroke(
-                                                    lock_resp.rect,
-                                                    6.0,
-                                                    egui::Stroke::new(1.0, pal.accent),
-                                                    egui::StrokeKind::Inside,
-                                                );
-                                            }
                                             if lock_resp.on_hover_text(lock_tip).clicked() && can_lock_cam {
                                                 do_toggle_cam_lock = true;
                                             }
@@ -596,7 +623,7 @@ impl Editor {
                 ui.set_clip_rect(center_rect.intersect(ui.clip_rect()));
                 let fits = tabs_total <= center_rect.width() + 0.5;
                 let paint_zone2 = |ui: &mut egui::Ui, ed: &mut Editor| {
-                    ui.spacing_mut().item_spacing = egui::vec2(4.0, 0.0);
+                    ui.spacing_mut().item_spacing = egui::vec2(5.0, 0.0);
                     if ed.ui.ribbon_collapsed {
                         // Tab-aware Collapsed Top Bar Zone 2: key creation/tab actions up top
                         // while Left Rail holds gizmos, Right Rail holds styling/panels, and
@@ -698,7 +725,7 @@ impl Editor {
                     } else {
                         for (i, t) in RibbonTab::ALL.into_iter().enumerate() {
                             let w = tab_widths[i];
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 24.0), Sense::click());
+                            let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::click());
                             let active = ed.ui.tab == t;
                             let bg = if active {
                                 pal.tab_active
@@ -725,7 +752,7 @@ impl Editor {
                         }
                         let plus_popup_id = egui::Id::new("ribbon_plus_quick_menu");
                         let plus_open = egui::Popup::is_id_open(ui.ctx(), plus_popup_id);
-                        let (plus, plus_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
+                        let (plus, plus_resp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
                         if plus_open {
                             ui.painter().rect_filled(plus, 6.0, pal.tab_active);
                             ui.painter().rect_stroke(
@@ -837,7 +864,7 @@ impl Editor {
                         }
 
                         // Collapse ribbon toolbar toggle.
-                        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
+                        let (cr, cresp) = ui.allocate_exact_size(Vec2::new(26.0, 26.0), Sense::click());
                         if cresp.hovered() {
                             ui.painter().rect_filled(cr, 6.0, pal.hover);
                         }
@@ -857,6 +884,7 @@ impl Editor {
                     }
                 };
 
+                ui.add_space(2.0);
                 if fits {
                     // Center symmetrically using leftover space when available, clamped to center_rect.
                     let ideal_start = full.center().x - tabs_total * 0.5;
@@ -876,7 +904,7 @@ impl Editor {
                     egui::ScrollArea::horizontal()
                         .id_salt("studio_top_tabs_scroll")
                         .max_width(center_rect.width())
-                        .max_height(24.0)
+                        .max_height(26.0)
                         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
@@ -892,16 +920,14 @@ impl Editor {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(right_spacing, 0.0);
                 ui.add_space(6.0);
-                let (r, resp) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
-                self.paint_account_avatar(ui, r);
-                self.ui_rects.insert("account", r);
+                let (r, resp) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::click());
+                let avatar_r = Rect::from_center_size(r.center(), Vec2::splat(24.0));
+                self.paint_account_avatar(ui, avatar_r);
+                self.ui_rects.insert("account", avatar_r);
                 let resp = resp.on_hover_text(self.game.account.status_short());
                 if resp.clicked() {
                     self.game.account.open = !self.game.account.open;
                     self.game.account.adding = false;
-                }
-                if !compact_right {
-                    top_icon(ui, "bell", pal.text, false).on_hover_text("Notifications: not in Ro-Studio yet");
                 }
                 let tc_live = matches!(
                     (&self.game.doc.cloud, &self.cloud.status),
@@ -917,18 +943,14 @@ impl Editor {
                 if top_icon(ui, "users-group", collab_col, true).on_hover_text(tc).clicked() {
                     self.cloud.live_collaborators_open = true;
                 }
-                let share_tip = if self.game.doc.cloud.is_some() {
-                    "Copy Roblox Experience link"
-                } else {
-                    "Share / Collaborate"
-                };
-                if top_icon(ui, "share", pal.text, true).on_hover_text(share_tip).clicked() {
-                    if let Some(cloud) = &self.game.doc.cloud {
-                        let url = format!("https://www.roblox.com/games/{}", cloud.place_id);
+                if let Some(place_id) = self.game.doc.cloud.as_ref().map(|c| c.place_id) {
+                    if top_icon(ui, "share", pal.text, true)
+                        .on_hover_text("Copy Roblox Experience link")
+                        .clicked()
+                    {
+                        let url = format!("https://www.roblox.com/games/{place_id}");
                         ui.ctx().copy_text(url.clone());
                         self.info(format!("Copied place link: {url}"));
-                    } else {
-                        self.cloud.live_collaborators_open = true;
                     }
                 }
                 self.mcp_top_button(ui);
@@ -971,13 +993,15 @@ impl Editor {
             self.plugins_tab_hidden();
         }
         let a = &mut act;
+        ui.scope(|ui| {
+        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
         egui::ScrollArea::horizontal()
             .id_salt(("studio_ribbon_scroll", self.ui.tab as u8))
             .auto_shrink([false, true])
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
             .show(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 0.0);
             match self.ui.tab {
                 RibbonTab::Home => {
                     self.ribbon_tools(ui, a);
@@ -1006,7 +1030,8 @@ impl Editor {
                     self.rb(ui, "list-details", "Properties", "panel_properties", p, a);
                     let tb_on = self.action_state("toolbox").1 == Some(true);
                     self.rb(ui, "tools", "Toolbox", "toolbox", tb_on, a);
-                    self.rb(ui, "folders", "Assets", "asset_manager", false, a);
+                    let assets_on = self.ui.panels_open.contains("Asset Manager");
+                    self.rb(ui, "folders", "Assets", "asset_manager", assets_on, a);
                     let asst_on = self.ui.panels_open.contains("Assistant");
                     self.rb(ui, "sparkles", "Assistant", "panel_assistant", asst_on, a);
                 }
@@ -1151,6 +1176,7 @@ impl Editor {
             }
         });
         });
+        });
         self.ribbon_color_popup(&ctx);
         if let Some(a) = act {
             self.ui_action(&ctx, &a);
@@ -1211,10 +1237,7 @@ impl Editor {
         (!btn.icon.trim().is_empty()).then(|| btn.icon.clone())
     }
 
-    /// Ribbon button that paints a Studio PNG icon (when available) over the
-    /// standard ribbon cell, falling back to the Tabler icon while loading or
-    /// when Studio textures aren't present.
-    fn rb_icon(
+    fn rb_icon_inner(
         &mut self,
         ui: &mut egui::Ui,
         fallback_icon: &str,
@@ -1222,22 +1245,27 @@ impl Editor {
         label: &str,
         active: bool,
         enabled: bool,
+        has_chevron: bool,
     ) -> egui::Response {
         let pal = theme::current();
         let font = egui::FontId::proportional(11.5);
         let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), pal.text).size().x);
-        let w = (tw + 10.0).max(48.0);
+        let chev_w = if has_chevron { 10.0 } else { 0.0 };
+        let min_w = if has_chevron { 62.0 } else { 54.0 };
+        let w = (tw + 14.0 + chev_w).max(min_w);
         let sense = if enabled { Sense::click() } else { Sense::hover() };
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
         let ctx = ui.ctx().clone();
         let p = ui.painter().clone();
-        let icon_r = Rect::from_center_size(r.center() - Vec2::new(0.0, 8.0), Vec2::splat(24.0));
+        let content_cx = r.left() + (r.width() - chev_w) * 0.5;
+        let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
         let pill_r = r.shrink(1.0);
+        let pill_radius = egui::CornerRadius::same(7);
         if active {
-            p.rect_filled(pill_r, 6.0, pal.tab_active);
-            p.rect_stroke(pill_r, 6.0, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            p.rect_filled(pill_r, pill_radius, pal.tab_active);
+            p.rect_stroke(pill_r, pill_radius, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
         } else if enabled && resp.hovered() {
-            p.rect_filled(pill_r, 6.0, pal.hover);
+            p.rect_filled(pill_r, pill_radius, pal.hover);
         }
         let col = if !enabled {
             pal.text_dim
@@ -1251,8 +1279,36 @@ impl Editor {
             let icon_color = if enabled { icon_color } else { icon_color.gamma_multiply(0.55) };
             rostudio_engine::ti::paint(&p, icon_r, fallback_icon, icon_color);
         }
-        p.text(egui::pos2(r.center().x, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, col);
+        p.text(egui::pos2(content_cx, r.max.y - 7.0), egui::Align2::CENTER_CENTER, label, font, col);
         resp
+    }
+
+    /// Ribbon button that paints a Studio PNG icon (when available) over the
+    /// standard ribbon cell, falling back to the Tabler icon while loading or
+    /// when Studio textures aren't present.
+    fn rb_icon(
+        &mut self,
+        ui: &mut egui::Ui,
+        fallback_icon: &str,
+        plugin_icon: Option<&str>,
+        label: &str,
+        active: bool,
+        enabled: bool,
+    ) -> egui::Response {
+        self.rb_icon_inner(ui, fallback_icon, plugin_icon, label, active, enabled, false)
+    }
+
+    /// Variant of `rb_icon` reserving extra right width for an overlaid dropdown chevron.
+    fn rb_icon_dropdown(
+        &mut self,
+        ui: &mut egui::Ui,
+        fallback_icon: &str,
+        plugin_icon: Option<&str>,
+        label: &str,
+        active: bool,
+        enabled: bool,
+    ) -> egui::Response {
+        self.rb_icon_inner(ui, fallback_icon, plugin_icon, label, active, enabled, true)
     }
 
     /// A ribbon button for an action; disabled ones say so. Returns its rect.
@@ -1288,7 +1344,7 @@ impl Editor {
         } else {
             None
         };
-        let resp = self.rb_icon(ui, "file-import", icon_uri.as_deref(), "Import", active, true);
+        let resp = self.rb_icon_dropdown(ui, "file-import", icon_uri.as_deref(), "Import", active, true);
         self.ui_rects.insert("home.import", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
         rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
@@ -1343,7 +1399,7 @@ impl Editor {
         } else {
             self.action_plugin_icon("attachment")
         };
-        let resp = self.rb_icon(ui, "circle-dot", icon_uri.as_deref(), "Attachment", active, enabled);
+        let resp = self.rb_icon_dropdown(ui, "circle-dot", icon_uri.as_deref(), "Attachment", active, enabled);
         self.ui_rects.insert("model.attachment", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
         rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
@@ -1381,7 +1437,7 @@ impl Editor {
         let use_builtin = self.builtin_tools.plugins_enabled
             && self.builtin_plugin_button("ConstraintTool", None, None).is_some();
         if !use_builtin {
-            let resp = self.rb_icon(ui, "link", None, "Constraint", false, enabled);
+            let resp = self.rb_icon_dropdown(ui, "link", None, "Constraint", false, enabled);
             self.ui_rects.insert("model.constraint", resp.rect);
             let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
             rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
@@ -1431,7 +1487,7 @@ impl Editor {
                 self.builtin_plugin_button("ConstraintTool", Some("HingeConstraint"), Some("Place"))
                     .map(|b| b.icon.clone())
             });
-        let resp = self.rb_icon(ui, "link", active_icon.as_deref(), "Constraint", active == Some(true), true);
+        let resp = self.rb_icon_dropdown(ui, "link", active_icon.as_deref(), "Constraint", active == Some(true), true);
         self.ui_rects.insert("model.constraint", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
         rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
@@ -1501,7 +1557,7 @@ impl Editor {
             }
         });
 
-        let resp = ribbon_button(ui, "layout-grid", "Anchor", false, edit);
+        let resp = ribbon_dropdown_button(ui, "layout-grid", "Anchor", false, edit);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
         rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
         let resp = resp.on_hover_text(if has_gui {
@@ -1707,13 +1763,13 @@ impl Editor {
         let (enabled, _) = self.action_state(action);
         let font = egui::FontId::proportional(11.5);
         let tw = ui.fonts_mut(|f| f.layout_no_wrap(label.into(), font.clone(), pal.text).size().x);
-        let chev_w = 14.0;
-        let w = (tw + 10.0 + chev_w).max(58.0);
+        let chev_w = 12.0;
+        let w = (tw + 14.0 + chev_w).max(62.0);
         let sense = if enabled { Sense::click() } else { Sense::hover() };
         let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 50.0), sense);
         let p = ui.painter();
         if enabled && resp.hovered() {
-            p.rect_filled(r, 6.0, pal.hover);
+            p.rect_filled(r.shrink(1.0), egui::CornerRadius::same(7), pal.hover);
         }
         let content_cx = r.left() + (r.width() - chev_w) * 0.5;
         let icon_r = Rect::from_center_size(egui::pos2(content_cx, r.center().y - 8.0), Vec2::splat(24.0));
@@ -1766,7 +1822,7 @@ impl Editor {
     /// Part: inserts a block; the arrow beside it lists the shapes (Studio).
     fn part_button(&mut self, ui: &mut egui::Ui, act: &mut Option<String>) {
         let enabled = self.action_state("part").0;
-        let resp = ribbon_button(ui, "cube", "Part", false, enabled);
+        let resp = ribbon_dropdown_button(ui, "cube", "Part", false, enabled);
         self.ui_rects.insert("insert.part", resp.rect);
         self.hud.toolbar_buttons += 1;
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
@@ -1798,7 +1854,7 @@ impl Editor {
     /// (DraggerService.UseBoundingBoxes) and Snap to Parts (PartSnapEnabled).
     fn movement_mode_button(&mut self, ui: &mut egui::Ui) {
         let mode = if self.physical_drag { "Physical" } else { "Geometric" };
-        let resp = ribbon_button(ui, if self.physical_drag { "atom-2" } else { "geometry" }, mode, false, true);
+        let resp = ribbon_dropdown_button(ui, if self.physical_drag { "atom-2" } else { "geometry" }, mode, false, true);
         self.ui_rects.insert("model.geometric", resp.rect);
         let arrow = Rect::from_min_size(resp.rect.right_top() + Vec2::new(-13.0, 18.0), Vec2::splat(12.0));
         rostudio_engine::ti::paint(ui.painter(), arrow, "chevron-down", theme::current().text_muted);
@@ -1857,31 +1913,80 @@ impl Editor {
         ui.add_space(2.0);
     }
 
-    /// Studio's snap controls: a check box and an increment for moves, then
-    /// for rotations. Studio turns a snap on when its increment is changed to
-    /// more than zero.
+    /// Studio's snap controls: a crisp rounded-square checkbox and fixed-width
+    /// increment pill for moves and rotations, symmetrically aligned with the 50px ribbon.
     fn snap_widget(&mut self, ui: &mut egui::Ui) {
+        let pal = theme::current();
+        let paint_checkbox = |ui: &mut egui::Ui, checked: &mut bool, tip: &str| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::click());
+            if resp.clicked() {
+                *checked = !*checked;
+            }
+            let r = egui::CornerRadius::same(3);
+            let p = ui.painter();
+            if *checked {
+                p.rect_filled(rect, r, pal.accent);
+                rostudio_engine::ti::paint(p, rect.shrink(2.0), "check", pal.text_on_accent);
+            } else {
+                let fill = if resp.hovered() { pal.hover } else { pal.input_bg };
+                p.rect_filled(rect, r, fill);
+                p.rect_stroke(rect, r, egui::Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            }
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip);
+        };
+        let style_pill = |ui: &mut egui::Ui| {
+            let r = egui::CornerRadius::same(6);
+            let w = &mut ui.visuals_mut().widgets;
+            w.inactive.corner_radius = r;
+            w.hovered.corner_radius = r;
+            w.active.corner_radius = r;
+            w.open.corner_radius = r;
+            ui.spacing_mut().interact_size.y = 20.0;
+        };
+
         ui.vertical(|ui| {
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             ui.spacing_mut().item_spacing = egui::vec2(4.0, 4.0);
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.game.snap_move, "").on_hover_text("Snap moves to the grid");
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rostudio_engine::ti::paint(ui.painter(), r, "arrows-move", theme::current().text_muted);
-                let dv = egui::DragValue::new(&mut self.game.move_inc).range(0.01..=512.0).speed(0.1).suffix(" studs");
-                if ui.add(dv).changed() && self.game.move_inc > 0.0 {
-                    self.game.snap_move = true;
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut self.game.snap_rotate, "").on_hover_text("Snap rotation");
-                let (r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                rostudio_engine::ti::paint(ui.painter(), r, "rotate", theme::current().text_muted);
-                let dv = egui::DragValue::new(&mut self.game.rotate_inc).range(0.1..=180.0).speed(0.5).suffix("°");
-                if ui.add(dv).changed() && self.game.rotate_inc > 0.0 {
-                    self.game.snap_rotate = true;
-                }
-            });
+            ui.allocate_ui_with_layout(
+                Vec2::new(110.0, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    paint_checkbox(ui, &mut self.game.snap_move, "Snap moves to the grid");
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    rostudio_engine::ti::paint(ui.painter(), r, "arrows-move", pal.text_muted);
+                    ui.scope(|ui| {
+                        style_pill(ui);
+                        let dv = egui::DragValue::new(&mut self.game.move_inc)
+                            .range(0.01..=512.0)
+                            .speed(0.1)
+                            .suffix(" studs");
+                        if ui.add_sized(Vec2::new(68.0, 20.0), dv).changed() && self.game.move_inc > 0.0 {
+                            self.game.snap_move = true;
+                        }
+                    });
+                },
+            );
+            ui.allocate_ui_with_layout(
+                Vec2::new(110.0, 22.0),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    paint_checkbox(ui, &mut self.game.snap_rotate, "Snap rotation");
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+                    rostudio_engine::ti::paint(ui.painter(), r, "rotate", pal.text_muted);
+                    ui.scope(|ui| {
+                        style_pill(ui);
+                        let dv = egui::DragValue::new(&mut self.game.rotate_inc)
+                            .range(0.1..=180.0)
+                            .speed(0.5)
+                            .suffix("°");
+                        if ui.add_sized(Vec2::new(68.0, 20.0), dv).changed() && self.game.rotate_inc > 0.0 {
+                            self.game.snap_rotate = true;
+                        }
+                    });
+                },
+            );
         });
     }
 

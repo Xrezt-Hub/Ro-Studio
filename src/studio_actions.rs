@@ -1499,7 +1499,11 @@ impl Editor {
     pub fn studio_menu_bar(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         let mut chosen: Option<String> = None;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
         egui::MenuBar::new().ui(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
             for (title, items) in MENUS {
                 let r = ui.menu_button(*title, |ui| {
                     self.menu_items(ui, items, &mut chosen);
@@ -1520,11 +1524,14 @@ impl Editor {
                             Some((_, s)) if s.enabled == Some(true) => " · Team Create on",
                             _ => "",
                         };
-                        format!(" @ {} ({}) v{}{tc}", o.experience, o.creator_label(), o.version)
+                        format!(" · {} ({}) v{}{tc}", o.experience, o.creator_label(), o.version)
                     }
                     None => String::new(),
                 };
-                let r = ui.label(RichText::new(format!("{}{dirty}{cloud} - Ro-Studio", self.game.doc.title)).color(crate::studio_ui::theme::current().text_dim));
+                let r = ui.label(
+                    RichText::new(format!("{}{dirty}{cloud}", self.game.doc.title))
+                        .color(crate::studio_ui::theme::current().text_dim),
+                );
                 if let Some((u, s)) = self.cloud.status.as_ref().filter(|_| self.game.doc.cloud.is_some()) {
                     r.on_hover_text(self.describe_team_create_status(*u, s));
                 }

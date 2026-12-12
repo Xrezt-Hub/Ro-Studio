@@ -306,7 +306,8 @@ pub fn paint_cursive_wordmark(ui: &mut Ui, title: &str, size: f32) -> Response {
         .layout_no_wrap(title.to_owned(), theme::cursive_font(size), pal.text);
     let (rect, response) = ui.allocate_exact_size(galley.size(), Sense::hover());
     if ui.is_rect_visible(rect) {
-        paint_cursive_galley_with_sheen(ui, rect.min, galley, pal.text, 1.0, true);
+        let pos = rect.min + Vec2::new(0.0, 1.5);
+        paint_cursive_galley_with_sheen(ui, pos, galley, pal.text, 1.0, true);
     }
     response
 }

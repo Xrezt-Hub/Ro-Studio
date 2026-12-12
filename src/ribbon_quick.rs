@@ -109,7 +109,7 @@ impl Editor {
                         let img_r = Rect::from_min_size(r.min, Vec2::splat(TILE));
                         let p = ui.painter();
                         if t.hovered() {
-                            p.rect_filled(r.expand(2.0), 4.0, pal.hover);
+                            p.rect_filled(r.expand(2.0), 6.0, pal.hover);
                         }
                         match thumb(&ctx, *n, use2022) {
                             Some(tex) => {
@@ -126,7 +126,7 @@ impl Editor {
                             }
                         }
                         if cur == Some(*n) {
-                            p.rect_stroke(img_r, 4.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
+                            p.rect_stroke(img_r, 6.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Inside);
                         }
                         let label = ui.painter().layout(name.clone(), FontId::proportional(10.5), pal.text, TILE + 6.0);
                         let lp = egui::pos2(r.center().x - label.size().x / 2.0, img_r.max.y + 2.0);
