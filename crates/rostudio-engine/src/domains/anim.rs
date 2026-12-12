@@ -84,9 +84,10 @@ pub fn run_hook(lua: &Lua, name: &str, args: &[Value]) {
     }
 }
 
-/// The Animator's step: tracks (anim_tracks.rs), then IKControls.
+/// The Animator's step: tracks (anim_tracks.rs), root motion extraction, then IKControls.
 fn animate(lua: &Lua, dt: f64) -> mlua::Result<()> {
     anim_tracks::step(lua, dt)?;
+    update_root_motion(lua)?;
     after(lua, dt as f32)
 }
 
@@ -223,8 +224,11 @@ struct AnimState {
     scanned: bool,
     motors: Vec<Ref>,
     iks: Vec<Ref>,
+    animators: Vec<Ref>,
     ik: HashMap<Ref, anim_ik::IkState>,
-    /// Motors and IKControls, kept from the document's change journal.
+    root_motion: HashMap<Ref, anim_ik::RootMotionDelta>,
+    root_motion_weight: HashMap<Ref, f32>,
+    /// Motors, IKControls, and Animators, kept from the document's change journal.
     index: Option<rostudio_core::doc::ClassIndex>,
 }
 
@@ -350,12 +354,20 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) 
 pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Option<Value>> {
     match (class, key) {
         ("Animator", "EvaluationThrottled") => return Ok(Some(Value::Boolean(false))),
-        ("Animator", "RootMotionWeight") => return Ok(Some(Value::Number(0.0))),
+        ("Animator", "RootMotionWeight") => {
+            let weight = state(lua).root_motion_weight.get(&r).copied().unwrap_or(0.0);
+            return Ok(Some(Value::Number(weight as f64)));
+        }
         ("Animator", "RootMotion") => {
+            let xf = state(lua)
+                .root_motion
+                .get(&r)
+                .map(|d| d.to_xform())
+                .unwrap_or_else(anim_ik::ident);
             return Ok(Some(mlua::IntoLua::into_lua(
-                crate::ltypes::LCFrame(anim_ik::ident()),
+                crate::ltypes::LCFrame(xf),
                 lua,
-            )?))
+            )?));
         }
         // Studio derives an AnimationConstraint's parts and frames from its
         // attachments.
@@ -405,7 +417,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
 
 pub fn newindex(lua: &Lua, r: Ref, class: &str, key: &str, value: &Value) -> mlua::Result<bool> {
     match class {
-        "IKControl" | "Motor" => {
+        "IKControl" | "Motor" | "Animator" => {
             state(lua).dirty = true;
             Ok(false)
         }
@@ -422,7 +434,7 @@ pub fn write_acts(class: &str, key: &str) -> bool {
         (class, key),
         ("Motor", "DesiredAngle" | "MaxVelocity")
             | ("IKControl", _)
-            | ("Motor6D", "Transform")
+            | ("Motor6D" | "Bone", "Transform")
     )
 }
 
@@ -515,27 +527,32 @@ fn rescan(lua: &Lua) -> mlua::Result<()> {
         .index
         .take()
         .unwrap_or_else(|| rostudio_core::doc::ClassIndex::new(rostudio_core::doc::Reader::Anim));
-    let (motors, iks) = {
+    let (motors, iks, animators) = {
         let mut w = world(lua)?;
         let d = w.dm();
-        index.update(d, |c| c == "Motor" || c == "IKControl");
+        index.update(d, |c| c == "Motor" || c == "IKControl" || c == "Animator");
         let mut motors = Vec::new();
         let mut iks = Vec::new();
+        let mut animators = Vec::new();
         for r in index.list() {
             match d.dom.get_by_ref(*r).map(|i| i.class.as_str()) {
                 Some("Motor") => motors.push(*r),
                 Some("IKControl") => iks.push(*r),
+                Some("Animator") => animators.push(*r),
                 _ => {}
             }
         }
         let iks = anim_ik::by_priority(d, &iks);
-        (motors, iks)
+        (motors, iks, animators)
     };
     let mut s = state(lua);
     s.index = Some(index);
     s.motors = motors;
     s.ik.retain(|k, _| iks.contains(k));
     s.iks = iks;
+    s.root_motion.retain(|k, _| animators.contains(k));
+    s.root_motion_weight.retain(|k, _| animators.contains(k));
+    s.animators = animators;
     s.dirty = false;
     s.scanned = true;
     Ok(())
@@ -740,6 +757,50 @@ fn apply_joint_velocities(lua: &Lua, arg: &Value) -> mlua::Result<()> {
         let av = Variant::Vector3(rbx_dom_weak::types::Vector3::new(ang.x, ang.y, ang.z));
         let _ = store_prop(lua, p1, "AssemblyLinearVelocity", lv);
         let _ = store_prop(lua, p1, "AssemblyAngularVelocity", av);
+    }
+    Ok(())
+}
+
+/// Extracts per-frame root motion deltas for Animators with RootMotion enabled.
+fn update_root_motion(lua: &Lua) -> mlua::Result<()> {
+    let animators = state(lua).animators.clone();
+    if animators.is_empty() {
+        return Ok(());
+    }
+    let mut resolved: Vec<(Ref, Option<Ref>, f32)> = Vec::with_capacity(animators.len());
+    {
+        let w = world(lua)?;
+        let d = w.d();
+        for anim in animators {
+            if !d.exists(anim) {
+                continue;
+            }
+            let weight = anim_ik::root_motion_weight(d, anim);
+            let joint = if weight > 0.0 {
+                anim_ik::find_root_joint(d, anim)
+            } else {
+                None
+            };
+            resolved.push((anim, joint, weight));
+        }
+    }
+    let mut updates: Vec<(Ref, anim_ik::RootMotionDelta, f32)> = Vec::with_capacity(resolved.len());
+    for (anim, joint, weight) in resolved {
+        let delta = match joint.and_then(|j| anim_tracks::last_joint_delta(lua, j)) {
+            Some((prev, curr, _dt)) if weight > 0.0 => anim_ik::extract_root_motion_delta(&prev, &curr),
+            _ => anim_ik::RootMotionDelta::IDENTITY,
+        };
+        updates.push((anim, delta, if joint.is_some() { weight } else { 0.0 }));
+    }
+    let mut s = state(lua);
+    for (anim, delta, weight) in updates {
+        if weight > 0.0 {
+            s.root_motion.insert(anim, delta);
+            s.root_motion_weight.insert(anim, weight);
+        } else {
+            s.root_motion.remove(&anim);
+            s.root_motion_weight.remove(&anim);
+        }
     }
     Ok(())
 }

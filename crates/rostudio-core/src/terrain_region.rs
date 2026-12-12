@@ -16,6 +16,10 @@ pub type Cell = (u8, u8, u16);
 
 const AIR: Cell = (0, 0, 0);
 
+/// Upper bound on allocated cells in a single `Region` (16M cells = 64 MiB),
+/// guarding against OOM or integer overflow from malformed or oversized bounds.
+pub const MAX_REGION_CELLS: usize = 16 * 1024 * 1024;
+
 /// A box of voxels, `size` cells on each axis. Only the part from `at`,
 /// `n` cells, is stored (x fastest, then y, then z); the rest is Air, so
 /// Terrain:CopyRegion(Terrain.MaxExtents) holds just the terrain there is.
@@ -75,11 +79,63 @@ fn add(a: [i32; 3], b: [i32; 3]) -> [i32; 3] {
     [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
 }
 
-/// The overlap of two boxes (first cell, size); None when they don't meet.
+#[inline]
+fn checked_add(a: [i32; 3], b: [i32; 3]) -> Option<[i32; 3]> {
+    Some([
+        a[0].checked_add(b[0])?,
+        a[1].checked_add(b[1])?,
+        a[2].checked_add(b[2])?,
+    ])
+}
+
+/// Computes `[max - min + 1]` for inclusive `Region3int16`-style bounds.
+/// Returns `None` if any axis is inverted (`max < min`) or overflows `i32`.
+pub fn inclusive_bounds_size(min: [i32; 3], max: [i32; 3]) -> Option<[i32; 3]> {
+    let mut size = [0i32; 3];
+    for k in 0..3 {
+        if max[k] < min[k] {
+            return None;
+        }
+        let span = max[k] as i64 - min[k] as i64 + 1;
+        if span <= 0 || span > i32::MAX as i64 {
+            return None;
+        }
+        size[k] = span as i32;
+    }
+    Some(size)
+}
+
+/// The overlap of two boxes (first cell, size); None when either is empty or they don't meet.
 fn overlap(a: ([i32; 3], [i32; 3]), b: ([i32; 3], [i32; 3])) -> Option<([i32; 3], [i32; 3])> {
-    let lo = [0, 1, 2].map(|k| a.0[k].max(b.0[k]));
-    let hi = [0, 1, 2].map(|k| (a.0[k] + a.1[k]).min(b.0[k] + b.1[k]));
-    (0..3).all(|k| hi[k] > lo[k]).then(|| (lo, [0, 1, 2].map(|k| hi[k] - lo[k])))
+    if a.1[0] <= 0
+        || a.1[1] <= 0
+        || a.1[2] <= 0
+        || b.1[0] <= 0
+        || b.1[1] <= 0
+        || b.1[2] <= 0
+    {
+        return None;
+    }
+    let mut lo = [0i32; 3];
+    let mut n = [0i32; 3];
+    for k in 0..3 {
+        let a0 = a.0[k] as i64;
+        let a1 = a0 + a.1[k] as i64;
+        let b0 = b.0[k] as i64;
+        let b1 = b0 + b.1[k] as i64;
+        let l = a0.max(b0);
+        let h = a1.min(b1);
+        if h <= l {
+            return None;
+        }
+        let span = h - l;
+        if span > i32::MAX as i64 {
+            return None;
+        }
+        lo[k] = l as i32;
+        n[k] = span as i32;
+    }
+    Some((lo, n))
 }
 
 /// The grid's non-Air voxels as a box (first cell, size).
@@ -108,10 +164,19 @@ impl Region {
     }
 
     /// Air, with room for cells from `at`, `n` of them.
+    /// Falls back to an empty region if `n` overflows or exceeds `MAX_REGION_CELLS`.
     fn stored(size: [i32; 3], at: [i32; 3], n: [i32; 3]) -> Region {
+        let size = size.map(|s| s.max(0));
         let n = n.map(|s| s.max(0));
-        let len = n.iter().map(|s| *s as usize).product();
-        Region { size: size.map(|s| s.max(0)), at, n, cells: vec![AIR; len] }
+        let len = (n[0] as usize)
+            .checked_mul(n[1] as usize)
+            .and_then(|xy| xy.checked_mul(n[2] as usize));
+        match len {
+            Some(len) if len > 0 && len <= MAX_REGION_CELLS => {
+                Region { size, at, n, cells: vec![AIR; len] }
+            }
+            _ => Region::empty(size),
+        }
     }
 
     fn index(&self, p: [i32; 3]) -> Option<usize> {
@@ -137,33 +202,54 @@ impl Region {
     }
 
     /// Terrain:CopyRegion: the cells from `lo` (voxel), `size` of them.
+    /// Empty or negative `size` on any axis returns an empty region safely without allocating.
     pub fn copy(v: &Voxels, lo: [i32; 3], size: [i32; 3]) -> Region {
+        if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 {
+            return Region::empty([0; 3]);
+        }
         let Some((wlo, n)) = grid_box(v).and_then(|g| overlap((lo, size), g)) else {
             return Region::empty(size);
         };
         let at = [0, 1, 2].map(|k| wlo[k] - lo[k]);
         let mut r = Region::stored(size, at, n);
-        v.copy_raw_box(wlo, n, &mut r.cells);
+        if !r.cells.is_empty() {
+            v.copy_raw_box(wlo, n, &mut r.cells);
+        }
         r
+    }
+
+    /// Terrain:CopyRegion from inclusive `Region3int16` cell bounds (`min..=max`).
+    /// Inverted bounds (`min[k] > max[k]`) return an empty region safely without
+    /// panicking or allocating.
+    pub fn copy_region_int16(v: &Voxels, min: [i16; 3], max: [i16; 3]) -> Region {
+        let lo = min.map(i32::from);
+        let hi = max.map(i32::from);
+        let Some(size) = inclusive_bounds_size(lo, hi) else {
+            return Region::empty([0; 3]);
+        };
+        Self::copy(v, lo, size)
     }
 
     /// Terrain:PasteRegion: writes the cells with their first corner at
     /// `corner`; empty cells clear what is there only with `paste_empty`.
     pub fn paste(&self, v: &mut Voxels, corner: [i32; 3], paste_empty: bool) {
-        let clear_box = if paste_empty {
-            // The whole box is cleared first (only where there is terrain).
-            grid_box(v).and_then(|g| overlap((corner, self.size), g))
-        } else {
-            None
+        if self.size[0] <= 0 || self.size[1] <= 0 || self.size[2] <= 0 {
+            return;
+        }
+        if paste_empty {
+            // Clear the target box first (chunk-batched over existing chunks only).
+            v.clear_raw_box(corner, self.size);
+        }
+        if self.n[0] <= 0 || self.n[1] <= 0 || self.n[2] <= 0 || self.cells.is_empty() {
+            return;
+        }
+        let Some(base) = checked_add(corner, self.at) else {
+            return;
         };
-        let clear_iter = clear_box
-            .into_iter()
-            .flat_map(|(lo, n)| each(lo, n).map(|w| (w, AIR)));
-        let base = add(corner, self.at);
         let paste_iter = each(base, self.n)
             .zip(self.cells.iter().copied())
             .filter(|&(_, c)| c.0 != 0);
-        v.set_raw_many(clear_iter.chain(paste_iter));
+        v.set_raw_many(paste_iter);
     }
 
     /// The region turned by `r` about its centre (whole cells, nothing lost).
@@ -197,6 +283,9 @@ impl Region {
             return Region::empty(size);
         }
         let mut out = Region::stored(size, [0; 3], size);
+        if out.cells.is_empty() {
+            return out;
+        }
         let (ox_n, oy_n, oz_n) = (out.size[0], out.size[1], out.size[2]);
         let (sx_n, sy_n, sz_n) = (self.size[0], self.size[1], self.size[2]);
         let (at_x, at_y, at_z) = (self.at[0], self.at[1], self.at[2]);
@@ -274,6 +363,9 @@ impl Region {
         let (at_x, at_y, at_z) = (self.at[0], self.at[1], self.at[2]);
         let (n_x, n_y, n_z) = (self.n[0], self.n[1], self.n[2]);
         let mut out = Region::stored(sub_size, [0; 3], sub_size);
+        if out.cells.is_empty() {
+            return out;
+        }
         let mut out_idx = 0usize;
         for oz in 0..sub_size[2] {
             let pz = ((sub_lo[2] + oz) as f32 + 0.5 - full_half.z) * voxel;
@@ -326,9 +418,16 @@ impl Region {
     /// from (0, 0, 0) outside the extents (rostudio's round 25 copies) is
     /// read as region cells.
     pub fn from_smooth_grid(bytes: &[u8], min: [i32; 3], max: [i32; 3]) -> Result<Region, String> {
+        let Some(size) = inclusive_bounds_size(min, max) else {
+            return Ok(Region::empty([0; 3]));
+        };
         let v = Voxels::decode(bytes)?;
-        let size = [0, 1, 2].map(|k| (max[k] - min[k] + 1).max(0));
-        let inside = |lo: [i32; 3], hi: [i32; 3], a: [i32; 3]| (0..3).all(|k| lo[k] >= a[k] && hi[k] < a[k] + size[k]);
+        let inside = |lo: [i32; 3], hi: [i32; 3], a: [i32; 3]| {
+            (0..3).all(|k| {
+                (lo[k] as i64) >= (a[k] as i64)
+                    && (hi[k] as i64) < (a[k] as i64) + (size[k] as i64)
+            })
+        };
         let local = v.bounds().is_some_and(|(lo, hi)| !inside(lo, hi, min) && inside(lo, hi, [0; 3]));
         Ok(Region::copy(&v, if local { [0; 3] } else { min }, size))
     }
@@ -337,7 +436,14 @@ impl Region {
 /// Every voxel in the box from `lo`, `size` cells, set to `mat` at full
 /// occupancy (Air clears them): Studio's Fill / Delete on a region.
 pub fn set_box(v: &mut Voxels, lo: [i32; 3], size: [i32; 3], mat: u8) {
-    let cell = if mat == 0 { AIR } else { (mat, 255, 0) };
+    if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 {
+        return;
+    }
+    if mat == 0 {
+        v.clear_raw_box(lo, size);
+        return;
+    }
+    let cell = (mat, 255, 0);
     v.set_raw_many(each(lo, size).map(|w| (w, cell)));
 }
 
@@ -523,5 +629,145 @@ mod tests {
         let odd_rot = odd.apply_transform(rot_y, glam::Vec3::new(12.0, 12.0, 12.0), None);
         assert_eq!(odd_rot.size, [3, 3, 3]);
         assert_eq!(odd_rot.count(), 27);
+    }
+
+    #[test]
+    fn write_read_voxels_negative_cross_chunk_and_sanitization() {
+        // 4x4x2 voxel box crossing negative chunk boundaries:
+        // X: -34..-30 (chunks -2 and -1), Y: -2..2 (chunks -1 and 0), Z: -65..-63 (chunks -3 and -2)
+        let min_studs = [-136.0, -8.0, -260.0];
+        let max_studs = [-120.0, 8.0, -252.0];
+        let sx = 4usize;
+        let sy = 4usize;
+        let sz = 2usize;
+        let len = sx * sy * sz;
+        let mut mats = vec![0u8; len];
+        let mut occs = vec![0.0f32; len];
+        let idx = |x: usize, y: usize, z: usize| (x * sy + y) * sz + z;
+
+        // Valid cross-chunk non-air cells (Grass=2, Rock=8, Water=1, Sand=6)
+        mats[idx(0, 0, 0)] = 2; // voxel [-34, -2, -65] (chunk [-2, -1, -3])
+        occs[idx(0, 0, 0)] = 1.0;
+
+        mats[idx(2, 2, 1)] = 8; // voxel [-32, 0, -64] (chunk [-1, 0, -2])
+        occs[idx(2, 2, 1)] = 0.5;
+
+        mats[idx(3, 3, 1)] = 1; // Water at [-31, 1, -64]
+        occs[idx(3, 3, 1)] = 0.25;
+
+        // Out-of-range > 1.0 clamps to 1.0
+        mats[idx(1, 1, 0)] = 6; // Sand at [-33, -1, -65]
+        occs[idx(1, 1, 0)] = 2.5;
+
+        // NaN, +Inf, -Inf, negative occupancies all sanitize to 0.0 (Air)
+        mats[idx(0, 1, 0)] = 8;
+        occs[idx(0, 1, 0)] = f32::NAN;
+
+        mats[idx(0, 2, 0)] = 8;
+        occs[idx(0, 2, 0)] = f32::INFINITY;
+
+        mats[idx(0, 3, 0)] = 8;
+        occs[idx(0, 3, 0)] = f32::NEG_INFINITY;
+
+        mats[idx(1, 0, 0)] = 8;
+        occs[idx(1, 0, 0)] = -0.75;
+
+        // Material::Air (0) with full occupancy forces 0.0 occupancy
+        mats[idx(1, 2, 1)] = 0;
+        occs[idx(1, 2, 1)] = 1.0;
+
+        let mut v = Voxels::empty();
+        assert!(v.write_voxels(min_studs, max_studs, &mats, &occs));
+        assert_eq!(v.count(), 4);
+
+        let (size, read_mats, read_occs) = v.read_voxels(min_studs, max_studs);
+        assert_eq!(size, [4, 4, 2]);
+        assert_eq!(read_mats.len(), len);
+        assert_eq!(read_occs.len(), len);
+
+        // Verify valid cross-chunk cells round-trip accurately
+        assert_eq!(read_mats[idx(0, 0, 0)], 2);
+        assert_eq!(read_occs[idx(0, 0, 0)], 1.0);
+        assert_eq!(v.get(-34, -2, -65), (2, 1.0));
+
+        assert_eq!(read_mats[idx(2, 2, 1)], 8);
+        assert!((read_occs[idx(2, 2, 1)] - 0.5).abs() <= 1.0 / 128.0);
+        assert_eq!(v.get(-32, 0, -64), (8, read_occs[idx(2, 2, 1)]));
+
+        assert_eq!(read_mats[idx(3, 3, 1)], 1);
+        assert!((read_occs[idx(3, 3, 1)] - 0.25).abs() <= 1.0 / 128.0);
+
+        // Clamped > 1.0 -> 1.0
+        assert_eq!(read_mats[idx(1, 1, 0)], 6);
+        assert_eq!(read_occs[idx(1, 1, 0)], 1.0);
+
+        // NaN, +Inf, -Inf, negative, and Air all read back as (Air, 0.0)
+        for &(x, y, z) in &[(0, 1, 0), (0, 2, 0), (0, 3, 0), (1, 0, 0), (1, 2, 1)] {
+            assert_eq!(read_mats[idx(x, y, z)], 0, "expected Air at ({x},{y},{z})");
+            assert_eq!(read_occs[idx(x, y, z)], 0.0, "expected 0.0 occ at ({x},{y},{z})");
+        }
+
+        // Inverted or non-finite stud bounds return empty safely without panicking
+        let (inv_sz, inv_m, inv_o) = v.read_voxels(max_studs, min_studs);
+        assert_eq!(inv_sz, [0, 0, 0]);
+        assert!(inv_m.is_empty() && inv_o.is_empty());
+        assert!(!v.write_voxels([f32::NAN, 0.0, 0.0], [4.0, 4.0, 4.0], &[], &[]));
+    }
+
+    #[test]
+    fn copy_paste_region_empty_cells_and_inverted_bounds() {
+        // Source terrain across negative chunk boundary [-33..=-31, -1..=0, -1..=0]
+        let mut src = Voxels::empty();
+        src.set([-33, -1, -1], 8, 1.0); // Rock
+        src.set([-31, 0, 0], 2, 0.5);   // Grass
+        // Cell [-32, -1, -1] is Air in src.
+
+        let copied = Region::copy_region_int16(&src, [-33, -1, -1], [-31, 0, 0]);
+        assert_eq!(copied.size, [3, 2, 2]);
+        assert_eq!(copied.count(), 2);
+
+        // Target terrain with existing non-air cells inside and outside the paste box
+        let mut dst = Voxels::empty();
+        dst.set([-1, -1, -1], 6, 1.0); // Sand at pasted offset (1, 0, 0) -> Air in copied
+        dst.set([-2, -1, -1], 10, 1.0); // Snow at pasted offset (0, 0, 0) -> Rock in copied
+        dst.set([5, 5, 5], 5, 1.0);     // Brick outside paste box
+
+        // 1. paste_empty_cells = false preserves existing non-air where source is Air,
+        //    and overwrites where source is non-air.
+        copied.paste(&mut dst, [-2, -1, -1], false);
+        assert_eq!(dst.get(-2, -1, -1).0, 8, "non-air source overwrites target");
+        assert_eq!(dst.get(-1, -1, -1).0, 6, "paste_empty=false preserves existing Sand");
+        assert_eq!(dst.get(0, 0, 0).0, 2, "non-air Grass copied across chunk boundary");
+        assert_eq!(dst.get(5, 5, 5).0, 5, "outside box untouched");
+
+        // 2. paste_empty_cells = true overwrites existing non-air with Air where source is Air,
+        //    while still preserving cells outside the pasted box.
+        copied.paste(&mut dst, [-2, -1, -1], true);
+        assert_eq!(dst.get(-2, -1, -1).0, 8, "non-air source present");
+        assert_eq!(dst.get(-1, -1, -1), (0, 0.0), "paste_empty=true clears Sand to Air");
+        assert_eq!(dst.get(0, 0, 0).0, 2, "non-air Grass present");
+        assert_eq!(dst.get(5, 5, 5).0, 5, "outside box still untouched");
+
+        // 3. Empty and inverted Region3int16 bounds return safely without panicking or allocating.
+        let inv_x = Region::copy_region_int16(&src, [10, 0, 0], [5, 2, 2]);
+        assert_eq!(inv_x.size, [0, 0, 0]);
+        assert_eq!(inv_x.count(), 0);
+
+        let inv_extreme = Region::copy_region_int16(&src, [i16::MAX; 3], [i16::MIN; 3]);
+        assert_eq!(inv_extreme.size, [0, 0, 0]);
+        assert_eq!(inv_extreme.count(), 0);
+
+        let neg_size = Region::copy(&src, [0, 0, 0], [-4, 4, 4]);
+        assert_eq!(neg_size.size, [0, 0, 0]);
+        assert_eq!(neg_size.count(), 0);
+
+        let inv_sg = Region::from_smooth_grid(&[], [10, 10, 10], [-10, -10, -10]).unwrap();
+        assert_eq!(inv_sg.size, [0, 0, 0]);
+        assert_eq!(inv_sg.count(), 0);
+
+        // Pasting an empty/inverted region with paste_empty = true is a safe no-op.
+        let count_before = dst.count();
+        inv_x.paste(&mut dst, [-2, -1, -1], true);
+        assert_eq!(dst.count(), count_before);
     }
 }
