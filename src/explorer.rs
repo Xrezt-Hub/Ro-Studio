@@ -21,6 +21,8 @@ const INDENT: f32 = 14.0;
 const AUTO_EXPAND_S: f32 = 0.6;
 /// Dragging within this many points of the list's top or bottom scrolls it.
 const AUTO_SCROLL_EDGE: f32 = 24.0;
+/// Maximum number of recent Explorer search queries retained in history.
+const MAX_SEARCH_HISTORY: usize = 8;
 
 #[derive(Default)]
 pub struct ExplorerState {
@@ -50,6 +52,14 @@ pub struct ExplorerState {
     last_filter: String,
     /// Touch-friendly multi-select mode (normal tap toggles selection like Ctrl+Click).
     pub multi_select: bool,
+    /// Ordered direct search matches (tree display order, excluding non-matching ancestors).
+    search_matches: Vec<Ref>,
+    /// Fast membership check for direct search matches while painting rows.
+    search_match_set: HashSet<Ref>,
+    /// Current stepped match index within `search_matches`.
+    search_match_idx: usize,
+    /// Recent non-empty search queries (most recent first, capped at `MAX_SEARCH_HISTORY`).
+    pub search_history: Vec<String>,
 }
 
 /// Order-independent fingerprint of the expanded set.
@@ -101,6 +111,40 @@ impl ExplorerState {
             cur = doc.dom.get_by_ref(p).map(|i| i.parent());
         }
     }
+
+    /// Records a non-empty search query into recent history (deduplicated, newest first, capped at 8).
+    pub fn record_search_history(&mut self, query: &str) {
+        let q = query.trim();
+        if q.is_empty() {
+            return;
+        }
+        self.search_history.retain(|existing| existing != q);
+        self.search_history.insert(0, q.to_string());
+        self.search_history.truncate(MAX_SEARCH_HISTORY);
+    }
+}
+
+/// ScrollArea scroll source for Explorer: on touch / mobile mode we explicitly enable
+/// `ScrollSource::ALL` (`DragScroll::Always` + wheel + scroll bar) so vertical/horizontal
+/// touch swipes always scroll even when `Touch::filter` intercepts raw `Event::Touch`.
+pub(crate) fn explorer_scroll_source(touch_scroll_mode: bool) -> egui::scroll_area::ScrollSource {
+    if touch_scroll_mode {
+        egui::scroll_area::ScrollSource::ALL
+    } else {
+        egui::scroll_area::ScrollSource::default()
+    }
+}
+
+/// Row interaction sense for Explorer: on touch, full rows MUST use `Sense::click()` only
+/// (never `Sense::click_and_drag()`), so vertical touch swipes over selected or unselected rows
+/// are never hijacked as drag-and-drop ghosts instead of scrolling the `ScrollArea`.
+/// Desktop keeps full-row `Sense::click_and_drag()` for standard mouse DnD reparenting.
+pub(crate) fn explorer_row_sense(touch_scroll_mode: bool) -> Sense {
+    if touch_scroll_mode {
+        Sense::click()
+    } else {
+        Sense::click_and_drag()
+    }
 }
 
 /// Studio's sibling order: ReflectionMetadata ExplorerOrder (an int on
@@ -141,17 +185,32 @@ fn flatten_open(doc: &Document, st: &ExplorerState, r: Ref, depth: usize, rows: 
     }
 }
 
-/// A single parsed token from Studio's Explorer filter query.
+/// Comparison operator for `<Prop><Op><Value>` structured search terms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FilterOp {
+    Eq,
+    Ne,
+    Gt,
+    Ge,
+    Lt,
+    Le,
+}
+
+/// A single parsed token from Studio's Explorer structured search query.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum FilterTerm {
     /// `classname:<text>` or `c:<text>`: case-insensitive substring match on class name.
     ClassName(String),
     /// `is:<class>`: Roblox `IsA` inheritance match (resolved canonical class name).
     IsA(String),
-    /// `tag:<tag>`: case-insensitive match on CollectionService tags.
+    /// `tag:<tag>` or `tag:"<tag>"`: case-insensitive match on CollectionService tags.
     Tag(String),
     /// `attribute:<name>` or `attr:<name>`: case-insensitive match on attribute names.
     Attribute(String),
+    /// `<Prop>=<Value>`, `<Prop>!=<Value>`, `<Prop>><Value>`, `<Prop>>=<Value>`, `<Prop><<Value>`, `<Prop><=<Value>`.
+    Property { name: String, op: FilterOp, value: String },
+    /// Hierarchy glob pattern such as `Workspace.**`, `Workspace.*`, or `Workspace.Map.**`.
+    Hierarchy(Vec<String>),
     /// Plain term: case-insensitive substring match on instance name or class name.
     Plain(String),
 }
@@ -175,7 +234,7 @@ fn resolve_class_name(query: &str) -> String {
 }
 
 /// Splits a filter query on whitespace while respecting double-quoted values
-/// (e.g. `tag:"Spawn Point" c:Part`).
+/// (e.g. `tag:"Spawn Point" Name="Big Part" c:Part`).
 fn split_query_tokens(input: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut cur = String::new();
@@ -197,11 +256,77 @@ fn split_query_tokens(input: &str) -> Vec<String> {
     tokens
 }
 
+/// Attempts to split a token into `(prop_name, op, value)` for `<Prop><Op><Value>` queries.
+fn parse_property_term(tok: &str) -> Option<FilterTerm> {
+    let bytes = tok.as_bytes();
+    let mut op_pos: Option<(usize, usize, FilterOp)> = None;
+    let mut i = 0;
+    while i < bytes.len() {
+        let two = if i + 1 < bytes.len() { &bytes[i..i + 2] } else { &[] };
+        let found = match two {
+            b">=" => Some((i, 2, FilterOp::Ge)),
+            b"<=" => Some((i, 2, FilterOp::Le)),
+            b"!=" => Some((i, 2, FilterOp::Ne)),
+            _ => match bytes[i] {
+                b'=' => Some((i, 1, FilterOp::Eq)),
+                b'>' => Some((i, 1, FilterOp::Gt)),
+                b'<' => Some((i, 1, FilterOp::Lt)),
+                _ => None,
+            },
+        };
+        if found.is_some() {
+            op_pos = found;
+            break;
+        }
+        i += 1;
+    }
+    let (idx, len, op) = op_pos?;
+    let name = tok[..idx].trim();
+    let value = tok[idx + len..].trim();
+    if name.is_empty()
+        || value.is_empty()
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(FilterTerm::Property {
+        name: name.to_string(),
+        op,
+        value: value.to_string(),
+    })
+}
+
+/// Attempts to parse a dot-separated hierarchy glob pattern such as `Workspace.**`,
+/// `Workspace.*`, `Workspace.Map.**`, or `game.Workspace.**`.
+fn parse_hierarchy_term(tok: &str) -> Option<FilterTerm> {
+    if !tok.contains('.') || !tok.contains('*') {
+        return None;
+    }
+    let mut segs: Vec<String> = tok
+        .split('.')
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if segs.len() > 1 && segs[0] == "game" {
+        segs.remove(0);
+    }
+    if segs.is_empty() {
+        return None;
+    }
+    Some(FilterTerm::Hierarchy(segs))
+}
+
 fn parse_filter_query(raw: &str) -> Vec<FilterTerm> {
     let trimmed = raw.trim();
     if let Some((prefix, rest)) = trimmed.split_once(':') {
         let p = prefix.trim().to_ascii_lowercase();
-        if matches!(p.as_str(), "classname" | "class" | "c") && !rest.contains(':') {
+        if matches!(p.as_str(), "classname" | "class" | "c")
+            && !rest.contains(':')
+            && !rest.contains('=')
+            && !rest.contains('>')
+            && !rest.contains('<')
+            && !rest.contains('*')
+        {
             let compact: String = rest
                 .chars()
                 .filter(|c| !c.is_whitespace() && *c != '"')
@@ -233,12 +358,235 @@ fn parse_filter_query(raw: &str) -> Vec<FilterTerm> {
                     _ => {}
                 }
             }
+            if let Some(prop_term) = parse_property_term(&tok) {
+                return prop_term;
+            }
+            if let Some(hier_term) = parse_hierarchy_term(&tok) {
+                return hier_term;
+            }
             FilterTerm::Plain(tok.to_lowercase())
         })
         .collect()
 }
 
-fn matches_filter_term(inst: &rbx_dom_weak::Instance, term: &FilterTerm) -> bool {
+fn cmp_f64(actual: f64, op: FilterOp, target: f64) -> bool {
+    const EPS: f64 = 1e-5;
+    match op {
+        FilterOp::Eq => (actual - target).abs() <= EPS,
+        FilterOp::Ne => (actual - target).abs() > EPS,
+        FilterOp::Gt => actual > target + EPS,
+        FilterOp::Ge => actual >= target - EPS,
+        FilterOp::Lt => actual < target - EPS,
+        FilterOp::Le => actual <= target + EPS,
+    }
+}
+
+fn cmp_str_ci(actual: &str, op: FilterOp, target: &str) -> bool {
+    let a = actual.to_lowercase();
+    let b = target.to_lowercase();
+    match op {
+        FilterOp::Eq => a == b,
+        FilterOp::Ne => a != b,
+        FilterOp::Gt => a > b,
+        FilterOp::Ge => a >= b,
+        FilterOp::Lt => a < b,
+        FilterOp::Le => a <= b,
+    }
+}
+
+fn parse_bool_query(s: &str) -> Option<bool> {
+    match s.to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Some(true),
+        "false" | "0" | "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Resolves the canonical property name for `class` case-insensitively and returns
+/// `(canonical_name, value)` via `doc.prop` (including reflection defaults).
+fn resolve_instance_prop(
+    doc: &Document,
+    inst: &rbx_dom_weak::Instance,
+    prop_query: &str,
+) -> Option<(String, rbx_types::Variant)> {
+    // 1. Direct property map hit (exact or case-insensitive).
+    if let Some(v) = inst.properties.get(&rbx_dom_weak::ustr(prop_query)) {
+        return Some((prop_query.to_string(), v.clone()));
+    }
+    if let Some((k, v)) = inst
+        .properties
+        .iter()
+        .find(|(k, _)| k.as_str().eq_ignore_ascii_case(prop_query))
+    {
+        return Some((k.to_string(), v.clone()));
+    }
+    // 2. Reflection database canonical property name (picks up defaults via `doc.prop`).
+    let db = rostudio_core::doc::db();
+    if let Some(desc) = db.classes.get(inst.class.as_str()) {
+        let canonical = db.superclasses_iter(desc).find_map(|c| {
+            if c.properties.contains_key(prop_query) {
+                Some(prop_query.to_string())
+            } else {
+                c.properties
+                    .keys()
+                    .find(|k| k.eq_ignore_ascii_case(prop_query))
+                    .map(|k| k.to_string())
+            }
+        });
+        if let Some(canon) = canonical {
+            if let Some(v) = doc.prop(inst.referent(), &canon) {
+                return Some((canon, v));
+            }
+        }
+    }
+    // 3. Fallback direct `doc.prop` (handles synthetic / API-dump defaults).
+    doc.prop(inst.referent(), prop_query)
+        .map(|v| (prop_query.to_string(), v))
+}
+
+fn resolve_enum_item_name(class: &str, prop: &str, raw_val: u32) -> Option<String> {
+    let db = rostudio_core::doc::db();
+    let enum_type = db
+        .classes
+        .get(class)
+        .and_then(|desc| {
+            db.superclasses_iter(desc).find_map(|c| match &c.properties.get(prop)?.data_type {
+                rbx_reflection::DataType::Enum(e) => Some(e.to_string()),
+                _ => None,
+            })
+        })
+        .or_else(|| {
+            let api = rostudio_core::api::get()?;
+            let (_, m) = api.lookup(class, prop)?;
+            (m.value_type_category == "Enum" && !m.value_type_name.is_empty())
+                .then(|| m.value_type_name.clone())
+        })?;
+    if let Some(items) = rostudio_core::api::get().and_then(|a| a.enums.get(&enum_type)) {
+        if let Some((name, _)) = items.iter().find(|(_, v)| *v == raw_val) {
+            return Some(name.clone());
+        }
+    }
+    db.enums
+        .get(enum_type.as_str())
+        .and_then(|e| e.items.iter().find(|(_, v)| **v == raw_val).map(|(k, _)| k.to_string()))
+}
+
+fn matches_property_term(
+    doc: &Document,
+    inst: &rbx_dom_weak::Instance,
+    prop_name: &str,
+    op: FilterOp,
+    query_val: &str,
+) -> bool {
+    let lower = prop_name.to_ascii_lowercase();
+    if lower == "name" {
+        return cmp_str_ci(&inst.name, op, query_val);
+    }
+    if lower == "classname" {
+        return cmp_str_ci(inst.class.as_str(), op, query_val);
+    }
+    if lower == "parent" {
+        let pname = doc
+            .dom
+            .get_by_ref(inst.parent())
+            .map(|p| p.name.as_str())
+            .unwrap_or("");
+        return cmp_str_ci(pname, op, query_val);
+    }
+    let Some((canon_prop, val)) = resolve_instance_prop(doc, inst, prop_name) else {
+        return false;
+    };
+    match val {
+        rbx_types::Variant::Bool(b) => match parse_bool_query(query_val) {
+            Some(target) => match op {
+                FilterOp::Eq => b == target,
+                FilterOp::Ne => b != target,
+                _ => false,
+            },
+            None => false,
+        },
+        rbx_types::Variant::Float32(v) => query_val
+            .parse::<f64>()
+            .map(|t| cmp_f64(v as f64, op, t))
+            .unwrap_or(false),
+        rbx_types::Variant::Float64(v) => query_val
+            .parse::<f64>()
+            .map(|t| cmp_f64(v, op, t))
+            .unwrap_or(false),
+        rbx_types::Variant::Int32(v) => query_val
+            .parse::<f64>()
+            .map(|t| cmp_f64(v as f64, op, t))
+            .unwrap_or(false),
+        rbx_types::Variant::Int64(v) => query_val
+            .parse::<f64>()
+            .map(|t| cmp_f64(v as f64, op, t))
+            .unwrap_or(false),
+        rbx_types::Variant::String(s) => cmp_str_ci(&s, op, query_val),
+        rbx_types::Variant::ContentId(c) => cmp_str_ci(c.as_str(), op, query_val),
+        rbx_types::Variant::Content(c) => cmp_str_ci(c.as_uri().unwrap_or(""), op, query_val),
+        rbx_types::Variant::Enum(e) => {
+            let n = e.to_u32();
+            if let Ok(t) = query_val.parse::<f64>() {
+                return cmp_f64(n as f64, op, t);
+            }
+            resolve_enum_item_name(inst.class.as_str(), &canon_prop, n)
+                .is_some_and(|item_name| cmp_str_ci(&item_name, op, query_val))
+        }
+        rbx_types::Variant::EnumItem(e) => {
+            if let Ok(t) = query_val.parse::<f64>() {
+                return cmp_f64(e.value as f64, op, t);
+            }
+            resolve_enum_item_name(inst.class.as_str(), &canon_prop, e.value)
+                .is_some_and(|item_name| cmp_str_ci(&item_name, op, query_val))
+        }
+        rbx_types::Variant::BrickColor(bc) => cmp_str_ci(&bc.to_string(), op, query_val),
+        _ => false,
+    }
+}
+
+/// Matches a lowercase hierarchy path (e.g. `["workspace", "map", "part"]`) against
+/// a glob pattern (e.g. `["workspace", "**"]`).
+/// Trailing `**` requires at least 1 descendant segment (so `Workspace.**` matches
+/// descendants of `Workspace`, not `Workspace` itself).
+fn hierarchy_pattern_matches(pattern: &[String], path: &[String]) -> bool {
+    fn rec(pat: &[String], path: &[String]) -> bool {
+        match (pat.first().map(String::as_str), path.first().map(String::as_str)) {
+            (None, None) => true,
+            (None, Some(_)) => false,
+            (Some("**"), _) => {
+                if pat.len() == 1 {
+                    // Trailing `**`: must match at least one descendant segment.
+                    !path.is_empty()
+                } else {
+                    // Intermediate `**`: matches 0 or more segments.
+                    rec(&pat[1..], path) || (!path.is_empty() && rec(pat, &path[1..]))
+                }
+            }
+            (Some("*"), Some(_)) => rec(&pat[1..], &path[1..]),
+            (Some("*"), None) => false,
+            (Some(seg), Some(p)) => seg == p && rec(&pat[1..], &path[1..]),
+            (Some(_), None) => false,
+        }
+    }
+    rec(pattern, path)
+}
+
+fn instance_path_lower(doc: &Document, inst: &rbx_dom_weak::Instance) -> Vec<String> {
+    let root = doc.dom.root_ref();
+    let mut segs = Vec::new();
+    let mut cur = inst.referent();
+    let mut guard = 0;
+    while cur.is_some() && cur != root && guard < 256 {
+        let Some(node) = doc.dom.get_by_ref(cur) else { break };
+        segs.push(node.name.to_lowercase());
+        cur = node.parent();
+        guard += 1;
+    }
+    segs.reverse();
+    segs
+}
+
+fn matches_filter_term(doc: &Document, inst: &rbx_dom_weak::Instance, term: &FilterTerm) -> bool {
     match term {
         FilterTerm::ClassName(q) => q.is_empty() || inst.class.to_lowercase().contains(q.as_str()),
         FilterTerm::IsA(base) => base.is_empty() || rostudio_core::doc::is_a(inst.class.as_str(), base.as_str()),
@@ -265,28 +613,35 @@ fn matches_filter_term(inst: &rbx_dom_weak::Instance, term: &FilterTerm) -> bool
             }
             _ => false,
         },
+        FilterTerm::Property { name, op, value } => matches_property_term(doc, inst, name, *op, value),
+        FilterTerm::Hierarchy(pattern) => {
+            let path = instance_path_lower(doc, inst);
+            hierarchy_pattern_matches(pattern, &path)
+        }
         FilterTerm::Plain(q) => inst.name.to_lowercase().contains(q.as_str()) || inst.class.to_lowercase().contains(q.as_str()),
     }
 }
 
-/// The rows to draw, and (while searching) the ancestors drawn open.
-/// Searching keeps the tree: every match shows under its whole parent
-/// chain, like Studio's filtered Explorer.
-fn flatten(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Ref>) {
+/// The rows to draw, the ancestors drawn open while searching, and the ordered
+/// list of direct match `Ref`s (excluding non-matching parent-chain ancestors).
+fn flatten_with_matches(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Ref>, Vec<Ref>) {
     let mut rows = Vec::new();
     let root = doc.dom.root_ref();
     let terms = parse_filter_query(&st.filter);
     if terms.is_empty() {
         flatten_open(doc, st, root, 0, &mut rows);
-        return (rows, HashSet::new());
+        return (rows, HashSet::new(), Vec::new());
     }
     let mut show: HashSet<Ref> = HashSet::new();
     let mut ancestors: HashSet<Ref> = HashSet::new();
+    let mut direct_matches: HashSet<Ref> = HashSet::new();
     for inst in doc.dom.descendants() {
-        if inst.referent() == root || !terms.iter().all(|t| matches_filter_term(inst, t)) {
+        if inst.referent() == root || !terms.iter().all(|t| matches_filter_term(doc, inst, t)) {
             continue;
         }
-        show.insert(inst.referent());
+        let r = inst.referent();
+        direct_matches.insert(r);
+        show.insert(r);
         let mut p = inst.parent();
         while p.is_some() && p != root && ancestors.insert(p) {
             show.insert(p);
@@ -316,6 +671,19 @@ fn flatten(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Re
         }
     }
     walk(doc, st, &show, &ancestors, root, 0, &mut rows);
+    let ordered_matches: Vec<Ref> = rows
+        .iter()
+        .map(|(r, _)| *r)
+        .filter(|r| direct_matches.contains(r))
+        .collect();
+    (rows, ancestors, ordered_matches)
+}
+
+/// The rows to draw, and (while searching) the ancestors drawn open.
+/// Searching keeps the tree: every match shows under its whole parent
+/// chain, like Studio's filtered Explorer.
+fn flatten(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Ref>) {
+    let (rows, ancestors, _) = flatten_with_matches(doc, st);
     (rows, ancestors)
 }
 
@@ -444,13 +812,104 @@ impl Editor {
                     self.explorer.multi_select = !self.explorer.multi_select;
                 }
 
+                // Recent searches history popover button (compact icon button right beside search box).
+                let hist_h = ui.spacing().interact_size.y.max(20.0);
+                let (hist_rect, hist_resp) = ui.allocate_exact_size(Vec2::new(20.0, hist_h), Sense::click());
+                let hist_resp = hist_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Recent searches & filter syntax");
+                let hist_fill = if hist_resp.hovered() { pal.pill_hover } else { pal.pill_bg };
+                ui.painter().rect_filled(hist_rect, 4.0, hist_fill);
+                ui.painter().rect_stroke(hist_rect, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                let hist_icon = Rect::from_center_size(hist_rect.center(), Vec2::splat(12.0));
+                rostudio_engine::ti::paint(
+                    ui.painter(),
+                    hist_icon,
+                    "chevron-down",
+                    if hist_resp.hovered() { pal.text } else { pal.text_muted },
+                );
+                self.ui_rects.insert("explorer.search_history", hist_rect);
+                egui::Popup::menu(&hist_resp).show(|ui| {
+                    ui.set_min_width(210.0);
+                    if self.explorer.search_history.is_empty() {
+                        ui.label(RichText::new("No recent searches").small().color(pal.text_dim));
+                    } else {
+                        ui.label(RichText::new("Recent Searches").small().strong().color(pal.text_muted));
+                        let mut picked: Option<String> = None;
+                        for entry in &self.explorer.search_history {
+                            if ui
+                                .add(egui::Button::new(RichText::new(entry).small()).frame(false))
+                                .clicked()
+                            {
+                                picked = Some(entry.clone());
+                                ui.close();
+                            }
+                        }
+                        if let Some(q) = picked {
+                            self.explorer.filter = q;
+                            self.explorer.search_match_idx = 0;
+                        }
+                        ui.separator();
+                        if ui
+                            .add(egui::Button::new(RichText::new("Clear History").small().color(pal.text_muted)).frame(false))
+                            .clicked()
+                        {
+                            self.explorer.search_history.clear();
+                            ui.close();
+                        }
+                    }
+                    ui.separator();
+                    ui.label(RichText::new("Quick Filters").small().strong().color(pal.text_muted));
+                    for sample in [
+                        "is:BasePart",
+                        "is:Script",
+                        "Anchored=true",
+                        "Transparency>0",
+                        "Workspace.**",
+                    ] {
+                        if ui
+                            .add(egui::Button::new(RichText::new(sample).small().color(pal.text_muted)).frame(false))
+                            .clicked()
+                        {
+                            self.explorer.filter = sample.to_string();
+                            self.explorer.search_match_idx = 0;
+                            self.explorer.record_search_history(sample);
+                            ui.close();
+                        }
+                    }
+                });
+
                 let search_w = (ui.available_width() - 2.0).max(40.0);
                 let r = ui.add(
                     egui::TextEdit::singleline(&mut self.explorer.filter)
-                        .hint_text("Search (c:ClassName)")
+                        .hint_text("Search (is:, Prop=, tag:, Path.**)")
                         .desired_width(search_w),
                 );
                 self.ui_rects.insert("explorer.search", r.rect);
+                if r.lost_focus() && !self.explorer.filter.trim().is_empty() {
+                    let q = self.explorer.filter.clone();
+                    self.explorer.record_search_history(&q);
+                }
+                // Enter / Shift+Enter in the search box steps to next / previous match.
+                let search_enter = r.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let search_shift = ui.input(|i| i.modifiers.shift);
+                if search_enter && !self.explorer.filter.trim().is_empty() {
+                    let q = self.explorer.filter.clone();
+                    self.explorer.record_search_history(&q);
+                    if !self.explorer.search_matches.is_empty() {
+                        let len = self.explorer.search_matches.len();
+                        if search_shift {
+                            self.explorer.search_match_idx = (self.explorer.search_match_idx + len - 1) % len;
+                        } else {
+                            self.explorer.search_match_idx = (self.explorer.search_match_idx + 1) % len;
+                        }
+                        let target = self.explorer.search_matches[self.explorer.search_match_idx];
+                        self.explorer.expand_ancestors(&self.game.doc, target);
+                        self.game.doc.selection = vec![target];
+                        self.explorer.anchor = Some(target);
+                        self.explorer.scroll_to = Some(target);
+                    }
+                }
                 // An "x" inside the box's right end clears the search.
                 if !self.explorer.filter.is_empty() {
                     let x_rect = Rect::from_center_size(
@@ -464,6 +923,7 @@ impl Editor {
                     self.ui_rects.insert("explorer.search_clear", x_rect);
                     if x.clicked() {
                         self.explorer.filter.clear();
+                        self.explorer.search_match_idx = 0;
                     }
                 }
             });
@@ -524,8 +984,8 @@ impl Editor {
         }
         if self.explorer.last_filter != self.explorer.filter {
             self.explorer.last_filter = self.explorer.filter.clone();
+            self.explorer.search_match_idx = 0;
         }
-        ui.add_space(2.0);
         let vis_prefs = crate::service_visibility::Prefs::current();
         let vis_bits: u8 = (u8::from(!crate::studio_panels::class_meta().is_empty()))
             | (u8::from(vis_prefs.show_hidden) << 1)
@@ -544,7 +1004,7 @@ impl Editor {
             }
             _ => {
                 let _p = rostudio_core::bench::scope("explorer_rebuild");
-                let (rows, forced) = flatten(&self.game.doc, &self.explorer);
+                let (rows, forced, matches) = flatten_with_matches(&self.game.doc, &self.explorer);
                 let rows = std::rc::Rc::new(rows);
                 let key = (
                     self.game.doc.id,
@@ -554,10 +1014,117 @@ impl Editor {
                     self.explorer.filter.clone(),
                 );
                 self.explorer.forced_open = forced;
+                self.explorer.search_match_set = matches.iter().copied().collect();
+                self.explorer.search_matches = matches;
+                if self.explorer.search_matches.is_empty() {
+                    self.explorer.search_match_idx = 0;
+                } else if self.explorer.search_match_idx >= self.explorer.search_matches.len() {
+                    self.explorer.search_match_idx = 0;
+                }
                 self.explorer.rows_cache = Some((key, rows.clone()));
                 rows
             }
         };
+        // Compact match navigation bar when a search query is active.
+        if !self.explorer.filter.trim().is_empty() {
+            ui.add_space(2.0);
+            egui::Frame::new()
+                .fill(pal.panel_alt)
+                .stroke(Stroke::new(1.0, pal.border))
+                .corner_radius(4.0)
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let total = self.explorer.search_matches.len();
+                        let count_text = if total == 0 {
+                            "0 matches".to_string()
+                        } else {
+                            let cur = (self.explorer.search_match_idx % total) + 1;
+                            format!("{cur} / {total}")
+                        };
+                        ui.label(
+                            RichText::new(count_text)
+                                .small()
+                                .color(if total > 0 { pal.text } else { pal.text_dim }),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let sel_all = ui.add_enabled(
+                                total > 0,
+                                egui::Button::new(
+                                    RichText::new("Select All")
+                                        .small()
+                                        .color(if total > 0 { pal.text } else { pal.text_dim }),
+                                )
+                                .fill(pal.pill_bg)
+                                .corner_radius(3.0),
+                            )
+                            .on_hover_text("Select all matching instances");
+                            self.ui_rects.insert("explorer.search_select_all", sel_all.rect);
+                            if sel_all.clicked() && total > 0 {
+                                let q = self.explorer.filter.clone();
+                                self.explorer.record_search_history(&q);
+                                self.game.doc.selection = self.explorer.search_matches.clone();
+                                if let Some(&first) = self.explorer.search_matches.first() {
+                                    self.explorer.anchor = Some(first);
+                                    self.explorer.scroll_to = Some(first);
+                                }
+                            }
+
+                            let (next_rect, next_resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::click());
+                            let next_resp = next_resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Next match (Enter)");
+                            if total > 0 && next_resp.hovered() {
+                                ui.painter().rect_filled(next_rect, 3.0, pal.pill_hover);
+                            }
+                            rostudio_engine::ti::paint(
+                                ui.painter(),
+                                Rect::from_center_size(next_rect.center(), Vec2::splat(12.0)),
+                                "chevron-down",
+                                if total > 0 { pal.text } else { pal.text_dim },
+                            );
+                            self.ui_rects.insert("explorer.search_next", next_rect);
+                            if next_resp.clicked() && total > 0 {
+                                let q = self.explorer.filter.clone();
+                                self.explorer.record_search_history(&q);
+                                self.explorer.search_match_idx = (self.explorer.search_match_idx + 1) % total;
+                                let target = self.explorer.search_matches[self.explorer.search_match_idx];
+                                self.explorer.expand_ancestors(&self.game.doc, target);
+                                self.game.doc.selection = vec![target];
+                                self.explorer.anchor = Some(target);
+                                self.explorer.scroll_to = Some(target);
+                            }
+
+                            let (prev_rect, prev_resp) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), Sense::click());
+                            let prev_resp = prev_resp
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Previous match (Shift+Enter)");
+                            if total > 0 && prev_resp.hovered() {
+                                ui.painter().rect_filled(prev_rect, 3.0, pal.pill_hover);
+                            }
+                            rostudio_engine::ti::paint(
+                                ui.painter(),
+                                Rect::from_center_size(prev_rect.center(), Vec2::splat(12.0)),
+                                "chevron-up",
+                                if total > 0 { pal.text } else { pal.text_dim },
+                            );
+                            self.ui_rects.insert("explorer.search_prev", prev_rect);
+                            if prev_resp.clicked() && total > 0 {
+                                let q = self.explorer.filter.clone();
+                                self.explorer.record_search_history(&q);
+                                self.explorer.search_match_idx = (self.explorer.search_match_idx + total - 1) % total;
+                                let target = self.explorer.search_matches[self.explorer.search_match_idx];
+                                self.explorer.expand_ancestors(&self.game.doc, target);
+                                self.game.doc.selection = vec![target];
+                                self.explorer.anchor = Some(target);
+                                self.explorer.scroll_to = Some(target);
+                            }
+                        });
+                    });
+                });
+        }
+        ui.add_space(2.0);
         if self.explorer.focused && self.explorer.renaming.is_none() && !ui.ctx().egui_wants_keyboard_input() {
             self.explorer_keys(ui, &rows);
         }
@@ -565,8 +1132,12 @@ impl Editor {
         // spacing so row i sits exactly at i * ROW_H.
         ui.spacing_mut().item_spacing.y = 0.0;
         let dragging = egui::DragAndDrop::has_payload_of_type::<DragRefs>(ui.ctx());
+        let touch_mode = cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows();
+        let touch_scroll_mode = !rostudio_engine::touch_input::kbm_active()
+            && (touch_mode || ui.ctx().input(|i| i.has_touch_screen()));
         let mut scroll = egui::ScrollArea::both()
             .auto_shrink([false, false])
+            .scroll_source(explorer_scroll_source(touch_scroll_mode))
             .id_salt("explorer_scroll");
         if let Some(target) = self.explorer.scroll_to.take() {
             if let Some(idx) = rows.iter().position(|(r, _)| *r == target) {
@@ -608,11 +1179,10 @@ impl Editor {
             let sel_set: Option<HashSet<Ref>> = (self.game.doc.selection.len() > 8)
                 .then(|| self.game.doc.selection.iter().copied().collect());
             let show_plus = crate::studio_settings::flag("Studio", "Show plus button on hover in Explorer", true);
-            let touch_mode = cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows();
             for i in range {
                 let (r, depth) = rows[i];
                 let top = ui.cursor().min.y;
-                self.explorer_row(ui, r, depth, i, row_w, sel_set.as_ref(), show_plus, touch_mode, &mut actions);
+                self.explorer_row(ui, r, depth, i, row_w, sel_set.as_ref(), show_plus, touch_mode, touch_scroll_mode, &mut actions);
                 drawn.push((r, Rect::from_min_max(egui::pos2(ui.min_rect().min.x, top), egui::pos2(ui.max_rect().max.x, top + ROW_H))));
                 self.hud.explorer_rows += 1;
             }
@@ -716,7 +1286,7 @@ impl Editor {
         }
     }
 
-    fn explorer_row(&mut self, ui: &mut egui::Ui, r: Ref, depth: usize, row_idx: usize, row_w: f32, sel_set: Option<&HashSet<Ref>>, show_plus: bool, touch_mode: bool, actions: &mut Vec<RowAction>) {
+    fn explorer_row(&mut self, ui: &mut egui::Ui, r: Ref, depth: usize, row_idx: usize, row_w: f32, sel_set: Option<&HashSet<Ref>>, show_plus: bool, touch_mode: bool, touch_scroll_mode: bool, actions: &mut Vec<RowAction>) {
         let pal = crate::studio_ui::theme::current();
         let Some(inst) = self.game.doc.dom.get_by_ref(r) else {
             return;
@@ -736,11 +1306,10 @@ impl Editor {
         };
         let expanded = self.explorer.expanded.contains(&r) || self.explorer.forced_open.contains(&r);
 
-        let row_sense = if cfg!(target_os = "android") && (!selected || self.explorer.multi_select) {
-            Sense::click()
-        } else {
-            Sense::click_and_drag()
-        };
+        // On touch, full rows use `Sense::click()` only (never `Sense::click_and_drag()`),
+        // preventing vertical touch swipes over selected or unselected rows from hijacking
+        // `ScrollArea` drag-to-scroll. Touch reparenting uses the dedicated drag handle below.
+        let row_sense = explorer_row_sense(touch_scroll_mode);
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, ROW_H), row_sense);
         let painter = ui.painter_at(rect);
         // Drag over this row: above / into / below by the pointer's height.
@@ -815,15 +1384,60 @@ impl Editor {
         // Only measure text width when the row is actually hot so we don't lay out every
         // visible row's name twice per frame.
 
+        let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
+        let vis_right = rect.max.x.min(ui.clip_rect().max.x);
+        // Dedicated touch drag handle on the right edge of a selected row so touch users
+        // can still reparent via DnD without the full row stealing vertical ScrollArea swipes.
+        let show_touch_drag_handle = touch_scroll_mode
+            && selected
+            && !self.explorer.multi_select
+            && !renaming
+            && !egui::DragAndDrop::has_any_payload(ui.ctx());
+        let drag_handle_rect = if show_touch_drag_handle {
+            let hr = Rect::from_center_size(
+                Pos2::new((vis_right - 10.0).max(rect.min.x + 10.0), rect.center().y),
+                Vec2::new(16.0, ROW_H - 2.0),
+            );
+            let hresp = ui
+                .interact(hr, egui::Id::new(("explorer_drag_handle", r)), Sense::drag())
+                .on_hover_cursor(egui::CursorIcon::Grab)
+                .on_hover_text("Drag to reparent");
+            if hresp.hovered() || hresp.dragged() {
+                painter.rect_filled(hr, 3.0, pal.pill_hover);
+            }
+            let dot_col = if hresp.hovered() || hresp.dragged() {
+                pal.selection_text
+            } else {
+                pal.text_muted
+            };
+            let hc = hr.center();
+            for dx in [-2.2_f32, 2.2] {
+                for dy in [-3.5_f32, 0.0, 3.5] {
+                    painter.circle_filled(Pos2::new(hc.x + dx, hc.y + dy), 1.0, dot_col);
+                }
+            }
+            if hresp.drag_started() {
+                let refs = self.game.doc.selection.clone();
+                hresp.dnd_set_drag_payload(DragRefs(refs));
+            }
+            Some(hr)
+        } else {
+            None
+        };
+
         let row_hot = show_plus
             && (ui.rect_contains_pointer(rect) || (touch_mode && selected))
             && !egui::DragAndDrop::has_any_payload(ui.ctx());
         let (plus_rect, plus) = if row_hot {
             let label = if name.is_empty() { format!("({class})") } else { name.clone() };
             let name_w = ui.fonts_mut(|f| f.layout_no_wrap(label, egui::FontId::proportional(13.0), pal.text).size().x);
-            let vis_right = rect.max.x.min(ui.clip_rect().max.x);
+            let right_limit = if let Some(hr) = drag_handle_rect {
+                hr.min.x - 10.0
+            } else {
+                vis_right - 10.0
+            };
             let plus_x = (text_pos.x + name_w + 6.0 + 8.0)
-                .min(vis_right - 10.0)
+                .min(right_limit)
                 .max(rect.min.x + 10.0);
             let pr = Rect::from_center_size(Pos2::new(plus_x, rect.center().y), Vec2::splat(16.0));
             let resp = ui.interact(pr, egui::Id::new(("explorer_plus", r)), Sense::click());
@@ -839,7 +1453,6 @@ impl Editor {
             self.explorer.plus_rect = Some((r, plus_rect));
         }
 
-        let renaming = self.explorer.renaming.as_ref().is_some_and(|(rr, _)| *rr == r);
         if renaming {
             let edit_rect = Rect::from_min_max(Pos2::new(text_pos.x, rect.min.y + 1.0), Pos2::new(rect.max.x - 4.0, rect.max.y - 1.0));
             let mut text = self.explorer.renaming.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
@@ -865,13 +1478,23 @@ impl Editor {
                 self.explorer.renaming = Some((r, text));
             }
         } else {
-            let color = if selected { pal.selection_text } else { pal.text };
-            let (label, col) = if name.is_empty() { (format!("({class})"), pal.text_dim) } else { (name.clone(), color) };
-            let text_max_x = if plus.is_some() {
-                (plus_rect.min.x - 4.0).max(text_pos.x)
+            let filter_active = !self.explorer.filter.trim().is_empty();
+            let is_non_match_ancestor = filter_active && !self.explorer.search_match_set.contains(&r);
+            let color = if selected {
+                pal.selection_text
+            } else if is_non_match_ancestor {
+                pal.text_muted
             } else {
-                (rect.max.x - 4.0).max(text_pos.x)
+                pal.text
             };
+            let (label, col) = if name.is_empty() { (format!("({class})"), pal.text_dim) } else { (name.clone(), color) };
+            let mut text_max_x = (rect.max.x - 4.0).max(text_pos.x);
+            if let Some(hr) = drag_handle_rect {
+                text_max_x = text_max_x.min((hr.min.x - 4.0).max(text_pos.x));
+            }
+            if plus.is_some() {
+                text_max_x = text_max_x.min((plus_rect.min.x - 4.0).max(text_pos.x));
+            }
             let text_clip = Rect::from_min_max(
                 Pos2::new(text_pos.x, rect.min.y),
                 Pos2::new(text_max_x, rect.max.y),
@@ -908,7 +1531,7 @@ impl Editor {
                 actions.push(RowAction::StartRename(r));
             }
         }
-        if resp.drag_started() {
+        if !touch_scroll_mode && resp.drag_started() {
             // Several selected objects drag together (Studio). An unselected
             // row becomes the selection as its drag starts: Studio selects the
             // pressed row, and a drop on a plugin widget carries no instances
@@ -1496,5 +2119,178 @@ mod tests {
         assert!(!can_export_explorer_row(&doc, &scene, &[], script, false, false));
         // Multi-selecting an empty folder alongside an already-selected part stays enabled.
         assert!(can_export_explorer_row(&doc, &scene, &[base_part], empty_folder, false, true));
+    }
+
+    #[test]
+    fn touch_scroll_mode_never_steals_drag_from_scroll_area() {
+        assert_eq!(explorer_row_sense(true), Sense::click());
+        assert_eq!(explorer_row_sense(false), Sense::click_and_drag());
+        assert_eq!(explorer_scroll_source(true), egui::scroll_area::ScrollSource::ALL);
+        assert_eq!(explorer_scroll_source(false), egui::scroll_area::ScrollSource::default());
+    }
+
+    #[test]
+    fn structured_search_property_comparisons() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let anchored_solid = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("SolidFloor")
+                .with_property("Anchored", rbx_types::Variant::Bool(true))
+                .with_property("CanCollide", rbx_types::Variant::Bool(true))
+                .with_property("Transparency", rbx_types::Variant::Float32(0.0)),
+        );
+        let glass = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("WindowGlass")
+                .with_property("Anchored", rbx_types::Variant::Bool(false))
+                .with_property("CanCollide", rbx_types::Variant::Bool(false))
+                .with_property("Transparency", rbx_types::Variant::Float32(0.5)),
+        );
+        let ghost = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("GhostWall")
+                .with_property("Anchored", rbx_types::Variant::Bool(true))
+                .with_property("CanCollide", rbx_types::Variant::Bool(false))
+                .with_property("Transparency", rbx_types::Variant::Float32(0.9)),
+        );
+        let folder = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Container"));
+
+        let matches_of = |q: &str| -> Vec<Ref> {
+            let mut st = ExplorerState::default();
+            st.filter = q.into();
+            flatten_with_matches(&doc, &st).2
+        };
+
+        let anchored = matches_of("Anchored=true");
+        assert!(anchored.contains(&anchored_solid));
+        assert!(anchored.contains(&ghost));
+        assert!(!anchored.contains(&glass));
+        assert!(!anchored.contains(&folder));
+
+        // Case-insensitive property name
+        assert!(matches_of("anchored=false").contains(&glass));
+        assert!(!matches_of("anchored=false").contains(&anchored_solid));
+
+        let no_collide = matches_of("CanCollide=false");
+        assert!(no_collide.contains(&glass));
+        assert!(no_collide.contains(&ghost));
+        assert!(!no_collide.contains(&anchored_solid));
+
+        let transparent = matches_of("Transparency>0");
+        assert!(transparent.contains(&glass));
+        assert!(transparent.contains(&ghost));
+        assert!(!transparent.contains(&anchored_solid));
+        assert!(!transparent.contains(&folder));
+
+        let high_trans = matches_of("Transparency>=0.5");
+        assert!(high_trans.contains(&glass));
+        assert!(high_trans.contains(&ghost));
+
+        let very_high = matches_of("Transparency>0.6");
+        assert!(!very_high.contains(&glass));
+        assert!(very_high.contains(&ghost));
+
+        assert_eq!(matches_of("Name=SolidFloor"), vec![anchored_solid]);
+        assert!(!matches_of("Name=Baseplate").is_empty());
+        assert!(!matches_of("Name!=SolidFloor").contains(&anchored_solid));
+        assert!(matches_of("Name!=SolidFloor").contains(&glass));
+
+        // Combined AND-ed terms
+        let combined = matches_of("is:BasePart Anchored=true Transparency>0");
+        assert_eq!(combined, vec![ghost]);
+    }
+
+    #[test]
+    fn structured_search_tags_quoted_and_is_a_hierarchies() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let tagged = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("Pad")
+                .with_property(
+                    "Tags",
+                    rbx_types::Variant::Tags(rbx_types::Tags::from(vec!["Spawn Point".to_string()])),
+                ),
+        );
+        let light = doc.insert(ws, InstanceBuilder::new("PointLight").with_name("Lamp"));
+        let server_script = doc.insert(ws, InstanceBuilder::new("Script").with_name("ServerInit"));
+        let local_script = doc.insert(ws, InstanceBuilder::new("LocalScript").with_name("ClientInit"));
+        let btn = doc.insert(ws, InstanceBuilder::new("TextButton").with_name("PlayBtn"));
+
+        let matches_of = |q: &str| -> Vec<Ref> {
+            let mut st = ExplorerState::default();
+            st.filter = q.into();
+            flatten_with_matches(&doc, &st).2
+        };
+
+        assert_eq!(matches_of(r#"tag:"Spawn Point""#), vec![tagged]);
+        assert_eq!(matches_of("is:Light"), vec![light]);
+        assert!(matches_of("is:Script").contains(&server_script));
+        let lua_sources = matches_of("is:LuaSourceContainer");
+        assert!(lua_sources.contains(&server_script));
+        assert!(lua_sources.contains(&local_script));
+        assert_eq!(matches_of("is:GuiObject"), vec![btn]);
+    }
+
+    #[test]
+    fn structured_search_hierarchy_patterns() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let map = doc.insert(ws, InstanceBuilder::new("Model").with_name("Map"));
+        let floor = doc.insert(map, InstanceBuilder::new("Part").with_name("Floor"));
+        let top_part = doc.insert(ws, InstanceBuilder::new("Part").with_name("TopPart"));
+        let versioned = doc.insert(ws, InstanceBuilder::new("Folder").with_name("v0.11"));
+
+        let matches_of = |q: &str| -> Vec<Ref> {
+            let mut st = ExplorerState::default();
+            st.filter = q.into();
+            flatten_with_matches(&doc, &st).2
+        };
+
+        let ws_desc = matches_of("Workspace.**");
+        assert!(!ws_desc.contains(&ws), "Workspace.** must match descendants, not Workspace itself");
+        assert!(ws_desc.contains(&map));
+        assert!(ws_desc.contains(&floor));
+        assert!(ws_desc.contains(&top_part));
+
+        let ws_direct = matches_of("Workspace.*");
+        assert!(ws_direct.contains(&map));
+        assert!(ws_direct.contains(&top_part));
+        assert!(!ws_direct.contains(&floor));
+
+        let map_desc = matches_of("game.Workspace.Map.**");
+        assert_eq!(map_desc, vec![floor]);
+
+        // Combined hierarchy + class + property
+        let combo = matches_of("Workspace.Map.** is:BasePart");
+        assert_eq!(combo, vec![floor]);
+
+        // Plain dotted substring still works as a plain query
+        assert_eq!(matches_of("v0.11"), vec![versioned]);
+    }
+
+    #[test]
+    fn search_history_dedup_and_cap() {
+        let mut st = ExplorerState::default();
+        st.record_search_history("   ");
+        assert!(st.search_history.is_empty());
+
+        for i in 0..10 {
+            st.record_search_history(&format!("q{i}"));
+        }
+        assert_eq!(st.search_history.len(), MAX_SEARCH_HISTORY);
+        assert_eq!(st.search_history[0], "q9");
+        assert_eq!(st.search_history[MAX_SEARCH_HISTORY - 1], "q2");
+
+        // Re-recording an existing query moves it to the front without duplicating.
+        st.record_search_history("q5");
+        assert_eq!(st.search_history.len(), MAX_SEARCH_HISTORY);
+        assert_eq!(st.search_history[0], "q5");
+        assert_eq!(st.search_history.iter().filter(|q| q.as_str() == "q5").count(), 1);
     }
 }
