@@ -2781,85 +2781,90 @@ impl Editor {
             Some(p) => format!("{:?} — Viewing {:?}", p.mode, p.showing),
         };
 
-        egui::Grid::new("task_scheduler_grid")
-            .num_columns(2)
-            .spacing([16.0, 6.0])
-            .striped(true)
+        egui::ScrollArea::vertical()
+            .id_salt("task_scheduler_scroll")
+            .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.label(RichText::new("Simulation State").strong());
-                ui.label(&play_state);
-                ui.end_row();
+                egui::Grid::new("task_scheduler_grid")
+                    .num_columns(2)
+                    .spacing([16.0, 6.0])
+                    .striped(true)
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Simulation State").strong());
+                        ui.label(&play_state);
+                        ui.end_row();
 
-                ui.label(RichText::new("Frame Rate (FPS)").strong());
-                let low_str = match low1 {
-                    Some(v) => format!("{fps:.1} fps  (1% low: {v:.1} fps)"),
-                    None => format!("{fps:.1} fps"),
-                };
-                ui.label(low_str);
-                ui.end_row();
+                        ui.label(RichText::new("Frame Rate (FPS)").strong());
+                        let low_str = match low1 {
+                            Some(v) => format!("{fps:.1} fps  (1% low: {v:.1} fps)"),
+                            None => format!("{fps:.1} fps"),
+                        };
+                        ui.label(low_str);
+                        ui.end_row();
 
-                ui.label(RichText::new("Frame Time").strong());
-                ui.label(format!("{frame_ms:.2} ms"));
-                ui.end_row();
+                        ui.label(RichText::new("Frame Time").strong());
+                        ui.label(format!("{frame_ms:.2} ms"));
+                        ui.end_row();
 
-                ui.label(RichText::new("CPU Work Time").strong());
-                ui.label(format!("{cpu_ms:.2} ms"));
-                ui.end_row();
+                        ui.label(RichText::new("CPU Work Time").strong());
+                        ui.label(format!("{cpu_ms:.2} ms"));
+                        ui.end_row();
 
-                ui.label(RichText::new("GPU Scene Time").strong());
-                ui.label(crate::perf_overlay::format_gpu_ms(gpu_ms));
-                ui.end_row();
+                        ui.label(RichText::new("GPU Scene Time").strong());
+                        ui.label(crate::perf_overlay::format_gpu_ms(gpu_ms));
+                        ui.end_row();
 
-                ui.label(RichText::new("Render Target").strong());
-                ui.label(crate::perf_overlay::format_render_scale(
-                    metrics.render_scale(),
-                    metrics.render_target_px(),
-                ));
-                ui.end_row();
+                        ui.label(RichText::new("Render Target").strong());
+                        ui.label(crate::perf_overlay::format_render_scale(
+                            metrics.render_scale(),
+                            metrics.render_target_px(),
+                        ));
+                        ui.end_row();
 
-                if !metrics.backend().is_empty() {
-                    ui.label(RichText::new("Graphics Adapter").strong());
-                    ui.label(format!("{} — {}", metrics.backend(), metrics.adapter_name()));
-                    ui.end_row();
-                }
+                        if !metrics.backend().is_empty() {
+                            ui.label(RichText::new("Graphics Adapter").strong());
+                            ui.label(format!("{} — {}", metrics.backend(), metrics.adapter_name()));
+                            ui.end_row();
+                        }
 
-                ui.label(RichText::new("Process Memory (RSS)").strong());
-                ui.label(match rss_mb {
-                    Some(mb) => format!("{mb:.1} MB"),
-                    None => "N/A".to_string(),
+                        ui.label(RichText::new("Process Memory (RSS)").strong());
+                        ui.label(match rss_mb {
+                            Some(mb) => format!("{mb:.1} MB"),
+                            None => "N/A".to_string(),
+                        });
+                        ui.end_row();
+
+                        ui.label(RichText::new("DataModel Instances").strong());
+                        ui.label(format!("{total_instances} total · {part_count} BaseParts"));
+                        ui.end_row();
+
+                        ui.label(RichText::new("Scripts").strong());
+                        ui.label(format!(
+                            "{script_count} total · {active_scripts} enabled ({} open tabs)",
+                            self.scripts.bufs.len()
+                        ));
+                        ui.end_row();
+
+                        ui.label(RichText::new("Undo Stack").strong());
+                        ui.label(format!("{} steps · rev {}", self.game.doc.undo_len(), self.game.doc.revision));
+                        ui.end_row();
+
+                        ui.label(RichText::new("Pending Tool Evals").strong());
+                        ui.label(format!("{}", self.ui.tools.pending_evals.len()));
+                        ui.end_row();
+                    });
+
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Open Script Activity").clicked() {
+                        *self.ui.tools.open_mut(ToolPanel::ScriptActivity) = true;
+                        self.ui.tools.focus_next = Some(ToolPanel::ScriptActivity);
+                    }
+                    if ui.button("Open MicroProfiler").clicked() {
+                        self.ui.panel_requests.push((crate::app::Tab::Profiler, Some(true)));
+                    }
                 });
-                ui.end_row();
-
-                ui.label(RichText::new("DataModel Instances").strong());
-                ui.label(format!("{total_instances} total · {part_count} BaseParts"));
-                ui.end_row();
-
-                ui.label(RichText::new("Scripts").strong());
-                ui.label(format!(
-                    "{script_count} total · {active_scripts} enabled ({} open tabs)",
-                    self.scripts.bufs.len()
-                ));
-                ui.end_row();
-
-                ui.label(RichText::new("Undo Stack").strong());
-                ui.label(format!("{} steps · rev {}", self.game.doc.undo_len(), self.game.doc.revision));
-                ui.end_row();
-
-                ui.label(RichText::new("Pending Tool Evals").strong());
-                ui.label(format!("{}", self.ui.tools.pending_evals.len()));
-                ui.end_row();
             });
-
-        ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            if ui.button("Open Script Activity").clicked() {
-                *self.ui.tools.open_mut(ToolPanel::ScriptActivity) = true;
-                self.ui.tools.focus_next = Some(ToolPanel::ScriptActivity);
-            }
-            if ui.button("Open MicroProfiler").clicked() {
-                self.ui.panel_requests.push((crate::app::Tab::Profiler, Some(true)));
-            }
-        });
     }
 
     // =========================================================================
@@ -3217,96 +3222,101 @@ impl Editor {
             })
             .and_then(|&r| self.game.doc.dom.get_by_ref(r).map(|i| i.name.clone()));
 
-        ui.label(RichText::new("Mode").strong().small());
-        ui.horizontal(|ui| {
-            for (mode, label) in [
-                (AlignMode::Min, "Min"),
-                (AlignMode::Center, "Center"),
-                (AlignMode::Max, "Max"),
-            ] {
+        egui::ScrollArea::vertical()
+            .id_salt("align_tool_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.label(RichText::new("Mode").strong().small());
+                ui.horizontal(|ui| {
+                    for (mode, label) in [
+                        (AlignMode::Min, "Min"),
+                        (AlignMode::Center, "Center"),
+                        (AlignMode::Max, "Max"),
+                    ] {
+                        if ui
+                            .selectable_label(self.ui.tools.align_mode == mode, label)
+                            .clicked()
+                        {
+                            self.ui.tools.align_mode = mode;
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Align Axes").strong().small());
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.ui.tools.align_axis_x, "X");
+                    ui.checkbox(&mut self.ui.tools.align_axis_y, "Y");
+                    ui.checkbox(&mut self.ui.tools.align_axis_z, "Z");
+                });
+
+                ui.add_space(6.0);
+                ui.label(RichText::new("Relative To").strong().small());
+                ui.radio_value(
+                    &mut self.ui.tools.align_relative_to,
+                    AlignRelativeTo::SelectionBoundingBox,
+                    "Selection Bounding Box",
+                );
+                let active_label = match &active_name {
+                    Some(n) => format!("Active Object ({n})"),
+                    None => "Active Object".to_string(),
+                };
+                ui.radio_value(
+                    &mut self.ui.tools.align_relative_to,
+                    AlignRelativeTo::ActiveObject,
+                    active_label,
+                );
+
+                ui.add_space(8.0);
+                ui.separator();
+
+                let any_axis = self.ui.tools.align_axis_x
+                    || self.ui.tools.align_axis_y
+                    || self.ui.tools.align_axis_z;
+                let can_align = !playing && alignable_count >= 2 && any_axis;
+
+                if playing {
+                    ui.label(
+                        RichText::new("Stop Play to align objects.")
+                            .small()
+                            .color(pal().warning),
+                    );
+                } else if alignable_count < 2 {
+                    ui.label(
+                        RichText::new("Select 2 or more Parts or Models to align.")
+                            .small()
+                            .color(pal().text_muted),
+                    );
+                } else if !any_axis {
+                    ui.label(
+                        RichText::new("Enable at least one axis (X, Y, or Z).")
+                            .small()
+                            .color(pal().text_muted),
+                    );
+                } else {
+                    ui.label(
+                        RichText::new(format!("{alignable_count} alignable objects selected"))
+                            .small()
+                            .color(pal().text_muted),
+                    );
+                }
+
+                ui.add_space(4.0);
                 if ui
-                    .selectable_label(self.ui.tools.align_mode == mode, label)
+                    .add_enabled(
+                        can_align,
+                        egui::Button::new("Align").min_size(Vec2::new(ui.available_width(), 26.0)),
+                    )
                     .clicked()
                 {
-                    self.ui.tools.align_mode = mode;
+                    self.execute_align_selection();
                 }
-            }
-        });
 
-        ui.add_space(6.0);
-        ui.label(RichText::new("Align Axes").strong().small());
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut self.ui.tools.align_axis_x, "X");
-            ui.checkbox(&mut self.ui.tools.align_axis_y, "Y");
-            ui.checkbox(&mut self.ui.tools.align_axis_z, "Z");
-        });
-
-        ui.add_space(6.0);
-        ui.label(RichText::new("Relative To").strong().small());
-        ui.radio_value(
-            &mut self.ui.tools.align_relative_to,
-            AlignRelativeTo::SelectionBoundingBox,
-            "Selection Bounding Box",
-        );
-        let active_label = match &active_name {
-            Some(n) => format!("Active Object ({n})"),
-            None => "Active Object".to_string(),
-        };
-        ui.radio_value(
-            &mut self.ui.tools.align_relative_to,
-            AlignRelativeTo::ActiveObject,
-            active_label,
-        );
-
-        ui.add_space(8.0);
-        ui.separator();
-
-        let any_axis = self.ui.tools.align_axis_x
-            || self.ui.tools.align_axis_y
-            || self.ui.tools.align_axis_z;
-        let can_align = !playing && alignable_count >= 2 && any_axis;
-
-        if playing {
-            ui.label(
-                RichText::new("Stop Play to align objects.")
-                    .small()
-                    .color(pal().warning),
-            );
-        } else if alignable_count < 2 {
-            ui.label(
-                RichText::new("Select 2 or more Parts or Models to align.")
-                    .small()
-                    .color(pal().text_muted),
-            );
-        } else if !any_axis {
-            ui.label(
-                RichText::new("Enable at least one axis (X, Y, or Z).")
-                    .small()
-                    .color(pal().text_muted),
-            );
-        } else {
-            ui.label(
-                RichText::new(format!("{alignable_count} alignable objects selected"))
-                    .small()
-                    .color(pal().text_muted),
-            );
-        }
-
-        ui.add_space(4.0);
-        if ui
-            .add_enabled(
-                can_align,
-                egui::Button::new("Align").min_size(Vec2::new(ui.available_width(), 26.0)),
-            )
-            .clicked()
-        {
-            self.execute_align_selection();
-        }
-
-        if let Some(msg) = &self.ui.tools.align_status {
-            ui.add_space(4.0);
-            ui.label(RichText::new(msg).small().color(pal().text_muted));
-        }
+                if let Some(msg) = &self.ui.tools.align_status {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(msg).small().color(pal().text_muted));
+                }
+            });
     }
 
     fn execute_align_selection(&mut self) {

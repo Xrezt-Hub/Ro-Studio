@@ -51,95 +51,102 @@ impl Editor {
             }
         }
         let mut action = None;
-        response.context_menu(|ui| {
-            let pal = crate::studio_ui::theme::current();
-            {
-                let v = ui.visuals_mut();
-                v.window_fill = pal.popup_bg;
-                v.panel_fill = pal.popup_bg;
-                v.window_stroke = Stroke::new(1.0, pal.border);
-                v.window_corner_radius = egui::CornerRadius::same(8);
-                v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.divider);
-                v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text_dim);
-                v.widgets.inactive.bg_fill = pal.popup_bg;
-                v.widgets.inactive.weak_bg_fill = pal.popup_bg;
-                v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
-                v.widgets.hovered.bg_fill = pal.hover;
-                v.widgets.hovered.weak_bg_fill = pal.hover;
-                v.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text);
-                v.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
-            }
-            ui.set_min_width(254.0);
-            ui.spacing_mut().item_spacing.y = 1.0;
-            let mut item = |ui: &mut Ui, label: &str, shortcut: &str, command: &'static str| {
-                let enabled = match command {
-                    "parents" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| i.parent().is_some())),
-                    "children" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| !i.children().is_empty())),
-                    "focus" => self.can_focus_or_lock_camera(),
-                    "lock_camera" => self.is_camera_locked() || self.can_focus_or_lock_camera(),
-                    "gui_to_scale" | "gui_to_offset" | "gui_z_up" | "gui_z_down" | "gui_center" | "gui_fill" => !self.selected_gui_objects().is_empty(),
-                    _ => self.action_state(command).0,
-                };
-                // Checkable items (Align Dragged Objects, Lock Camera) show their tick.
-                let checked = match command {
-                    "align_dragged" => self.action_state(command).1,
-                    "lock_camera" => Some(self.is_camera_locked()),
-                    _ => None,
-                };
-                if viewport_menu_item(ui, &pal, label, shortcut, enabled, checked, 182.0, 254.0).clicked() {
-                    action = Some(command);
-                    ui.close();
+        egui::Popup::context_menu(response)
+            .kind(egui::PopupKind::Popup)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                let pal = crate::studio_ui::theme::current();
+                {
+                    let v = ui.visuals_mut();
+                    v.window_fill = pal.popup_bg;
+                    v.panel_fill = pal.popup_bg;
+                    v.window_stroke = Stroke::new(1.0, pal.border);
+                    v.window_corner_radius = egui::CornerRadius::same(8);
+                    v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, pal.divider);
+                    v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, pal.text_dim);
+                    v.widgets.inactive.bg_fill = pal.popup_bg;
+                    v.widgets.inactive.weak_bg_fill = pal.popup_bg;
+                    v.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text);
+                    v.widgets.hovered.bg_fill = pal.hover;
+                    v.widgets.hovered.weak_bg_fill = pal.hover;
+                    v.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text);
+                    v.widgets.hovered.corner_radius = egui::CornerRadius::same(4);
                 }
-            };
-            item(ui,"Cut","Ctrl+X","cut");
-            item(ui,"Copy","Ctrl+C","copy");
-            ui.add_enabled_ui(false, |ui| { ui.menu_button("Copy As", |_| {}); });
-            item(ui,"Paste","Ctrl+V","paste");
-            item(ui,"Paste Into","Ctrl+Shift+V","paste_into");
-            item(ui,"Paste at Original Location","","paste_original");
-            item(ui,"Paste into at Original Location","","paste_into_original");
-            item(ui,"Duplicate","Ctrl+D","duplicate");
-            item(ui,"Delete","Del","delete");
-            if !self.selected_gui_objects().is_empty() {
-                ui.separator();
-                item(ui,"Convert to Scale","","gui_to_scale");
-                item(ui,"Convert to Offset","","gui_to_offset");
-                item(ui,"Bring Forward","","gui_z_up");
-                item(ui,"Send Backward","","gui_z_down");
-                item(ui,"Center in Parent","","gui_center");
-                item(ui,"Fill Parent","","gui_fill");
-            }
-            ui.separator();
-            item(ui,"Group as Model","Ctrl+G","group");
-            item(ui,"Group as Folder","Ctrl+Alt+G","group_folder");
-            item(ui,"Ungroup","Ctrl+U","ungroup");
-            item(ui,"Union","Ctrl+Shift+G","union");
-            item(ui,"Intersect","Ctrl+Shift+I","intersect");
-            item(ui,"Negate","Ctrl+Shift+N","negate");
-            item(ui,"Separate","Ctrl+Shift+U","separate");
-            ui.add_enabled_ui(false, |ui| { ui.menu_button("Generate", |_| {}); });
-            item(ui,"Select Parent(s)","","parents");
-            item(ui,"Select Children","","children");
-            item(ui,"Focus Camera","F","focus");
-            let lock_cam_label = if self.is_camera_locked() { "Unlock Camera" } else { "Lock Camera" };
-            item(ui,lock_cam_label,"","lock_camera");
-            item(ui,"Show Orientation Indicator","","orientation_indicator");
-            item(ui,"Align Dragged Objects","","align_dragged");
-            ui.separator();
-            item(ui,"Select Connections","Alt+C","connections");
-            item(ui,"Select Connection 0","Alt+1","connection_0");
-            item(ui,"Select Connection 1","Alt+2","connection_1");
-            item(ui,"Swap Attachments","","swap_attachments");
-            ui.separator();
-            item(ui,"Insert Part","","part");
-            item(ui,"Insert Object…","Ctrl+I","insert_object");
-            ui.separator();
-            for label in ["Convert to Package", "Publish to Package", "Undo Changes to Package", "Get Latest Package", "View Script Changes…", "Package Details", "Update All", "Compare Package Versions"] {
-                item(ui,label,"","unsupported_package");
-            }
-            ui.separator();
-            item(ui,"Help","","documentation");
-        });
+                ui.set_min_width(254.0);
+                ui.spacing_mut().item_spacing.y = 1.0;
+                egui::ScrollArea::vertical()
+                    .max_height((ui.ctx().content_rect().height() - 32.0).max(160.0))
+                    .show(ui, |ui| {
+                        let mut item = |ui: &mut Ui, label: &str, shortcut: &str, command: &'static str| {
+                            let enabled = match command {
+                                "parents" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| i.parent().is_some())),
+                                "children" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| !i.children().is_empty())),
+                                "focus" => self.can_focus_or_lock_camera(),
+                                "lock_camera" => self.is_camera_locked() || self.can_focus_or_lock_camera(),
+                                "gui_to_scale" | "gui_to_offset" | "gui_z_up" | "gui_z_down" | "gui_center" | "gui_fill" => !self.selected_gui_objects().is_empty(),
+                                _ => self.action_state(command).0,
+                            };
+                            // Checkable items (Align Dragged Objects, Lock Camera) show their tick.
+                            let checked = match command {
+                                "align_dragged" => self.action_state(command).1,
+                                "lock_camera" => Some(self.is_camera_locked()),
+                                _ => None,
+                            };
+                            if viewport_menu_item(ui, &pal, label, shortcut, enabled, checked, 182.0, 254.0).clicked() {
+                                action = Some(command);
+                                ui.close();
+                            }
+                        };
+                        item(ui,"Cut","Ctrl+X","cut");
+                        item(ui,"Copy","Ctrl+C","copy");
+                        ui.add_enabled_ui(false, |ui| { ui.menu_button("Copy As", |_| {}); });
+                        item(ui,"Paste","Ctrl+V","paste");
+                        item(ui,"Paste Into","Ctrl+Shift+V","paste_into");
+                        item(ui,"Paste at Original Location","","paste_original");
+                        item(ui,"Paste into at Original Location","","paste_into_original");
+                        item(ui,"Duplicate","Ctrl+D","duplicate");
+                        item(ui,"Delete","Del","delete");
+                        if !self.selected_gui_objects().is_empty() {
+                            ui.separator();
+                            item(ui,"Convert to Scale","","gui_to_scale");
+                            item(ui,"Convert to Offset","","gui_to_offset");
+                            item(ui,"Bring Forward","","gui_z_up");
+                            item(ui,"Send Backward","","gui_z_down");
+                            item(ui,"Center in Parent","","gui_center");
+                            item(ui,"Fill Parent","","gui_fill");
+                        }
+                        ui.separator();
+                        item(ui,"Group as Model","Ctrl+G","group");
+                        item(ui,"Group as Folder","Ctrl+Alt+G","group_folder");
+                        item(ui,"Ungroup","Ctrl+U","ungroup");
+                        item(ui,"Union","Ctrl+Shift+G","union");
+                        item(ui,"Intersect","Ctrl+Shift+I","intersect");
+                        item(ui,"Negate","Ctrl+Shift+N","negate");
+                        item(ui,"Separate","Ctrl+Shift+U","separate");
+                        ui.add_enabled_ui(false, |ui| { ui.menu_button("Generate", |_| {}); });
+                        item(ui,"Select Parent(s)","","parents");
+                        item(ui,"Select Children","","children");
+                        item(ui,"Focus Camera","F","focus");
+                        let lock_cam_label = if self.is_camera_locked() { "Unlock Camera" } else { "Lock Camera" };
+                        item(ui,lock_cam_label,"","lock_camera");
+                        item(ui,"Show Orientation Indicator","","orientation_indicator");
+                        item(ui,"Align Dragged Objects","","align_dragged");
+                        ui.separator();
+                        item(ui,"Select Connections","Alt+C","connections");
+                        item(ui,"Select Connection 0","Alt+1","connection_0");
+                        item(ui,"Select Connection 1","Alt+2","connection_1");
+                        item(ui,"Swap Attachments","","swap_attachments");
+                        ui.separator();
+                        item(ui,"Insert Part","","part");
+                        item(ui,"Insert Object…","Ctrl+I","insert_object");
+                        ui.separator();
+                        for label in ["Convert to Package", "Publish to Package", "Undo Changes to Package", "Get Latest Package", "View Script Changes…", "Package Details", "Update All", "Compare Package Versions"] {
+                            item(ui,label,"","unsupported_package");
+                        }
+                        ui.separator();
+                        item(ui,"Help","","documentation");
+                    });
+            });
         if let Some(action) = action {
             match action {
                 "gui_to_scale" => self.convert_gui_scale_offset(true),
