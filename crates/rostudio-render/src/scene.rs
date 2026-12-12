@@ -1214,7 +1214,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
     } else {
         crate::matpack::fallback_albedo(material_id, use_2022_materials(doc))
     };
-    let material = if has_active_sa {
+    let mut material = if has_active_sa {
         0.0
     } else {
         match material_id {
@@ -1384,7 +1384,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
             model.children().iter().any(|c| doc.class_of(*c).is_some_and(|k| k == "Humanoid"))
         })
         && !inst.children().iter().any(|c| {
-            doc.class_of(*c).is_some_and(|k| matches!(k.as_str(), "SpecialMesh" | "BlockMesh" | "CylinderMesh"))
+            doc.class_of(*c).is_some_and(|k| matches!(k.as_str(), "SpecialMesh" | "FileMesh" | "BlockMesh" | "CylinderMesh"))
         })
     {
         if let Some(id) = builtin.and_then(|name| studio_avatar_mesh(&format!("meshes/{name}.mesh"))) {
@@ -1416,6 +1416,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
         if !(class == "MeshPart" || class.ends_with("Operation")) {
             match child.class.as_str() {
                 "SpecialMesh" => light_special = Some(enum_u32(doc.prop(*c, "MeshType")).unwrap_or(0)),
+                "FileMesh" => light_special = Some(5),
                 "BlockMesh" => light_legacy = Some(false),
                 "CylinderMesh" => light_legacy = Some(true),
                 _ => {}
@@ -1427,6 +1428,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
                 | "Texture"
                 | "SurfaceAppearance"
                 | "SpecialMesh"
+                | "FileMesh"
                 | "BlockMesh"
                 | "CylinderMesh"
         ) {
@@ -1451,9 +1453,13 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
             } else {
                 mesh = MeshKind::Block;
             }
-        } else if child.class == "SpecialMesh" {
+        } else if matches!(child.class.as_str(), "SpecialMesh" | "FileMesh") {
             let scale = vec3_of(doc.prop(*c, "Scale")).unwrap_or(Vec3::ONE);
-            let mesh_type = enum_u32(doc.prop(*c, "MeshType")).unwrap_or(0);
+            let mesh_type = if child.class == "FileMesh" {
+                5
+            } else {
+                enum_u32(doc.prop(*c, "MeshType")).unwrap_or(0)
+            };
             if mesh_type != 5 {
                 draw_offset = vec3_of(doc.prop(*c, "Offset")).unwrap_or(Vec3::ZERO);
                 draw_size = size * scale;
@@ -1496,7 +1502,8 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
                     placeholder = true;
                     if texture_id.is_none() {
                         texture_id = content_string(doc.prop(*c, "TextureId"))
-                            .or_else(|| content_string(doc.prop(*c, "TextureContent")));
+                            .or_else(|| content_string(doc.prop(*c, "TextureContent")))
+                            .or_else(|| content_string(doc.prop(*c, "TextureID")));
                         tex_kind = mesh_kind;
                         if texture_id.is_some() && mesh_kind == crate::render::TexMode::Opaque {
                             // DefaultUnifiedFlatOpaqueFS multiplies diffuse texels by
@@ -1540,6 +1547,12 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
                 }));
             }
         }
+    }
+    let has_mesh_diffuse_texture = texture_id.is_some()
+        && surface_tint.is_none()
+        && (class == "MeshPart" || mesh_asset.is_some());
+    if has_mesh_diffuse_texture && matches!(material_id, 288 | 1568) {
+        material = 0.0;
     }
     if class == "NegateOperation" {
         alpha = alpha.min(0.5);

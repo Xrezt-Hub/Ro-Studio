@@ -71,6 +71,9 @@ pub struct Camera {
     pub ndc_offset: glam::Vec2,
     pub target_ndc_offset: glam::Vec2,
     pub focus_transition: Option<(Vec3, Vec3, Vec3, Vec3, f32)>,
+    /// When true, camera orbits and zooms around `focus` while translation
+    /// (WASD/QE, pan, move joystick) is blocked.
+    pub locked: bool,
 }
 
 impl Default for Camera {
@@ -91,6 +94,7 @@ impl Default for Camera {
             ndc_offset: glam::Vec2::ZERO,
             target_ndc_offset: glam::Vec2::ZERO,
             focus_transition: None,
+            locked: false,
         };
         c.focus = c.pos + c.forward() * pos.length();
         c
@@ -118,11 +122,32 @@ impl Camera {
     }
 
     pub fn animate_focus(&mut self, center: Vec3, radius: f32) {
-        let dist = (radius.max(1.0) * mech::FOCUS_DISTANCE_FACTOR)
+        if self.locked || !center.is_finite() {
+            return;
+        }
+        let r = if radius.is_finite() { radius.max(1.0) } else { 1.0 };
+        let dist = (r * mech::FOCUS_DISTANCE_FACTOR)
             / (self.fov_deg.to_radians() * 0.5).tan();
         let end_focus = center;
         let end_pos = center - self.forward() * dist;
         self.focus_transition = Some((self.pos, end_pos, self.focus, end_focus, 0.0));
+    }
+
+    /// Updates the locked orbit pivot to `center`, preserving current viewing
+    /// direction / orbit orientation and clamped distance.
+    pub fn set_lock_target_pos(&mut self, center: Vec3) {
+        if !center.is_finite() {
+            return;
+        }
+        self.focus_transition = None;
+        let raw_dist = (self.pos - self.focus).length();
+        let dist = if raw_dist.is_finite() {
+            raw_dist.clamp(0.5, 5000.0)
+        } else {
+            10.0
+        };
+        self.focus = center;
+        self.pos = center - self.forward() * dist;
     }
 
     pub fn tick(&mut self, dt: f32) -> bool {
@@ -140,7 +165,9 @@ impl Camera {
             self.view_transition = (time < 1.0).then_some((start, end, time, distance));
             moved = true;
         }
-        if let Some((start_pos, end_pos, start_focus, end_focus, time)) = self.focus_transition {
+        if self.locked {
+            self.focus_transition = None;
+        } else if let Some((start_pos, end_pos, start_focus, end_focus, time)) = self.focus_transition {
             let time = (time + dt / 0.24).min(1.0);
             let t = time * time * (3.0 - 2.0 * time);
             self.pos = start_pos.lerp(end_pos, t);
@@ -288,7 +315,8 @@ impl Camera {
     }
 
     pub fn focus_distance(&self) -> f32 {
-        (self.focus - self.pos).length().max(1.0)
+        let d = (self.focus - self.pos).length();
+        if d.is_finite() { d.max(0.5) } else { 10.0 }
     }
 
     fn apply_look_delta(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs, mode: CameraMode) {
@@ -312,7 +340,8 @@ impl Camera {
     /// Mouse look (fly) or orbit around the focus point, honoring look
     /// sensitivity and optional Y-axis inversion from `prefs`.
     pub fn rotate(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs) {
-        self.apply_look_delta(dx, dy, prefs, self.mode);
+        let mode = if self.locked { CameraMode::Orbit } else { self.mode };
+        self.apply_look_delta(dx, dy, prefs, mode);
     }
 
     /// Orbits around `self.focus` regardless of the active `CameraMode`.
@@ -331,13 +360,20 @@ impl Camera {
         if !zoom_factor.is_finite() || zoom_factor <= 0.0 {
             return;
         }
+        self.focus_transition = None;
         let clamped_factor = zoom_factor.clamp(MIN_FACTOR, MAX_FACTOR);
-        let target_dist = (self.focus_distance() / clamped_factor).clamp(MIN_ORBIT_DIST, MAX_ORBIT_DIST);
+        let max_dist = if self.locked { 5000.0 } else { MAX_ORBIT_DIST };
+        let min_dist = if self.locked { 0.5 } else { MIN_ORBIT_DIST };
+        let target_dist = (self.focus_distance() / clamped_factor).clamp(min_dist, max_dist);
         self.pos = self.focus - self.forward() * target_dist;
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs) {
+        if self.locked {
+            return;
+        }
         self.focus_transition = None;
+        self.mode = CameraMode::Fly;
         let k = self.focus_distance() * mech::PAN_FRACTION_PER_PX * prefs.pan_speed;
         let delta = -self.right() * dx * k + self.up() * dy * k;
         self.pos += delta;
@@ -354,6 +390,21 @@ impl Camera {
         // Studio Settings > Camera: Scroll Speed, Shift Speed, Scroll
         // Towards Cursor Position (src/studio_settings.rs, passed in).
         let speed = if shift { prefs.shift_speed } else { prefs.scroll_speed };
+        if self.locked {
+            if !notches.is_finite() {
+                return;
+            }
+            self.focus_transition = None;
+            let raw_dist = (self.pos - self.focus).length();
+            let cur_dist = if raw_dist.is_finite() {
+                raw_dist.clamp(0.5, 5000.0)
+            } else {
+                10.0
+            };
+            let new_dist = (cur_dist - speed * notches).clamp(0.5, 5000.0);
+            self.pos = self.focus - self.forward() * new_dist;
+            return;
+        }
         let dir = if prefs.zoom_to_mouse {
             dir
         } else {
@@ -367,9 +418,11 @@ impl Camera {
     /// WASD/QE movement in camera space; `dir` is (right, up, forward);
     /// `boost` is the acceleration multiplier from holding the keys.
     pub fn fly(&mut self, dir: Vec3, dt: f32, slow: bool, boost: f32, prefs: &CameraPrefs) {
-        if dir == Vec3::ZERO {
+        if self.locked || dir == Vec3::ZERO {
             return;
         }
+        self.focus_transition = None;
+        self.mode = CameraMode::Fly;
         // Studio Settings > Camera > Camera Speed / Shift Speed (passed in).
         let speed = prefs.fly_speed * boost * if slow { prefs.shift_speed } else { 1.0 };
         // Studio (Studio, then Studio): the key vector (A/D x, Q/E
@@ -387,8 +440,12 @@ impl Camera {
 
     /// Frames a bounding sphere.
     pub fn frame(&mut self, center: Vec3, radius: f32) {
+        if !center.is_finite() {
+            return;
+        }
         self.focus_transition = None;
-        let dist = (radius.max(1.0) * mech::FOCUS_DISTANCE_FACTOR)
+        let r = if radius.is_finite() { radius.max(1.0) } else { 1.0 };
+        let dist = (r * mech::FOCUS_DISTANCE_FACTOR)
             / (self.fov_deg.to_radians() * 0.5).tan();
         self.focus = center;
         self.pos = center - self.forward() * dist;
@@ -490,5 +547,121 @@ mod view_selector_tests {
         assert_eq!(orb.focus, focus);
         assert!((orb.yaw + (80.0 * 0.1 * mech::LOOK_DEG_PER_PX).to_radians()).abs() < 1e-5);
         assert!((orb.pitch - (20.0 * 0.1 * mech::LOOK_DEG_PER_PX).to_radians()).abs() < 1e-5);
+    }
+}
+
+#[cfg(test)]
+mod lock_camera_tests {
+    use super::*;
+
+    #[test]
+    fn set_lock_target_pos_follows_and_preserves_orientation_and_distance() {
+        let mut cam = Camera::default();
+        cam.yaw = 0.6;
+        cam.pitch = -0.35;
+        cam.focus = Vec3::new(1.0, 2.0, 3.0);
+        cam.pos = cam.focus - cam.forward() * 18.0;
+        cam.locked = true;
+
+        let fwd_before = cam.forward();
+        let target = Vec3::new(42.0, -7.5, 19.0);
+        cam.set_lock_target_pos(target);
+
+        assert_eq!(cam.focus, target);
+        assert!((cam.forward() - fwd_before).length() < 1e-5);
+        assert!(((cam.pos - cam.focus).length() - 18.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn orbit_and_zoom_work_while_locked() {
+        let mut cam = Camera::default();
+        let target = Vec3::new(5.0, 4.0, -3.0);
+        cam.frame(target, 4.0);
+        cam.mode = CameraMode::Fly;
+        cam.locked = true;
+        let dist0 = (cam.pos - cam.focus).length();
+        let yaw0 = cam.yaw;
+
+        // rotate() while locked must orbit around focus without moving focus.
+        cam.rotate(90.0, 20.0, &CameraPrefs::default());
+        assert_eq!(cam.focus, target);
+        assert!((cam.yaw - yaw0).abs() > 1e-3);
+        assert!(((cam.pos - cam.focus).length() - dist0).abs() < 1e-4);
+
+        // zoom_toward() while locked changes distance to focus without moving focus.
+        cam.zoom_toward(Vec3::X, 0.5, false, &CameraPrefs::default());
+        assert_eq!(cam.focus, target);
+        let dist1 = (cam.pos - cam.focus).length();
+        assert!(dist1 < dist0);
+
+        // orbit_zoom() while locked also keeps focus fixed.
+        cam.orbit_zoom(0.5);
+        assert_eq!(cam.focus, target);
+        assert!((cam.pos - cam.focus).length() > dist1);
+    }
+
+    #[test]
+    fn pan_and_fly_blocked_while_locked_and_exit_orbit_when_unlocked() {
+        let mut cam = Camera::default();
+        cam.frame(Vec3::new(10.0, 0.0, 0.0), 3.0);
+        cam.mode = CameraMode::Orbit;
+        cam.locked = true;
+        let pos0 = cam.pos;
+        let focus0 = cam.focus;
+
+        cam.pan(120.0, -60.0, &CameraPrefs::default());
+        cam.fly(Vec3::new(1.0, 0.5, 1.0), 0.2, false, 1.0, &CameraPrefs::default());
+        assert_eq!(cam.pos, pos0);
+        assert_eq!(cam.focus, focus0);
+        assert_eq!(cam.mode, CameraMode::Orbit);
+
+        // Unlocking and flying exits Orbit back to Fly.
+        cam.locked = false;
+        cam.fly(Vec3::Z, 0.1, false, 1.0, &CameraPrefs::default());
+        assert_eq!(cam.mode, CameraMode::Fly);
+        assert_ne!(cam.pos, pos0);
+
+        // Panning also exits Orbit back to Fly.
+        cam.mode = CameraMode::Orbit;
+        cam.pan(25.0, 10.0, &CameraPrefs::default());
+        assert_eq!(cam.mode, CameraMode::Fly);
+    }
+
+    #[test]
+    fn set_lock_target_pos_ignores_nan_and_inf() {
+        let mut cam = Camera::default();
+        let target = Vec3::new(3.0, 4.0, 5.0);
+        cam.frame(target, 2.0);
+        cam.locked = true;
+        let pos0 = cam.pos;
+        let focus0 = cam.focus;
+
+        cam.set_lock_target_pos(Vec3::new(f32::NAN, 0.0, 0.0));
+        assert_eq!(cam.pos, pos0);
+        assert_eq!(cam.focus, focus0);
+
+        cam.set_lock_target_pos(Vec3::new(0.0, f32::INFINITY, 0.0));
+        assert_eq!(cam.pos, pos0);
+        assert_eq!(cam.focus, focus0);
+
+        cam.set_lock_target_pos(Vec3::new(0.0, 0.0, f32::NEG_INFINITY));
+        assert_eq!(cam.pos, pos0);
+        assert_eq!(cam.focus, focus0);
+    }
+
+    #[test]
+    fn advance_view_clears_focus_transition_while_locked() {
+        let mut cam = Camera::default();
+        cam.animate_focus(Vec3::new(20.0, 5.0, -10.0), 3.0);
+        assert!(cam.focus_transition.is_some());
+        cam.locked = true;
+        let pos0 = cam.pos;
+        let focus0 = cam.focus;
+
+        let moved = cam.advance_view(0.1);
+        assert!(!moved);
+        assert!(cam.focus_transition.is_none());
+        assert_eq!(cam.pos, pos0);
+        assert_eq!(cam.focus, focus0);
     }
 }

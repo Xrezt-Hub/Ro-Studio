@@ -442,6 +442,10 @@ enum Pass {
     Decal,
 }
 
+/// Threshold separating fully opaque parts from translucent ones (preserves
+/// ~1% transparent parts such as Transparency = 0.01 / 0.005 / 0.001).
+const OPAQUE_ALPHA: f32 = 0.9999;
+
 fn pass_of(p: &PartDraw) -> Option<Pass> {
     if p.tex_mode == TexMode::Decal && p.texture.is_some() {
         // Texture batching changes coplanar decal layer order. Keep decals
@@ -453,12 +457,12 @@ fn pass_of(p: &PartDraw) -> Option<Pass> {
         // opaque pass with alpha-to-coverage (MSAA) and cast alpha-tested
         // shadows (Studio's DefaultUnifiedSurfaceAppearanceDitheredFS / DepthFS);
         // translucent parts (Transparency > 0) blend back-to-front.
-        if p.alpha >= 0.999 && p.material_id != 1584 {
+        if p.alpha >= OPAQUE_ALPHA && p.material_id != 1584 {
             Some(Pass::Cutout)
         } else {
             None
         }
-    } else if p.alpha >= 0.999 && p.material_id != 1584 {
+    } else if p.alpha >= OPAQUE_ALPHA && p.material_id != 1584 {
         Some(Pass::Opaque)
     } else {
         None
@@ -1489,7 +1493,7 @@ fn raw_aabb(raw: &InstanceRaw) -> (Vec3, Vec3) {
 fn raw_is_solid_occluder(raw: &InstanceRaw) -> bool {
     let kind = raw.extra[0] as u32 & 7;
     let tm = raw.extra[3];
-    raw.color[3] >= 0.999
+    raw.color[3] >= OPAQUE_ALPHA
         && raw.size[0] > 0.0
         && raw.size[1] > 0.0
         && raw.size[2] > 0.0
@@ -2659,6 +2663,8 @@ struct ViewportPipelines {
     sky: wgpu::RenderPipeline,
     opaque: wgpu::RenderPipeline,
     opaque_two_sided: wgpu::RenderPipeline,
+    opaque_wireframe: wgpu::RenderPipeline,
+    terrain_wireframe: wgpu::RenderPipeline,
     cutout: wgpu::RenderPipeline,
     cutout_two_sided: wgpu::RenderPipeline,
     opaque_low: Option<[[wgpu::RenderPipeline; 2]; 2]>,
@@ -2719,6 +2725,8 @@ enum PipelineStep {
     Sky,
     Opaque,
     OpaqueTwoSided,
+    OpaqueWireframe,
+    TerrainWireframe,
     Cutout,
     CutoutTwoSided,
     OpaquePlainBack,
@@ -2826,6 +2834,8 @@ struct GlPipelineBuilder {
     // Incremental pipeline outputs
     sky: Option<wgpu::RenderPipeline>,
     opaque: Option<wgpu::RenderPipeline>,
+    opaque_wireframe: Option<wgpu::RenderPipeline>,
+    terrain_wireframe: Option<wgpu::RenderPipeline>,
     opaque_two_sided: Option<wgpu::RenderPipeline>,
     cutout: Option<wgpu::RenderPipeline>,
     cutout_two_sided: Option<wgpu::RenderPipeline>,
@@ -2886,6 +2896,8 @@ impl GlPipelineBuilder {
             S::Sky,
             S::Opaque,
             S::OpaqueTwoSided,
+            S::OpaqueWireframe,
+            S::TerrainWireframe,
             S::Cutout,
             S::CutoutTwoSided,
         ]);
@@ -2972,6 +2984,8 @@ impl GlPipelineBuilder {
             see_pl: None,
             sky: None,
             opaque: None,
+            opaque_wireframe: None,
+            terrain_wireframe: None,
             opaque_two_sided: None,
             cutout: None,
             cutout_two_sided: None,
@@ -3324,6 +3338,98 @@ impl GlPipelineBuilder {
                     device, "parts", "vs_part", "fs_part", &parts, T::TriangleList, Some(wgpu::Face::Back), true, C::Greater, None, &[], hdr_format,
                 ));
             }
+            S::OpaqueWireframe => {
+                let shader = self.shader.as_deref().expect("shader built in step 0");
+                let part_layout = self.part_layout.as_ref().expect("part_layout built in step 0");
+                let has_poly_line = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+                let (poly_mode, fs_entry) = if has_poly_line {
+                    (wgpu::PolygonMode::Line, "fs_wireframe_line")
+                } else {
+                    (wgpu::PolygonMode::Fill, "fs_wireframe_bary")
+                };
+                self.opaque_wireframe = Some(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("parts-wireframe"),
+                    layout: Some(part_layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("vs_part_wireframe"),
+                        compilation_options: Default::default(),
+                        buffers: &parts,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        polygon_mode: poly_mode,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(C::Greater),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: self.ms(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(fs_entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: hdr_format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: crate::pipeline_cache::current(),
+                }));
+            }
+            S::TerrainWireframe => {
+                let shader = self.shader.as_deref().expect("shader built in step 0");
+                let terrain_layout = self.terrain_layout.as_ref().expect("terrain_layout built in step 0");
+                let has_poly_line = device.features().contains(wgpu::Features::POLYGON_MODE_LINE);
+                let (poly_mode, fs_entry) = if has_poly_line {
+                    (wgpu::PolygonMode::Line, "fs_wireframe_line")
+                } else {
+                    (wgpu::PolygonMode::Fill, "fs_wireframe_bary")
+                };
+                self.terrain_wireframe = Some(device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some("terrain-wireframe"),
+                    layout: Some(terrain_layout),
+                    vertex: wgpu::VertexState {
+                        module: shader,
+                        entry_point: Some("vs_terrain_wireframe"),
+                        compilation_options: Default::default(),
+                        buffers: &[Some(terrain_vertex_layout())],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        polygon_mode: poly_mode,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(C::Greater),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: self.ms(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: shader,
+                        entry_point: Some(fs_entry),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: hdr_format,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: crate::pipeline_cache::current(),
+                }));
+            }
             S::OpaqueTwoSided => {
                 self.opaque_two_sided = Some(self.make_fmt(
                     device, "parts-two-sided", "vs_part", "fs_part", &parts, T::TriangleList, None, true, C::Greater, None, &[], hdr_format,
@@ -3590,6 +3696,8 @@ impl GlPipelineBuilder {
             glass_resolve: self.glass_resolve.unwrap(),
             sky: self.sky.unwrap(),
             opaque: self.opaque.unwrap(),
+            opaque_wireframe: self.opaque_wireframe.unwrap(),
+            terrain_wireframe: self.terrain_wireframe.unwrap(),
             opaque_two_sided: self.opaque_two_sided.unwrap(),
             cutout: self.cutout.unwrap(),
             cutout_two_sided: self.cutout_two_sided.unwrap(),
@@ -4014,6 +4122,7 @@ pub struct Renderer {
     postfx: crate::postfx::PostFx,
     last_postfx: crate::postfx::PostFxParams,
     pub defer_postfx: bool,
+    pub wireframe_mode: bool,
     pub need_depth_after_render: bool,
     pub batch_frame_submit: bool,
     pending_cmds: Vec<wgpu::CommandBuffer>,
@@ -4821,6 +4930,7 @@ impl Renderer {
             postfx: crate::postfx::PostFx::new(device, queue, scene_hdr_format(&caps), scene_hdr_alpha_format(&caps), DISPLAY_FORMAT, caps.r16_float_rt),
             last_postfx: crate::postfx::PostFxParams::default(),
             defer_postfx: false,
+            wireframe_mode: false,
             need_depth_after_render: true,
             batch_frame_submit: false,
             pending_cmds: Vec::new(),
@@ -6909,6 +7019,10 @@ impl Renderer {
     }
 
     /// Renders a frame at `size` physical pixels; returns the texture to show.
+    pub fn set_wireframe_mode(&mut self, enabled: bool) {
+        self.wireframe_mode = enabled;
+    }
+
     pub fn render(
         &mut self,
         rs: &egui_wgpu::RenderState,
@@ -7105,7 +7219,7 @@ impl Renderer {
             for r in &self.dyn_occluders {
                 let Some(item) = self.items.get(r) else { continue };
                 for d in &item.draws {
-                    if !shows(d) || pass_of(d) != Some(Pass::Opaque) || d.alpha < 0.999 {
+                    if !shows(d) || pass_of(d) != Some(Pass::Opaque) || d.alpha < OPAQUE_ALPHA {
                         continue;
                     }
                     let mslot = mesh_slot(d);
@@ -7300,7 +7414,7 @@ impl Renderer {
             };
             let solid_host = item.draws.first().is_none_or(|h| {
                 h.tex_mode != TexMode::Decal
-                    && (!shows(h) || (h.alpha >= 0.999 && h.material_id != 1584))
+                    && (!shows(h) || (h.alpha >= OPAQUE_ALPHA && h.material_id != 1584))
             });
             for d in &item.draws {
                 let rad = radius_of(d);
@@ -8608,6 +8722,9 @@ impl Renderer {
             let no_debug_view = viewport.opaque_plain.is_some() && frame.globals.sky_rot[2] <= 0.5 && !*NO_PLAIN.get_or_init(|| std::env::var_os("ROSTUDIO_NO_PLAIN_PIPELINE").is_some());
             let plain_spec = if no_debug_view { viewport.plain_for(device, spec_mask(&globals)) } else { None };
             let opaque_pipe_flags = |key: (usize, usize), all_low: bool, all_plain: bool| {
+                if self.wireframe_mode {
+                    return &viewport.opaque_wireframe;
+                }
                 let culls_back = self.culls_back(key.0);
                 if all_low {
                     if let Some(pair) = low_opaque {
@@ -8692,7 +8809,9 @@ impl Renderer {
                     let use_low = globals.perf[3] > 0.5 && globals.perf[0] < 1.5;
                     pass.set_bind_group(1, &self.terrain_bg, &[]);
                     if !visible_solid.is_empty() {
-                        let terrain = if use_low {
+                        let terrain = if self.wireframe_mode {
+                            &viewport.terrain_wireframe
+                        } else if use_low {
                             viewport.terrain_low.as_ref().unwrap_or(&viewport.terrain)
                         } else {
                             &viewport.terrain
@@ -9610,7 +9729,7 @@ impl Renderer {
         let has_dyn_occ = draws.iter().any(|d| {
             shows(d)
                 && pass_of(d) == Some(Pass::Opaque)
-                && d.alpha >= 0.999
+                && d.alpha >= OPAQUE_ALPHA
                 && d.size.max_element() >= 5.0
                 && d.size.min_element() >= 0.4
         });
@@ -9704,7 +9823,7 @@ impl Renderer {
             && item.draws.iter().any(|d| {
                 shows(d)
                     && pass_of(d) == Some(Pass::Opaque)
-                    && d.alpha >= 0.999
+                    && d.alpha >= OPAQUE_ALPHA
                     && d.size.max_element() >= 5.0
                     && d.size.min_element() >= 0.4
             })
@@ -10501,16 +10620,33 @@ fn to_raw(p: &PartDraw, bias: f32) -> InstanceRaw {
         // and NO_SHADOW_BIT (CastShadow false).
         // x: the shading kind (0..7), 8 = map materials by the mesh UVs,
         // 16 × (material layer + 1).
-        extra: [
-            (if p.material_id == 1584 { 6.0 } else { p.material })
-                + if p.custom_mesh.is_some() { 8.0 } else { 0.0 }
-                + 16.0 * (p.mat_layer + 1) as f32,
-            (p.placeholder as u32 | p.surfaces << 1 | if p.cast_shadow { 0 } else { NO_SHADOW_BIT })
-                as f32,
-            // z: Reflectance, + 2 when hovered.
-            material_reflectance(p.material_id, p.reflectance) + if p.hover { 2.0 } else { 0.0 },
-            tex_mode(p),
-        ],
+        extra: {
+            let suppress_textured_mat = p.surface_tint.is_none()
+                && p.texture.is_some()
+                && matches!(p.tex_mode, TexMode::Over | TexMode::Opaque | TexMode::OpaqueTinted);
+            let mat_kind = if p.material_id == 1584 {
+                6.0
+            } else if suppress_textured_mat && (p.material == 1.0 || p.material == 3.0) {
+                0.0
+            } else {
+                p.material
+            };
+            let refl = if suppress_textured_mat && p.material_id == 1568 {
+                0.0
+            } else {
+                material_reflectance(p.material_id, p.reflectance)
+            };
+            [
+                mat_kind
+                    + if p.custom_mesh.is_some() { 8.0 } else { 0.0 }
+                    + 16.0 * (p.mat_layer + 1) as f32,
+                (p.placeholder as u32 | p.surfaces << 1 | if p.cast_shadow { 0 } else { NO_SHADOW_BIT })
+                    as f32,
+                // z: Reflectance, + 2 when hovered.
+                refl + if p.hover { 2.0 } else { 0.0 },
+                tex_mode(p),
+            ]
+        },
         uvt: p.uvt,
         emissive: [p.emissive[0], p.emissive[1], p.emissive[2], p.tex_albedo],
         tint: match p.surface_tint {
