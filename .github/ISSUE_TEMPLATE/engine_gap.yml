@@ -1,13 +1,13 @@
 name: Engine API Gap
-description: Report a missing Luau engine class, method, property, or event
+description: Report a missing Luau engine class, method, property, or event in Ro-Studio for Android
 title: "[Engine Gap]: "
-labels: ["engine-gap", "luau"]
+labels: ["engine-gap", "luau", "android"]
 body:
   - type: markdown
     attributes:
       value: |
-        rostudio aims to match Roblox Studio engine behavior.
-        See [docs/ENGINE-GAPS.md](https://github.com/ro-stud/Ro-Studio/blob/main/docs/ENGINE-GAPS.md) for currently tracked engine gaps.
+        **Ro-Studio for Android** aims to match Roblox Studio engine behavior.
+        See [docs/ENGINE-GAPS.md](https://github.com/ro-stud/Ro-Studio/blob/main/docs/ENGINE-GAPS.md) for currently tracked engine gaps, or discuss in our [Discord server](https://discord.gg/WpWHUzXDsR).
   - type: input
     id: member
     attributes:

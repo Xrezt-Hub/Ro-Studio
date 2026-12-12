@@ -4,7 +4,7 @@
 
 ## Runtime CDN Content
 
-Nothing from Roblox Studio is copied into this repository or compiled into Ro-Studio binaries. Standard Studio runtime assets are fetched directly from Roblox's public CDN into the local app data directory on first launch (`ROSTUDIO_CONTENT_DIR` overrides the cache path) and read at runtime only:
+Standard Studio runtime media assets (meshes, textures, sounds, fonts, and default character rigs) are fetched directly into the local app data directory on first launch (`ROSTUDIO_CONTENT_DIR` overrides the cache path) and read at runtime, while interoperability reflection/compatibility tables (`api-dump.json`, `assets/legacy-content.tsv`, `assets/terrain-materials.json`) are kept solely for `.rbxl`/`.rbxlx` format and engine compatibility:
 
 | Runtime Content | Purpose |
 |---|---|
@@ -43,7 +43,7 @@ Third-party crates under `vendor/` retain their respective license files and loc
 
 ## Baseline Notice
 
-[LICENSE-MIT](LICENSE-MIT) is retained to fulfill the copyright and permission notice requirements of the original MIT-licensed baseline components. All Ro-Studio proprietary code, UI, Android runtime, and clean-room modules are governed by [LICENSE](LICENSE).
+All Ro-Studio source code, UI, Android runtime, plugins, and clean-room modules are owned by **LogosForge Studios** and governed exclusively by [LICENSE](LICENSE). [LICENSE-MIT](LICENSE-MIT) is retained solely as a historical attribution notice for pre-fork MIT-licensed baseline components and does not grant MIT rights over Ro-Studio or its Android implementation.
 
 
 ## Additional Vendored & Weak-Copyleft Notices

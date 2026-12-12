@@ -4,15 +4,15 @@
 
 # Ro-Studio
 
-**A native, high-performance Roblox Studio engine built in Rust for Android & Desktop.**
+**A native, high-performance Roblox Studio engine built in Rust for Android.**
 
 [![Version](https://img.shields.io/badge/version-0.0.1-111218?style=for-the-badge&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
-[![Platform](https://img.shields.io/badge/platform-Android%2010--15%20%7C%20Desktop-161820?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
+[![Platform](https://img.shields.io/badge/platform-Android%2010--15-161820?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
 [![Engine](https://img.shields.io/badge/built%20with-Rust%20%2B%20wgpu%20%2B%20Luau-161820?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
 [![License](https://img.shields.io/badge/license-Source--Available-F4F5F8?style=for-the-badge&labelColor=111218)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/WpWHUzXDsR)
 
-*Build, script, playtest, and publish Roblox experiences natively on your phone, tablet, or computer — no cloud streaming, no emulator lag.*
+*Build, script, playtest, and publish Roblox experiences natively on your Android phone or tablet — no cloud streaming, no emulator lag.*
 
 </div>
 
@@ -20,7 +20,7 @@
 
 ## Overview
 
-**Ro-Studio** is a native 3D creation environment and Luau runtime written from the ground up in Rust. Instead of streaming a remote desktop or wrapping a slow web view, Ro-Studio renders directly on your device's GPU via **Vulkan** and **OpenGL ES 3** (`wgpu`), runs real **Luau** scripts with **Rapier3D** physics, and delivers a sleek **Obsidian AMOLED** landscape workspace crafted for both touchscreens and hardware mouse/keyboard setups.
+**Ro-Studio** is an **Android-only** native 3D creation environment and Luau runtime written from the ground up in Rust. Instead of streaming a remote PC or wrapping a slow web view, Ro-Studio renders directly on your Android device's GPU via **Vulkan** and **OpenGL ES 3** (`wgpu`), runs real **Luau** scripts with **Rapier3D** physics, and delivers a sleek **Obsidian AMOLED** landscape workspace crafted for both touchscreens and external USB/Bluetooth mouse & keyboard setups.
 
 > [!IMPORTANT]
 > **Official Downloads Only:** Always download Ro-Studio directly from the official GitHub repository (`https://github.com/ro-stud/Ro-Studio`). Never download APKs from third-party mirrors, Telegram channels, or ad-gated redirect links (Linkvertise, LootLabs, AdFly, etc.).
@@ -32,17 +32,16 @@
 | Category | What You Get |
 | :--- | :--- |
 | **Native 3D Viewport** | Hardware-accelerated Vulkan & OpenGL ES 3 rendering (`wgpu`), PBR materials, dynamic lighting, skyboxes, terrain voxels, and smooth 60 FPS frame pacing tuned for mobile GPUs (including ARM Mali & Adreno). |
-| **Full Studio Workspace** | Unified Obsidian AMOLED interface with Explorer, Properties, Toolbox, Output, Asset Manager, Animation Editor, Terrain Tools, and customizable docked panels. |
+| **Full Studio Workspace** | Unified Obsidian AMOLED landscape interface with Explorer, Properties, Toolbox, Output, Asset Manager, Animation Editor, Terrain Tools, and customizable docked or floating panels. |
 | **Real Luau Runtime & Physics** | Embedded Luau VM with live Play / Run testing, client-server simulation, **Rapier3D** rigid-body & joint physics, humanoid characters, and built-in Studio plugins. |
 | **Built-In Script Editor** | Monospace syntax-highlighted Luau editor with full-screen portrait/landscape coding mode, quick-symbol bar, find/replace, and live Output diagnostics. |
-| **Desktop-Grade Android Input** | Full touch controls, on-screen virtual mouse/joystick, plus native Android **Pointer Capture** for raw hardware mouse deltas, scroll wheel, and full physical keyboard shortcuts. |
+| **Touch + Hardware Peripherals** | Full multi-touch controls, on-screen virtual mouse/joystick, plus native Android **Pointer Capture** for raw USB/Bluetooth mouse input, scroll wheel, and physical keyboards. |
 | **Cloud & Offline Ready** | Sign in with your Roblox account via quick browser code or session cookie to open cloud experiences, Team Create places, and Toolbox assets — or work 100% offline with local `.rbxl` / `.rbxlx` files and Rojo `.project.json` folders. |
 
 ---
 
 ## System Requirements
 
-### Android
 - **OS:** Android 10 (API 29) or higher (Android 10–15 supported, targeting API 35)
 - **GPU:** Vulkan 1.1+ or OpenGL ES 3.0+ (automatic safe fallback to GLES 3 on unstable Vulkan drivers)
 - **RAM:** 4 GB minimum recommended (6 GB+ for large places)
@@ -50,12 +49,8 @@
   - `arm64-v8a` — Modern 64-bit Android phones & tablets *(recommended for most devices)*
   - `armeabi-v7a` — Older 32-bit ARM devices
   - `x86_64` — 64-bit Chromebooks & Android emulators
-  - `x86` — 32-bit emulators
+  - `x86` — 32-bit Android emulators
   - `universal` — Single APK containing all 4 ABIs
-
-### Desktop
-- **OS:** Linux (Wayland / X11), macOS, or Windows
-- **GPU:** Any Vulkan, Metal, DX12, or OpenGL 3.3+ compatible GPU
 
 ---
 
@@ -68,23 +63,17 @@
 
 ---
 
-## Building from Source
+## Building from Source (Android)
 
-Ro-Studio is built with Cargo and the Android NDK (r27+).
+Ro-Studio is built with Cargo and the Android NDK (r27+). Make sure `ANDROID_HOME` and `ANDROID_NDK_HOME` are configured and `cargo-ndk` + `aarch64-linux-android` are installed:
 
-### Desktop
 ```bash
 git clone https://github.com/ro-stud/Ro-Studio.git
 cd Ro-Studio
-cargo build --release
-```
-
-### Android (`arm64-v8a`)
-Make sure `ANDROID_HOME` and `ANDROID_NDK_HOME` are configured and `cargo-ndk` + `aarch64-linux-android` target are installed:
-```bash
 rustup target add aarch64-linux-android
 cargo ndk -t arm64-v8a -p 26 -o android/jniLibs build --release -p rostudio-android
 ```
+
 See [`docs/ANDROID.md`](docs/ANDROID.md) for the complete DEX compilation, resource packaging, and APK signing pipeline.
 
 ---

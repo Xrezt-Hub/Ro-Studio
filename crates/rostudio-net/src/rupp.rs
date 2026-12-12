@@ -142,7 +142,7 @@ impl AsyncUdpSocket for RuppSocket {
     }
 
     fn try_send(&self, t: &Transmit) -> io::Result<()> {
-        let st = self.state.lock().unwrap().clone();
+        let st = self.state.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let hdr = client_header_array(st.kind, &st.token, self.rcc);
         let seg = t.segment_size.unwrap_or(t.contents.len()).max(1);
         let mut stack_buf = [0u8; 2048];
@@ -162,7 +162,7 @@ impl AsyncUdpSocket for RuppSocket {
             sent += 1;
         }
         if sent > 0 {
-            self.stats.lock().unwrap().1 += sent;
+            self.stats.lock().unwrap_or_else(|e| e.into_inner()).1 += sent;
         }
         Ok(())
     }
@@ -200,11 +200,11 @@ impl AsyncUdpSocket for RuppSocket {
             }
             let Some((hl, tok)) = parse_header(d) else { continue };
             if let Some((kind, token)) = tok {
-                let mut st = self.state.lock().unwrap();
+                let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 if st.kind != kind || st.token != token {
                     st.kind = kind;
                     st.token = token;
-                    self.stats.lock().unwrap().2 += 1;
+                    self.stats.lock().unwrap_or_else(|e| e.into_inner()).2 += 1;
                 }
             }
             let q = &d[hl..];
@@ -216,7 +216,7 @@ impl AsyncUdpSocket for RuppSocket {
             count += 1;
         }
         if count > 0 {
-            self.stats.lock().unwrap().0 += count as u64;
+            self.stats.lock().unwrap_or_else(|e| e.into_inner()).0 += count as u64;
             return Poll::Ready(Ok(count));
         }
         Poll::Pending

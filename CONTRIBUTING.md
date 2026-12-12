@@ -1,40 +1,28 @@
 # Contributing to Ro-Studio
 
-This guide covers the workspace layout, build requirements, Android engineering rules, and verification checklist for working on **Ro-Studio** (`com.logosforge.studios.rostudio`).
+This guide covers the workspace layout, Android build requirements, engineering rules, and verification checklist for working on **Ro-Studio** (`com.logosforge.studios.rostudio`) — an **Android-only** Roblox Studio engine built in Rust.
 
-## Development Setup
+Have questions or want to coordinate on a feature? Join our official [Discord server](https://discord.gg/WpWHUzXDsR).
 
-### Desktop (Linux / macOS / Windows)
-
-- Install the latest stable Rust toolchain via [rustup](https://rustup.rs/) with `rustfmt` and `clippy`.
-- Build and run:
-  ```bash
-  cargo build
-  cargo run
-  ```
-- Standalone player:
-  ```bash
-  cargo build -p rostudio-player
-  ```
-
-### Android (`arm64-v8a`, `armeabi-v7a`, `x86_64`, `x86`)
+## Android Development Setup
 
 - **Package ID:** `com.logosforge.studios.rostudio` (`crates/rostudio-android/manifest.yaml`)
-- **64-bit build:**
+- **Toolchain:** Install the latest stable Rust toolchain via [rustup](https://rustup.rs/) with `rustfmt`, `clippy`, and the Android NDK (r27+).
+- **64-bit Android build (`arm64-v8a`, `x86_64`):**
   ```bash
   rustup target add aarch64-linux-android x86_64-linux-android
   CARGO_PROFILE_RELEASE_LTO=thin x build -p rostudio-android --platform android --arch arm64 --format apk --release
   ```
-- **32-bit libraries (`armeabi-v7a`, `x86`):** Built via `tools/android/build-32bit.sh` with Android NDK r25+ (`ANDROID_NDK_HOME`).
-- See [docs/ANDROID.md](docs/ANDROID.md) for full NDK/SDK configuration, signing secrets, and device debugging.
+- **32-bit Android libraries (`armeabi-v7a`, `x86`):** Built via `tools/android/build-32bit.sh` with Android NDK (`ANDROID_NDK_HOME`).
+- See [docs/ANDROID.md](docs/ANDROID.md) for full NDK/SDK configuration, DEX compilation, signing secrets, and `adb logcat` debugging.
 
 ## Workspace Layout
 
 | Path | Responsibility |
 |---|---|
-| `src/` | Studio editor UI, Obsidian landscape theme & splash chrome, panels, mobile windows, RuANIMATOR, MCP server, Play orchestration |
+| `src/` | Studio editor UI, Obsidian AMOLED landscape theme & splash chrome, panels, mobile windows, RuANIMATOR, MCP server, Play orchestration |
 | `crates/rostudio-core/` | DataModel (`Document`), settings, binary/XML serialization, profiling, mechanical constants |
-| `crates/rostudio-render/` | `wgpu` renderer, WGSL shaders, shadow cascades, SSAO, PostFx, quality profiles |
+| `crates/rostudio-render/` | `wgpu` renderer, WGSL shaders, shadow cascades, SSAO, PostFx, mobile quality profiles |
 | `crates/rostudio-engine/` | Luau runtime, engine domains, GUI layout/rendering, touch input, environment probes |
 | `crates/rostudio-physics/` | Physics solver, collision detection, joints, and vehicle simulation |
 | `crates/rostudio-player/` | Shared `Game` view, offscreen device setup, Playtest loop |
@@ -43,7 +31,7 @@ This guide covers the workspace layout, build requirements, Android engineering 
 | `crates/rostudio-android/` | Android `NativeActivity`, JNI bridges (IME, pointer capture, SAF, accessibility), Java shell, `manifest.yaml` |
 | `plugins/` | 17 clean-room built-in Luau Studio plugins |
 
-## Android & Mobile Engineering Rules
+## Android Engineering Rules
 
 1. **Native Android graphics drivers only:** Do **not** bundle or load third-party driver shims (`Turnip`, `PanVK`, `libadrenotools`). Target standard Android Vulkan 1.1+ and OpenGL ES 3.0+.
 2. **Never silently downgrade user quality settings:** Optimize the renderer directly (tile-memory efficiency, shader specialization, pass reduction, shadow culling) and leave quality controls with the user.
@@ -56,7 +44,7 @@ This guide covers the workspace layout, build requirements, Android engineering 
 
 - Keep changes focused and minimal; avoid unrelated refactors.
 - Run `cargo fmt --check` and avoid introducing new compiler or `clippy` warnings.
-- Gate Android-only code cleanly behind `#[cfg(target_os = "android")]` so desktop parity stays intact.
+- Gate Android-specific JNI/NDK calls behind `#[cfg(target_os = "android")]` so Linux CI host unit tests keep compiling and running cleanly.
 - Run the relevant unit tests before pushing:
   ```bash
   cargo check --workspace
@@ -71,5 +59,5 @@ This guide covers the workspace layout, build requirements, Android engineering 
 
 1. Create a descriptive feature or fix branch from `main` (e.g., `feat/obsidian-dock-polish`, `fix/playtest-vehicle-steer`).
 2. Write small, atomic commits explaining **why** the change was made.
-3. Open a pull request summarizing the change, tested targets/devices, and any visual or FPS impact.
+3. Open a pull request summarizing the change, tested Android devices/ABIs, and any visual or FPS impact.
 4. Verify all CI checks pass before merging into `main`.

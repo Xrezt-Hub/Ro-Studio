@@ -194,7 +194,7 @@ pub fn thumbnails(kind: Thumb, ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
                         if let Ok(mut r) = agent.get(img.as_str()).call() {
                             if r.status().as_u16() == 200 {
                                 if let Ok(bytes) = r.body_mut().with_config().limit(4 << 20).read_to_vec() {
-                                    got.lock().unwrap().push((*id, bytes));
+                                    got.lock().unwrap_or_else(|e| e.into_inner()).push((*id, bytes));
                                 }
                             }
                         }

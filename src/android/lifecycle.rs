@@ -170,12 +170,18 @@ pub fn is_backgrounded() -> bool {
     BACKGROUNDED.load(Ordering::Relaxed)
 }
 
+static AUDIO_MUTED_BY_BG: AtomicBool = AtomicBool::new(false);
+
 /// Called from RoStudioActivity.onPause(1) / onStop(2) / onResume(3).
 pub fn on_java_lifecycle(state: i32) {
     match state {
         1 | 2 => {
             let was = BACKGROUNDED.swap(true, Ordering::SeqCst);
             super::sensors::set_backgrounded(true);
+            if !was && !rostudio_engine::audio::muted() {
+                rostudio_engine::audio::set_muted_global(true);
+                AUDIO_MUTED_BY_BG.store(true, Ordering::SeqCst);
+            }
             if state == 2 || !was {
                 super::perf_hint::stop();
                 rostudio_core::heap::trim();
@@ -184,6 +190,9 @@ pub fn on_java_lifecycle(state: i32) {
         3 => {
             BACKGROUNDED.store(false, Ordering::SeqCst);
             super::sensors::set_backgrounded(false);
+            if AUDIO_MUTED_BY_BG.swap(false, Ordering::SeqCst) {
+                rostudio_engine::audio::set_muted_global(false);
+            }
         }
         _ => {}
     }

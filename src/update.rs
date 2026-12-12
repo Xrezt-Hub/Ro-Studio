@@ -191,7 +191,7 @@ impl Updater {
         let stage = Arc::new(Mutex::new(Stage::Checking));
         let off = !rostudio_core::rostudio_settings::update_check();
         if off {
-            *stage.lock().unwrap() = Stage::Current;
+            *stage.lock().unwrap_or_else(|e| e.into_inner()) = Stage::Current;
         } else {
             let s = stage.clone();
             std::thread::Builder::new()
@@ -206,7 +206,7 @@ impl Updater {
                             Stage::Current
                         }
                     };
-                    *s.lock().unwrap() = next;
+                    *s.lock().unwrap_or_else(|e| e.into_inner()) = next;
                 })
                 .ok();
         }
@@ -220,7 +220,7 @@ impl Updater {
 
     /// True while the full-panel Update Available modal is currently visible.
     pub fn is_visible(&self) -> bool {
-        let stage = self.stage.lock().unwrap();
+        let stage = self.stage.lock().unwrap_or_else(|e| e.into_inner());
         match &*stage {
             Stage::Checking | Stage::Current => false,
             Stage::Available(_) => !self.hidden,
@@ -230,7 +230,7 @@ impl Updater {
 
     /// The Update Available screen, if there is something to show. Call once per frame.
     pub fn show(&mut self, ctx: &egui::Context) -> Action {
-        let stage = self.stage.lock().unwrap().clone();
+        let stage = self.stage.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match &stage {
             Stage::Checking | Stage::Current => return Action::None,
             Stage::Available(_) if self.hidden => return Action::None,
@@ -536,7 +536,7 @@ impl Updater {
                                         if cfg!(target_os = "android") {
                                             if hero_primary_button(ui, card_w, "download", "Install Again").clicked() {
                                                 #[cfg(target_os = "android")]
-                                                if let Some(apk) = INSTALLED_EXE.lock().unwrap().clone() {
+                                                if let Some(apk) = INSTALLED_EXE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
                                                     let _ = crate::android::jni::install_apk(&apk);
                                                 }
                                             }
@@ -583,7 +583,7 @@ impl Updater {
                     self.hidden = true;
                     snooze();
                 }
-                _ => *self.stage.lock().unwrap() = Stage::Current,
+                _ => *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = Stage::Current,
             }
         }
         action
@@ -595,7 +595,7 @@ impl Updater {
 
     pub fn snapshot(&self) -> UpdateSnapshot {
         use std::sync::atomic::Ordering::Relaxed;
-        let stage = self.stage.lock().unwrap().clone();
+        let stage = self.stage.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let bytes_done = self.progress.done.load(Relaxed);
         let bytes_total = self.progress.total.load(Relaxed);
         match stage {
@@ -609,7 +609,7 @@ impl Updater {
     }
 
     pub fn start_install(&mut self) {
-        let rel = match self.stage.lock().unwrap().clone() {
+        let rel = match self.stage.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             Stage::Available(r) | Stage::Failed(r, _) => Some(r),
             _ => None,
         };
@@ -631,7 +631,7 @@ impl Updater {
     }
 
     fn install(&self, r: Release) {
-        *self.stage.lock().unwrap() = Stage::Downloading(r.clone());
+        *self.stage.lock().unwrap_or_else(|e| e.into_inner()) = Stage::Downloading(r.clone());
         let s = self.stage.clone();
         let progress = self.progress.clone();
         std::thread::Builder::new()
@@ -639,12 +639,12 @@ impl Updater {
             .spawn(move || {
                 let next = match install(&r, &progress) {
                     Ok(exe) => {
-                        *INSTALLED_EXE.lock().unwrap() = Some(exe);
+                        *INSTALLED_EXE.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
                         Stage::Installed(r)
                     }
                     Err(e) => Stage::Failed(r, e),
                 };
-                *s.lock().unwrap() = next;
+                *s.lock().unwrap_or_else(|e| e.into_inner()) = next;
             })
             .ok();
     }

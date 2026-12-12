@@ -1,21 +1,20 @@
 name: Feature Request
-description: Suggest an idea or enhancement for rostudio on Android
+description: Suggest an idea or enhancement for Ro-Studio on Android
 title: "[Feature]: "
 labels: ["enhancement", "android"]
 body:
   - type: markdown
     attributes:
       value: |
-        Thank you for helping improve **rostudio for Android**!
-        
-        
-        Please review [CONTRIBUTING.md](https://github.com/ro-stud/Ro-Studio/blob/main/CONTRIBUTING.md) to understand our mobile architecture and design philosophy, or discuss ideas in our [Discord server](https://discord.gg/WpWHUzXDsR).
+        Thank you for helping improve **Ro-Studio for Android**!
+
+        Please review [CONTRIBUTING.md](https://github.com/ro-stud/Ro-Studio/blob/main/CONTRIBUTING.md) to understand our Android architecture and design philosophy, or discuss ideas in our [Discord server](https://discord.gg/WpWHUzXDsR).
   - type: textarea
     id: problem
     attributes:
-      label: Is your feature request related to a mobile problem?
+      label: Is your feature request related to a mobile workflow problem?
       description: A clear description of what the problem or limitation is on Android.
-      placeholder: On mobile devices, it's difficult to...
+      placeholder: On Android devices, it's difficult to...
     validations:
       required: true
   - type: textarea
@@ -45,4 +44,4 @@ body:
     id: alternatives
     attributes:
       label: Additional Context / Alternatives Considered
-      description: Any other mobile context, mockups, or alternatives you've considered.
+      description: Any other Android context, mockups, or alternatives you've considered.

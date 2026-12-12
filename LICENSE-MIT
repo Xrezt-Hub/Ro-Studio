@@ -1,7 +1,16 @@
+Historical Pre-Fork Baseline Attribution Notice (MIT License)
+
+NOTE: Ro-Studio (including its Android runtime, UI, clean-room engine modules,
+plugins, and all modifications) is governed exclusively by the Ro-Studio
+Source-Available License in LICENSE (Copyright (c) 2026 LogosForge Studios).
+This notice is retained solely to satisfy attribution requirements for
+pre-fork MIT-licensed baseline components.
+
+---
+
 MIT License
 
 Copyright (c) 2026 rustudio contributors
-Copyright (c) 2026 GoyDevv (Android port and modifications)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

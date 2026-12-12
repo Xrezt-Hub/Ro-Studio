@@ -1634,8 +1634,9 @@ async fn receive_lane(
                 }
                 if frame[0] == packet_id::TERRAIN {
                     if !warned_terrain {
-                        let error = decoder.errors.last().unwrap();
-                        log::warn!("Team Create skipped an unreadable terrain packet (place={place}): {error}");
+                        if let Some(error) = decoder.errors.last() {
+                            log::warn!("Team Create skipped an unreadable terrain packet (place={place}): {error}");
+                        }
                         warned_terrain = true;
                     }
                 } else {

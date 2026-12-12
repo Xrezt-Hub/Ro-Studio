@@ -72,7 +72,7 @@ fn fetch_circular_headshot(id: u64) -> Option<egui::ColorImage> {
 
 fn request_circular_headshot(ctx: egui::Context, id: u64) {
     {
-        let mut c = avatar_headshot_cache().lock().unwrap();
+        let mut c = avatar_headshot_cache().lock().unwrap_or_else(|e| e.into_inner());
         if c.failed_at
             .get(&id)
             .is_some_and(|t| t.elapsed() < HEADSHOT_RETRY_COOLDOWN)
@@ -460,8 +460,8 @@ impl Editor {
             pad(ui, 18.0, 14.0, |ui| {
                 // Primary option: Sign in with browser (Quick Sign-in).
                 if let Some(q) = &mut a.quick {
-                    let code = q.code.lock().unwrap().clone();
-                    let note = q.note.lock().unwrap().clone();
+                    let code = q.code.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let note = q.note.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     egui::Frame::new()
                         .fill(pal.card)
                         .stroke(Stroke::new(1.0, pal.border))
