@@ -641,6 +641,12 @@ fn tonemap(x: vec3<f32>) -> vec3<f32> {
     return sqrt(clamp(y, vec3<f32>(0.0), vec3<f32>(1.0)));
 }
 
+fn fx_scene_depth(pos_xy: vec2<f32>) -> f32 {
+    let dims = vec2<i32>(textureDimensions(scene_depth));
+    let px = clamp(vec2<i32>(floor(pos_xy)), vec2<i32>(0), max(dims - vec2<i32>(1), vec2<i32>(0)));
+    return textureLoad(scene_depth, px, 0);
+}
+
 @fragment
 fn fs(in: VOut) -> @location(0) vec4<f32> {
     // (sampled first: textureSample needs uniform control flow)
@@ -648,7 +654,7 @@ fn fs(in: VOut) -> @location(0) vec4<f32> {
     // (ParticleCustomFS; egui's textures are premultiplied already).
     let t = mix(textureSample(tex, samp, in.uv), textureSample(tex, samp, in.uv2), in.blend);
     let g = in.color * t;
-    let s = textureLoad(scene_depth, vec2<i32>(floor(in.pos.xy)), 0);
+    let s = fx_scene_depth(in.pos.xy);
     // Studio lights world GUIs in the scene: the colour as linear light ×
     // the GUI's light factor, through the tone curve, back to display.
     var c = g;
@@ -755,7 +761,7 @@ fn beam_light(in: VOut) -> vec3<f32> {
 fn fs_fx_gui(in: VOut) -> @location(0) vec4<f32> {
     let t = textureSample(tex, samp, in.uv);
     let g = in.color * t;
-    let s = textureLoad(scene_depth, vec2<i32>(floor(in.pos.xy)), 0);
+    let s = fx_scene_depth(in.pos.xy);
     if (g.a <= 0.0 || in.depth < s * (1.0 - 0.0015)) {
         discard;
     }
@@ -771,7 +777,7 @@ fn fs_fx_gui(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_fx_strip(in: VOut) -> @location(0) vec4<f32> {
     let f0 = textureSample(tex, samp, in.uv);
-    let s = textureLoad(scene_depth, vec2<i32>(floor(in.pos.xy)), 0);
+    let s = fx_scene_depth(in.pos.xy);
     let base_a = in.color.a * f0.a;
     if (base_a <= 0.0 || in.pos.z < s * (1.0 - 0.0015)) {
         discard;
@@ -790,7 +796,7 @@ fn fs_fx_strip(in: VOut) -> @location(0) vec4<f32> {
 fn fs_fx_particle(in: VOut) -> @location(0) vec4<f32> {
     let f0 = textureSample(tex, samp, in.uv);
     let f1 = textureSample(tex, samp, in.uv2);
-    let s = textureLoad(scene_depth, vec2<i32>(floor(in.pos.xy)), 0);
+    let s = fx_scene_depth(in.pos.xy);
     let tex_a = mix(f0.a, f1.a, in.blend);
     if (in.color.a * tex_a <= 0.0 || in.pos.z < s * (1.0 - 0.0015)) {
         discard;
@@ -814,7 +820,7 @@ fn fs_fx_particle(in: VOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_fx_sparkles(in: VOut) -> @location(0) vec4<f32> {
     let f0 = textureSample(tex, samp, in.uv);
-    let s = textureLoad(scene_depth, vec2<i32>(floor(in.pos.xy)), 0);
+    let s = fx_scene_depth(in.pos.xy);
     let f2 = f0.a;
     if (in.color.a * f2 <= 0.0 || in.pos.z < s * (1.0 - 0.0015)) {
         discard;

@@ -2413,6 +2413,16 @@ impl Effects {
         std::mem::take(&mut self.fresh).then_some(&self.out)
     }
 
+    /// Whether Workspace currently has any effects (after refreshing incremental
+    /// journal marks) or the previous frame produced effect draws. Unlike
+    /// [`Self::drawn`], this does not consume `self.fresh`, so callers can query
+    /// it before the main 3D render pass to preserve the depth buffer and defer
+    /// post-processing until after effects are composited.
+    pub fn may_draw(&mut self, d: &mut Document) -> bool {
+        self.refresh(d);
+        !self.list.is_empty() || !self.out.draws.is_empty()
+    }
+
     /// No effects under Workspace (as of the last frame).
     pub fn is_empty(&self) -> bool {
         self.list.is_empty()
@@ -3087,6 +3097,25 @@ impl Effects {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn may_draw_detects_workspace_effects_without_consuming_fresh() {
+        let mut doc = Document::empty();
+        let ws = doc.workspace().expect("workspace");
+        let mut fx = Effects::default();
+        assert!(!fx.may_draw(&mut doc));
+
+        let part = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Part"));
+        let _emitter = doc.insert(part, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter"));
+        assert!(fx.may_draw(&mut doc));
+
+        fx.fresh = true;
+        assert!(fx.may_draw(&mut doc));
+        assert!(fx.drawn().is_some(), "may_draw must not consume self.fresh");
+        assert!(fx.drawn().is_none());
+        // Still true on subsequent frames even after drawn() consumed self.fresh.
+        assert!(fx.may_draw(&mut doc));
+    }
 
     #[test]
     fn snapshot_effect_requests_keep_order_and_remap_server_refs() {

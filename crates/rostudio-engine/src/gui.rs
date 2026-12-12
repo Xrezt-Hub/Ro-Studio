@@ -519,6 +519,10 @@ pub struct Gui {
     pub topbar_chat: Option<bool>,
     /// Free rectangle published by the client CoreScripts, in viewport pixels.
     pub topbar_inset: Option<crate::ltypes::LRect>,
+    /// Right-side horizontal width (in logical viewport pixels) reserved for
+    /// Studio's top-right playtest control buttons (Windowed / Stop) so CoreGui
+    /// TopBarApp elements such as the HealthBar shift cleanly to their left.
+    pub play_top_right_inset: f32,
     /// SurfaceGui / BillboardGui triangles (AlwaysOnTop false) for the
     /// renderer's depth-tested pass, by egui texture (round 23).
     pub world_batches: Vec<rostudio_render::world_gui::GuiBatch>,

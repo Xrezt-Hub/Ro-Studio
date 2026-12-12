@@ -589,8 +589,8 @@ local function build_ui()
 	ui_ready = true
 	core_active = R.core_scripts_active ~= nil and R.core_scripts_active() == true
 
-	-- 1. CoreGui.TopBarApp (matches Studio's Chrome/Unibar top-left layout:
-	--    44x44 Roblox logo circle at (16, 12) + 96x44 pill at (68, 12) holding hamburger + chat toggle)
+	-- 1. CoreGui.TopBarApp (top-left playtest HUD layout:
+	--    44x44 Ro-Studio emblem circle at (16, 12) + 96x44 pill at (68, 12) holding hamburger + chat toggle)
 	--    — Roblox's own when the CoreScripts run.
 	if not core_active then
 	topbar_gui = Instance.new("ScreenGui")
@@ -605,7 +605,7 @@ local function build_ui()
 	local icon_fg = Color3.fromRGB(247, 247, 248)
 	local hover_col = Color3.fromRGB(208, 217, 251)
 
-	-- 1a. Left circular Roblox logo button (absPos 16, 12, size 44x44)
+	-- 1a. Left circular Ro-Studio menu button (absPos 16, 12, size 44x44)
 	local menu_holder = Instance.new("Frame")
 	menu_holder.Name = "MenuIconHolder"
 	menu_holder.Position = UDim2.fromOffset(16, 10)
@@ -641,27 +641,35 @@ local function build_ui()
 	logo_btn.MouseEnter:Connect(function() logo_hover.BackgroundTransparency = 0.92 end)
 	logo_btn.MouseLeave:Connect(function() logo_hover.BackgroundTransparency = 1 end)
 
-	-- Tilted Roblox square-with-hole logo
-	local logo_outer = Instance.new("Frame")
-	logo_outer.Name = "RobloxTiltOuter"
-	logo_outer.AnchorPoint = Vector2.new(0.5, 0.5)
-	logo_outer.Position = UDim2.fromScale(0.5, 0.5)
-	logo_outer.Size = UDim2.fromOffset(18, 18)
-	logo_outer.Rotation = 15
-	logo_outer.BackgroundColor3 = icon_fg
-	logo_outer.BorderSizePixel = 0
-	logo_outer.Parent = logo_btn
-	local lo_c = Instance.new("UICorner")
-	lo_c.CornerRadius = UDim.new(0, 2)
-	lo_c.Parent = logo_outer
-	local logo_inner = Instance.new("Frame")
-	logo_inner.Name = "RobloxTiltHole"
-	logo_inner.AnchorPoint = Vector2.new(0.5, 0.5)
-	logo_inner.Position = UDim2.fromScale(0.5, 0.5)
-	logo_inner.Size = UDim2.fromOffset(6, 6)
-	logo_inner.BackgroundColor3 = pill_bg
-	logo_inner.BorderSizePixel = 0
-	logo_inner.Parent = logo_outer
+	-- Original Ro-Studio upright "RS" emblem inside a subtle rounded studio frame
+	local logo_ring = Instance.new("Frame")
+	logo_ring.Name = "RoStudioMarkFrame"
+	logo_ring.AnchorPoint = Vector2.new(0.5, 0.5)
+	logo_ring.Position = UDim2.fromScale(0.5, 0.5)
+	logo_ring.Size = UDim2.fromOffset(26, 26)
+	logo_ring.BackgroundTransparency = 1
+	logo_ring.BorderSizePixel = 0
+	logo_ring.Parent = logo_btn
+	local lr_c = Instance.new("UICorner")
+	lr_c.CornerRadius = UDim.new(0, 7)
+	lr_c.Parent = logo_ring
+	local lr_s = Instance.new("UIStroke")
+	lr_s.Color = icon_fg
+	lr_s.Thickness = 1.5
+	lr_s.Transparency = 0.25
+	lr_s.Parent = logo_ring
+	local logo_mark = Instance.new("TextLabel")
+	logo_mark.Name = "RoStudioMark"
+	logo_mark.AnchorPoint = Vector2.new(0.5, 0.5)
+	logo_mark.Position = UDim2.fromScale(0.5, 0.5)
+	logo_mark.Size = UDim2.fromScale(1, 1)
+	logo_mark.BackgroundTransparency = 1
+	logo_mark.BorderSizePixel = 0
+	logo_mark.Font = Enum.Font.GothamBold
+	logo_mark.Text = "RS"
+	logo_mark.TextSize = 13
+	logo_mark.TextColor3 = icon_fg
+	logo_mark.Parent = logo_ring
 
 	-- 1b. Right Unibar pill group (absPos 68, 12, size 96x44): hamburger + chat toggle
 	topbar_unibar = Instance.new("Frame")

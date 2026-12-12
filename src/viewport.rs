@@ -2552,6 +2552,24 @@ impl Editor {
         // The game's fingers (touch identity, touch_input.rs): the GUI has
         // them first; what it leaves goes to the game's input (play_game.rs
         // `game_viewport`, play.rs).
+        // Reserve space on the top-right of CoreGui.TopBarApp for Studio's
+        // floating playtest control buttons (Windowed + Stop in fullscreen, or
+        // Fill-Screen in windowed playtest) so the HUD health bar never overlaps them.
+        self.game.gui.play_top_right_inset = if self.game.is_playing() && !self.clean_view && self.ui.play_full {
+            let [_, _, raw_r, _] = rostudio_engine::runtime::domains::gui_input::device_safe_insets();
+            let win = ui.ctx().viewport_rect();
+            let sr = (rect.max.x - (win.max.x - raw_r)).max(0.0);
+            let side = 16.0_f32.max(sr);
+            if !self.play_full_exit {
+                // Two 44px buttons + 12px gap + side inset.
+                side + 100.0
+            } else {
+                // Single 44px Fill-Screen button + side inset.
+                side + 44.0
+            }
+        } else {
+            0.0
+        };
         let fingers = self.game.touch.take_game_events();
         let gui_took = self.game.draw_view_gui(&ctx, &painter, rect, &resp, show_gui, &fingers);
         // What plugins put in CoreGui, over the edit view, and the edit-mode

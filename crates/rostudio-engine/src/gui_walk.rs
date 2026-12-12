@@ -2802,8 +2802,13 @@ impl Walk<'_, '_> {
             // Inset UIShadow children render on top of the host's background/borders and inside its bounds.
             self.shadow_inset(r, rect, corner.unwrap_or([0.0; 4]), &me);
         }
+        let replace_roblox_topbar_logo = Self::is_core_topbar_roblox_logo(d, r, rect);
         if matches!(class.as_str(), "ImageLabel" | "ImageButton") {
-            self.image(r, rect, &me, gradient, corner);
+            if replace_roblox_topbar_logo {
+                self.draw_rostudio_topbar_emblem(rect, &me);
+            } else {
+                self.image(r, rect, &me, gradient, corner);
+            }
         }
         // VideoFrame / VideoDisplay: the video's current frame (media domain).
         if matches!(class.as_str(), "VideoFrame" | "VideoDisplay") {
@@ -2813,16 +2818,20 @@ impl Walk<'_, '_> {
             self.viewport_frame(r, rect, &me, gradient, corner);
         }
         if text_class {
-            // Text is laid out inside the object's UIPadding (Studio: Laser
-            // Tag's right-aligned timer sits 16 px in from the box's right).
-            let text_rect = padded(d, r, rect, me.scale);
-            // A UIGradient on a text object colours its text over the
-            // object's box (its Contextual UIStroke keeps its own colour,
-            // or its own UIGradient's).
-            let fill_grad = gradient.map(|g| GradLut::new(d, g, rect));
-            let (tb, fits) = self.text(r, &class, text_rect, &me, text_stroke, fill_grad, rect);
-            gb.text = tb;
-            gb.text_fits = fits;
+            if replace_roblox_topbar_logo && !text_prop(d, r, "Text").is_empty() {
+                self.draw_rostudio_topbar_emblem(rect, &me);
+            } else {
+                // Text is laid out inside the object's UIPadding (Studio: Laser
+                // Tag's right-aligned timer sits 16 px in from the box's right).
+                let text_rect = padded(d, r, rect, me.scale);
+                // A UIGradient on a text object colours its text over the
+                // object's box (its Contextual UIStroke keeps its own colour,
+                // or its own UIGradient's).
+                let fill_grad = gradient.map(|g| GradLut::new(d, g, rect));
+                let (tb, fits) = self.text(r, &class, text_rect, &me, text_stroke, fill_grad, rect);
+                gb.text = tb;
+                gb.text_fits = fits;
+            }
         }
         if me.alpha > 1e-4 {
             // ParticleEmitter2D children, over the object, under its children.
@@ -3348,6 +3357,82 @@ impl Walk<'_, '_> {
             Shape::Mesh(stroke_rounded_aa_mesh(sel_rect, sel_corner, th, feather, &|_| c).into()),
             me,
         );
+    }
+
+    /// True when `r` is the top-left tilted Roblox square logo inside
+    /// `CoreGui.TopBarApp` (e.g. from CoreScripts' `MenuIcon` / `MenuIconHolder`).
+    /// Never matches our own `RoStudioMark` or Unibar/chat/health elements.
+    fn is_core_topbar_roblox_logo(d: &Document, r: Ref, rect: Rect) -> bool {
+        if rect.min.x >= 80.0
+            || rect.min.y >= 80.0
+            || rect.width() > 48.0
+            || rect.height() > 48.0
+            || rect.width() < 8.0
+            || rect.height() < 8.0
+        {
+            return false;
+        }
+        if let Some(inst) = d.dom.get_by_ref(r) {
+            if matches!(
+                inst.name.as_str(),
+                "RoStudioMark" | "RoStudioMarkFrame" | "StateOverlayRound" | "Background"
+            ) {
+                return false;
+            }
+        }
+        let mut in_menu_icon = false;
+        let mut in_topbar_app = false;
+        let mut in_core_gui = false;
+        let mut cur = r;
+        for _ in 0..16 {
+            let Some(inst) = d.dom.get_by_ref(cur) else { break };
+            let name = inst.name.as_str();
+            if matches!(name, "Unibar" | "nine_dot" | "chat" | "HealthBar" | "RightFrame") {
+                return false;
+            }
+            if matches!(
+                name,
+                "MenuIcon" | "MenuIconHolder" | "MenuIconFrame" | "TiltIcon" | "RobloxIcon" | "RobloxLogo"
+            ) {
+                in_menu_icon = true;
+            }
+            if inst.class == "ScreenGui" && name == "TopBarApp" {
+                in_topbar_app = true;
+            }
+            if inst.class == "CoreGui" {
+                in_core_gui = true;
+                break;
+            }
+            let parent = inst.parent();
+            if parent.is_none() || parent == cur {
+                break;
+            }
+            cur = parent;
+        }
+        in_core_gui && in_topbar_app && in_menu_icon
+    }
+
+    /// Paints an original upright Ro-Studio isometric 3D studio-cube emblem
+    /// (hexagon outline + inner Y-spokes) in place of Roblox's tilted square.
+    fn draw_rostudio_topbar_emblem(&mut self, rect: Rect, me: &Down) {
+        if me.alpha <= 1e-4 {
+            return;
+        }
+        let c = rect.center();
+        let rad = (rect.width().min(rect.height()) * 0.44).clamp(6.0, 11.5);
+        let alpha = (me.alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let col = Color32::from_rgba_unmultiplied(247, 247, 248, alpha);
+        let stroke = Stroke::new((rad * 0.19).clamp(1.4, 2.0), col);
+        let mut hex = Vec::with_capacity(6);
+        for i in 0..6 {
+            let angle = -std::f32::consts::FRAC_PI_2 + (i as f32) * (std::f32::consts::TAU / 6.0);
+            hex.push(Pos2::new(c.x + rad * angle.cos(), c.y + rad * angle.sin()));
+        }
+        self.push(Shape::Path(egui::epaint::PathShape::closed_line(hex.clone(), stroke)), me);
+        // Inner Y-spokes to top-right (1), bottom (3), and top-left (5) form an upright 3D cube.
+        for idx in [1usize, 3, 5] {
+            self.push(Shape::line_segment([c, hex[idx]], stroke), me);
+        }
     }
 
     /// ImageLabel / ImageButton with ImageRect*, ScaleType and UIGradient.

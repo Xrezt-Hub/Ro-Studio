@@ -2681,7 +2681,7 @@ impl Game {
             });
             let has_world_gui_or_fx = has_extra_world_gui
                 || !self.gui.world_batches.is_empty()
-                || self.effects.drawn().is_some_and(|fx| !fx.draws.is_empty());
+                || self.effects.may_draw(&mut self.doc);
             let has_highlights = !self.extra_highlights.is_empty() || {
                 let index = self.highlight_index.get_or_insert_with(|| {
                     rostudio_core::doc::ClassIndex::new(rostudio_core::doc::Reader::Highlights)

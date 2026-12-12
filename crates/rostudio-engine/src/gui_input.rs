@@ -1703,7 +1703,19 @@ impl Gui {
                             let clip_safe = false;
                             let ignore = !inp.playing || matches!(si, Some(0) | Some(1));
                             let inset = if ignore { 0.0 } else { mech::GUI_TOP_INSET };
-                            let (target, canvas, abs_offset) = self.screen_root(rect, si, inset, [0.0; 4], inp.playing);
+                            let is_topbar_app = d
+                                .dom
+                                .get_by_ref(g)
+                                .is_some_and(|i| i.name == "TopBarApp");
+                            let root_rect = if is_topbar_app && self.play_top_right_inset > 0.0 {
+                                let max_x = (rect.max.x - self.play_top_right_inset)
+                                    .max(rect.min.x + 160.0)
+                                    .min(rect.max.x);
+                                Rect::from_min_max(rect.min, Pos2::new(max_x, rect.max.y))
+                            } else {
+                                rect
+                            };
+                            let (target, canvas, abs_offset) = self.screen_root(root_rect, si, inset, [0.0; 4], inp.playing);
                             roots.push(Root {
                                 on_top: true,
                                 light: 1.0,
