@@ -80,6 +80,171 @@ const DIAG_STALL_LOG_INTERVAL: Duration = Duration::from_secs(5);
 pub const DIAG_LOG_CAPACITY: usize = 400;
 /// Maximum total connection attempts for transient connect/handshake stalls.
 const MAX_JOIN_ATTEMPTS: u32 = 3;
+/// Base delay for transient Team Create reconnect backoff.
+const RECONNECT_BASE_DELAY: Duration = Duration::from_secs(1);
+/// Hard upper bound for transient Team Create reconnect backoff (including jitter).
+const RECONNECT_MAX_DELAY: Duration = Duration::from_secs(30);
+/// Upper bound on jitter added to each reconnect backoff step.
+const RECONNECT_MAX_JITTER: Duration = Duration::from_millis(500);
+/// Continuous healthy duration after `Ready` before retry counters reset to zero.
+const HEALTHY_SESSION_RESET_AFTER: Duration = Duration::from_secs(15);
+
+/// Bounded exponential backoff with capped jitter and healthy-session counter reset
+/// for transient Team Create disconnects.
+#[derive(Debug, Clone)]
+pub struct ReconnectBackoff {
+    base_delay: Duration,
+    max_delay: Duration,
+    max_jitter: Duration,
+    healthy_threshold: Duration,
+    max_retries: u32,
+    consecutive_failures: u32,
+    healthy_since: Option<Instant>,
+}
+
+impl Default for ReconnectBackoff {
+    fn default() -> Self {
+        Self::new(
+            RECONNECT_BASE_DELAY,
+            RECONNECT_MAX_DELAY,
+            RECONNECT_MAX_JITTER,
+            HEALTHY_SESSION_RESET_AFTER,
+            MAX_JOIN_ATTEMPTS.saturating_sub(1),
+        )
+    }
+}
+
+impl ReconnectBackoff {
+    pub fn new(
+        base_delay: Duration,
+        max_delay: Duration,
+        max_jitter: Duration,
+        healthy_threshold: Duration,
+        max_retries: u32,
+    ) -> Self {
+        let base_delay = base_delay.max(Duration::from_millis(1));
+        let max_delay = max_delay.max(base_delay);
+        Self {
+            base_delay,
+            max_delay,
+            max_jitter,
+            healthy_threshold,
+            max_retries,
+            consecutive_failures: 0,
+            healthy_since: None,
+        }
+    }
+
+    pub fn consecutive_failures(&self) -> u32 {
+        self.consecutive_failures
+    }
+
+    pub fn max_retries(&self) -> u32 {
+        self.max_retries
+    }
+
+    pub fn can_retry(&self) -> bool {
+        self.consecutive_failures < self.max_retries
+    }
+
+    /// Marks the session as healthy (for example, once `LiveEvent::Ready` is emitted).
+    pub fn mark_session_ready(&mut self, now: Instant) {
+        if self.healthy_since.is_none() {
+            self.healthy_since = Some(now);
+        }
+    }
+
+    /// Resets `consecutive_failures` to `0` once the session has remained healthy
+    /// for at least `healthy_threshold`. Returns `true` if the counter was reset.
+    pub fn maybe_reset_after_healthy_session(&mut self, now: Instant) -> bool {
+        let Some(since) = self.healthy_since else {
+            return false;
+        };
+        if now.saturating_duration_since(since) >= self.healthy_threshold {
+            self.consecutive_failures = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Immediately resets the retry counter and healthy timestamp.
+    pub fn reset(&mut self) {
+        self.consecutive_failures = 0;
+        self.healthy_since = None;
+    }
+
+    /// Computes the next bounded exponential delay with deterministic capped jitter
+    /// from `jitter_seed`, incrementing `consecutive_failures`.
+    /// Returns `None` once `max_retries` have been exhausted.
+    pub fn next_delay_with_seed(&mut self, jitter_seed: u64) -> Option<Duration> {
+        if !self.can_retry() {
+            return None;
+        }
+        let shift = self.consecutive_failures.min(16);
+        let base_ms = self.base_delay.as_millis().min(u64::MAX as u128) as u64;
+        let max_ms = self.max_delay.as_millis().min(u64::MAX as u128) as u64;
+        let exp_ms = base_ms.saturating_mul(1u64 << shift).min(max_ms);
+        let max_jitter_ms = (self.max_jitter.as_millis().min(u64::MAX as u128) as u64)
+            .min(max_ms.saturating_sub(exp_ms));
+        let jitter_ms = if max_jitter_ms == 0 {
+            0
+        } else {
+            let mut z = jitter_seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            z % (max_jitter_ms + 1)
+        };
+        self.consecutive_failures = self.consecutive_failures.saturating_add(1);
+        self.healthy_since = None;
+        Some(Duration::from_millis(exp_ms.saturating_add(jitter_ms).min(max_ms)))
+    }
+
+    /// Computes the next bounded exponential delay using wall-clock time as jitter seed.
+    pub fn next_delay(&mut self) -> Option<Duration> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos() as u64;
+        let seed = nanos ^ (u64::from(self.consecutive_failures).wrapping_mul(0x517c_c1b7_2722_0a95));
+        self.next_delay_with_seed(seed)
+    }
+
+    /// Clear, user-facing status text for `LiveEvent::Waiting` without leaking
+    /// internal QUIC/socket/packet diagnostic details.
+    pub fn format_waiting_status(&self, delay: Duration) -> String {
+        let secs = delay.as_secs().max(1);
+        let next_attempt = self.consecutive_failures.saturating_add(1);
+        let total_attempts = self.max_retries.saturating_add(1);
+        format!(
+            "Connection interrupted. Reconnecting in {secs}s (attempt {next_attempt}/{total_attempts})..."
+        )
+    }
+}
+
+/// Converts raw internal transport/protocol disconnect errors into clear,
+/// user-facing status messages without exposing internal error payloads,
+/// socket addresses, or packet counters.
+pub fn sanitize_user_disconnect_reason(internal_reason: &str) -> String {
+    let lower = internal_reason.to_ascii_lowercase();
+    if lower.contains("schema") || lower.contains("handshake") {
+        "Could not complete the Team Create handshake. Please try reconnecting.".into()
+    } else if lower.contains("timed out") || lower.contains("timeout") || lower.contains("stall") {
+        "The Team Create server stopped responding. Please try reconnecting.".into()
+    } else if lower.contains("keepalive") || lower.contains("ping") {
+        "Lost connection to the Team Create server. Please try reconnecting.".into()
+    } else if lower.contains("reset")
+        || lower.contains("closed")
+        || lower.contains("ended")
+        || lower.contains("eof")
+        || lower.contains("broken")
+    {
+        "Disconnected from the Team Create server. Please try reconnecting.".into()
+    } else {
+        "The Team Create connection was interrupted. Please try reconnecting.".into()
+    }
+}
 /// Edits written to the replication stream per 20 ms tick, at most: a
 /// plugin's burst (hundreds of creates, megabytes of Source) goes out over
 /// several ticks, so pings and replication control keep their turn.
@@ -868,11 +1033,13 @@ fn prepare_and_run(
         .map_err(|_| NetError::Other("Could not start Team Create network runtime".into()))?;
 
     let mut commands = commands;
-    let mut last_error: Option<NetError> = None;
-    for attempt in 1..=MAX_JOIN_ATTEMPTS {
+    let mut backoff = ReconnectBackoff::default();
+    let total_attempts = backoff.max_retries().saturating_add(1);
+    loop {
         if cancel.load(Ordering::Acquire) {
             return Ok(());
         }
+        let attempt = backoff.consecutive_failures().saturating_add(1);
         let opening = vec![
             hello_bytes.clone(),
             shared_cache.clone(),
@@ -882,7 +1049,7 @@ fn prepare_and_run(
             vec![0x8f, 0],
         ];
         diag.log_line(format!(
-            "Session attempt {attempt}/{MAX_JOIN_ATTEMPTS} starting"
+            "Session attempt {attempt}/{total_attempts} starting"
         ));
         match runtime.block_on(run(
             place,
@@ -895,38 +1062,45 @@ fn prepare_and_run(
             progress.clone(),
             session.profile.id,
             diag.clone(),
+            &mut backoff,
         )) {
             Ok(RunOutcome::Finished) => return Ok(()),
-            Ok(RunOutcome::RetryableBeforeReady(err)) if attempt < MAX_JOIN_ATTEMPTS => {
-                let backoff_secs = 1u64 << (attempt - 1);
-                log::warn!(
-                    "Team Create join attempt {attempt}/{MAX_JOIN_ATTEMPTS} stalled/failed (place={place}): {err}; retrying in {backoff_secs}s"
-                );
-                diag.log_line(format!(
-                    "Session attempt {attempt}/{MAX_JOIN_ATTEMPTS} stalled/failed: {err}; retrying in {backoff_secs}s"
-                ));
-                let _ = tx.send(LiveEvent::Waiting(
-                    attempt + 1,
-                    format!("Connection stalled ({err}); retrying in {backoff_secs}s (attempt {}/{MAX_JOIN_ATTEMPTS})…", attempt + 1),
-                ));
-                last_error = Some(NetError::Other(err));
-                let wait_end = Instant::now() + Duration::from_secs(backoff_secs);
-                while Instant::now() < wait_end {
-                    if cancel.load(Ordering::Acquire) {
-                        return Ok(());
-                    }
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-            }
             Ok(RunOutcome::RetryableBeforeReady(err)) => {
-                return Err(NetError::Other(err));
+                if let Some(delay) = backoff.next_delay() {
+                    let wait_ms = delay.as_millis();
+                    log::warn!(
+                        "Team Create join attempt {attempt}/{total_attempts} stalled/failed (place={place}): {err}; retrying in {wait_ms}ms"
+                    );
+                    diag.log_line(format!(
+                        "Session attempt {attempt}/{total_attempts} stalled/failed: {err}; retrying in {wait_ms}ms"
+                    ));
+                    let next_attempt = backoff.consecutive_failures().saturating_add(1);
+                    let _ = tx.send(LiveEvent::Waiting(
+                        next_attempt,
+                        backoff.format_waiting_status(delay),
+                    ));
+                    let wait_end = Instant::now() + delay;
+                    while Instant::now() < wait_end {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                } else {
+                    log::warn!(
+                        "Team Create join exhausted retries (place={place}, attempts={attempt}/{total_attempts}): {err}"
+                    );
+                    diag.log_line(format!(
+                        "Session retries exhausted ({attempt}/{total_attempts}): {err}"
+                    ));
+                    return Err(NetError::Other(sanitize_user_disconnect_reason(&err)));
+                }
             }
             Err(err) => {
                 return Err(err);
             }
         }
     }
-    Err(last_error.unwrap_or_else(|| NetError::Other("The Team Create network session failed".into())))
 }
 
 enum RunOutcome {
@@ -1629,6 +1803,7 @@ async fn run(
     progress: Arc<SharedProgress>,
     local_user: u64,
     diag: DiagLog,
+    backoff: &mut ReconnectBackoff,
 ) -> Result<RunOutcome> {
     progress.packets.store(0, Ordering::Relaxed);
     progress.instances.store(0, Ordering::Relaxed);
@@ -1785,7 +1960,7 @@ async fn run(
                             connection.close(0u32.into(), b"retry");
                             return Ok(RunOutcome::RetryableBeforeReady(msg));
                         }
-                        emit(&tx, &cancel, LiveEvent::Disconnected(msg)).await;
+                        emit(&tx, &cancel, LiveEvent::Disconnected(sanitize_user_disconnect_reason(&msg))).await;
                         break;
                     }
                 }
@@ -1799,7 +1974,8 @@ async fn run(
                         connection.close(0u32.into(), b"retry");
                         return Ok(RunOutcome::RetryableBeforeReady(err));
                     }
-                    emit(&tx, &cancel, LiveEvent::Disconnected(err)).await;
+                    diag.log_line(format!("Primary replication lane disconnected after ready: {err}"));
+                    emit(&tx, &cancel, LiveEvent::Disconnected(sanitize_user_disconnect_reason(&err))).await;
                     break;
                 }
                 let mut send_err: Option<String> = None;
@@ -1937,8 +2113,14 @@ async fn run(
                         connection.close(0u32.into(), b"send failed before ready");
                         return Ok(RunOutcome::RetryableBeforeReady(err));
                     }
-                    emit(&tx, &cancel, LiveEvent::Disconnected(err)).await;
+                    diag.log_line(format!("Send failed after ready: {err}"));
+                    emit(&tx, &cancel, LiveEvent::Disconnected(sanitize_user_disconnect_reason(&err))).await;
                     break;
+                }
+                if ready && backoff.consecutive_failures() > 0 {
+                    if backoff.maybe_reset_after_healthy_session(Instant::now()) {
+                        diag.log_line("Healthy session sustained; reconnect retry counter reset");
+                    }
                 }
                 if !ready {
                     let now = Instant::now();
@@ -2007,6 +2189,7 @@ async fn run(
                         }
                         if !emit(&tx, &cancel, LiveEvent::Ready).await { break; }
                         ready = true;
+                        backoff.mark_session_ready(Instant::now());
                     }
                 }
             }
@@ -2845,6 +3028,62 @@ mod tests {
             .expect("must report hard stall");
         assert!(err.contains("0xa9_err=7"), "{err}");
         assert!(err.contains("0xa9(COMPRESSED)=7"), "{err}");
+    }
+
+    #[test]
+    fn reconnect_backoff_bounds_exponential_jitter_resets_after_healthy_session_and_sanitizes_status() {
+        let base = Duration::from_secs(1);
+        let max_delay = Duration::from_secs(16);
+        let max_jitter = Duration::from_millis(500);
+        let healthy_threshold = Duration::from_secs(15);
+        let mut backoff = ReconnectBackoff::new(base, max_delay, max_jitter, healthy_threshold, 6);
+
+        // Verify bounded exponential progression with jitter cap: 1s, 2s, 4s, 8s, 16s (capped), 16s (capped)
+        let expected_floors_ms = [1_000u128, 2_000, 4_000, 8_000, 16_000, 16_000];
+        for (idx, &floor_ms) in expected_floors_ms.iter().enumerate() {
+            let delay = backoff
+                .next_delay_with_seed(42 + idx as u64)
+                .expect("retry should be available");
+            let ms = delay.as_millis();
+            let ceiling_ms = (floor_ms + max_jitter.as_millis()).min(max_delay.as_millis());
+            assert!(
+                ms >= floor_ms && ms <= ceiling_ms,
+                "step {idx}: delay {ms}ms outside [{floor_ms}, {ceiling_ms}]"
+            );
+            assert_eq!(backoff.consecutive_failures(), (idx + 1) as u32);
+            let status = backoff.format_waiting_status(delay);
+            assert!(status.contains("Reconnecting in"), "unexpected status: {status}");
+            assert!(!status.contains("0xa9") && !status.contains("quinn"), "leaked internals: {status}");
+        }
+
+        // Exhausted after max_retries
+        assert!(backoff.next_delay_with_seed(99).is_none());
+
+        // Healthy session below threshold does not reset retry counter yet
+        let t0 = Instant::now();
+        backoff.mark_session_ready(t0);
+        assert!(!backoff.maybe_reset_after_healthy_session(t0 + Duration::from_secs(10)));
+        assert_eq!(backoff.consecutive_failures(), 6);
+
+        // Healthy session meeting threshold resets retry counter back to 0
+        assert!(backoff.maybe_reset_after_healthy_session(t0 + healthy_threshold));
+        assert_eq!(backoff.consecutive_failures(), 0);
+        let first_after_reset = backoff
+            .next_delay_with_seed(7)
+            .expect("retries must be available again after healthy reset");
+        assert!(
+            first_after_reset >= base && first_after_reset <= base + max_jitter,
+            "first delay after reset should restart at base + jitter, got {:?}",
+            first_after_reset
+        );
+
+        // User-facing disconnect messages must not leak raw internal error payloads or counters
+        let leaked = "Timed out waiting for place data (30s; pkts=42, 0xa9_err=7, quinn::ConnectionError(127.0.0.1:4433))";
+        let sanitized = sanitize_user_disconnect_reason(leaked);
+        assert!(sanitized.contains("stopped responding"), "{sanitized}");
+        assert!(!sanitized.contains("0xa9_err"), "{sanitized}");
+        assert!(!sanitized.contains("127.0.0.1"), "{sanitized}");
+        assert!(!sanitized.contains("quinn"), "{sanitized}");
     }
 }
 
