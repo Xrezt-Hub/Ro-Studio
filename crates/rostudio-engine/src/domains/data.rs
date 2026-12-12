@@ -389,8 +389,9 @@ fn lua_to_json(val: &Value, depth: usize) -> Option<serde_json::Value> {
             for (k, _) in &entries {
                 match k {
                     Value::Integer(i) if *i >= 1 => {
-                        if *i > max_idx {
-                            max_idx = *i;
+                        let iv = i64::from(*i);
+                        if iv > max_idx {
+                            max_idx = iv;
                         }
                     }
                     Value::Number(n) if *n >= 1.0 && n.fract() == 0.0 && *n <= i64::MAX as f64 => {
@@ -445,7 +446,7 @@ fn json_to_lua(lua: &Lua, val: &serde_json::Value) -> mlua::Result<Value> {
         serde_json::Value::Null => Ok(Value::Nil),
         serde_json::Value::Bool(b) => Ok(Value::Boolean(*b)),
         serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
+            if let Some(i) = n.as_i64().and_then(|v| mlua::Integer::try_from(v).ok()) {
                 Ok(Value::Integer(i))
             } else if let Some(f) = n.as_f64() {
                 Ok(Value::Number(f))
