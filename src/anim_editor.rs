@@ -2826,11 +2826,7 @@ fn compute_tree_col_width(total_w: f32, custom: Option<f32>, is_mobile: bool) ->
 /// Positive `scroll_delta_x` (swiping/scrolling right, revealing earlier time) decreases `pan`.
 fn anim_scroll_source() -> egui::scroll_area::ScrollSource {
     egui::scroll_area::ScrollSource {
-        drag: if cfg!(target_os = "android") {
-            egui::scroll_area::DragScroll::Never
-        } else {
-            egui::scroll_area::DragScroll::OnTouch
-        },
+        drag: egui::scroll_area::DragScroll::OnTouch,
         ..Default::default()
     }
 }
@@ -5910,6 +5906,8 @@ impl Editor {
             let resp = egui::Window::new("Avatar Setup & Rig Inspector")
                 .id(egui::Id::new("rostudio_avatar_setup"))
                 .open(&mut open)
+                .constrain_to(ctx.content_rect().shrink(8.0))
+                .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
                 .default_size(Vec2::new(360.0, 420.0))
                 .resizable(true)
                 .collapsible(true)
@@ -5934,6 +5932,8 @@ impl Editor {
             let resp = egui::Window::new("Accessory Fitter")
                 .id(egui::Id::new("rostudio_accessory_fitter"))
                 .open(&mut open)
+                .constrain_to(ctx.content_rect().shrink(8.0))
+                .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
                 .default_size(Vec2::new(380.0, 480.0))
                 .resizable(true)
                 .collapsible(true)
@@ -5958,6 +5958,8 @@ impl Editor {
             let resp = egui::Window::new("Layered Clothing / Wrap Inspector")
                 .id(egui::Id::new("rostudio_adaptive_wrap"))
                 .open(&mut open)
+                .constrain_to(ctx.content_rect().shrink(8.0))
+                .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
                 .default_size(Vec2::new(380.0, 360.0))
                 .resizable(true)
                 .collapsible(true)
@@ -5982,6 +5984,8 @@ impl Editor {
             let resp = egui::Window::new("UGC Validation")
                 .id(egui::Id::new("rostudio_ugc_validation"))
                 .open(&mut open)
+                .constrain_to(ctx.content_rect().shrink(8.0))
+                .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
                 .default_size(Vec2::new(380.0, 380.0))
                 .resizable(true)
                 .collapsible(true)
@@ -6006,6 +6010,8 @@ impl Editor {
             let resp = egui::Window::new("Attach Part to Limb / Part")
                 .id(egui::Id::new("rostudio_part_attacher"))
                 .open(&mut open)
+                .constrain_to(ctx.content_rect().shrink(8.0))
+                .max_size(ctx.content_rect().size() - egui::vec2(16.0, 16.0))
                 .default_size(Vec2::new(360.0, 340.0))
                 .resizable(true)
                 .collapsible(true)
@@ -9006,14 +9012,20 @@ impl Editor {
             format!("Publish {} to Roblox", d.asset_type)
         };
 
+        let screen = ctx.content_rect();
         egui::Window::new(title)
             .id(egui::Id::new("rostudio_publish_asset_modal"))
             .order(egui::Order::Foreground)
             .open(&mut open)
+            .constrain_to(screen.shrink(8.0))
             .collapsible(false)
             .resizable(false)
             .default_width(360.0)
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("rostudio_publish_asset_scroll")
+                    .max_height((screen.height() - 64.0).max(120.0))
+                    .show(ui, |ui| {
             if !rostudio_core::studio_content::builtin_plugins_installed() {
                 if self.ui.anim.publish.as_ref().is_some_and(|d| d.asset_type == "Animation") {
                 egui::Frame::new()
@@ -9132,6 +9144,7 @@ impl Editor {
                         }
                     }
                 }
+                    });
             });
 
         if let Some(id) = copy_id {
@@ -9158,64 +9171,83 @@ impl Editor {
             return;
         }
         let status = studio_content::download_ui_status();
+        let screen = ctx.content_rect();
         match status {
             DownloadUiStatus::Idle | DownloadUiStatus::Ready => return,
             DownloadUiStatus::Downloading(msg) => {
                 ctx.request_repaint_after(std::time::Duration::from_millis(120));
                 egui::Window::new("Downloading Official Roblox Plugins")
                     .order(egui::Order::Foreground)
+                    .constrain_to(screen.shrink(8.0))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                    .fixed_size(egui::vec2(380.0, 130.0))
+                    .fixed_size(egui::vec2(
+                        380.0_f32.min((screen.width() - 16.0).max(200.0)),
+                        130.0_f32.min((screen.height() - 16.0).max(120.0)),
+                    ))
                     .show(ctx, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label(egui::RichText::new("Fetching official Roblox Studio plugins...").strong());
-                        });
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(msg).small().color(anim_pal().text_dim));
-                        ui.add_space(6.0);
-                        ui.label(
-                            egui::RichText::new("Once complete, restart or reopen Clip Editor to use the official plugin. You can also continue offline with the built-in editor.")
-                                .small()
-                                .color(anim_pal().text_dim),
-                        );
-                        ui.add_space(8.0);
-                        if ui.button("Continue in Background").clicked() {
-                            self.ui.anim.plugin_popup_dismissed = true;
-                        }
+                        egui::ScrollArea::vertical()
+                            .id_salt("builtin_plugins_dl_scroll")
+                            .max_height((screen.height() - 64.0).max(120.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(egui::RichText::new("Fetching official Roblox Studio plugins...").strong());
+                                });
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new(msg).small().color(anim_pal().text_dim));
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("Once complete, restart or reopen Clip Editor to use the official plugin. You can also continue offline with the built-in editor.")
+                                        .small()
+                                        .color(anim_pal().text_dim),
+                                );
+                                ui.add_space(8.0);
+                                if ui.button("Continue in Background").clicked() {
+                                    self.ui.anim.plugin_popup_dismissed = true;
+                                }
+                            });
                     });
             }
             DownloadUiStatus::OfflineError(err) => {
                 egui::Window::new("Official Roblox Plugins Offline")
                     .order(egui::Order::Foreground)
+                    .constrain_to(screen.shrink(8.0))
                     .collapsible(false)
                     .resizable(false)
                     .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-                    .fixed_size(egui::vec2(400.0, 155.0))
+                    .fixed_size(egui::vec2(
+                        400.0_f32.min((screen.width() - 16.0).max(200.0)),
+                        155.0_f32.min((screen.height() - 16.0).max(120.0)),
+                    ))
                     .show(ctx, |ui| {
-                        ui.label(
-                            egui::RichText::new("Could not download official Roblox Studio plugins (you appear to be offline).")
-                                .strong(),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(
-                            egui::RichText::new("RoStudio will use its built-in Animation Editor & Avatar tools for now. Connect to the internet and tap Retry to download the official plugins.")
-                                .small()
-                                .color(anim_pal().text_dim),
-                        );
-                        ui.add_space(4.0);
-                        ui.label(egui::RichText::new(format!("Details: {err}")).small().color(anim_pal().danger));
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("Retry Download").clicked() {
-                                studio_content::retry_background_install();
-                            }
-                            if ui.button("Use Built-In (Offline)").clicked() {
-                                self.ui.anim.plugin_popup_dismissed = true;
-                            }
-                        });
+                        egui::ScrollArea::vertical()
+                            .id_salt("builtin_plugins_offline_scroll")
+                            .max_height((screen.height() - 64.0).max(120.0))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("Could not download official Roblox Studio plugins (you appear to be offline).")
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new("RoStudio will use its built-in Animation Editor & Avatar tools for now. Connect to the internet and tap Retry to download the official plugins.")
+                                        .small()
+                                        .color(anim_pal().text_dim),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(egui::RichText::new(format!("Details: {err}")).small().color(anim_pal().danger));
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    if ui.button("Retry Download").clicked() {
+                                        studio_content::retry_background_install();
+                                    }
+                                    if ui.button("Use Built-In (Offline)").clicked() {
+                                        self.ui.anim.plugin_popup_dismissed = true;
+                                    }
+                                });
+                            });
                     });
             }
         }

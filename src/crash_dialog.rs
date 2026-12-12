@@ -210,7 +210,7 @@ impl CrashDialogState {
                                             .size(11.5)
                                             .color(pal.text),
                                     )
-                                    .selectable(true)
+                                    .selectable(!cfg!(target_os = "android") || rostudio_engine::touch_input::kbm_active())
                                     .wrap_mode(egui::TextWrapMode::Extend),
                                 );
                             });

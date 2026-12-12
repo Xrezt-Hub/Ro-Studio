@@ -111,8 +111,13 @@ pub(crate) fn push_modal_direct_drag(ctx: &egui::Context, rect: Rect) {
 /// Draws the BrickColor popup; what the user did with it.
 pub fn brick_popup_ui(ctx: &egui::Context, pop: &mut BrickPopup, current: Option<BrickColor>, frame: u64) -> BrickPick {
     let mut out = BrickPick::None;
-    let origin = popup_origin(ctx, pop);
     let screen = ctx.content_rect();
+    let max_h = (screen.height() - 16.0).max(200.0);
+    let needs_scroll = POPUP_SIZE.y > max_h;
+    let mut origin = popup_origin(ctx, pop);
+    if needs_scroll {
+        origin.y = (screen.min.y + 8.0).min((screen.max.y - max_h).max(screen.min.y));
+    }
     let backdrop = egui::Area::new(egui::Id::new("brickcolor_popup_backdrop"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen.min)
@@ -126,66 +131,90 @@ pub fn brick_popup_ui(ctx: &egui::Context, pop: &mut BrickPopup, current: Option
             let pal = crate::studio_ui::theme::current();
             let dialog_layer = ui.layer_id();
             ui.ctx().memory_mut(|m| m.areas_mut().set_sublayer(backdrop_layer, dialog_layer));
-            let (rect, resp) = ui.allocate_exact_size(POPUP_SIZE, Sense::click_and_drag());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 8.0, pal.popup_bg);
-            painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-            let hover = resp.interact_pointer_pos().or(resp.hover_pos());
-            pop.hovered = None;
-            let cur = current.map(|b| b as u16);
-            let mut ring_drawn = false;
-            for (n, off) in popup_cells() {
-                let c = rect.min + off;
-                let rgb = rgb_of(n);
-                let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
-                let edge = Color32::from_rgb((rgb[0] as f32 * 0.64) as u8, (rgb[1] as f32 * 0.64) as u8, (rgb[2] as f32 * 0.64) as u8);
-                painter.add(egui::Shape::convex_polygon(hexagon(c, HEX_R), fill, Stroke::new(1.5, edge)));
-                let inside = hover.is_some_and(|h| (h - c).length() < HEX_R * 0.9);
-                if inside {
-                    pop.hovered = Some(n);
+            let mut draw_cells = |ui: &mut egui::Ui, draw_bg: bool| -> Rect {
+                let sense = if draw_bg { Sense::click_and_drag() } else { Sense::click() };
+                let (rect, resp) = ui.allocate_exact_size(POPUP_SIZE, sense);
+                let painter = ui.painter_at(rect);
+                if draw_bg {
+                    painter.rect_filled(rect, 8.0, pal.popup_bg);
+                    painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
                 }
-                if Some(n) == cur && !ring_drawn {
-                    ring_drawn = true;
-                    painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 0.5), Stroke::new(2.0, pal.warning)));
-                    painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 2.5), Stroke::new(2.0, pal.danger)));
-                } else if inside {
-                    let ring = if pal.is_light { pal.border_strong } else { pal.text };
-                    painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 0.5), Stroke::new(2.0, ring)));
-                }
-            }
-            let mr = more_colors_rect(rect.min);
-            let mr_hover = hover.is_some_and(|h| mr.contains(h));
-            painter.rect_filled(mr, 5.0, if mr_hover { pal.pill_hover } else { pal.pill_bg });
-            painter.rect_stroke(mr, 5.0, Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
-            painter.text(mr.center(), egui::Align2::CENTER_CENTER, "More Colors", FontId::proportional(UI_FONT), pal.text);
-            if resp.clicked() {
-                if let Some(n) = pop.hovered {
-                    if let Some(b) = BrickColor::from_number(n) {
-                        out = BrickPick::Picked(b);
+                let hover = resp.interact_pointer_pos().or(resp.hover_pos());
+                pop.hovered = None;
+                let cur = current.map(|b| b as u16);
+                let mut ring_drawn = false;
+                for (n, off) in popup_cells() {
+                    let c = rect.min + off;
+                    let rgb = rgb_of(n);
+                    let fill = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                    let edge = Color32::from_rgb((rgb[0] as f32 * 0.64) as u8, (rgb[1] as f32 * 0.64) as u8, (rgb[2] as f32 * 0.64) as u8);
+                    painter.add(egui::Shape::convex_polygon(hexagon(c, HEX_R), fill, Stroke::new(1.5, edge)));
+                    let inside = hover.is_some_and(|h| (h - c).length() < HEX_R * 0.9);
+                    if inside {
+                        pop.hovered = Some(n);
                     }
-                } else if resp.interact_pointer_pos().is_some_and(|p| mr.contains(p)) {
-                    out = BrickPick::MoreColors;
+                    if Some(n) == cur && !ring_drawn {
+                        ring_drawn = true;
+                        painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 0.5), Stroke::new(2.0, pal.warning)));
+                        painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 2.5), Stroke::new(2.0, pal.danger)));
+                    } else if inside {
+                        let ring = if pal.is_light { pal.border_strong } else { pal.text };
+                        painter.add(egui::Shape::closed_line(hexagon(c, HEX_R + 0.5), Stroke::new(2.0, ring)));
+                    }
                 }
+                let mr = more_colors_rect(rect.min);
+                let mr_hover = hover.is_some_and(|h| mr.contains(h));
+                painter.rect_filled(mr, 5.0, if mr_hover { pal.pill_hover } else { pal.pill_bg });
+                painter.rect_stroke(mr, 5.0, Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+                painter.text(mr.center(), egui::Align2::CENTER_CENTER, "More Colors", FontId::proportional(UI_FONT), pal.text);
+                if resp.clicked() {
+                    if let Some(n) = pop.hovered {
+                        if let Some(b) = BrickColor::from_number(n) {
+                            out = BrickPick::Picked(b);
+                        }
+                    } else if resp.interact_pointer_pos().is_some_and(|p| mr.contains(p)) {
+                        out = BrickPick::MoreColors;
+                    }
+                }
+                if let (Some(n), Some(h)) = (pop.hovered, hover) {
+                    let name = BrickColor::from_number(n).map(|b| b.to_string()).unwrap_or_default();
+                    let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("brickcolor_name"));
+                    let p = ctx.layer_painter(layer);
+                    let g = p.layout_no_wrap(name, FontId::proportional(UI_FONT), pal.text);
+                    let sz = g.size() + Vec2::new(10.0, 6.0);
+                    let mut pos = h + Vec2::new(14.0, 18.0);
+                    if pos.x + sz.x > screen.max.x - 4.0 {
+                        pos.x = (h.x - sz.x - 10.0).max(screen.min.x + 4.0);
+                    }
+                    if pos.y + sz.y > screen.max.y - 4.0 {
+                        pos.y = (h.y - sz.y - 12.0).max(screen.min.y + 4.0);
+                    }
+                    let r = Rect::from_min_size(pos, sz);
+                    p.rect_filled(r, 4.0, pal.popup_bg);
+                    p.rect_stroke(r, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+                    p.galley(r.min + Vec2::new(5.0, 3.0), g, pal.text);
+                }
+                rect
+            };
+            if needs_scroll {
+                egui::Frame::new()
+                    .fill(pal.popup_bg)
+                    .stroke(Stroke::new(1.0, pal.border))
+                    .corner_radius(8.0)
+                    .show(ui, |ui| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("brickcolor_popup_scroll")
+                            .max_height(max_h)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                draw_cells(ui, false);
+                            });
+                    })
+                    .response
+                    .rect
+            } else {
+                draw_cells(ui, true)
             }
-            if let (Some(n), Some(h)) = (pop.hovered, hover) {
-                let name = BrickColor::from_number(n).map(|b| b.to_string()).unwrap_or_default();
-                let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("brickcolor_name"));
-                let p = ctx.layer_painter(layer);
-                let g = p.layout_no_wrap(name, FontId::proportional(UI_FONT), pal.text);
-                let sz = g.size() + Vec2::new(10.0, 6.0);
-                let mut pos = h + Vec2::new(14.0, 18.0);
-                if pos.x + sz.x > screen.max.x - 4.0 {
-                    pos.x = (h.x - sz.x - 10.0).max(screen.min.x + 4.0);
-                }
-                if pos.y + sz.y > screen.max.y - 4.0 {
-                    pos.y = (h.y - sz.y - 12.0).max(screen.min.y + 4.0);
-                }
-                let r = Rect::from_min_size(pos, sz);
-                p.rect_filled(r, 4.0, pal.popup_bg);
-                p.rect_stroke(r, 4.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
-                p.galley(r.min + Vec2::new(5.0, 3.0), g, pal.text);
-            }
-            rect
         });
     let rect = area.inner;
     let (pressed, esc) = ctx.input(|i| (i.pointer.any_pressed().then(|| i.pointer.interact_pos()).flatten(), i.key_pressed(egui::Key::Escape)));
@@ -397,30 +426,41 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
         }
     }
+    let screen = ctx.content_rect();
+    let max_h = (screen.height() - 16.0).max(200.0);
+    let total_h = DIALOG_SIZE.y + TITLE_H;
+    let needs_scroll = total_h > max_h;
+    let visible_h = total_h.min(max_h);
+    let area_origin = if needs_scroll {
+        Pos2::new(o.x, (screen.min.y + 8.0).min((screen.max.y - visible_h).max(screen.min.y)))
+    } else {
+        o - Vec2::new(0.0, TITLE_H)
+    };
     egui::Area::new(egui::Id::new("color_dialog"))
         .order(egui::Order::Foreground)
-        .constrain_to(ctx.content_rect())
-        .fixed_pos(o - Vec2::new(0.0, TITLE_H))
+        .constrain_to(screen)
+        .fixed_pos(area_origin)
         .show(ctx, |ui| {
             let pal = crate::studio_ui::theme::current();
             let dialog_layer = ui.layer_id();
             ui.ctx().memory_mut(|m| m.areas_mut().set_sublayer(backdrop_layer, dialog_layer));
-            let full = Rect::from_min_size(o - Vec2::new(0.0, TITLE_H), DIALOG_SIZE + Vec2::new(0.0, TITLE_H));
-            let (_, _) = ui.allocate_exact_size(full.size(), Sense::click_and_drag());
-            let p = ui.painter().clone();
-            p.rect_filled(full, 8.0, pal.popup_bg);
-            let title = Rect::from_min_size(full.min, Vec2::new(DIALOG_SIZE.x, TITLE_H));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let full = Rect::from_min_size(area_origin, Vec2::new(DIALOG_SIZE.x, visible_h));
+            let p_outer = ui.painter().clone();
+            p_outer.rect_filled(full, 8.0, pal.popup_bg);
+            let (title, _) = ui.allocate_exact_size(Vec2::new(DIALOG_SIZE.x, TITLE_H), Sense::hover());
             let top_round = egui::CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 };
-            p.rect_filled(title, top_round, pal.bar);
-            p.line_segment([title.left_bottom(), title.right_bottom()], Stroke::new(1.0, pal.divider));
-            p.text(title.center(), egui::Align2::CENTER_CENTER, "Select Color", FontId::proportional(UI_FONT), pal.text);
+            p_outer.rect_filled(title, top_round, pal.bar);
+            p_outer.line_segment([title.left_bottom(), title.right_bottom()], Stroke::new(1.0, pal.divider));
+            p_outer.text(title.center(), egui::Align2::CENTER_CENTER, "Select Color", FontId::proportional(UI_FONT), pal.text);
             let close = Rect::from_center_size(Pos2::new(title.max.x - 14.0, title.center().y), Vec2::splat(16.0));
             let close_resp = ui.interact(close, ui.id().with("close"), Sense::click());
-            rostudio_engine::ti::paint(&p, close, "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
+            rostudio_engine::ti::paint(&p_outer, close, "x", if close_resp.hovered() { pal.text } else { pal.text_muted });
             if close_resp.clicked() {
                 out = DialogOut::Cancel;
             }
-            p.rect_stroke(full, 8.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+            let mut draw_body = |ui: &mut egui::Ui, o: Pos2| {
+            let p = ui.painter().clone();
             let font = FontId::proportional(UI_FONT);
             p.text(o + Vec2::new(11.0, 18.0), egui::Align2::LEFT_CENTER, "Basic colors", font.clone(), pal.text);
             p.text(o + Vec2::new(11.0, 258.0), egui::Align2::LEFT_CENTER, "Custom colors", font.clone(), pal.text);
@@ -457,7 +497,10 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             }
             // The hue × saturation field and its crosshair.
             let field = r(o, FIELD_RECT);
-            push_modal_direct_drag(ctx, field);
+            let field_vis = field.intersect(ui.clip_rect());
+            if field_vis.width() > 0.0 && field_vis.height() > 0.0 {
+                push_modal_direct_drag(ctx, field_vis);
+            }
             sunken(&p, field);
             p.image(tex, field, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             let fresp = ui.interact(field, ui.id().with("field"), Sense::click_and_drag());
@@ -494,7 +537,10 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             mesh.add_triangle(0, 2, 3);
             p.add(mesh);
             let strip_hit = strip.expand2(Vec2::new(0.0, 0.0)).with_max_x(strip.max.x + 8.0);
-            push_modal_direct_drag(ctx, strip_hit);
+            let strip_vis = strip_hit.intersect(ui.clip_rect());
+            if strip_vis.width() > 0.0 && strip_vis.height() > 0.0 {
+                push_modal_direct_drag(ctx, strip_vis);
+            }
             let sresp = ui.interact(strip_hit, ui.id().with("strip"), Sense::click_and_drag());
             if let Some(q) = sresp.interact_pointer_pos().filter(|_| sresp.is_pointer_button_down_on() || sresp.clicked()) {
                 let prev = d.rgb;
@@ -618,6 +664,21 @@ pub fn color_dialog_ui(ctx: &egui::Context, d: &mut ColorDialog, custom: &mut [O
             if d.picking {
                 p.text(o + Vec2::new(123.0, 216.0), egui::Align2::CENTER_CENTER, "Click anywhere to pick", font.clone(), pal.accent);
             }
+            };
+            if needs_scroll {
+                egui::ScrollArea::vertical()
+                    .id_salt("color_dialog_body_scroll")
+                    .max_height((visible_h - TITLE_H).max(120.0))
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let (body_rect, _) = ui.allocate_exact_size(DIALOG_SIZE, Sense::hover());
+                        draw_body(ui, body_rect.min);
+                    });
+            } else {
+                let (body_rect, _) = ui.allocate_exact_size(DIALOG_SIZE, Sense::hover());
+                draw_body(ui, body_rect.min);
+            }
+            p_outer.rect_stroke(full, 8.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
         });
     let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
     if frame > d.opened_frame && d.edit.is_none() {

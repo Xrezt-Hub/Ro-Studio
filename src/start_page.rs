@@ -1569,7 +1569,8 @@ impl Editor {
         }
         let more_id = ui.id().with(("tpl_more", &key));
         let menu_open = egui::Popup::is_id_open(ui.ctx(), more_id.with("popup"));
-        if matches!(e, Entry::Custom(_)) && (hov || menu_open) {
+        let touch_mode = cfg!(target_os = "android") && !rostudio_engine::touch_input::kbm_active();
+        if matches!(e, Entry::Custom(_)) && (hov || menu_open || touch_mode) {
             let dots = Rect::from_min_size(Pos2::new(bx, tr.min.y + 6.0), Vec2::splat(24.0));
             let mr = ui.interact(dots, more_id, Sense::click());
             let pal = theme::current();

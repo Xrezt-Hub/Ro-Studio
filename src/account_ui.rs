@@ -203,7 +203,7 @@ impl Editor {
 
         // Dimmed backdrop scrim behind the modal dialog.
         let mut close_requested = false;
-        egui::Area::new(egui::Id::new("account_dialog_backdrop"))
+        let backdrop = egui::Area::new(egui::Id::new("account_dialog_backdrop"))
             .order(egui::Order::Foreground)
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
@@ -217,6 +217,7 @@ impl Editor {
                     close_requested = true;
                 }
             });
+        let backdrop_layer = backdrop.response.layer_id;
 
         let frame = egui::Frame::new()
             .fill(pal.popup_bg)
@@ -244,6 +245,8 @@ impl Editor {
             .max_height(max_h)
             .frame(frame)
             .show(ctx, |ui| {
+                let modal_layer = ui.layer_id();
+                ctx.memory_mut(|m| m.areas_mut().set_sublayer(backdrop_layer, modal_layer));
                 ui.set_width(dialog_w);
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
 

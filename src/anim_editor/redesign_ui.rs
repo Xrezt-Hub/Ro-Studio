@@ -398,7 +398,10 @@ impl Editor {
                                         }
                                         resp.on_hover_text("Switch active rig in Workspace (preserves unsaved tracks & playhead)")
                                     };
-                                    egui::Popup::menu(&rig_switcher_resp).show(|ui| {
+                                    egui::Popup::menu(&rig_switcher_resp)
+                                        .kind(egui::PopupKind::Popup)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                        .show(|ui| {
                                         ui.set_min_width(220.0);
                                         egui::Frame::new()
                                             .fill(egui::Color32::from_rgb(0x09, 0x08, 0x0E))
@@ -902,7 +905,10 @@ impl Editor {
                                         sq,
                                     );
                                     let rig_entries = self.anim_rig_combo_entries(&rigs);
-                                    egui::Popup::menu(&clip_menu_resp).show(|ui| {
+                                    egui::Popup::menu(&clip_menu_resp)
+                                        .kind(egui::PopupKind::Popup)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                        .show(|ui| {
                                         ui.set_min_width(220.0);
                                         egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
                                             ui.label(RichText::new("Active Rig").small().color(MAT_TEXT_DIM));
@@ -1233,7 +1239,9 @@ impl Editor {
                                         true,
                                         sq,
                                     );
-                                    egui::Popup::menu(&gear_resp).show(|ui| {
+                                    egui::Popup::menu(&gear_resp)
+                                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                        .show(|ui| {
                                         ui.set_min_width(215.0);
                                         if mat_menu_row(
                                             ui,

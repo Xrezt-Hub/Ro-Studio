@@ -6932,6 +6932,10 @@ impl Editor {
                             .show(ui, |ui| {
                                 ui.set_width(sidebar_w);
                                 ui.set_min_height((body_h - 8.0).max(100.0));
+                                egui::ScrollArea::vertical()
+                                    .id_salt("exp_settings_sidebar")
+                                    .max_height((body_h - 8.0).max(100.0))
+                                    .show(ui, |ui| {
                                 ui.vertical(|ui| {
                                     ui.spacing_mut().item_spacing.y = 2.0;
                                     for tab in SettingsTab::ALL {
@@ -6971,6 +6975,7 @@ impl Editor {
                                         }
                                     }
                                 });
+                                    });
                             });
 
                         ui.separator();
@@ -8214,10 +8219,7 @@ impl Editor {
             .max_height(max_h)
             .resizable(true)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("cloud_picker_outer_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| self.picker_contents(ui, &mut todo));
+                self.picker_contents(ui, &mut todo);
             });
         if !open {
             self.cloud.open = false;

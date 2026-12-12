@@ -1400,6 +1400,10 @@ impl AssetPicker {
 
                 match self.tab {
                     PickerTab::PasteId => {
+                        egui::ScrollArea::vertical()
+                            .id_salt("asset_picker_paste_scroll")
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
                         ui.label(
                             RichText::new(format!(
                                 "Property: {}.{} ({})",
@@ -1616,6 +1620,7 @@ impl AssetPicker {
                                 is_audio_cat,
                             );
                         }
+                            });
                     }
 
                     PickerTab::Upload => {

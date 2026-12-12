@@ -142,8 +142,7 @@ fn toolbox_popup(
         .corner_radius(8.0)
         .inner_margin(6.0);
     egui::Popup::new(ui.id().with(id), ui.ctx().clone(), pos, ui.layer_id())
-        .kind(egui::PopupKind::Menu)
-        .align_alternatives(&[])
+        .kind(egui::PopupKind::Popup)
         .frame(frame)
         .show(|ui| {
             ui.visuals_mut().override_text_color = Some(pal.text);
@@ -1935,7 +1934,9 @@ impl Editor {
     fn filter_sheet(&mut self, ui: &mut egui::Ui, top: f32) {
         let clip = ui.clip_rect();
         let full = Rect::from_min_max(Pos2::new(clip.min.x, top), clip.max);
-        let sheet = Rect::from_min_max(full.min + Vec2::new(12.0, 6.0), full.max - Vec2::new(10.0, 10.0));
+        let safe = ui.ctx().content_rect().shrink(8.0);
+        let sheet = Rect::from_min_max(full.min + Vec2::new(12.0, 6.0), full.max - Vec2::new(10.0, 10.0))
+            .intersect(safe);
         let mut close = false;
         let mut f = self.toolbox.st.filters.clone();
         let kind = self.toolbox.current_cat().and_then(|c| categories::find(&c)).map(|c| c.kind).unwrap_or(Kind::Model);
@@ -1950,8 +1951,8 @@ impl Editor {
             let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(sheet));
             let ui = &mut inner;
             egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
-                ui.set_width(sheet.width() - 20.0);
-                egui::ScrollArea::vertical().max_height(sheet.height() - 20.0).scroll_source(toolbox_scroll_source()).show(ui, |ui| {
+                ui.set_width((sheet.width() - 20.0).max(80.0));
+                egui::ScrollArea::vertical().max_height((sheet.height() - 20.0).max(80.0)).scroll_source(toolbox_scroll_source()).show(ui, |ui| {
                     ui.label(egui::RichText::new("Sort By").font(bold(13.0)).color(current_pal().text));
                     ui.radio_value(&mut f.sort, Sort::Relevance, "Relevance");
                     ui.radio_value(&mut f.sort, Sort::Ratings, "Rating");

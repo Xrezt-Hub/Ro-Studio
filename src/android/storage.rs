@@ -1139,7 +1139,12 @@ Use System Picker or copy files into this folder.".to_string()
                                 egui::Layout::top_down(egui::Align::LEFT),
                                 |ui| {
                                     ui.set_clip_rect(ui.clip_rect().intersect(ui.max_rect()));
-                                    self.render_preview_panel(ui, ctx, p, preview_w, body_h, &mut result);
+                                    egui::ScrollArea::vertical()
+                                        .id_salt("picker_preview_scroll")
+                                        .auto_shrink([false, false])
+                                        .show(ui, |ui| {
+                                            self.render_preview_panel(ui, ctx, p, preview_w, body_h, &mut result);
+                                        });
                                 },
                             );
                         }
