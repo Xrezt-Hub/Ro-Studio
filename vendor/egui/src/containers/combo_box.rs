@@ -2,7 +2,8 @@ use epaint::Shape;
 
 use crate::{
     Align2, AsIdSalt, Context, Id, IdSalt, InnerResponse, NumExt as _, Painter, Popup,
-    PopupCloseBehavior, Rect, Response, ScrollArea, Sense, Stroke, TextStyle, TextWrapMode, Ui,
+    PopupCloseBehavior, PopupKind, Rect, Response, ScrollArea, Sense, Stroke, TextStyle,
+    TextWrapMode, Ui,
     UiBuilder, Vec2, WidgetInfo, WidgetText, WidgetType, epaint,
     style::{StyleModifier, WidgetVisuals},
     vec2,
@@ -393,6 +394,7 @@ fn combo_box_dyn<'c, R>(
     let height = height.unwrap_or_else(|| ui.spacing().combo_height);
 
     let inner = Popup::menu(&button_response)
+        .kind(PopupKind::Popup)
         .id(popup_id)
         .width(button_response.rect.width())
         .close_behavior(close_behavior)

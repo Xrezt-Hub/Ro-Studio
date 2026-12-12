@@ -43,15 +43,9 @@ pub enum WindowDrag {
 impl WindowDrag {
     /// Resolve [`Self::OnTouch`] to either [`Self::Anywhere`] or [`Self::TitleBar`]
     /// based on whether a touch screen was detected.
-    fn resolve(self, ctx: &Context) -> Self {
+    fn resolve(self, _ctx: &Context) -> Self {
         match self {
-            Self::OnTouch => {
-                if ctx.input(|i| i.has_touch_screen()) {
-                    Self::Anywhere
-                } else {
-                    Self::TitleBar
-                }
-            }
+            Self::OnTouch => Self::TitleBar,
             other => other,
         }
     }

@@ -311,6 +311,10 @@ pub struct Touch {
     rotation_locked: bool,
     /// A `PointerGone` owed to egui at the next frame (the module comment).
     gone: bool,
+    /// A `MouseWheel` `TouchPhase::End` owed to egui at the next frame so a
+    /// `TouchPhase::Move` delta in the current frame is not zeroed before
+    /// `ScrollArea` reads it.
+    pending_wheel_end: bool,
     /// Fingers that landed while switched off (or were down when it was
     /// switched off): egui's, with the pointer events winit makes for
     /// them, until they lift.
@@ -353,6 +357,7 @@ impl Default for Touch {
             off: false,
             rotation_locked,
             gone: false,
+            pending_wheel_end: false,
             foreign: BTreeSet::new(),
             game_fingers: BTreeSet::new(),
             game_events: Vec::new(),
@@ -460,6 +465,9 @@ impl Touch {
             {
                 raw.events.insert(0, Event::PointerGone);
             }
+            if std::mem::take(&mut self.pending_wheel_end) {
+                raw.events.insert(0, wheel(Vec2::ZERO, TouchPhase::End));
+            }
             for ev in &raw.events {
                 match ev {
                     Event::Touch { id, phase: TouchPhase::Start, .. } => {
@@ -508,6 +516,9 @@ impl Touch {
         // The pointer of a finger lifted (or cancelled into Multi) last frame
         // leaves now, ahead of this frame's events. Push directly into `out` so
         // `synthetic = !self.active.is_empty()` cannot swallow it.
+        if std::mem::take(&mut self.pending_wheel_end) {
+            out.push(wheel(Vec2::ZERO, TouchPhase::End));
+        }
         if std::mem::take(&mut self.gone)
             && self.pointer.as_ref().is_none_or(|p| p.mode == Mode::Multi)
         {
@@ -576,7 +587,7 @@ impl Touch {
             }
         }
         self.tick(ctx, now, frame_no, &mut out);
-        if self.gone {
+        if self.gone || self.pending_wheel_end {
             ctx.request_repaint();
         }
         raw.events = out;
@@ -843,6 +854,8 @@ impl Touch {
                                 out.push(wheel(pos - p.start, TouchPhase::Move));
                                 p.last_scroll_pos = pos;
                                 p.mode = Mode::Scroll;
+                                self.pending_wheel_end = false;
+                                ctx.request_repaint();
                             } else if p.in_view && (self.zones.handle_hover || self.zones.plugin_exclusive_mouse || in_direct) {
                                 // Finger landed on a 3D transform gizmo, plugin
                                 // ArcHandles / Handles ring, CoreGui plugin drag handle/slider,
@@ -878,9 +891,8 @@ impl Touch {
                                     out.push(Event::PointerMoved(pos));
                                     p.mode = Mode::Look;
                                 }
-                            } else if in_direct || (elapsed >= HOLD && !p.moved_before_hold) {
-                                // Explicit direct_drag handle (slider/splitter/title bar), or
-                                // motionless hold >= HOLD followed by a drag from where it landed.
+                            } else if in_direct {
+                                // Explicit direct_drag handle (slider/splitter/title bar).
                                 out.push(Event::PointerMoved(p.start));
                                 out.push(button(p.start, PointerButton::Primary, true));
                                 out.push(Event::PointerMoved(pos));
@@ -891,6 +903,8 @@ impl Touch {
                                 out.push(wheel(pos - p.start, TouchPhase::Move));
                                 p.last_scroll_pos = pos;
                                 p.mode = Mode::Scroll;
+                                self.pending_wheel_end = false;
+                                ctx.request_repaint();
                             }
                         }
                     }
@@ -902,6 +916,7 @@ impl Touch {
                             // leaves the panel and never leaks wheel events into the 3D viewport.
                             out.push(Event::PointerMoved(p.start));
                             out.push(wheel(delta, TouchPhase::Move));
+                            ctx.request_repaint();
                         }
                     }
                     Mode::Look | Mode::Press => out.push(Event::PointerMoved(pos)),
@@ -989,9 +1004,11 @@ impl Touch {
                             // that started on the top ribbon or a side panel and drifted
                             // over the 3D viewport never flings wheel events into the camera.
                             self.fling = Some(Fling { pos: p.start, vel, last: now });
+                            ctx.request_repaint();
                         } else {
-                            out.push(wheel(Vec2::ZERO, TouchPhase::End));
+                            self.pending_wheel_end = true;
                             self.gone = true;
+                            ctx.request_repaint();
                         }
                     }
                     Mode::Look => {
@@ -1085,11 +1102,10 @@ impl Touch {
             out.push(wheel(step, TouchPhase::Move));
             if f.vel.length() < FLING_STOP {
                 self.fling = None;
-                out.push(wheel(Vec2::ZERO, TouchPhase::End));
-                out.push(Event::PointerGone);
-            } else {
-                ctx.request_repaint();
+                self.pending_wheel_end = true;
+                self.gone = true;
             }
+            ctx.request_repaint();
         }
     }
 
@@ -1150,6 +1166,12 @@ impl Touch {
     /// Whether the layer is rewriting events (not switched off).
     pub fn enabled(&self) -> bool {
         !self.off
+    }
+
+    /// Whether `Touch::filter` is actively rewriting touch events (enabled and
+    /// not bypassed by any remaining pre-switch `foreign` touches).
+    pub fn is_filtering(&self) -> bool {
+        !self.off && self.foreign.is_empty()
     }
 
     /// Whether touch camera rotation (`Mode::Look`) is locked off.
@@ -1280,6 +1302,9 @@ impl Touch {
             out.push(Event::PointerGone);
         }
         self.gone = false;
+        if std::mem::take(&mut self.pending_wheel_end) {
+            out.push(wheel(Vec2::ZERO, TouchPhase::End));
+        }
         if self.fling.take().is_some() {
             out.push(wheel(Vec2::ZERO, TouchPhase::End));
             out.push(Event::PointerGone);
@@ -1327,6 +1352,7 @@ impl Touch {
         self.stick = None;
         self.jump = None;
         self.fling = None;
+        self.pending_wheel_end = false;
         self.viewport_multi_lock = false;
         let play_ids: Vec<TouchId> = self
             .owners
@@ -1826,7 +1852,7 @@ mod tests {
     }
 
     #[test]
-    fn on_the_chrome_a_held_finger_that_moves_drags_from_where_it_landed() {
+    fn on_the_chrome_a_held_finger_that_moves_scrolls_unless_direct_drag() {
         let ctx = egui::Context::default();
         let mut t = Touch::default();
         let at = Pos2::new(10.0, 10.0);
@@ -1834,15 +1860,15 @@ mod tests {
         std::thread::sleep(HOLD + Duration::from_millis(20));
         run(&mut t, &ctx, vec![]);
         let out = run(&mut t, &ctx, vec![touch(1, TouchPhase::Move, Pos2::new(40.0, 10.0))]);
-        assert_eq!(buttons(&out), vec![(PointerButton::Primary, true)], "{out:?}");
-        assert!(matches!(out.first(), Some(Event::PointerMoved(p)) if *p == at), "{out:?}");
-        assert!(out.iter().any(|e| matches!(e, Event::PointerMoved(p) if *p == Pos2::new(40.0, 10.0))), "{out:?}");
-        assert!(!out.iter().any(|e| matches!(e, Event::MouseWheel { .. })), "{out:?}");
-        assert_eq!(t.mode(), Some(Mode::Press));
+        assert!(buttons(&out).is_empty(), "{out:?}");
+        assert!(out.iter().any(|e| matches!(e, Event::MouseWheel { phase: TouchPhase::Move, .. })), "{out:?}");
+        assert_eq!(t.mode(), Some(Mode::Scroll));
         let out = run(&mut t, &ctx, vec![touch(1, TouchPhase::End, Pos2::new(40.0, 10.0))]);
-        assert_eq!(buttons(&out), vec![(PointerButton::Primary, false)], "{out:?}");
+        assert!(!out.iter().any(|e| matches!(e, Event::MouseWheel { phase: TouchPhase::End, .. })), "{out:?}");
         assert!(!out.iter().any(|e| matches!(e, Event::PointerGone)), "{out:?}");
-        assert!(matches!(run(&mut t, &ctx, vec![]).first(), Some(Event::PointerGone)));
+        let next = run(&mut t, &ctx, vec![]);
+        assert!(matches!(next.first(), Some(Event::MouseWheel { phase: TouchPhase::End, .. })), "{next:?}");
+        assert!(next.iter().any(|e| matches!(e, Event::PointerGone)), "{next:?}");
     }
 
     #[test]

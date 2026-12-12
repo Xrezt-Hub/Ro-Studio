@@ -670,7 +670,11 @@ impl Widget for DragValue<'_> {
                 ui.set_cursor_icon(cursor_icon);
 
                 let mdelta = response.drag_delta();
-                let delta_points = mdelta.x - mdelta.y; // Increase to the right and up
+                let delta_points = if ui.input(|i| i.has_touch_screen()) {
+                    mdelta.x
+                } else {
+                    mdelta.x - mdelta.y // Increase to the right and up
+                };
 
                 let speed = if is_slow_speed { speed / 10.0 } else { speed };
 

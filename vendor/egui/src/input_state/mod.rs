@@ -846,7 +846,7 @@ impl InputState {
 
     /// True if we have ever received a touch event.
     pub fn has_touch_screen(&self) -> bool {
-        !self.touch_states.is_empty()
+        cfg!(target_os = "android") || !self.touch_states.is_empty()
     }
 
     /// Scans `events` for device IDs of touch devices we have not seen before,

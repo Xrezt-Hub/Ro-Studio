@@ -567,6 +567,7 @@ impl<'a> Popup<'a> {
             style,
         } = self;
 
+        let popup_layer_id = LayerId::new(kind.order(), id);
         if kind != PopupKind::Tooltip {
             ctx.pass_state_mut(|fs| {
                 fs.layers
@@ -575,7 +576,6 @@ impl<'a> Popup<'a> {
                     .open_popups
                     .insert(id)
             });
-            let popup_layer_id = LayerId::new(kind.order(), id);
             ctx.memory_mut(|m| m.areas_mut().register_popup_layer(popup_layer_id));
         }
 
@@ -624,11 +624,25 @@ impl<'a> Popup<'a> {
             }
         });
 
+        let scroll_interacted = ctx.data(|data| {
+            data.get_temp::<u64>(super::scroll_area::scroll_interaction_pass_id(
+                popup_layer_id,
+            )) == Some(ctx.cumulative_pass_nr())
+        });
+
         // If the popup was just opened with a click, we don't want to immediately close it again.
         if kind == PopupKind::Menu {
-            ctx.data_mut(|data| data.insert_temp(Self::scrollbar_click_id(id), scrollbar_clicked));
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    Self::scrollbar_click_id(id),
+                    scrollbar_clicked || scroll_interacted,
+                );
+            });
         }
-        let close_click = !scrollbar_clicked && was_open_last_frame && ctx.input(|i| i.pointer.any_click());
+        let close_click = !scrollbar_clicked
+            && !scroll_interacted
+            && was_open_last_frame
+            && ctx.input(|i| i.pointer.any_click());
 
         let closed_by_click = match close_behavior {
             PopupCloseBehavior::CloseOnClick => close_click,

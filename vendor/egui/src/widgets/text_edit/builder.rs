@@ -535,8 +535,8 @@ impl TextEdit<'_> {
         // dragging select text, or scroll the enclosing [`ScrollArea`] (if any)?
         // Since currently copying selected text in not supported on `eframe` web,
         // we prioritize touch-scrolling:
-        let allow_drag_to_select =
-            ui.input(|i| !i.has_touch_screen()) || ui.memory(|mem| mem.has_focus(id));
+        let allow_drag_to_select = ui.input(|i| !i.has_touch_screen())
+            || (multiline && ui.memory(|mem| mem.has_focus(id)));
 
         let sense = if interactive {
             if allow_drag_to_select {

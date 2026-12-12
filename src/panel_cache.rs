@@ -147,20 +147,22 @@ impl Editor {
             && !crate::explorer::explorer_drag_active(ctx)
             && ctx.input(|i| {
                 let area = area.expand(4.0);
+                let latest_inside = i.pointer.latest_pos().is_some_and(|p| area.contains(p));
                 let pointer_inside = if cfg!(target_os = "android") {
-                    i.pointer.any_down() && i.pointer.latest_pos().is_some_and(|p| area.contains(p))
+                    i.pointer.any_down() && latest_inside
                 } else {
-                    i.pointer.latest_pos().is_some_and(|p| area.contains(p))
+                    latest_inside
                 };
                 !pointer_inside
+                    && !(i.smooth_scroll_delta != egui::Vec2::ZERO && latest_inside)
                     && !(i.pointer.any_down()
                         && i.pointer.press_origin().is_some_and(|p| area.contains(p)))
                     && i.events.iter().all(|event| match event {
                         Event::PointerMoved(_)
                         | Event::MouseMoved(_)
                         | Event::PointerGone
-                        | Event::MouseWheel { .. }
                         | Event::Screenshot { .. } => true,
+                        Event::MouseWheel { .. } => !latest_inside,
                         Event::Touch { pos, .. } => !area.contains(*pos),
                         _ => false,
                     })

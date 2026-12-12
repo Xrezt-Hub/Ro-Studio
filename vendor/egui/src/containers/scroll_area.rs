@@ -13,6 +13,10 @@ use crate::{
     pos2, remap, remap_clamp,
 };
 
+pub(crate) fn scroll_interaction_pass_id(layer_id: crate::LayerId) -> Id {
+    Id::new(("__egui_scroll_interacted_layer", layer_id))
+}
+
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 struct ScrollingToTarget {
@@ -843,14 +847,21 @@ impl ScrollArea {
                 .as_ref()
                 .is_some_and(|response| response.dragged())
             {
-                for d in 0..2 {
-                    if direction_enabled[d] {
-                        ui.input(|input| {
-                            state.offset[d] -= input.pointer.delta()[d];
-                        });
-                        state.scroll_stuck_to_end[d] = false;
-                        state.offset_target[d] = None;
+                if ui.input(|i| i.pointer.is_decidedly_dragging()) {
+                    for d in 0..2 {
+                        if direction_enabled[d] {
+                            ui.input(|input| {
+                                state.offset[d] -= input.pointer.delta()[d];
+                            });
+                            state.scroll_stuck_to_end[d] = false;
+                            state.offset_target[d] = None;
+                        }
                     }
+                    let pass_nr = ui.ctx().cumulative_pass_nr();
+                    let layer_id = ui.layer_id();
+                    ui.ctx().data_mut(|data| {
+                        data.insert_temp(scroll_interaction_pass_id(layer_id), pass_nr);
+                    });
                 }
             } else {
                 // Apply the cursor velocity to the scroll area when the user releases the drag.
@@ -1402,6 +1413,14 @@ impl Prepared {
             let handle_rect = calculate_handle_rect(d, &state.offset);
 
             state.scroll_bar_interaction[d] = response.hovered() || response.dragged();
+
+            if response.clicked() || response.dragged() {
+                let pass_nr = ui.ctx().cumulative_pass_nr();
+                let layer_id = ui.layer_id();
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(scroll_interaction_pass_id(layer_id), pass_nr);
+                });
+            }
 
             if let Some(pointer_pos) = response.interact_pointer_pos() {
                 let scroll_start_offset_from_top_left = state.scroll_start_offset_from_top_left[d]
