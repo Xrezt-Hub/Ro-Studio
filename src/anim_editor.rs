@@ -232,6 +232,34 @@ struct AnimClipSnapshot {
     part_keyframes: Vec<PartKeyframe>,
 }
 
+/// Per-rig session snapshot cached when switching between multiple rigs in Workspace.
+/// Preserves unsaved tracks, keyframes, playhead time, and loop/priority settings.
+#[derive(Clone)]
+pub(crate) struct RigSessionSnapshot {
+    pub clip_ref: Option<Ref>,
+    pub selected_joint: Option<String>,
+    pub selected_kf_time: Option<f32>,
+    pub time: f32,
+    pub timeline_length: f32,
+    pub looping: bool,
+    pub priority: u32,
+    pub ping_pong: bool,
+    pub speed: f32,
+    pub fps: u32,
+    pub collapsed_joints: HashSet<String>,
+    pub locked_joints: HashSet<String>,
+    pub muted_joints: HashSet<String>,
+    pub pinned_ik_joints: HashSet<String>,
+    pub cam_keyframes: Vec<CamKeyframe>,
+    pub vfx_selected: Option<Ref>,
+    pub vfx_keyframes: Vec<VfxKeyframe>,
+    pub extra_part_refs: Vec<Ref>,
+    pub part_keyframes: Vec<PartKeyframe>,
+    undo_stack: Vec<AnimClipSnapshot>,
+    redo_stack: Vec<AnimClipSnapshot>,
+    clip_snapshot: Option<AnimClipSnapshot>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PartKeyframe {
     pub target: Ref,
@@ -279,6 +307,10 @@ pub struct AnimEditorState {
     selected_kf_time: Option<f32>,
     dragging_kf: Option<(Ref, f32, f32)>,
     pose_euler_cache: Option<(String, Vec3)>,
+
+    // Multi-rig session cache
+    pub(crate) clip_priority: u32,
+    pub(crate) rig_sessions: HashMap<Ref, RigSessionSnapshot>,
 
     // Playback state
     pub playing: bool,
@@ -475,6 +507,9 @@ impl Default for AnimEditorState {
             selected_kf_time: None,
             dragging_kf: None,
             pose_euler_cache: None,
+
+            clip_priority: 2,
+            rig_sessions: HashMap::new(),
 
             playing: false,
             looping: true,
@@ -839,6 +874,18 @@ fn detect_selected_rig(doc: &Document) -> Option<Ref> {
         if is_animatable_target(doc, sel) {
             return Some(sel);
         }
+    }
+    None
+}
+
+/// Returns the enclosing rig `Model` that owns `clip_r` (e.g. `Rig/AnimSaves/Clip`), if any.
+fn clip_owner_rig(doc: &Document, clip_r: Ref) -> Option<Ref> {
+    let mut cur = doc.dom.get_by_ref(clip_r).map(|i| i.parent()).unwrap_or(Ref::none());
+    while cur.is_some() {
+        if is_rig_model(doc, cur) {
+            return Some(cur);
+        }
+        cur = doc.dom.get_by_ref(cur).map(|i| i.parent()).unwrap_or(Ref::none());
     }
     None
 }
@@ -3564,13 +3611,151 @@ impl Editor {
         res
     }
 
+    /// Switches the active RuANIMATOR rig while snapshotting the outgoing rig's
+    /// unsaved tracks, keyframes, playhead time, and loop/priority settings into
+    /// `rig_sessions`, and restoring the target rig's cached session if one exists.
+    pub(crate) fn switch_active_rig(&mut self, target_rig: Ref) {
+        if self.ui.anim.rig_ref == Some(target_rig) {
+            return;
+        }
+        self.stop_anim_preview();
+
+        if let Some(prev_rig) = self.ui.anim.rig_ref {
+            if self.game.doc.exists(prev_rig) {
+                let active_clip = self.ui.anim.clip_ref.filter(|c| self.game.doc.exists(*c));
+                let priority = active_clip
+                    .and_then(|c| match self.game.doc.prop(c, "Priority") {
+                        Some(Variant::Enum(e)) => Some(e.to_u32()),
+                        _ => None,
+                    })
+                    .unwrap_or(self.ui.anim.clip_priority);
+                let clip_snapshot = active_clip.map(|c| self.capture_anim_snapshot(c));
+                let snapshot = RigSessionSnapshot {
+                    clip_ref: active_clip,
+                    selected_joint: self.ui.anim.selected_joint.clone(),
+                    selected_kf_time: self.ui.anim.selected_kf_time,
+                    time: self.ui.anim.time,
+                    timeline_length: self.ui.anim.timeline_length,
+                    looping: self.ui.anim.looping,
+                    priority,
+                    ping_pong: self.ui.anim.ping_pong,
+                    speed: self.ui.anim.speed,
+                    fps: self.ui.anim.fps,
+                    collapsed_joints: self.ui.anim.collapsed_joints.clone(),
+                    locked_joints: self.ui.anim.locked_joints.clone(),
+                    muted_joints: self.ui.anim.muted_joints.clone(),
+                    pinned_ik_joints: self.ui.anim.pinned_ik_joints.clone(),
+                    cam_keyframes: self.ui.anim.cam_keyframes.clone(),
+                    vfx_selected: self.ui.anim.vfx_selected,
+                    vfx_keyframes: self.ui.anim.vfx_keyframes.clone(),
+                    extra_part_refs: self.ui.anim.extra_part_refs.clone(),
+                    part_keyframes: self.ui.anim.part_keyframes.clone(),
+                    undo_stack: self.ui.anim.undo_stack.clone(),
+                    redo_stack: self.ui.anim.redo_stack.clone(),
+                    clip_snapshot,
+                };
+                self.ui.anim.rig_sessions.insert(prev_rig, snapshot);
+            }
+        }
+
+        self.ui.anim.rig_sessions.retain(|r, _| self.game.doc.exists(*r));
+        self.ui.anim.rig_ref = Some(target_rig);
+        self.ui.anim.dragging_kf = None;
+        self.ui.anim.graph_drag = None;
+        self.ui.anim.pose_euler_cache = None;
+        self.ui.anim.pose_slider_undo_pushed = false;
+        self.ui.anim.ping_pong_reverse = false;
+        self.ui.anim.play_reverse = false;
+        self.ui.anim.cached_clips = None;
+        self.ui.anim.cached_joints = None;
+        self.ui.anim.cached_kfs = None;
+        self.ui.anim.cached_tree = None;
+        self.ui.anim.cached_floor_y = None;
+        self.ui.anim.cached_rig_topo = None;
+        self.ui.anim.cached_compiled_clip = None;
+
+        if let Some(snap) = self.ui.anim.rig_sessions.remove(&target_rig) {
+            self.ui.anim.clip_ref = snap.clip_ref.filter(|c| self.game.doc.exists(*c));
+            self.ui.anim.selected_joint = snap.selected_joint;
+            self.ui.anim.selected_kf_time = snap.selected_kf_time;
+            self.ui.anim.time = snap.time;
+            self.ui.anim.timeline_length = snap.timeline_length;
+            self.ui.anim.looping = snap.looping;
+            self.ui.anim.clip_priority = snap.priority;
+            self.ui.anim.ping_pong = snap.ping_pong;
+            self.ui.anim.speed = snap.speed;
+            self.ui.anim.fps = snap.fps;
+            self.ui.anim.collapsed_joints = snap.collapsed_joints;
+            self.ui.anim.locked_joints = snap.locked_joints;
+            self.ui.anim.muted_joints = snap.muted_joints;
+            self.ui.anim.pinned_ik_joints = snap.pinned_ik_joints;
+            self.ui.anim.cam_keyframes = snap.cam_keyframes;
+            self.ui.anim.vfx_selected = snap.vfx_selected.filter(|r| self.game.doc.exists(*r));
+            self.ui.anim.vfx_keyframes = snap.vfx_keyframes;
+            self.ui.anim.extra_part_refs = snap
+                .extra_part_refs
+                .into_iter()
+                .filter(|r| self.game.doc.exists(*r))
+                .collect();
+            self.ui.anim.part_keyframes = snap.part_keyframes;
+            self.ui.anim.undo_stack = snap.undo_stack;
+            self.ui.anim.redo_stack = snap.redo_stack;
+            if let Some(cr) = self.ui.anim.clip_ref {
+                if self.ui.anim.anim_open {
+                    self.apply_live_pose(target_rig, cr);
+                }
+            } else if let Some(cs) = snap.clip_snapshot {
+                if self.game.doc.exists(cs.clip_ref) {
+                    self.ui.anim.clip_ref = Some(cs.clip_ref);
+                    let _ = self.restore_anim_snapshot(&cs);
+                }
+            }
+        } else {
+            self.ui.anim.clip_ref = None;
+            self.ui.anim.selected_joint = None;
+            self.ui.anim.selected_kf_time = None;
+            self.ui.anim.time = 0.0;
+            self.ui.anim.timeline_length = 2.0;
+            self.ui.anim.looping = true;
+            self.ui.anim.clip_priority = 2;
+            self.ui.anim.ping_pong = false;
+            self.ui.anim.collapsed_joints.clear();
+            self.ui.anim.locked_joints.clear();
+            self.ui.anim.muted_joints.clear();
+            self.ui.anim.pinned_ik_joints.clear();
+            self.ui.anim.cam_keyframes.clear();
+            self.ui.anim.vfx_selected = None;
+            self.ui.anim.vfx_keyframes.clear();
+            self.ui.anim.extra_part_refs.clear();
+            self.ui.anim.part_keyframes.clear();
+            self.ui.anim.undo_stack.clear();
+            self.ui.anim.redo_stack.clear();
+
+            let clips = self.anim_cached_clips(Some(target_rig));
+            let owned_clip = clips
+                .iter()
+                .find(|(c, _)| {
+                    let owner = clip_owner_rig(&self.game.doc, *c);
+                    owner.is_none() || owner == Some(target_rig)
+                })
+                .map(|(c, _)| *c);
+            if let Some(c) = owned_clip {
+                self.ui.anim.clip_ref = Some(c);
+                self.sync_timeline_to_clip(c);
+                if let Some(Variant::Bool(l)) = self.game.doc.prop(c, "Loop") {
+                    self.ui.anim.looping = l;
+                }
+                if let Some(Variant::Enum(p)) = self.game.doc.prop(c, "Priority") {
+                    self.ui.anim.clip_priority = p.to_u32();
+                }
+            }
+        }
+    }
+
     fn sync_anim_selection(&mut self) {
         if let Some(sel_rig) = self.anim_detect_selected_rig_cached() {
             if self.ui.anim.rig_ref != Some(sel_rig) {
-                self.stop_anim_preview();
-                self.ui.anim.rig_ref = Some(sel_rig);
-                self.ui.anim.clip_ref = None;
-                self.ui.anim.selected_joint = None;
+                self.switch_active_rig(sel_rig);
             }
         } else if self
             .ui
@@ -3579,17 +3764,31 @@ impl Editor {
             .is_none_or(|r| !self.game.doc.exists(r) || !is_animatable_target(&self.game.doc, r))
         {
             let rigs = self.anim_cached_rigs();
-            self.ui.anim.rig_ref = rigs.first().map(|(r, _)| *r);
+            if let Some((r, _)) = rigs.first() {
+                self.switch_active_rig(*r);
+            } else {
+                self.ui.anim.rig_ref = None;
+            }
         }
 
         if let Some(rig_r) = self.ui.anim.rig_ref {
             if self.ui.anim.clip_ref.is_none_or(|c| !self.game.doc.exists(c)) {
                 let clips = self.anim_cached_clips(Some(rig_r));
-                if let Some((c, _)) = clips.first() {
-                    self.ui.anim.clip_ref = Some(*c);
-                    self.sync_timeline_to_clip(*c);
-                    if let Some(Variant::Bool(l)) = self.game.doc.prop(*c, "Loop") {
+                let owned_clip = clips
+                    .iter()
+                    .find(|(c, _)| {
+                        let owner = clip_owner_rig(&self.game.doc, *c);
+                        owner.is_none() || owner == Some(rig_r)
+                    })
+                    .map(|(c, _)| *c);
+                if let Some(c) = owned_clip {
+                    self.ui.anim.clip_ref = Some(c);
+                    self.sync_timeline_to_clip(c);
+                    if let Some(Variant::Bool(l)) = self.game.doc.prop(c, "Loop") {
                         self.ui.anim.looping = l;
+                    }
+                    if let Some(Variant::Enum(p)) = self.game.doc.prop(c, "Priority") {
+                        self.ui.anim.clip_priority = p.to_u32();
                     }
                 }
             }
@@ -4473,9 +4672,7 @@ impl Editor {
         }
         if let Some(rr) = owner_rig {
             if self.ui.anim.rig_ref != Some(rr) {
-                self.stop_anim_preview();
-                self.ui.anim.rig_ref = Some(rr);
-                self.ui.anim.selected_joint = None;
+                self.switch_active_rig(rr);
             }
         }
         self.ui.anim.clip_ref = Some(clip_r);
@@ -4485,6 +4682,9 @@ impl Editor {
         self.sync_timeline_to_clip(clip_r);
         if let Some(Variant::Bool(l)) = self.game.doc.prop(clip_r, "Loop") {
             self.ui.anim.looping = l;
+        }
+        if let Some(Variant::Enum(p)) = self.game.doc.prop(clip_r, "Priority") {
+            self.ui.anim.clip_priority = p.to_u32();
         }
         if let Some(rr) = self.ui.anim.rig_ref.filter(|r| self.game.doc.exists(*r)) {
             if self.ui.anim.selected_joint.is_none() {
@@ -6115,10 +6315,9 @@ impl Editor {
                         .show_ui(ui, |ui| {
                             for (r, name) in rig_entries.iter() {
                                 if ui.selectable_label(self.ui.anim.rig_ref == Some(*r), name).clicked() {
-                                    self.stop_anim_preview();
-                                    self.ui.anim.rig_ref = Some(*r);
-                                    self.ui.anim.clip_ref = None;
-                                    self.ui.anim.selected_joint = None;
+                                    self.switch_active_rig(*r);
+                                    self.game.doc.selection = vec![*r];
+                                    self.ui.anim.cached_sel_rig = None;
                                 }
                             }
                         });
@@ -7181,7 +7380,9 @@ impl Editor {
                 .show_ui(ui, |ui| {
                     for (r, name) in rigs.iter() {
                         if ui.selectable_label(self.ui.anim.rig_ref == Some(*r), name).clicked() {
-                            self.ui.anim.rig_ref = Some(*r);
+                            self.switch_active_rig(*r);
+                            self.game.doc.selection = vec![*r];
+                            self.ui.anim.cached_sel_rig = None;
                         }
                     }
                 });
@@ -9325,9 +9526,7 @@ impl Editor {
     /// hijacks playback back to an unrelated selected BasePart (e.g. Baseplate) on the next UI frame.
     fn mcp_bind_anim_rig(&mut self, rig_r: Ref) {
         if self.ui.anim.rig_ref != Some(rig_r) {
-            self.stop_anim_preview();
-            self.ui.anim.rig_ref = Some(rig_r);
-            self.ui.anim.selected_joint = None;
+            self.switch_active_rig(rig_r);
         }
         self.game.doc.selection = vec![rig_r];
         self.ui.anim.cached_sel_rig = None;
@@ -12186,6 +12385,7 @@ mod tests {
             "trash", "zoom-out", "zoom-in", "arrows-maximize",
             "flag", "diamond-filled", "chevron-right", "chevron-down",
             "eye", "eye-off", "lock", "lock-open", "x",
+            "360", "hand-move", "focus-2", "pin", "pinned",
         ] {
             assert!(ti::has(icon), "Missing Tabler vector icon: {icon}");
         }
@@ -13290,5 +13490,134 @@ mod tests {
         let expected = Vec3::new(6.0, 2.5, 2.0);
         assert!((mp - expected).length() < 1e-4, "mp={mp:?}");
         assert!((overlay_p - expected).length() < 1e-4, "overlay_p={overlay_p:?}");
+    }
+
+    #[test]
+    fn multi_rig_switch_preserves_unsaved_keyframes_playhead_tracks_and_settings() {
+        let ctx = egui::Context::default();
+        let mut app = crate::app::RoStudioApp::new_in(
+            &ctx,
+            None,
+            None,
+            None,
+            crate::app::Harness::interactive(),
+            false,
+        );
+        let ed = &mut app.ed;
+
+        // Create two distinct R6 rigs in Workspace: RigA and RigB
+        let rig_a = match ed.mcp_call("create_rig_r6", &serde_json::json!({ "name": "RigA" })) {
+            crate::mcp::Step::Done(res) => {
+                assert!(!res.is_error, "{}", res.summary());
+                find_all_rigs(&ed.game.doc)
+                    .into_iter()
+                    .find(|(_, n)| n == "RigA")
+                    .map(|(r, _)| r)
+                    .expect("RigA created")
+            }
+            _ => panic!("expected immediate Step::Done"),
+        };
+        let rig_b = match ed.mcp_call("create_rig_r6", &serde_json::json!({ "name": "RigB" })) {
+            crate::mcp::Step::Done(res) => {
+                assert!(!res.is_error, "{}", res.summary());
+                find_all_rigs(&ed.game.doc)
+                    .into_iter()
+                    .find(|(_, n)| n == "RigB")
+                    .map(|(r, _)| r)
+                    .expect("RigB created")
+            }
+            _ => panic!("expected immediate Step::Done"),
+        };
+        assert_ne!(rig_a, rig_b);
+
+        // Bind RigA, create clip, add unsaved keyframes, custom playhead, loop/priority, and camera track
+        ed.ui.anim.anim_open = true;
+        ed.switch_active_rig(rig_a);
+        ed.create_new_clip(rig_a);
+        let clip_a = ed.ui.anim.clip_ref.expect("RigA clip created");
+        ed.ui.anim.looping = false;
+        ed.ui.anim.clip_priority = 4; // Action3
+        ed.game.doc.set_props(
+            "Configure RigA clip",
+            vec![
+                (clip_a, ustr("Loop"), Variant::Bool(false)),
+                (clip_a, ustr("Priority"), Variant::Enum(Enum::from_u32(4))),
+            ],
+            None,
+        );
+        ed.ui.anim.time = 0.0;
+        ed.commit_joint_pose_edit(
+            rig_a,
+            "Right Arm",
+            Xform::from_orientation_deg(Vec3::ZERO, Vec3::new(35.0, 0.0, 0.0)),
+        );
+        ed.ui.anim.time = 0.75;
+        ed.commit_joint_pose_edit(
+            rig_a,
+            "Right Arm",
+            Xform::from_orientation_deg(Vec3::ZERO, Vec3::new(75.0, 0.0, 0.0)),
+        );
+        ed.ui.anim.cam_keyframes.push(CamKeyframe {
+            time: 0.75,
+            pos: Vec3::new(1.0, 2.0, 3.0),
+            yaw: 0.5,
+            pitch: -0.2,
+            fov: 65.0,
+        });
+        assert_eq!(read_keyframes(&ed.game.doc, clip_a).len(), 2);
+
+        // Switch RigA -> RigB
+        ed.switch_active_rig(rig_b);
+        assert_eq!(ed.ui.anim.rig_ref, Some(rig_b));
+        assert!(ed.ui.anim.rig_sessions.contains_key(&rig_a), "RigA session must be snapshotted");
+        assert!(ed.ui.anim.clip_ref.is_none(), "RigB must not hijack RigA's AnimSaves clip");
+        assert!(ed.ui.anim.cam_keyframes.is_empty(), "RigA camera track must not leak into RigB");
+        assert!((ed.ui.anim.time - 0.0).abs() < 1e-4);
+
+        // Create and edit RigB's own clip with distinct keyframes, playhead, and settings
+        ed.create_new_clip(rig_b);
+        let clip_b = ed.ui.anim.clip_ref.expect("RigB clip created");
+        assert_ne!(clip_a, clip_b);
+        ed.ui.anim.looping = true;
+        ed.ui.anim.clip_priority = 1; // Movement
+        ed.game.doc.set_props(
+            "Configure RigB clip",
+            vec![
+                (clip_b, ustr("Loop"), Variant::Bool(true)),
+                (clip_b, ustr("Priority"), Variant::Enum(Enum::from_u32(1))),
+            ],
+            None,
+        );
+        ed.ui.anim.time = 0.4;
+        ed.commit_joint_pose_edit(
+            rig_b,
+            "Left Arm",
+            Xform::from_orientation_deg(Vec3::ZERO, Vec3::new(-50.0, 0.0, 0.0)),
+        );
+
+        // Switch RigB -> RigA: verify RigA's unsaved keyframes, playhead, loop/priority, and tracks are restored
+        ed.switch_active_rig(rig_a);
+        assert_eq!(ed.ui.anim.rig_ref, Some(rig_a));
+        assert_eq!(ed.ui.anim.clip_ref, Some(clip_a));
+        assert!((ed.ui.anim.time - 0.75).abs() < 1e-4, "RigA playhead must be preserved, got {}", ed.ui.anim.time);
+        assert!(!ed.ui.anim.looping, "RigA loop=false must be preserved");
+        assert_eq!(ed.ui.anim.clip_priority, 4, "RigA priority=4 must be preserved");
+        assert_eq!(ed.ui.anim.cam_keyframes.len(), 1, "RigA camera track must be preserved");
+        assert!(ed.can_anim_undo(), "RigA undo history must be preserved across rig switches");
+        let kfs_a = read_keyframes(&ed.game.doc, clip_a);
+        assert_eq!(kfs_a.len(), 2, "RigA unsaved keyframes must remain intact");
+        let eval_a = evaluate_single_joint(&kfs_a, 0.75, "Right Arm", Some("Right Shoulder"));
+        assert!(
+            (eval_a.orientation_deg().x - 75.0).abs() < 1.0,
+            "RigA Right Arm pose at t=0.75 must be preserved, got {:?}",
+            eval_a.orientation_deg()
+        );
+
+        // Switch back RigA -> RigB: verify RigB's state was also preserved
+        ed.switch_active_rig(rig_b);
+        assert_eq!(ed.ui.anim.clip_ref, Some(clip_b));
+        assert!((ed.ui.anim.time - 0.4).abs() < 1e-4, "RigB playhead must be preserved, got {}", ed.ui.anim.time);
+        assert!(ed.ui.anim.looping, "RigB loop=true must be preserved");
+        assert_eq!(ed.ui.anim.clip_priority, 1, "RigB priority=1 must be preserved");
     }
 }

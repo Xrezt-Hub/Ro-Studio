@@ -320,7 +320,7 @@ const STORED: &[(&str, &str, VariantType, &str, &str)] = &[
     ("ScreenGui", "IgnoresTitleBarReservation", VariantType::Bool, "", "false"),
     ("UIBlur", "Color", VariantType::Color3, "", "Color3.new(1, 1, 1)"),
     ("UIBlur", "Enabled", VariantType::Bool, "", "true"),
-    ("UIBlur", "Strength", VariantType::Enum, "UIBlurStrength", "Enum.UIBlurStrength.Heavy"),
+    ("UIBlur", "Strength", VariantType::Enum, "UIBlurStrength", "Enum.UIBlurStrength.Light"),
     ("UIBlur", "Transparency", VariantType::Float32, "", "0"),
     ("UIDragDetector", "Selectable", VariantType::Bool, "", "true"),
     ("InputBinding", "Deadzone", VariantType::NumberRange, "", "NumberRange.new(0.1, 1)"),

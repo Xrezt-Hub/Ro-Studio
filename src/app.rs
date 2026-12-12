@@ -1123,6 +1123,7 @@ impl Editor {
 
     pub fn set_document(&mut self, doc: Document) {
         self.reset_cloud_save_dialogs();
+        self.unlock_camera();
         self.ui.anim.clear_transient_caches();
 
         self.autosave.pending_recovery = None;
@@ -4024,12 +4025,210 @@ impl Editor {
         Some(b)
     }
 
-    pub fn focus_selection(&mut self) {
-        self.game.scene.sync(&mut self.game.doc);
-        match self.selection_bounds() {
-            Some((mn, mx)) => self.game.cam.frame((mn + mx) * 0.5, (mx - mn).length() * 0.5),
-            None => self.warn("Select a part to focus on"),
+    fn part_live_aabb(&self, r: Ref) -> Option<(Vec3, Vec3)> {
+        let inst = self.game.doc.dom.get_by_ref(r)?;
+        if !rostudio_core::doc::is_a(&inst.class, "BasePart") && self.game.scene.get(r).is_none() {
+            return None;
         }
+        let xf = match self.game.doc.prop(r, "CFrame") {
+            Some(rbx_dom_weak::types::Variant::CFrame(cf)) => {
+                rostudio_core::math::Xform::from_cframe(&cf)
+            }
+            _ => self.game.scene.get(r)?.xf,
+        };
+        let size = match self.game.doc.prop(r, "Size") {
+            Some(rbx_dom_weak::types::Variant::Vector3(v)) => Vec3::new(v.x, v.y, v.z),
+            _ => self.game.scene.get(r).map(|sp| sp.size).unwrap_or(Vec3::ONE),
+        };
+        if !xf.pos.is_finite() || !size.is_finite() {
+            return None;
+        }
+        let h = size.abs() * 0.5;
+        let rot = xf.rot;
+        let ext = Vec3::new(
+            rot.x_axis.x.abs() * h.x + rot.y_axis.x.abs() * h.y + rot.z_axis.x.abs() * h.z,
+            rot.x_axis.y.abs() * h.x + rot.y_axis.y.abs() * h.y + rot.z_axis.y.abs() * h.z,
+            rot.x_axis.z.abs() * h.x + rot.y_axis.z.abs() * h.y + rot.z_axis.z.abs() * h.z,
+        );
+        if !ext.is_finite() {
+            return None;
+        }
+        Some((xf.pos - ext, xf.pos + ext))
+    }
+
+    fn instance_world_aabb(&self, r: Ref) -> Option<(Vec3, Vec3)> {
+        let inst = self.game.doc.dom.get_by_ref(r)?;
+        if inst.class == "Attachment" {
+            let parent_r = inst.parent();
+            let parent_xf = match self.game.doc.prop(parent_r, "CFrame") {
+                Some(rbx_dom_weak::types::Variant::CFrame(cf)) => {
+                    rostudio_core::math::Xform::from_cframe(&cf)
+                }
+                _ => self.game.scene.get(parent_r)?.xf,
+            };
+            let local_xf = match self.game.doc.prop(r, "CFrame") {
+                Some(rbx_dom_weak::types::Variant::CFrame(cf)) => {
+                    rostudio_core::math::Xform::from_cframe(&cf)
+                }
+                _ => rostudio_core::math::Xform {
+                    pos: Vec3::ZERO,
+                    rot: glam::Mat3::IDENTITY,
+                },
+            };
+            let world = rostudio_core::math::cf_mul(&parent_xf, &local_xf);
+            if !world.pos.is_finite() {
+                return None;
+            }
+            let ext = Vec3::splat(0.75);
+            return Some((world.pos - ext, world.pos + ext));
+        }
+
+        let mut bounds = self.part_live_aabb(r);
+        for d in self.game.doc.dom.descendants_of(r) {
+            if let Some((mn, mx)) = self.part_live_aabb(d.referent()) {
+                bounds = Some(match bounds {
+                    Some((bmn, bmx)) => (bmn.min(mn), bmx.max(mx)),
+                    None => (mn, mx),
+                });
+            }
+        }
+        if bounds.is_some() {
+            return bounds;
+        }
+        if inst.class == "Model" {
+            if let Some(rbx_dom_weak::types::Variant::OptionalCFrame(Some(cf))) =
+                self.game.doc.prop(r, "WorldPivotData")
+            {
+                let pos = rostudio_core::math::Xform::from_cframe(&cf).pos;
+                if pos.is_finite() {
+                    let ext = Vec3::splat(1.0);
+                    return Some((pos - ext, pos + ext));
+                }
+            }
+        }
+        None
+    }
+
+    fn instance_world_bounds(&self, r: Ref) -> Option<(Vec3, f32)> {
+        let (mn, mx) = self.instance_world_aabb(r)?;
+        let center = (mn + mx) * 0.5;
+        let radius = ((mx - mn).length() * 0.5).max(0.5);
+        (center.is_finite() && radius.is_finite()).then_some((center, radius))
+    }
+
+    fn preferred_camera_target_ref(&self) -> Option<Ref> {
+        self.game
+            .doc
+            .selection
+            .iter()
+            .copied()
+            .find(|&r| self.instance_world_aabb(r).is_some())
+            .or_else(|| {
+                if self.ui.anim.anim_open {
+                    self.ui
+                        .anim
+                        .active_rig_ref()
+                        .filter(|&r| self.instance_world_aabb(r).is_some())
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn focus_camera_on_selection(&mut self) {
+        self.game.scene.sync(&mut self.game.doc);
+        let mut combined: Option<(Vec3, Vec3)> = None;
+        for &r in &self.game.doc.selection {
+            if let Some((mn, mx)) = self.instance_world_aabb(r) {
+                combined = Some(match combined {
+                    Some((bmn, bmx)) => (bmn.min(mn), bmx.max(mx)),
+                    None => (mn, mx),
+                });
+            }
+        }
+        let target_ref = self.preferred_camera_target_ref();
+        let bounds = combined
+            .map(|(mn, mx)| ((mn + mx) * 0.5, ((mx - mn).length() * 0.5).max(0.5)))
+            .or_else(|| target_ref.and_then(|r| self.instance_world_bounds(r)));
+        if let Some((center, radius)) = bounds {
+            if self.is_camera_locked() {
+                if let Some(r) = target_ref {
+                    self.ui.camera_lock_target = Some(r);
+                }
+                self.game.cam.frame(center, radius);
+                self.game.cam.mode = rostudio_render::camera::CameraMode::Orbit;
+                self.game.cam.locked = true;
+            } else {
+                self.game.cam.frame(center, radius);
+                self.game.cam.mode = rostudio_render::camera::CameraMode::Orbit;
+            }
+        } else {
+            self.warn("Select a part to focus on");
+        }
+    }
+
+    pub fn toggle_camera_lock(&mut self) {
+        if self.is_camera_locked() {
+            self.unlock_camera();
+            return;
+        }
+        self.game.scene.sync(&mut self.game.doc);
+        let Some(r) = self.preferred_camera_target_ref() else {
+            self.warn("Select a part or model to lock camera onto");
+            return;
+        };
+        if let Some((center, radius)) = self.instance_world_bounds(r) {
+            self.game.cam.frame(center, radius);
+            self.game.cam.mode = rostudio_render::camera::CameraMode::Orbit;
+            self.game.cam.locked = true;
+            self.ui.camera_lock_target = Some(r);
+            self.ui.anim.orbit_mode = true;
+        }
+    }
+
+    pub fn unlock_camera(&mut self) {
+        self.ui.camera_lock_target = None;
+        self.game.cam.locked = false;
+    }
+
+    pub fn is_camera_locked(&self) -> bool {
+        self.game.cam.locked && self.ui.camera_lock_target.is_some()
+    }
+
+    pub fn can_focus_or_lock_camera(&self) -> bool {
+        self.preferred_camera_target_ref().is_some()
+    }
+
+    pub fn sync_locked_camera(&mut self) {
+        if !self.game.cam.locked {
+            if self.ui.camera_lock_target.is_some() {
+                self.ui.camera_lock_target = None;
+            }
+            return;
+        }
+        let Some(target) = self.ui.camera_lock_target else {
+            self.game.cam.locked = false;
+            return;
+        };
+        if self.game.doc.dom.get_by_ref(target).is_none() {
+            self.unlock_camera();
+            return;
+        }
+        if self.ui.anim.anim_open
+            && self.ui.anim.cam_track_preview
+            && !self.ui.anim.cam_keyframes.is_empty()
+        {
+            return;
+        }
+        if let Some((center, _)) = self.instance_world_bounds(target) {
+            self.game.cam.set_lock_target_pos(center);
+        } else {
+            self.unlock_camera();
+        }
+    }
+
+    pub fn focus_selection(&mut self) {
+        self.focus_camera_on_selection();
     }
 
     /// Frames everything except huge baseplates.
@@ -4244,7 +4443,7 @@ impl Editor {
                     self.explorer.renaming = Some((r, name));
                 }
             }
-            "focus" => self.focus_selection(),
+            "focus" => self.focus_camera_on_selection(),
             "focus_props_filter" => self.ui.panel_requests.push((Tab::Properties, Some(true))),
             "audio_preview" => {
                 if self.game.play.is_none() && self.game.doc.selection.len() == 1 {
@@ -8238,68 +8437,45 @@ impl Editor {
     /// finger landing on it stays egui's (`Zones::ui`, src/touch_input.rs).
     /// Returns whether it was tapped.
     pub fn play_stop_button(&mut self, ui: &mut egui::Ui) -> bool {
-        use egui::{Rect, Stroke};
-        const SQUARE: f32 = 16.0;
         let mut pressed = self.stop_pressed;
         let hit = self.play_top_right_button(ui, 0, "play_full_stop", "Stop (Shift+F5)", &mut pressed, |painter, r| {
-            let square = Rect::from_center_size(r.center(), egui::vec2(SQUARE, SQUARE));
-            let pal = theme::current();
-            painter.rect_filled(square, 2.0, pal.danger);
-            painter.rect_stroke(square, 2.0, Stroke::new(1.0, pal.text_on_accent.gamma_multiply(0.8)), egui::StrokeKind::Outside);
+            rostudio_engine::ti::paint(
+                painter,
+                egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
+                "player-stop-filled",
+                egui::Color32::from_rgb(0xF8, 0x71, 0x71),
+            );
         });
         self.stop_pressed = pressed;
         hit
     }
 
-    /// Beside Stop, the way between the two places a played game is shown
-    /// (`play_full_exit`): over a filled screen (`full`) a Studio button —
-    /// a window glyph — puts the game back in the dock's 3D view, with the
-    /// Output, Explorer, plugin widgets and the ribbon's Stop around it
-    /// (the phone's Studio around a game, which Play Fills the Screen hid);
-    /// in that view (View > Play Fills the Screen on, `viewport_ui`) a Fill
-    /// the Screen button — four corners — takes the game back over the
-    /// window. Returns whether it was tapped.
+    /// Beside Stop, toggles between filled-screen playtest and docked Studio view.
+    /// Uses original Ro-Studio Tabler icons with crisp Obsidian high-contrast colors.
     pub fn play_full_button(&mut self, ui: &mut egui::Ui, full: bool) -> bool {
-        use egui::{Pos2, Rect, Stroke};
         let mut pressed = self.full_pressed;
         let (id, tip) = if full {
             ("play_full_studio", "Studio around the game (Output, Explorer, plugins; View > Play Fills the Screen)")
         } else {
             ("play_full_fill", "Fill the screen with the game")
         };
-        // (the Stop button's slot in a filled screen; the dock's view has
-        // the ribbon's Stop, so this one takes the corner)
         let slot = if full { 1 } else { 0 };
         let hit = self.play_top_right_button(ui, slot, id, tip, &mut pressed, |painter, r| {
-            let fg = theme::current().text_on_accent.gamma_multiply(0.9);
-            let stroke = Stroke::new(2.0, fg);
-            let c = r.center();
-            if full {
-                // A window: its frame and title bar.
-                let w = Rect::from_center_size(c, egui::vec2(18.0, 15.0));
-                painter.rect_stroke(w, 2.0, stroke, egui::StrokeKind::Inside);
-                painter.rect_filled(Rect::from_min_max(w.min, Pos2::new(w.max.x, w.min.y + 4.0)), 1.0, fg);
-            } else {
-                // Four corners of a screen.
-                let h = egui::vec2(9.0, 8.0);
-                let arm = 5.0;
-                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
-                    let corner = Pos2::new(c.x + sx * h.x, c.y + sy * h.y);
-                    painter.line_segment([corner, Pos2::new(corner.x - sx * arm, corner.y)], stroke);
-                    painter.line_segment([corner, Pos2::new(corner.x, corner.y - sy * arm)], stroke);
-                }
-            }
+            let icon = if full { "layout-dashboard" } else { "maximize" };
+            rostudio_engine::ti::paint(
+                painter,
+                egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
+                icon,
+                egui::Color32::from_rgb(0xF4, 0xF5, 0xF8),
+            );
         });
         self.full_pressed = pressed;
         hit
     }
 
     /// One of the top-right buttons over a played game, in `slot` (0 at the
-    /// right edge, 1 beside it …): drawn as one of Roblox's top-bar
-    /// IconButtons (iconBase under `glyph`), after the view so it is over
-    /// the game's GUIs and the menu's shield; a finger landing on it stays
-    /// egui's (`Zones::ui`, src/touch_input.rs). `pressed` is the button's
-    /// own press memory. Returns whether it was tapped.
+    /// right edge, 1 beside it …): styled in Ro-Studio's Obsidian AMOLED
+    /// translucent circle with crisp hairline border and high-contrast icon.
     fn play_top_right_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -8309,7 +8485,7 @@ impl Editor {
         pressed: &mut bool,
         glyph: impl FnOnce(&egui::Painter, egui::Rect),
     ) -> bool {
-        use egui::{Pos2, Rect};
+        use egui::{Color32, Pos2, Rect, Stroke, StrokeKind};
         if !self.game.is_playing() {
             return false;
         }
@@ -8320,9 +8496,9 @@ impl Editor {
         const BAR_H: f32 = mech::GUI_TOP_INSET; // TopBarHeight
         const BUTTON: f32 = 44.0; // TopBarButtonHeight
         const BUTTON_PAD: f32 = 2.0; // TopBarButtonPadding
-        const GAP: f32 = 12.0; // between the bar's buttons (TopBar Constants Padding)
-        const TOP_MARGIN: f32 = BAR_H - BUTTON - 2.0 * BUTTON_PAD; // TopBarTopMargin
-        const SIDE: f32 = 16.0; // ScreenSideOffset
+        const GAP: f32 = 12.0; // between the bar's buttons
+        const TOP_MARGIN: f32 = BAR_H - BUTTON - 2.0 * BUTTON_PAD;
+        const SIDE: f32 = 16.0;
         let [_, raw_t, raw_r, _] = rostudio_engine::runtime::domains::gui_input::device_safe_insets();
         let win = ui.ctx().viewport_rect();
         let st = (win.min.y + raw_t - rect.min.y).max(0.0);
@@ -8330,21 +8506,12 @@ impl Editor {
         let y = rect.min.y + TOP_MARGIN.max(st) + (BAR_H - TOP_MARGIN - BUTTON) * 0.5;
         let x = rect.max.x - SIDE.max(sr) - BUTTON - slot as f32 * (BUTTON + GAP);
         let r = Rect::from_min_size(Pos2::new(x, y), egui::vec2(BUTTON, BUTTON));
-        // Register an expanded hit rect in BOTH `ui` and `direct_drag` so the
-        // touch layer starts `Mode::Press` immediately on TouchPhase::Start
-        // instead of waiting in `Mode::Pending` (where a slow frame > LONG_PRESS
-        // turns a Stop tap into a right-click, or slight finger drift turns it
-        // into a scroll and leaves the user stuck in playtest).
         let touch_rect = r.expand(6.0);
         self.game.touch.zones.ui.push(touch_rect);
         self.game.touch.zones.direct_drag.push(touch_rect);
         let resp = ui.interact(r, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
         let painter = ui.painter_at(rect);
         const RADIUS: f32 = BUTTON * 0.5;
-        let pal = theme::current();
-        painter.rect_filled(r, RADIUS, pal.overlay_scrim);
-        glyph(&painter, r);
-        // IconButton's StateOverlay: darker while pressed, highlight while hovered.
         let hit_rect = r.expand(8.0);
         let (released, at, any_down, touch_end_on) = ui.input(|i| {
             let touch_end = i.events.iter().any(|e| {
@@ -8356,11 +8523,16 @@ impl Editor {
             (i.pointer.any_released(), i.pointer.interact_pos(), i.pointer.any_down(), touch_end)
         });
         let down_on = resp.is_pointer_button_down_on();
-        if down_on {
-            painter.rect_filled(r, RADIUS, pal.overlay_scrim.gamma_multiply(0.6));
+        let (fill, border) = if down_on {
+            (Color32::from_rgba_unmultiplied(36, 39, 54, 245), Color32::from_rgb(0x4A, 0x51, 0x6D))
         } else if resp.hovered() {
-            painter.rect_filled(r, RADIUS, pal.hover.gamma_multiply(0.35));
-        }
+            (Color32::from_rgba_unmultiplied(28, 30, 40, 232), Color32::from_rgb(0x3B, 0x41, 0x58))
+        } else {
+            (Color32::from_rgba_unmultiplied(17, 18, 24, 215), Color32::from_rgb(0x2A, 0x2D, 0x3D))
+        };
+        painter.rect_filled(r, RADIUS, fill);
+        painter.rect_stroke(r, RADIUS, Stroke::new(1.0, border), StrokeKind::Inside);
+        glyph(&painter, r);
         // A click, or a press on it let go over it: egui's click needs the
         // release within 0.8 s and 6 points of the press, and a game's long
         // frame (a phone loading one) or a finger that rests on the button

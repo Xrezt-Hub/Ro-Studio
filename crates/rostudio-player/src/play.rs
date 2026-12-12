@@ -1374,6 +1374,12 @@ impl Game {
             .unwrap_or(0);
         rostudio_engine::runtime::domains::data::PLAY_UNIVERSE
             .store(universe, std::sync::atomic::Ordering::Relaxed);
+        let ds_storage_key = rostudio_engine::runtime::domains::data::storage_key_for_place(
+            universe,
+            self.doc.path.as_deref(),
+            &self.doc.title,
+        );
+        rostudio_engine::runtime::domains::data::set_play_storage_key(ds_storage_key);
         if rostudio_engine::runtime::domains::data::local_mode_for(universe) && universe != 0 {
             self.push_log(
                 rostudio_core::log::Level::Warn,
@@ -1861,6 +1867,15 @@ impl Game {
             }
             self.server_front();
             self.fire_player_removing();
+            // Run server DataModel:BindToClose callbacks with a bounded timeout
+            // before tearing down the playtest Luau VM, then flush local DataStores.
+            self.with_side(Side::Server, |rt, _, _| {
+                rostudio_engine::runtime::domains::data::run_bind_to_close(
+                    rt,
+                    std::time::Duration::from_secs(3),
+                );
+                rostudio_engine::runtime::domains::data::flush_local_datastores(&rt.lua);
+            });
             // The Play DataModels' plugin copies unload with them, the
             // client's first (measured in Studio: PlayClient, then PlayServer).
             let n_clients = self.play.as_ref().map(|s| s.clients.len()).unwrap_or(0);

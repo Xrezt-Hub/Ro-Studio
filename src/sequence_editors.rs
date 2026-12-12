@@ -242,6 +242,18 @@ fn responsive_modal_layout(ctx: &egui::Context, desktop_body: Vec2) -> (bool, f3
     (compact, title_h, total, top_left)
 }
 
+fn seq_button(ui: &mut egui::Ui, rect: Rect, label: &str, enabled: bool) -> bool {
+    if enabled {
+        return button(ui, rect, label);
+    }
+    let pal = crate::studio_ui::theme::current();
+    let p = ui.painter();
+    p.rect_filled(rect, 4.0, pal.panel_alt);
+    p.rect_stroke(rect, 4.0, Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
+    p.text(rect.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(UI_FONT), pal.text_dim);
+    false
+}
+
 // ============================================================ ColorSequenceDialog
 
 pub struct ColorSequenceDialog {
@@ -366,9 +378,43 @@ impl ColorSequenceDialog {
                     img.pixels[y * w + x] = Color32::from_rgb(c[0], c[1], c[2]);
                 }
             }
-            self.texture = Some(ctx.load_texture("cseq_hsv_field", img, egui::TextureOptions::NEAREST));
+            self.texture = Some(ctx.load_texture("cseq_hsv_field", img, egui::TextureOptions::LINEAR));
         }
         self.texture.as_ref().map(|t| t.id()).unwrap_or_default()
+    }
+
+    fn commit_pending_edits(&mut self) -> bool {
+        let mut changed = false;
+        if let Some((idx, txt)) = self.edit.take() {
+            if idx == 6 {
+                if let Some(c) = parse_hex(&txt) {
+                    if c != c3_to_u8(self.keypoints[self.selected].color) {
+                        self.set_selected_rgb(c);
+                        changed = true;
+                    }
+                }
+            } else if let Ok(v) = txt.trim().parse::<i32>() {
+                let rgb = c3_to_u8(self.keypoints[self.selected].color);
+                match idx {
+                    0 => self.set_selected_hsv(v, self.hsv.1, self.hsv.2),
+                    1 => self.set_selected_hsv(self.hsv.0, v, self.hsv.2),
+                    2 => self.set_selected_hsv(self.hsv.0, self.hsv.1, v),
+                    _ => {
+                        let mut c = rgb;
+                        c[(idx - 3).min(2)] = v.clamp(0, 255) as u8;
+                        self.set_selected_rgb(c);
+                    }
+                }
+                changed = true;
+            }
+        }
+        if let Some(tt) = self.time_edit.take() {
+            if let Ok(v) = tt.trim().parse::<f32>() {
+                self.move_selected_time(v);
+                changed = true;
+            }
+        }
+        changed
     }
 }
 
@@ -384,7 +430,8 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
         .order(egui::Order::Foreground)
         .fixed_pos(ctx.content_rect().min)
         .show(ctx, |ui| {
-            let (_, _) = ui.allocate_exact_size(ctx.content_rect().size(), Sense::click_and_drag());
+            let (rect, _) = ui.allocate_exact_size(ctx.content_rect().size(), Sense::click_and_drag());
+            ui.painter().rect_filled(rect, 0.0, crate::studio_ui::theme::current().overlay_scrim);
         });
     let backdrop_layer = backdrop.response.layer_id;
 
@@ -428,7 +475,18 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
             let bar = Rect::from_min_size(o + Vec2::new(pad, 8.0), Vec2::new(body_sz.x - pad * 2.0, bar_h));
             sunken(&p, bar);
             paint_color_gradient(&p, bar, &d.keypoints);
+            p.rect_stroke(bar, 2.0, Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+            // Active stop vertical guide across gradient bar
+            let sel_x = bar.min.x + d.keypoints[d.selected].time.clamp(0.0, 1.0) * bar.width();
+            p.line_segment([Pos2::new(sel_x, bar.min.y + 1.0), Pos2::new(sel_x, bar.max.y - 1.0)], Stroke::new(2.5, Color32::from_black_alpha(150)));
+            p.line_segment([Pos2::new(sel_x, bar.min.y + 1.0), Pos2::new(sel_x, bar.max.y - 1.0)], Stroke::new(1.2, Color32::WHITE));
             let bar_resp = ui.interact(bar, ui.id().with("cseq_bar"), Sense::click());
+            if bar_resp.hovered() && d.keypoints.len() < MAX_KEYPOINTS {
+                if let Some(hpos) = bar_resp.hover_pos() {
+                    let hx = hpos.x.clamp(bar.min.x + 1.0, bar.max.x - 1.0);
+                    p.line_segment([Pos2::new(hx, bar.min.y + 2.0), Pos2::new(hx, bar.max.y - 2.0)], Stroke::new(1.0, pal.accent.gamma_multiply(0.8)));
+                }
+            }
             if bar_resp.clicked() {
                 if let Some(pos) = bar_resp.interact_pointer_pos() {
                     let t = ((pos.x - bar.min.x) / bar.width()).clamp(0.0, 1.0);
@@ -486,7 +544,12 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
                     Stroke::NONE,
                 ));
                 p.rect_filled(pin, 3.0, c3_to_color32(k.color));
-                p.rect_stroke(pin, 3.0, Stroke::new(if sel { 2.0 } else { 1.0 }, border), egui::StrokeKind::Outside);
+                if sel {
+                    p.rect_stroke(pin, 3.0, Stroke::new(1.0, pal.canvas), egui::StrokeKind::Inside);
+                    p.rect_stroke(pin, 3.0, Stroke::new(2.0, pal.accent), egui::StrokeKind::Outside);
+                } else {
+                    p.rect_stroke(pin, 3.0, Stroke::new(1.0, border), egui::StrokeKind::Outside);
+                }
             }
 
             let footer_h = 28.0;
@@ -693,7 +756,9 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
             let bw_del = if compact { 50.0 } else { 72.0 };
             let bw_rev = if compact { 56.0 } else { 68.0 };
             let bw_rst = if compact { 48.0 } else { 60.0 };
-            if button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_add, footer_h)), if compact { "+ Stop" } else { "+ Add Stop" }) {
+            let can_add = d.keypoints.len() < MAX_KEYPOINTS;
+            let can_del = !is_endpoint && d.keypoints.len() > 2;
+            if seq_button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_add, footer_h)), if compact { "+ Stop" } else { "+ Add Stop" }, can_add) {
                 let next_i = (d.selected + 1).min(d.keypoints.len() - 1);
                 let prev_i = if next_i == d.selected { d.selected.saturating_sub(1) } else { d.selected };
                 let mid = (d.keypoints[prev_i].time + d.keypoints[next_i].time) * 0.5;
@@ -702,7 +767,7 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
                 }
             }
             bx += bw_add + 5.0;
-            if button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_del, footer_h)), if compact { "Del" } else { "Delete" }) {
+            if seq_button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_del, footer_h)), if compact { "Del" } else { "Delete" }, can_del) {
                 if d.delete_selected() {
                     dirty = true;
                 }
@@ -726,13 +791,9 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
                 dirty = true;
             }
 
-            let ok_w = 68.0;
+            let ok_w = if compact { 58.0 } else { 68.0 };
             if primary_button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - pad - ok_w * 2.0 - 8.0, fy), Vec2::new(ok_w, footer_h)), "OK") {
-                if let Some((6, ref t)) = d.edit {
-                    if let Some(c) = parse_hex(t) {
-                        d.set_selected_rgb(c);
-                    }
-                }
+                d.commit_pending_edits();
                 out = ColorSeqOut::Ok(d.sequence());
             }
             if button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - pad - ok_w, fy), Vec2::new(ok_w, footer_h)), "Cancel") {
@@ -740,16 +801,24 @@ pub fn color_sequence_dialog_ui(ctx: &egui::Context, d: &mut ColorSequenceDialog
             }
         });
 
-    if matches!(out, ColorSeqOut::None) && dirty {
-        out = ColorSeqOut::Changed(d.sequence());
-    }
     if !consumed_key && frame > d.opened_frame && d.edit.is_none() && d.time_edit.is_none() && matches!(out, ColorSeqOut::None) {
-        let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+        let (esc, enter, del) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            )
+        });
         if esc {
             out = ColorSeqOut::Cancel;
         } else if enter {
             out = ColorSeqOut::Ok(d.sequence());
+        } else if del && d.delete_selected() {
+            dirty = true;
         }
+    }
+    if matches!(out, ColorSeqOut::None) && dirty {
+        out = ColorSeqOut::Changed(d.sequence());
     }
     out
 }
@@ -842,6 +911,28 @@ impl NumberSequenceDialog {
         true
     }
 
+    fn insert_midpoint(&mut self) -> bool {
+        if self.keypoints.len() >= MAX_KEYPOINTS || self.keypoints.len() < 2 {
+            return false;
+        }
+        let next_i = (self.selected + 1).min(self.keypoints.len() - 1);
+        let prev_i = if next_i == self.selected { self.selected.saturating_sub(1) } else { self.selected };
+        let mid = ((self.keypoints[prev_i].time + self.keypoints[next_i].time) * 0.5).clamp(0.001, 0.999);
+        let (v, env) = eval_number_seq(&self.keypoints, mid);
+        let pos = self.keypoints.partition_point(|k| k.time < mid).clamp(1, self.keypoints.len() - 1);
+        self.keypoints.insert(
+            pos,
+            NumberSequenceKeypoint::new(
+                mid,
+                v.clamp(self.spec.min_v, self.spec.max_v),
+                if self.spec.allow_envelope { env.max(0.0) } else { 0.0 },
+            ),
+        );
+        self.selected = pos;
+        self.edit_field = None;
+        true
+    }
+
     fn delete_selected(&mut self) -> bool {
         let last = self.keypoints.len() - 1;
         if self.selected == 0 || self.selected == last || self.keypoints.len() <= 2 {
@@ -851,6 +942,25 @@ impl NumberSequenceDialog {
         self.selected = self.selected.min(self.keypoints.len() - 1);
         self.edit_field = None;
         true
+    }
+
+    fn commit_pending_edit(&mut self) -> bool {
+        let Some((fi, buf)) = self.edit_field.take() else {
+            return false;
+        };
+        if let Ok(nv) = buf.trim().parse::<f32>() {
+            match fi {
+                0 => self.move_selected(nv, self.keypoints[self.selected].value),
+                1 => self.move_selected(self.keypoints[self.selected].time, nv),
+                _ => {
+                    if self.spec.allow_envelope {
+                        self.keypoints[self.selected].envelope = nv.max(0.0);
+                    }
+                }
+            }
+            return true;
+        }
+        false
     }
 }
 
@@ -865,7 +975,8 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
         .order(egui::Order::Foreground)
         .fixed_pos(ctx.content_rect().min)
         .show(ctx, |ui| {
-            let (_, _) = ui.allocate_exact_size(ctx.content_rect().size(), Sense::click_and_drag());
+            let (rect, _) = ui.allocate_exact_size(ctx.content_rect().size(), Sense::click_and_drag());
+            ui.painter().rect_filled(rect, 0.0, crate::studio_ui::theme::current().overlay_scrim);
         });
     let backdrop_layer = backdrop.response.layer_id;
 
@@ -888,8 +999,8 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
             p.rect_filled(title, top_round, pal.bar);
             p.line_segment([title.left_bottom(), title.right_bottom()], Stroke::new(1.0, pal.divider));
             let title_text = match &d.attr_key {
-                Some(k) => format!("Number Sequence — {k}"),
-                None => format!("Number Sequence — {}", d.prop),
+                Some(k) => format!("Number Sequence — {k} (Keypoint {}/{})", d.selected + 1, d.keypoints.len()),
+                None => format!("Number Sequence — {} (Keypoint {}/{})", d.prop, d.selected + 1, d.keypoints.len()),
             };
             p.text(title.center(), egui::Align2::CENTER_CENTER, title_text, font.clone(), pal.text);
             let close_hit = Rect::from_center_size(Pos2::new(title.max.x - title_h * 0.5, title.center().y), Vec2::splat(title_h));
@@ -900,11 +1011,20 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
             }
             p.rect_stroke(full, 8.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
 
-            // 2D curve canvas sized dynamically to fit above fields & footer
-            let canvas_h = (body_sz.y - 108.0).clamp(110.0, 210.0);
-            let canvas = Rect::from_min_size(o + Vec2::new(42.0, 12.0), Vec2::new(body_sz.x - 58.0, canvas_h));
+            let pad = if compact { 10.0 } else { 14.0 };
+            let footer_h = 28.0;
+            let fy = o.y + body_sz.y - footer_h - 8.0;
+            let field_h = 22.0;
+            let ry = fy - field_h - 10.0;
+            let canvas_top = o.y + 10.0;
+            let canvas_h = (ry - canvas_top - 20.0).clamp(96.0, 210.0);
+            let canvas = Rect::from_min_size(
+                Pos2::new(o.x + 42.0, canvas_top),
+                Vec2::new((body_sz.x - 42.0 - pad).max(160.0), canvas_h),
+            );
+            let canvas_bg = if pal.is_light { pal.input_bg } else { pal.canvas };
+            p.rect_filled(canvas, 4.0, canvas_bg);
             sunken(&p, canvas);
-            p.rect_filled(canvas, 2.0, pal.input_bg);
 
             let min_v = d.spec.min_v;
             let span = (d.spec.max_v - min_v).max(1e-4);
@@ -920,62 +1040,120 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
                 (t, v)
             };
 
-            // Grid & Y labels
+            let cp = ui.painter_at(canvas);
+            // Grid, Y labels, and X time labels
             for i in 0..=4 {
                 let f = i as f32 / 4.0;
                 let y = canvas.max.y - f * canvas.height();
-                p.line_segment([Pos2::new(canvas.min.x, y), Pos2::new(canvas.max.x, y)], Stroke::new(1.0, pal.border_subtle));
+                cp.line_segment([Pos2::new(canvas.min.x, y), Pos2::new(canvas.max.x, y)], Stroke::new(1.0, pal.border_subtle));
                 let val = d.spec.min_v + f * span;
-                p.text(Pos2::new(canvas.min.x - 6.0, y), egui::Align2::RIGHT_CENTER, fmt_num(val as f64), FontId::proportional(10.5), pal.text_muted);
+                p.text(Pos2::new(canvas.min.x - 6.0, y), egui::Align2::RIGHT_CENTER, fmt_num(val as f64), FontId::proportional(10.0), pal.text_muted);
                 let x = canvas.min.x + f * canvas.width();
-                p.line_segment([Pos2::new(x, canvas.min.y), Pos2::new(x, canvas.max.y)], Stroke::new(1.0, pal.border_subtle));
+                cp.line_segment([Pos2::new(x, canvas.min.y), Pos2::new(x, canvas.max.y)], Stroke::new(1.0, pal.border_subtle));
+                if !compact || i % 2 == 0 {
+                    let align = if i == 0 {
+                        egui::Align2::LEFT_TOP
+                    } else if i == 4 {
+                        egui::Align2::RIGHT_TOP
+                    } else {
+                        egui::Align2::CENTER_TOP
+                    };
+                    p.text(Pos2::new(x, canvas.max.y + 3.0), align, fmt_num(f as f64), FontId::proportional(10.0), pal.text_dim);
+                }
             }
 
-            // Envelope band
+            // Subtle area fill under curve
+            if d.keypoints.len() >= 2 {
+                let fill_col = pal.accent.gamma_multiply(0.10);
+                let mut area_mesh = egui::Mesh::default();
+                for w in d.keypoints.windows(2) {
+                    let p0 = map(w[0].time, w[0].value);
+                    let p1 = map(w[1].time, w[1].value);
+                    let base = area_mesh.vertices.len() as u32;
+                    area_mesh.colored_vertex(p0, fill_col);
+                    area_mesh.colored_vertex(p1, fill_col);
+                    area_mesh.colored_vertex(Pos2::new(p1.x, canvas.max.y), Color32::TRANSPARENT);
+                    area_mesh.colored_vertex(Pos2::new(p0.x, canvas.max.y), Color32::TRANSPARENT);
+                    area_mesh.add_triangle(base, base + 1, base + 2);
+                    area_mesh.add_triangle(base, base + 2, base + 3);
+                }
+                cp.add(Shape::mesh(area_mesh));
+            }
+
+            // Envelope band + crisp boundary strokes
             if d.spec.allow_envelope && d.keypoints.iter().any(|k| k.envelope > 1e-4) {
                 let mut mesh = egui::Mesh::default();
+                let env_fill = pal.accent_soft.gamma_multiply(0.55);
                 for w in d.keypoints.windows(2) {
                     let base = mesh.vertices.len() as u32;
-                    mesh.colored_vertex(map(w[0].time, w[0].value + w[0].envelope), pal.accent_soft);
-                    mesh.colored_vertex(map(w[1].time, w[1].value + w[1].envelope), pal.accent_soft);
-                    mesh.colored_vertex(map(w[1].time, w[1].value - w[1].envelope), pal.accent_soft);
-                    mesh.colored_vertex(map(w[0].time, w[0].value - w[0].envelope), pal.accent_soft);
+                    mesh.colored_vertex(map(w[0].time, w[0].value + w[0].envelope), env_fill);
+                    mesh.colored_vertex(map(w[1].time, w[1].value + w[1].envelope), env_fill);
+                    mesh.colored_vertex(map(w[1].time, w[1].value - w[1].envelope), env_fill);
+                    mesh.colored_vertex(map(w[0].time, w[0].value - w[0].envelope), env_fill);
                     mesh.add_triangle(base, base + 1, base + 2);
                     mesh.add_triangle(base, base + 2, base + 3);
                 }
-                p.add(Shape::mesh(mesh));
+                cp.add(Shape::mesh(mesh));
+                let env_stroke = Stroke::new(1.0, pal.accent.gamma_multiply(0.45));
+                let top_pts: Vec<Pos2> = d.keypoints.iter().map(|k| map(k.time, k.value + k.envelope)).collect();
+                let bot_pts: Vec<Pos2> = d.keypoints.iter().map(|k| map(k.time, k.value - k.envelope)).collect();
+                cp.add(Shape::line(top_pts, env_stroke));
+                cp.add(Shape::line(bot_pts, env_stroke));
             }
 
             // Curve polyline
             let pts: Vec<Pos2> = d.keypoints.iter().map(|k| map(k.time, k.value)).collect();
-            p.add(Shape::line(pts, Stroke::new(2.0, pal.accent)));
+            cp.add(Shape::line(pts, Stroke::new(2.2, pal.accent)));
+
+            // Helper for selected keypoint's envelope handle screen positions
+            let env_handles = |sk: NumberSequenceKeypoint| -> (Pos2, Pos2) {
+                let node_pt = map(sk.time, sk.value);
+                let mut top_h = map(sk.time, sk.value + sk.envelope);
+                let mut bot_h = map(sk.time, sk.value - sk.envelope);
+                if (node_pt.y - top_h.y).abs() < 11.0 {
+                    top_h.y = (node_pt.y - 11.0).max(canvas.min.y + 4.0);
+                }
+                if (bot_h.y - node_pt.y).abs() < 11.0 {
+                    bot_h.y = (node_pt.y + 11.0).min(canvas.max.y - 4.0);
+                }
+                (top_h, bot_h)
+            };
 
             // Pointer interaction on canvas
+            let node_hit_r = if compact { 24.0 } else { 18.0 };
+            let env_hit_r = if compact { 18.0 } else { 14.0 };
             let canvas_hit = canvas.expand(8.0);
             crate::color_editors::push_modal_direct_drag(ctx, canvas_hit);
             let cresp = ui.interact(canvas_hit, ui.id().with("nseq_canvas"), Sense::click_and_drag());
             if cresp.drag_started() || cresp.clicked() {
                 if let Some(pos) = cresp.interact_pointer_pos() {
-                    let mut hit: Option<(usize, DragPart)> = d
-                        .keypoints
-                        .iter()
-                        .enumerate()
-                        .min_by(|(_, a), (_, b)| {
-                            let da = (map(a.time, a.value) - pos).length();
-                            let db = (map(b.time, b.value) - pos).length();
-                            da.total_cmp(&db)
-                        })
-                        .filter(|(_, k)| (map(k.time, k.value) - pos).length() <= 18.0)
-                        .map(|(i, _)| (i, DragPart::Node));
-                    if hit.is_none() && d.spec.allow_envelope {
+                    let mut hit: Option<(usize, DragPart)> = None;
+                    // Check selected keypoint's envelope handles first if pointer is closer to them than the node
+                    if d.spec.allow_envelope {
                         let sk = d.keypoints[d.selected];
-                        let top_h = map(sk.time, sk.value + sk.envelope);
-                        let bot_h = map(sk.time, sk.value - sk.envelope);
-                        if (pos - top_h).length() <= 14.0 {
+                        let node_pt = map(sk.time, sk.value);
+                        let (top_h, bot_h) = env_handles(sk);
+                        let dn = (pos - node_pt).length();
+                        let dt = (pos - top_h).length();
+                        let db = (pos - bot_h).length();
+                        if dt <= env_hit_r && dt < dn {
                             hit = Some((d.selected, DragPart::EnvTop));
-                        } else if (pos - bot_h).length() <= 14.0 {
+                        } else if db <= env_hit_r && db < dn {
                             hit = Some((d.selected, DragPart::EnvBot));
                         }
+                    }
+                    if hit.is_none() {
+                        hit = d
+                            .keypoints
+                            .iter()
+                            .enumerate()
+                            .min_by(|(_, a), (_, b)| {
+                                let da = (map(a.time, a.value) - pos).length();
+                                let db = (map(b.time, b.value) - pos).length();
+                                da.total_cmp(&db)
+                            })
+                            .filter(|(_, k)| (map(k.time, k.value) - pos).length() <= node_hit_r)
+                            .map(|(i, _)| (i, DragPart::Node));
                     }
                     if let Some((idx, part)) = hit {
                         d.selected = idx;
@@ -1011,27 +1189,73 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
                 d.dragging = None;
             }
 
+            // Draw visual envelope handles for selected keypoint
+            if d.spec.allow_envelope {
+                let sk = d.keypoints[d.selected];
+                let (top_h, bot_h) = env_handles(sk);
+                let dragging_env = matches!(d.dragging, Some((_, DragPart::EnvTop | DragPart::EnvBot)));
+                p.line_segment([top_h, bot_h], Stroke::new(1.0, pal.accent.gamma_multiply(0.55)));
+                for (hpt, part) in [(top_h, DragPart::EnvTop), (bot_h, DragPart::EnvBot)] {
+                    let active_h = matches!(d.dragging, Some((_, dp)) if dp == part);
+                    let r = if active_h { 5.0 } else { 4.0 };
+                    let diamond = vec![
+                        Pos2::new(hpt.x, hpt.y - r),
+                        Pos2::new(hpt.x + r, hpt.y),
+                        Pos2::new(hpt.x, hpt.y + r),
+                        Pos2::new(hpt.x - r, hpt.y),
+                    ];
+                    let fill = if active_h || dragging_env { pal.accent } else { pal.panel };
+                    p.add(Shape::convex_polygon(diamond, fill, Stroke::new(1.2, pal.accent)));
+                }
+            }
+
             // Draw keypoint nodes
             for (i, k) in d.keypoints.iter().enumerate() {
                 let pt = map(k.time, k.value);
                 let sel = i == d.selected;
                 let node_fill = if sel { pal.accent } else if pal.is_light { pal.panel } else { pal.text };
                 let node_stroke = if pal.is_light { pal.border_strong } else { pal.canvas };
-                p.circle_filled(pt, if sel { 6.5 } else { 5.0 }, node_fill);
-                p.circle_stroke(pt, if sel { 6.5 } else { 5.0 }, Stroke::new(1.5, node_stroke));
+                if sel {
+                    p.circle_filled(pt, 10.0, pal.accent.gamma_multiply(0.22));
+                }
+                p.circle_filled(pt, if sel { 6.5 } else { 4.8 }, node_fill);
+                p.circle_stroke(pt, if sel { 6.5 } else { 4.8 }, Stroke::new(1.5, node_stroke));
             }
 
-            // Selected keypoint Time / Value / Envelope numeric fields
-            let ry = canvas.max.y + 18.0;
+            // Live coordinate badge while dragging
+            if d.dragging.is_some() {
+                let sk = d.keypoints[d.selected];
+                let badge_txt = if d.spec.allow_envelope {
+                    format!("t: {}  v: {}  ±{}", fmt_num(sk.time as f64), fmt_num(sk.value as f64), fmt_num(sk.envelope as f64))
+                } else {
+                    format!("t: {}  v: {}", fmt_num(sk.time as f64), fmt_num(sk.value as f64))
+                };
+                let bfont = FontId::proportional(10.5);
+                let galley = p.layout_no_wrap(badge_txt, bfont, pal.text);
+                let bw = galley.size().x + 12.0;
+                let bh = galley.size().y + 6.0;
+                let br = Rect::from_min_size(Pos2::new(canvas.max.x - bw - 6.0, canvas.min.y + 6.0), Vec2::new(bw, bh));
+                p.rect_filled(br, 4.0, pal.bar.gamma_multiply(0.92));
+                p.rect_stroke(br, 4.0, Stroke::new(1.0, pal.border_strong), egui::StrokeKind::Inside);
+                p.galley(Pos2::new(br.min.x + 6.0, br.min.y + 3.0), galley, pal.text);
+            }
+
+            // Selected keypoint Time / Value / Envelope numeric fields (responsive 3-column layout)
             let is_end = d.selected == 0 || d.selected + 1 == d.keypoints.len();
+            let row_w = (body_sz.x - pad * 2.0).max(200.0);
+            let col_gap = 8.0;
+            let col_w = (row_w - col_gap * 2.0) / 3.0;
             let fields: [(&str, f32, f32, bool); 3] = [
-                ("Time:", 54.0, d.keypoints[d.selected].time, is_end),
-                ("Value:", 178.0, d.keypoints[d.selected].value, false),
-                ("Envelope:", 320.0, d.keypoints[d.selected].envelope, !d.spec.allow_envelope),
+                ("Time:", 38.0, d.keypoints[d.selected].time, is_end),
+                ("Value:", 42.0, d.keypoints[d.selected].value, false),
+                ("Env:", 34.0, d.keypoints[d.selected].envelope, !d.spec.allow_envelope),
             ];
-            for (fi, (lbl, x, val, ro)) in fields.iter().enumerate() {
-                let r = Rect::from_min_size(Pos2::new(o.x + *x, ry), Vec2::new(66.0, 22.0));
-                p.text(Pos2::new(r.min.x - 5.0, r.center().y), egui::Align2::RIGHT_CENTER, *lbl, font.clone(), pal.text);
+            for (fi, (lbl, lbl_w, val, ro)) in fields.iter().enumerate() {
+                let cx0 = o.x + pad + fi as f32 * (col_w + col_gap);
+                let box_x = cx0 + *lbl_w;
+                let box_w = (col_w - *lbl_w).max(46.0);
+                let r = Rect::from_min_size(Pos2::new(box_x, ry), Vec2::new(box_w, field_h));
+                p.text(Pos2::new(r.min.x - 4.0, r.center().y), egui::Align2::RIGHT_CENTER, *lbl, font.clone(), if *ro { pal.text_dim } else { pal.text });
                 p.rect_filled(r, 4.0, pal.input_bg);
                 p.rect_stroke(r, 4.0, Stroke::new(1.0, pal.border_subtle), egui::StrokeKind::Inside);
                 let s_val = fmt_num(*val as f64);
@@ -1049,15 +1273,9 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
                     if resp.has_focus() {
                         d.edit_field = Some((fi, buf.clone()));
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                            if let Ok(nv) = buf.trim().parse::<f32>() {
-                                match fi {
-                                    0 => d.move_selected(nv, d.keypoints[d.selected].value),
-                                    1 => d.move_selected(d.keypoints[d.selected].time, nv),
-                                    _ => d.keypoints[d.selected].envelope = nv.max(0.0),
-                                }
+                            if d.commit_pending_edit() {
                                 dirty = true;
                             }
-                            d.edit_field = None;
                             resp.surrender_focus();
                             consumed_key = true;
                         } else if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1067,55 +1285,73 @@ pub fn number_sequence_dialog_ui(ctx: &egui::Context, d: &mut NumberSequenceDial
                         }
                     }
                     if resp.lost_focus() {
-                        if let Ok(nv) = buf.trim().parse::<f32>() {
-                            match fi {
-                                0 => d.move_selected(nv, d.keypoints[d.selected].value),
-                                1 => d.move_selected(d.keypoints[d.selected].time, nv),
-                                _ => d.keypoints[d.selected].envelope = nv.max(0.0),
-                            }
-                            dirty = true;
-                        }
                         if matches!(d.edit_field, Some((idx, _)) if idx == fi) {
-                            d.edit_field = None;
+                            d.edit_field = Some((fi, buf));
+                            if d.commit_pending_edit() {
+                                dirty = true;
+                            }
                         }
                     }
                 }
             }
 
-            // Action & footer buttons
-            let fy = o.y + body_sz.y - 36.0;
-            if button(ui, Rect::from_min_size(Pos2::new(o.x + 16.0, fy), Vec2::new(82.0, 28.0)), "Delete Stop") {
+            // Action & footer buttons (responsive)
+            let mut bx = o.x + pad;
+            let bw_add = if compact { 60.0 } else { 82.0 };
+            let bw_del = if compact { 52.0 } else { 78.0 };
+            let bw_rst = if compact { 52.0 } else { 64.0 };
+            let can_add = d.keypoints.len() < MAX_KEYPOINTS;
+            let can_del = !is_end && d.keypoints.len() > 2;
+            if seq_button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_add, footer_h)), if compact { "+ Point" } else { "+ Add Point" }, can_add) {
+                if d.insert_midpoint() {
+                    dirty = true;
+                }
+            }
+            bx += bw_add + 6.0;
+            if seq_button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_del, footer_h)), if compact { "Del" } else { "Delete" }, can_del) {
                 if d.delete_selected() {
                     dirty = true;
                 }
             }
-            if button(ui, Rect::from_min_size(Pos2::new(o.x + 106.0, fy), Vec2::new(72.0, 28.0)), "Reset") {
+            bx += bw_del + 6.0;
+            if button(ui, Rect::from_min_size(Pos2::new(bx, fy), Vec2::new(bw_rst, footer_h)), "Reset") {
                 let v = 0.0_f32.clamp(d.spec.min_v, d.spec.max_v);
                 d.keypoints = vec![
                     NumberSequenceKeypoint::new(0.0, v, 0.0),
                     NumberSequenceKeypoint::new(1.0, v, 0.0),
                 ];
                 d.selected = 0;
+                d.edit_field = None;
                 dirty = true;
             }
-            if primary_button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - 166.0, fy), Vec2::new(72.0, 28.0)), "OK") {
+            let ok_w = if compact { 60.0 } else { 72.0 };
+            if primary_button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - pad - ok_w * 2.0 - 8.0, fy), Vec2::new(ok_w, footer_h)), "OK") {
+                d.commit_pending_edit();
                 out = NumberSeqOut::Ok(d.sequence());
             }
-            if button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - 86.0, fy), Vec2::new(72.0, 28.0)), "Cancel") {
+            if button(ui, Rect::from_min_size(Pos2::new(o.x + body_sz.x - pad - ok_w, fy), Vec2::new(ok_w, footer_h)), "Cancel") {
                 out = NumberSeqOut::Cancel;
             }
         });
 
-    if matches!(out, NumberSeqOut::None) && dirty {
-        out = NumberSeqOut::Changed(d.sequence());
-    }
     if !consumed_key && frame > d.opened_frame && d.edit_field.is_none() && matches!(out, NumberSeqOut::None) {
-        let (esc, enter) = ctx.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+        let (esc, enter, del) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::Escape),
+                i.key_pressed(egui::Key::Enter),
+                i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace),
+            )
+        });
         if esc {
             out = NumberSeqOut::Cancel;
         } else if enter {
             out = NumberSeqOut::Ok(d.sequence());
+        } else if del && d.delete_selected() {
+            dirty = true;
         }
+    }
+    if matches!(out, NumberSeqOut::None) && dirty {
+        out = NumberSeqOut::Changed(d.sequence());
     }
     out
 }

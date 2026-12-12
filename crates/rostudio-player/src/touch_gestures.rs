@@ -134,6 +134,9 @@ pub struct Gestures {
     long_press: bool,
     /// The group panned, pinched or turned: none of its fingers taps.
     gestured: bool,
+    /// When true, two-finger rotation gestures (`Gesture::Rotate`) are locked
+    /// off. Persists across frame ticks, ghost-finger pruning, and gesture restarts.
+    rotation_locked: bool,
 }
 
 const SPEED_WINDOW: Duration = Duration::from_millis(100);
@@ -270,27 +273,38 @@ impl Gestures {
                         self.gestured = true;
                         out.push(Gesture::Pinch { positions: self.positions(), scale, velocity: v, state, gpe: self.gpe() });
                     }
-                    let a1 = angle(a, b);
-                    let mut d = a1 - self.rotate.prev;
-                    while d > 180.0 {
-                        d -= 360.0;
-                    }
-                    while d < -180.0 {
-                        d += 360.0;
-                    }
-                    self.rotate.prev = a1;
-                    self.rotate.total += d;
-                    if self.rotate.on || self.rotate.total.abs() > ROTATE_SLOP_DEG {
-                        let v = match self.rotate.last {
-                            Some((t0, r0)) if now > t0 => (self.rotate.total - r0) / now.duration_since(t0).as_secs_f32().max(1e-3),
-                            _ => self.rotate.velocity,
-                        };
-                        self.rotate.velocity = v;
-                        self.rotate.last = Some((now, self.rotate.total));
-                        let state = if self.rotate.on { Phase::Change } else { Phase::Begin };
-                        self.rotate.on = true;
-                        self.gestured = true;
-                        out.push(Gesture::Rotate { positions: self.positions(), rotation: self.rotate.total, velocity: v, state, gpe: self.gpe() });
+                    if !self.rotation_locked {
+                        let a1 = angle(a, b);
+                        let mut d = a1 - self.rotate.prev;
+                        while d > 180.0 {
+                            d -= 360.0;
+                        }
+                        while d < -180.0 {
+                            d += 360.0;
+                        }
+                        self.rotate.prev = a1;
+                        self.rotate.total += d;
+                        if self.rotate.on || self.rotate.total.abs() > ROTATE_SLOP_DEG {
+                            let v = match self.rotate.last {
+                                Some((t0, r0)) if now > t0 => (self.rotate.total - r0) / now.duration_since(t0).as_secs_f32().max(1e-3),
+                                _ => self.rotate.velocity,
+                            };
+                            self.rotate.velocity = v;
+                            self.rotate.last = Some((now, self.rotate.total));
+                            let state = if self.rotate.on { Phase::Change } else { Phase::Begin };
+                            self.rotate.on = true;
+                            self.gestured = true;
+                            out.push(Gesture::Rotate { positions: self.positions(), rotation: self.rotate.total, velocity: v, state, gpe: self.gpe() });
+                        }
+                    } else if self.rotate.on {
+                        out.push(Gesture::Rotate {
+                            positions: self.positions(),
+                            rotation: self.rotate.total,
+                            velocity: 0.0,
+                            state: Phase::End,
+                            gpe: self.gpe(),
+                        });
+                        self.rotate = Rotate::default();
                     }
                 }
             }
@@ -394,6 +408,16 @@ impl Gestures {
     /// Once a frame: a finger held still long enough begins a long press.
     pub fn tick(&mut self, now: Instant) -> Vec<Gesture> {
         let mut out = Vec::new();
+        if self.rotation_locked && self.rotate.on {
+            out.push(Gesture::Rotate {
+                positions: self.positions(),
+                rotation: self.rotate.total,
+                velocity: 0.0,
+                state: Phase::End,
+                gpe: self.gpe(),
+            });
+            self.rotate = Rotate::default();
+        }
         if !self.long_press && !self.fingers.is_empty() && !self.pan.on {
             let first = &self.fingers[0];
             if !first.moved
@@ -410,6 +434,37 @@ impl Gestures {
     /// Fingers down now.
     pub fn count(&self) -> usize {
         self.fingers.len()
+    }
+
+    /// Builder helper to initialize with a persisted rotation lock state.
+    pub fn with_rotation_lock(mut self, locked: bool) -> Self {
+        self.rotation_locked = locked;
+        self
+    }
+
+    /// Whether touch rotation gestures are currently locked off.
+    pub fn rotation_locked(&self) -> bool {
+        self.rotation_locked
+    }
+
+    /// Enables or disables touch rotation lock. Persists across frame ticks
+    /// and gesture restarts.
+    pub fn set_rotation_locked(&mut self, locked: bool) {
+        if self.rotation_locked == locked {
+            return;
+        }
+        self.rotation_locked = locked;
+        if !locked && self.fingers.len() >= 2 && !self.rotate.on {
+            let (a, b) = (self.fingers[0].pos, self.fingers[1].pos);
+            self.rotate = Rotate { on: false, total: 0.0, prev: angle(a, b), last: None, velocity: 0.0 };
+        }
+    }
+
+    /// Toggles touch rotation lock and returns the new locked state.
+    pub fn toggle_rotation_locked(&mut self) -> bool {
+        let next = !self.rotation_locked;
+        self.set_rotation_locked(next);
+        next
     }
 }
 
@@ -505,5 +560,44 @@ mod tests {
         assert!(matches!(c[0], Gesture::LongPress { state: Phase::End, .. }), "{c:?}");
         assert!(!c.iter().any(|g| matches!(g, Gesture::Tap { .. })));
         assert_eq!(g.count(), 0);
+    }
+
+    #[test]
+    fn rotation_lock_suppresses_rotate_and_persists_across_frames_and_restarts() {
+        let mut g = Gestures::default();
+        assert!(!g.rotation_locked());
+        assert!(g.toggle_rotation_locked());
+        assert!(g.rotation_locked());
+
+        let t0 = Instant::now();
+        g.feed(&ev(1, TouchState::Begin, 100.0, 100.0, false), t0);
+        g.feed(&ev(2, TouchState::Begin, 200.0, 100.0, false), t0);
+        // Spread + rotate 90°: pinch still fires, rotation is suppressed.
+        let a = g.feed(&ev(2, TouchState::Change, 100.0, 300.0, false), t0 + Duration::from_millis(50));
+        assert!(a.iter().any(|ev| matches!(ev, Gesture::Pinch { .. })), "{a:?}");
+        assert!(!a.iter().any(|ev| matches!(ev, Gesture::Rotate { .. })), "{a:?}");
+        // End gesture and advance frames: rotation lock must persist.
+        g.feed(&ev(2, TouchState::End, 100.0, 300.0, false), t0 + Duration::from_millis(100));
+        g.feed(&ev(1, TouchState::End, 100.0, 100.0, false), t0 + Duration::from_millis(120));
+        g.tick(t0 + Duration::from_secs(20));
+        assert!(g.rotation_locked());
+
+        // Start a brand-new gesture: still locked.
+        let t1 = t0 + Duration::from_secs(21);
+        g.feed(&ev(3, TouchState::Begin, 100.0, 100.0, false), t1);
+        g.feed(&ev(4, TouchState::Begin, 200.0, 100.0, false), t1);
+        let b = g.feed(&ev(4, TouchState::Change, 100.0, 200.0, false), t1 + Duration::from_millis(50));
+        assert!(!b.iter().any(|ev| matches!(ev, Gesture::Rotate { .. })), "{b:?}");
+
+        // Unlock mid-gesture: re-anchors cleanly and subsequent turn emits Rotate.
+        assert!(!g.toggle_rotation_locked());
+        let c = g.feed(&ev(4, TouchState::Change, 0.0, 100.0, false), t1 + Duration::from_millis(100));
+        assert!(c.iter().any(|ev| matches!(ev, Gesture::Rotate { state: Phase::Begin, .. })), "{c:?}");
+
+        // Re-lock mid-rotation: tick cleanly ends the active rotation.
+        g.set_rotation_locked(true);
+        let ended = g.tick(t1 + Duration::from_millis(120));
+        assert!(ended.iter().any(|ev| matches!(ev, Gesture::Rotate { state: Phase::End, .. })), "{ended:?}");
+        assert!(g.rotation_locked());
     }
 }

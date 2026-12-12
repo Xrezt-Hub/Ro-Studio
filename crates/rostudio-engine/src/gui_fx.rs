@@ -519,25 +519,33 @@ impl Walk<'_, '_> {
         let d = self.input.doc;
         let Some(b) = children(d, host)
             .into_iter()
-            .find(|c| d.class_of(*c).is_some_and(|k| k == "UIBlur"))
+            .find(|c| d.class_of(*c).is_some_and(|k| k == "UIBlur") && boolp(d, *c, "Enabled", true))
         else {
             return;
         };
-        if !boolp(d, b, "Enabled", true) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
         let raw_tint = color(d, b, "Color", [1.0, 1.0, 1.0]);
-        let tint = [raw_tint[0] * me.tint[0], raw_tint[1] * me.tint[1], raw_tint[2] * me.tint[2]];
+        let tint = [
+            (raw_tint[0] * me.tint[0]).clamp(0.0, 1.0),
+            (raw_tint[1] * me.tint[1]).clamp(0.0, 1.0),
+            (raw_tint[2] * me.tint[2]).clamp(0.0, 1.0),
+        ];
         let keep = (1.0 - num(d, b, "Transparency", 0.0)).clamp(0.0, 1.0) * me.alpha;
-        if keep <= 0.0 {
+        if keep <= 1e-4 {
+            return;
+        }
+        let host_clip = rect.intersect(me.clip);
+        if host_clip.width() <= 0.0 || host_clip.height() <= 0.0 {
             return;
         }
         if cfg!(target_os = "android") {
             let c = Color32::from_rgba_unmultiplied(
-                (tint[0] * 255.0) as u8,
-                (tint[1] * 255.0) as u8,
-                (tint[2] * 255.0) as u8,
-                (keep * 0.45 * 255.0).clamp(0.0, 255.0) as u8,
+                (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                (keep * 0.45 * 255.0).round().clamp(0.0, 255.0) as u8,
             );
             let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
                 Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, None, egui::TextureId::default(), &|_| c, false),
@@ -552,9 +560,9 @@ impl Walk<'_, '_> {
             self.push_item(Shape::Mesh(m.into()), me);
             return;
         }
-        self.gui.no_cache = Some("uiblur");
         let Some(origin) = self.screen else { return };
-        let radius = match enum_u32(d.prop(b, "Strength")).unwrap_or(2) {
+        self.gui.no_cache = Some("uiblur");
+        let radius = match enum_u32(d.prop(b, "Strength")).unwrap_or(0) {
             0 => 4.0,
             1 => 8.0,
             _ => 16.0,
@@ -583,22 +591,29 @@ impl Walk<'_, '_> {
                     egui::pos2((s1.x - srect.min.x) / srect.width(), (s1.y - srect.min.y) / srect.height()),
                 );
                 let c = Color32::from_rgba_unmultiplied(
-                    (tint[0] * 255.0) as u8,
-                    (tint[1] * 255.0) as u8,
-                    (tint[2] * 255.0) as u8,
-                    (a * 255.0) as u8,
+                    (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
                 );
-                let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) { Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, Some(uv), tex, &|_| c, false), None => quad_mesh(rect, uv, tex, &|_| c, 1) };
+                let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
+                    Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, Some(uv), tex, &|_| c, false),
+                    None => quad_mesh(rect, uv, tex, &|_| c, 1),
+                };
                 self.push_item(Shape::Mesh(m.into()), me);
             }
             for (shape, clip, aff, z) in &behind {
+                let blur_clip = clip.intersect(host_clip);
+                if blur_clip.width() <= 0.0 || blur_clip.height() <= 0.0 {
+                    continue;
+                }
                 let mut s = shape.clone();
                 s.translate(off);
                 fade(&mut s, a, tint);
                 self.seq += 1;
                 self.items.push(Item {
                     shape: s,
-                    clip: clip.intersect(rect),
+                    clip: blur_clip,
                     aff: *aff,
                     z: (*z).max(me.z),
                     seq: self.seq,
@@ -650,10 +665,10 @@ impl Walk<'_, '_> {
 fn fade(s: &mut Shape, a: f32, tint: [f32; 3]) {
     let f = |c: Color32| {
         Color32::from_rgba_premultiplied(
-            (c.r() as f32 * a * tint[0]) as u8,
-            (c.g() as f32 * a * tint[1]) as u8,
-            (c.b() as f32 * a * tint[2]) as u8,
-            (c.a() as f32 * a) as u8,
+            ((c.r() as f32 * a * tint[0]).round() as u32).min(255) as u8,
+            ((c.g() as f32 * a * tint[1]).round() as u32).min(255) as u8,
+            ((c.b() as f32 * a * tint[2]).round() as u32).min(255) as u8,
+            ((c.a() as f32 * a).round() as u32).min(255) as u8,
         )
     };
     match s {
@@ -661,6 +676,12 @@ fn fade(s: &mut Shape, a: f32, tint: [f32; 3]) {
             let m = std::sync::Arc::make_mut(m);
             for v in &mut m.vertices {
                 v.color = f(v.color);
+            }
+        }
+        Shape::Rect(r) => {
+            r.fill = f(r.fill);
+            if r.stroke.width > 0.0 {
+                r.stroke.color = f(r.stroke.color);
             }
         }
         Shape::Text(t) => t.opacity_factor *= a,

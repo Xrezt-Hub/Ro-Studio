@@ -171,6 +171,20 @@ const SOLID_OCC_TABLE: [f32; 256] = {
     t
 };
 
+/// Maximum cells accepted by a single `read_voxels` / `write_voxels` call
+/// (16M cells), preventing OOM or integer overflow on malformed/huge regions.
+pub const MAX_VOXEL_IO_CELLS: usize = 16 * 1024 * 1024;
+
+/// Sanitizes an occupancy share into `0.0..=1.0`, mapping `NaN` and `±Inf` to `0.0`.
+#[inline]
+pub fn sanitize_occupancy(share: f32) -> f32 {
+    if share.is_finite() {
+        share.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 /// The occupancy byte Studio stores for a share (0..1): round(share × 255),
 /// read back as (byte + 1) / 256; a share that rounds to 0 leaves the voxel
 /// Air (None). Measured with ReadVoxels after FillBlock / FillBall in the
@@ -178,8 +192,49 @@ const SOLID_OCC_TABLE: [f32; 256] = {
 /// 0.254, 0.5 reads 0.504, 0.9727 stays 0.9727, and the ball's faintest rim
 /// isn't written.
 pub fn occupancy_to_byte(share: f32) -> Option<u8> {
-    let b = (share.clamp(0.0, 1.0) * crate::mech::TERRAIN_OCCUPANCY_SCALE).round() as i32;
+    let clean = sanitize_occupancy(share);
+    let b = (clean * crate::mech::TERRAIN_OCCUPANCY_SCALE).round() as i32;
     (b > 0).then_some(b.min(255) as u8)
+}
+
+/// Converts a 4-stud world-space box `[min_studs, max_studs)` into voxel grid
+/// origin and cell counts `(lo, size)`. Returns `None` if any coordinate is
+/// non-finite, the region is empty/inverted on any axis, or the cell count
+/// exceeds `MAX_VOXEL_IO_CELLS`.
+pub fn stud_region_to_voxels(
+    min_studs: [f32; 3],
+    max_studs: [f32; 3],
+) -> Option<([i32; 3], [i32; 3])> {
+    let mut lo = [0i32; 3];
+    let mut size = [0i32; 3];
+    let mut total: usize = 1;
+    for k in 0..3 {
+        if !min_studs[k].is_finite() || !max_studs[k].is_finite() {
+            return None;
+        }
+        let a = (min_studs[k] / VOXEL).round();
+        let b = (max_studs[k] / VOXEL).round();
+        if a < -COORD_LIMIT as f32
+            || a > COORD_LIMIT as f32
+            || b < -COORD_LIMIT as f32
+            || b > COORD_LIMIT as f32
+        {
+            return None;
+        }
+        let ai = a as i32;
+        let bi = b as i32;
+        let span = bi as i64 - ai as i64;
+        if span <= 0 || span > i32::MAX as i64 {
+            return None;
+        }
+        total = total.checked_mul(span as usize)?;
+        if total > MAX_VOXEL_IO_CELLS {
+            return None;
+        }
+        lo[k] = ai;
+        size[k] = span as i32;
+    }
+    Some((lo, size))
 }
 
 /// Centre of voxel `v` in world studs.
@@ -730,6 +785,86 @@ impl Voxels {
                 .write_one(local_index(v), mat, occ, 0);
         }
         self.finish();
+    }
+
+    /// Reads a 4-stud world-space box `[min_studs, max_studs)` (`Terrain:ReadVoxels`).
+    /// Returns `(size, materials, occupancies)` flattened in `(x, y, z)` order
+    /// (`index = (x * size[1] + y) * size[2] + z`). Empty, inverted, non-finite,
+    /// or oversized regions return `([0; 3], Vec::new(), Vec::new())`.
+    pub fn read_voxels(
+        &self,
+        min_studs: [f32; 3],
+        max_studs: [f32; 3],
+    ) -> ([i32; 3], Vec<u8>, Vec<f32>) {
+        let Some((lo, size)) = stud_region_to_voxels(min_studs, max_studs) else {
+            return ([0; 3], Vec::new(), Vec::new());
+        };
+        let len = (size[0] as usize) * (size[1] as usize) * (size[2] as usize);
+        let mut mats = Vec::with_capacity(len);
+        let mut occs = Vec::with_capacity(len);
+        for x in 0..size[0] {
+            let vx = lo[0] + x;
+            for y in 0..size[1] {
+                let vy = lo[1] + y;
+                for z in 0..size[2] {
+                    let vz = lo[2] + z;
+                    let (m, o) = self.get(vx, vy, vz);
+                    let w = self.water(vx, vy, vz);
+                    let (m, o) = if m == 0 && w > 0.0 {
+                        (WATER, w)
+                    } else if m == 0 {
+                        (0, 0.0)
+                    } else {
+                        (m, o)
+                    };
+                    mats.push(m);
+                    occs.push(sanitize_occupancy(o));
+                }
+            }
+        }
+        (size, mats, occs)
+    }
+
+    /// Writes a 4-stud world-space box `[min_studs, max_studs)` (`Terrain:WriteVoxels`)
+    /// from `(x, y, z)`-flattened `materials` and `occupancies` slices.
+    /// Clamps occupancies to `0.0..=1.0`, sanitizes `NaN`/`±Inf` to `0.0`, and
+    /// forces `Material::Air` (`0`) to `0.0` occupancy. Returns `false` without
+    /// mutating the grid if the region is invalid/empty or slice lengths mismatch.
+    pub fn write_voxels(
+        &mut self,
+        min_studs: [f32; 3],
+        max_studs: [f32; 3],
+        materials: &[u8],
+        occupancies: &[f32],
+    ) -> bool {
+        let Some((lo, size)) = stud_region_to_voxels(min_studs, max_studs) else {
+            return false;
+        };
+        let expected = (size[0] as usize) * (size[1] as usize) * (size[2] as usize);
+        if materials.len() != expected || occupancies.len() != expected {
+            return false;
+        }
+        let mut entries = Vec::with_capacity(expected);
+        let mut idx = 0usize;
+        for x in 0..size[0] {
+            let vx = lo[0] + x;
+            for y in 0..size[1] {
+                let vy = lo[1] + y;
+                for z in 0..size[2] {
+                    let vz = lo[2] + z;
+                    let mat = materials[idx];
+                    let occ = if mat == 0 {
+                        0.0
+                    } else {
+                        sanitize_occupancy(occupancies[idx])
+                    };
+                    entries.push(([vx, vy, vz], mat, occ));
+                    idx += 1;
+                }
+            }
+        }
+        self.set_many(entries);
+        true
     }
 
     /// Writes voxels as `set_many`, keeping the count as it goes (no full
@@ -1463,14 +1598,92 @@ impl Voxels {
         self.finish();
     }
 
+    /// Clears all voxels in `[lo .. lo + size)` to Air, visiting only existing
+    /// chunks that overlap the box (safe even when `size` is very large).
+    pub(crate) fn clear_raw_box(&mut self, lo: [i32; 3], size: [i32; 3]) {
+        if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 || self.chunks.is_empty() {
+            return;
+        }
+        let hi_excl = [
+            lo[0] as i64 + size[0] as i64,
+            lo[1] as i64 + size[1] as i64,
+            lo[2] as i64 + size[2] as i64,
+        ];
+        let mut to_remove = Vec::new();
+        for (&key, ch) in &mut self.chunks {
+            let bx0 = (key[0] as i64) << CHUNK_SHIFT;
+            let by0 = (key[1] as i64) << CHUNK_SHIFT;
+            let bz0 = (key[2] as i64) << CHUNK_SHIFT;
+            let bx1 = bx0 + CS as i64;
+            let by1 = by0 + CS as i64;
+            let bz1 = bz0 + CS as i64;
+            if bx1 <= lo[0] as i64
+                || bx0 >= hi_excl[0]
+                || by1 <= lo[1] as i64
+                || by0 >= hi_excl[1]
+                || bz1 <= lo[2] as i64
+                || bz0 >= hi_excl[2]
+            {
+                continue;
+            }
+            let x0 = (lo[0] as i64).max(bx0) - bx0;
+            let x1 = hi_excl[0].min(bx1) - bx0;
+            let y0 = (lo[1] as i64).max(by0) - by0;
+            let y1 = hi_excl[1].min(by1) - by0;
+            let z0 = (lo[2] as i64).max(bz0) - bz0;
+            let z1 = hi_excl[2].min(bz1) - bz0;
+            if x0 == 0
+                && x1 == CS as i64
+                && y0 == 0
+                && y1 == CS as i64
+                && z0 == 0
+                && z1 == CS as i64
+            {
+                to_remove.push(key);
+                continue;
+            }
+            for wy in y0 as usize..y1 as usize {
+                for wz in z0 as usize..z1 as usize {
+                    let row = lidx(x0 as usize, wy, wz);
+                    ch.write(row, (x1 - x0) as usize, 0, 0, 0);
+                }
+            }
+            if ch.non_air == 0 {
+                to_remove.push(key);
+            }
+        }
+        for key in to_remove {
+            self.chunks.remove(&key);
+        }
+        self.finish();
+    }
+
     /// Chunk-batched copy of a voxel box `[wlo .. wlo + n)` into `dst`
     /// (x fastest, then y, then z), avoiding per-voxel chunk hashing.
     pub(crate) fn copy_raw_box(&self, wlo: [i32; 3], n: [i32; 3], dst: &mut [(u8, u8, u16)]) {
         if n[0] <= 0 || n[1] <= 0 || n[2] <= 0 || self.chunks.is_empty() {
             return;
         }
+        let Some(expected) = (n[0] as usize)
+            .checked_mul(n[1] as usize)
+            .and_then(|xy| xy.checked_mul(n[2] as usize))
+        else {
+            return;
+        };
+        if dst.len() < expected {
+            return;
+        }
+        let Some(whi_last) = [0, 1, 2]
+            .into_iter()
+            .try_fold([0i32; 3], |mut acc, k| {
+                acc[k] = wlo[k].checked_add(n[k] - 1)?;
+                Some(acc)
+            })
+        else {
+            return;
+        };
         let ck_lo = chunk_key(wlo);
-        let ck_hi = chunk_key([wlo[0] + n[0] - 1, wlo[1] + n[1] - 1, wlo[2] + n[2] - 1]);
+        let ck_hi = chunk_key(whi_last);
         let nx = n[0] as usize;
         let nxy = nx * (n[1] as usize);
         for cz in ck_lo[2]..=ck_hi[2] {

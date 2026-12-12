@@ -302,7 +302,9 @@ struct Sig {
     size: Vec3,
     /// 0 block, 1 ball, 2 cylinder, 3 wedge, 4 corner wedge.
     kind: u8,
-    /// A MeshPart's mesh and its Enum.CollisionFidelity.
+    /// True for PartOperation subclasses (UnionOperation, IntersectOperation, …).
+    is_union: bool,
+    /// A MeshPart's or PartOperation's mesh and its Enum.CollisionFidelity.
     mesh: Option<std::sync::Arc<str>>,
     fidelity: u32,
     /// A moving MeshPart's stored collision pieces (physics_mesh registry
@@ -360,6 +362,7 @@ fn part_sig(doc: &Document, r: Ref) -> Option<(Xform, Sig)> {
     let collide = !matches!(doc.prop(r, "CanCollide"), Some(Variant::Bool(false)));
     let mut pieces = 0;
     let mut piece_scale = Vec3::ONE;
+    let is_union = doc::is_a(class.as_str(), "PartOperation");
     let (mesh, fidelity) = if class == "MeshPart" {
         let id = mesh_id_prop(doc, r);
         let mut fid = enum_u32(doc.prop(r, "CollisionFidelity"))
@@ -383,8 +386,8 @@ fn part_sig(doc: &Document, r: Ref) -> Option<(Xform, Sig)> {
             (!id.is_empty()).then(|| std::sync::Arc::from(id.as_str())),
             fid,
         )
-    } else if doc::is_a(class.as_str(), "PartOperation") {
-        let mesh = rostudio_core::mesh::union_mesh(doc, r).map(|m| std::sync::Arc::from(m.id));
+    } else if is_union {
+        let mesh = crate::physics_mesh::union_mesh_id(doc, r).map(std::sync::Arc::from);
         // A union collides with the convex pieces Studio stored in its
         // PhysicalConfigData, at the fidelity they were made for (the file
         // has no CollisionFidelity for unions either), anchored or not. Its
@@ -417,6 +420,7 @@ fn part_sig(doc: &Document, r: Ref) -> Option<(Xform, Sig)> {
             collide,
             size,
             kind,
+            is_union,
             mesh,
             fidelity,
             pieces,
@@ -447,13 +451,19 @@ fn mesh_shape(sig: &Sig) -> Option<(rp::SharedShape, bool)> {
     // of one asset share their collider shape (SharedShape is an Arc).
     // Building each one (convex hulls / a trimesh BVH) was ~2.7 s when the live place's
     // Giant map (48k parts) was cloned in.
-    type Key = (std::sync::Arc<str>, u32, [u32; 3], bool);
+    type Key = (std::sync::Arc<str>, u32, [u32; 3], bool, bool);
     // An interim shape (decomposition still running) is reused until the
     // decomposition is ready.
     thread_local! {
         static SHAPES: std::cell::RefCell<HashMap<Key, (rp::SharedShape, bool)>> = Default::default();
     }
-    let key: Key = (std::sync::Arc::clone(mesh_arc), sig.fidelity, sig.size.to_array().map(f32::to_bits), sig.anchored);
+    let key: Key = (
+        std::sync::Arc::clone(mesh_arc),
+        sig.fidelity,
+        sig.size.to_array().map(f32::to_bits),
+        sig.anchored,
+        sig.is_union,
+    );
     if let Some((s, pending)) = SHAPES.with(|m| m.borrow().get(&key).cloned()) {
         if !pending || matches!(col::hulls(id, sig.fidelity), Lookup::Pending) {
             return Some((s, pending));
@@ -492,10 +502,15 @@ fn mesh_shape_uncached(sig: &Sig, id: &str) -> Option<(rp::SharedShape, bool)> {
         };
     }
 
-    // Anchored PreciseConvexDecomposition uses the exact sanitized triangle mesh
-    // so hollow rooms, arches, tunnels, caves, and imported high-poly static meshes
-    // are walkable with zero invisible walls and no background VHACD stall.
-    if sig.fidelity == col::FIDELITY_PRECISE && sig.anchored {
+    // Anchored PreciseConvexDecomposition meshes AND anchored PartOperations
+    // (UnionOperation, IntersectOperation, …) at Default or Precise fidelity
+    // use the exact sanitized triangle mesh so doorways, windows, hollow rooms,
+    // arches, tunnels, and CSG cutouts are walkable with zero invisible walls
+    // and no background V-HACD stall.
+    if sig.anchored
+        && (sig.fidelity == col::FIDELITY_PRECISE
+            || (sig.is_union && sig.fidelity == col::FIDELITY_DEFAULT))
+    {
         if let Some(tri) = col::trimesh(id, sig.size) {
             return Some((tri, false));
         }
@@ -516,7 +531,7 @@ fn mesh_shape_uncached(sig: &Sig, id: &str) -> Option<(rp::SharedShape, bool)> {
         col::hulls(id, sig.fidelity)
     };
     let fallback_shape = || {
-        if sig.anchored {
+        if sig.anchored || sig.is_union {
             col::trimesh(id, sig.size).or_else(|| col::hull_shape(id, sig.size))
         } else {
             col::hull_shape(id, sig.size)
@@ -534,7 +549,7 @@ fn mesh_shape_uncached(sig: &Sig, id: &str) -> Option<(rp::SharedShape, bool)> {
             }
         }
         Lookup::Pending => {
-            let interim = if sig.anchored {
+            let interim = if sig.anchored || sig.is_union {
                 col::trimesh(id, sig.size).or_else(|| col::hull_shape(id, sig.size))
             } else {
                 match col::hulls(id, col::FIDELITY_HULL) {
@@ -559,7 +574,9 @@ fn rounded_cylinders() -> bool {
 /// Fidelity key to poll in `collision::hulls` when a mesh collider is still
 /// pending or awaiting asset bytes.
 fn effective_poll_fidelity(sig: &Sig) -> u32 {
-    if (sig.fidelity == crate::collision::FIDELITY_PRECISE && sig.anchored)
+    if (sig.anchored
+        && (sig.fidelity == crate::collision::FIDELITY_PRECISE
+            || (sig.is_union && sig.fidelity == crate::collision::FIDELITY_DEFAULT)))
         || (!sig.collide && !sig.anchored)
     {
         crate::collision::FIDELITY_HULL
@@ -2437,6 +2454,7 @@ impl Physics {
                     | "MeshContent"
                     | "CollisionFidelity"
                     | "PhysicalConfigData"
+                    | "PhysicsData"
                     | "InitialSize"
                     | "SolidMeshHolder"
                     | "MeshData2"
@@ -6681,6 +6699,111 @@ mod tests {
         run(&mut physics, &mut doc, 240);
         let boxed_y = pos_of(&doc, ball).y;
         assert!((boxed_y - 9.01).abs() < 0.2, "changed fidelity must rebuild: {boxed_y}");
+    }
+
+    #[test]
+    fn union_wall_with_hole_allows_passage_and_blocks_solid() {
+        use rbx_dom_weak::types::{Enum, SharedString};
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let wall_bytes = crate::collision::wall_with_hole_obj().into_bytes();
+        // Anchored 10×8×1 wall at (0, 4, 0) with a centered 4×6 doorway hole
+        // spanning world x in -2..2, y in 0..6, z in -0.5..0.5, at Default fidelity.
+        let wall = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_name("DoorwayWall")
+                .with_property("Anchored", true)
+                .with_property("Size", Vector3::new(10.0, 8.0, 1.0))
+                .with_property(
+                    "CFrame",
+                    CFrame::new(Vector3::new(0.0, 4.0, 0.0), CFrame::identity().orientation),
+                )
+                .with_property("MeshData2", SharedString::new(wall_bytes.clone()))
+                .with_property("CollisionFidelity", Enum::from_u32(crate::collision::FIDELITY_DEFAULT)),
+        );
+        // Also verify an unanchored (dynamic) UnionOperation builds cleanly without panicking.
+        let dyn_wall = doc.dom.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_name("DynamicDoorwayWall")
+                .with_property("Anchored", false)
+                .with_property("Size", Vector3::new(10.0, 8.0, 1.0))
+                .with_property(
+                    "CFrame",
+                    CFrame::new(Vector3::new(30.0, 10.0, 0.0), CFrame::identity().orientation),
+                )
+                .with_property("MeshData2", SharedString::new(wall_bytes))
+                .with_property("CollisionFidelity", Enum::from_u32(crate::collision::FIDELITY_DEFAULT)),
+        );
+
+        let mut physics = Physics::new(&mut doc);
+        run(&mut physics, &mut doc, 2);
+        assert!(physics.parts.contains_key(&wall));
+        assert!(physics.parts.contains_key(&dyn_wall));
+
+        let qp = physics.world.query_pipeline();
+        // Ray straight through the doorway hole must miss.
+        let ray_hole = rp::Ray::new(rv(Vec3::new(0.0, 3.0, -5.0)), rv(Vec3::Z));
+        assert!(
+            qp.cast_ray(&ray_hole, 10.0, true).is_none(),
+            "ray through UnionOperation doorway hole must not be blocked"
+        );
+        // Rays into left pillar, right pillar, and top lintel must hit at z = -0.5 (t ≈ 4.5).
+        for (label, origin) in [
+            ("left pillar", Vec3::new(-3.5, 3.0, -5.0)),
+            ("right pillar", Vec3::new(3.5, 3.0, -5.0)),
+            ("top lintel", Vec3::new(0.0, 7.0, -5.0)),
+        ] {
+            let hit = qp.cast_ray(&rp::Ray::new(rv(origin), rv(Vec3::Z)), 10.0, true);
+            assert!(
+                hit.is_some_and(|(_, t)| (t - 4.5).abs() < 0.1),
+                "{label} must block ray at t≈4.5, got {hit:?}"
+            );
+        }
+
+        // A player-sized capsule moving through the doorway passes cleanly; moving into the
+        // solid pillar is stopped before the wall.
+        let capsule = rp::SharedShape::capsule_y(1.5, 0.75);
+        let pass = physics.hum_controller.move_shape(
+            1.0 / 60.0,
+            &qp,
+            &*capsule,
+            &rp::Pose::from_parts(rv(Vec3::new(0.0, 3.0, -3.0)), rp::Rotation::IDENTITY),
+            rv(Vec3::new(0.0, 0.0, 6.0)),
+            |_| {},
+        );
+        assert!(
+            pass.translation.z > 5.5,
+            "capsule must pass through doorway hole, moved {:?}",
+            pass.translation
+        );
+        let blocked = physics.hum_controller.move_shape(
+            1.0 / 60.0,
+            &qp,
+            &*capsule,
+            &rp::Pose::from_parts(rv(Vec3::new(-3.5, 3.0, -3.0)), rp::Rotation::IDENTITY),
+            rv(Vec3::new(0.0, 0.0, 6.0)),
+            |_| {},
+        );
+        assert!(
+            blocked.translation.z < 2.2,
+            "capsule must collide with solid wall around hole, moved {:?}",
+            blocked.translation
+        );
+
+        // Switching to Box fidelity seals the doorway with the bounding box.
+        doc.set_prop_live(
+            wall,
+            ustr("CollisionFidelity"),
+            Variant::Enum(Enum::from_u32(crate::collision::FIDELITY_BOX)),
+        );
+        run(&mut physics, &mut doc, 2);
+        let qp_box = physics.world.query_pipeline();
+        assert!(
+            qp_box.cast_ray(&ray_hole, 10.0, true).is_some(),
+            "Box fidelity must block the doorway hole"
+        );
     }
 
     /// Builds a hollow rectangular arch OBJ: two pillars (x in [0,1] and [3,4], y in [0,3])

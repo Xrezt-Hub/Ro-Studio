@@ -237,7 +237,19 @@ pub fn paint_slider(painter: &egui::Painter, slider: Rect, t: f64) {
 /// The fraction under the pointer's x on the slider.
 pub fn fraction_at(slider: Rect, x: f32) -> f64 {
     let (a, b) = track(slider);
+    if (b - a).abs() <= 1e-4 {
+        return 0.0;
+    }
     (((x - a) / (b - a)) as f64).clamp(0.0, 1.0)
+}
+
+/// Returns true when a touch drag starting at `origin` and moving to `cur`
+/// is predominantly horizontal past touch slop, so vertical swipes never
+/// hijack Properties panel scrolling.
+pub fn touch_slider_horizontal_intent(origin: Pos2, cur: Pos2) -> bool {
+    let dx = (cur.x - origin.x).abs();
+    let dy = (cur.y - origin.y).abs();
+    dx >= 6.0 && dx > dy * 1.25
 }
 
 #[cfg(test)]
@@ -296,5 +308,19 @@ mod tests {
 
         let bg = spec_for("Frame", "BackgroundTransparency").expect("GuiObject.BackgroundTransparency slider");
         assert_eq!((bg.min, bg.max), (0.0, 1.0));
+    }
+
+    #[test]
+    fn touch_slider_rejects_vertical_scroll_swipes() {
+        let origin = Pos2::new(100.0, 100.0);
+        // Pure vertical swipe must NOT capture slider
+        assert!(!touch_slider_horizontal_intent(origin, Pos2::new(102.0, 140.0)));
+        // Diagonal 45-deg swipe must NOT capture slider
+        assert!(!touch_slider_horizontal_intent(origin, Pos2::new(112.0, 112.0)));
+        // Tiny jitter under slop must NOT capture slider
+        assert!(!touch_slider_horizontal_intent(origin, Pos2::new(104.0, 100.0)));
+        // Predominantly horizontal drag past slop SHOULD capture slider
+        assert!(touch_slider_horizontal_intent(origin, Pos2::new(116.0, 104.0)));
+        assert!(touch_slider_horizontal_intent(origin, Pos2::new(82.0, 103.0)));
     }
 }

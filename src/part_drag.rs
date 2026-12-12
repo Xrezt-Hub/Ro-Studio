@@ -60,6 +60,8 @@ pub struct PartDrag {
     pub moved: bool,
     /// Physical mode (DraggerMovementMode.Physical): the camera-plane drag.
     physical: Option<PhysDrag>,
+    /// Camera snapshot at drag start so locked-camera following never feeds back into raycasts.
+    start_cam: rostudio_render::camera::Camera,
 }
 
 /// FreeformDragger._updatePhysical: the grab point and the translation last
@@ -822,6 +824,7 @@ impl Editor {
             alt: false,
             moved: false,
             physical,
+            start_cam: self.game.cam.clone(),
         });
         true
     }
@@ -831,7 +834,7 @@ impl Editor {
         let Some(d) = self.part_drag.as_ref() else {
             return;
         };
-        let ray = self.game.cam.ray(rect, p);
+        let ray = d.start_cam.ray(rect, p);
         if d.physical.is_some() {
             self.update_phys_drag(&ray);
             if let Some(d) = self.part_drag.as_mut() {
@@ -883,10 +886,10 @@ impl Editor {
             return;
         }
         let Some((rect, p)) = d.last else { return };
-        let ray = self.game.cam.ray(rect, p);
+        let ray = d.start_cam.ray(rect, p);
         let hit = self.drag_hit(&ray, &d.carried);
         let m = d.free.surface(&ray, hit).map(|s| s.m);
-        let axis = if tilt { Some(self.game.cam.right()) } else { m.map(|m| m.rot.col(1)) };
+        let axis = if tilt { Some(d.start_cam.right()) } else { m.map(|m| m.rot.col(1)) };
         let Some(axis) = axis else { return };
         let align = self.drag_opts(d.shift, d.alt).align;
         if let Some(d) = self.part_drag.as_mut() {
@@ -1099,7 +1102,11 @@ impl Editor {
         if ph.stuck {
             return;
         }
-        let n = -self.game.cam.forward();
+        let n = -self
+            .part_drag
+            .as_ref()
+            .map(|d| d.start_cam.forward())
+            .unwrap_or_else(|| self.game.cam.forward());
         let dn = ray.dir.dot(n);
         if dn.abs() < 1e-9 {
             return;

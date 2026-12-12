@@ -409,15 +409,17 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
         }
         let moon_half = g.sky_horizon.w * 0.5;
         if (moon_half > 1e-4 && moon_dir.y > -0.05) {
-            let moon_elev = smoothstep(-0.05, 0.05, moon_dir.y);
+            let moon_elev = smoothstep(-0.04, 0.08, moon_dir.y);
+            let moon_horizon = smoothstep(0.0, 0.05, dir.y);
             let moon_ang = acos(clamp(dot(dir, moon_dir), -1.0, 1.0));
             let moon_r = moon_half * 0.45;
             let moon_disc = 1.0 - smoothstep(moon_r * 0.92, moon_r * 1.03, moon_ang);
+            let moon_limb = 1.0 - 0.18 * smoothstep(0.0, moon_r, moon_ang);
             let um = moon_ang / max(moon_half * 0.9, 1e-4);
-            let moon_glow = exp(-um * um) * 0.12;
-            let moon_vis = moon_elev * above_ground * haze_vis;
-            let moon_col = vec3<f32>(0.84, 0.90, 1.0);
-            c = mix(c, moon_col * 1.15, moon_disc * moon_vis);
+            let moon_glow = exp(-um * um) * 0.14;
+            let moon_vis = moon_elev * moon_horizon * haze_vis;
+            let moon_col = vec3<f32>(0.86, 0.91, 1.0);
+            c = mix(c, moon_col * 1.18 * moon_limb, moon_disc * moon_vis);
             c += moon_col * moon_glow * moon_vis;
         }
     }
@@ -1136,6 +1138,8 @@ fn face_sample_uv(uv: vec2<f32>, mode: u32, mscale: vec4<f32>) -> vec2<f32> {
     return select(uv, clamped, mode == 2u && unit_tile);
 }
 
+const OPAQUE_ALPHA: f32 = 0.9999;
+
 @fragment
 fn fs_decal_depth(in: PartOut) -> @location(0) vec4<f32> {
     let mode = u32(in.extra.w + 0.5);
@@ -1143,7 +1147,7 @@ fn fs_decal_depth(in: PartOut) -> @location(0) vec4<f32> {
     let tex_alpha = textureSample(tex, tex_sampler, sample_uv).a;
     if (mode == 2u) {
         if (tex_alpha * in.color.a < 1.0) { discard; }
-    } else if (mode == 4u && in.color.a >= 0.999) {
+    } else if (mode == 4u && in.color.a >= OPAQUE_ALPHA) {
         if (tex_alpha * in.vtint.a < 0.5) { discard; }
     } else {
         discard;
@@ -1199,6 +1203,9 @@ fn see_out(c: vec3<f32>, w: f32, a: f32) -> vec4<f32> {
         return vec4<f32>(c, 1.0);
     }
     if (ENC_OUT) {
+        if (a <= 0.0 && w <= 0.0) {
+            return vec4<f32>(0.0);
+        }
         return vec4<f32>(see_enc(c) * w, max(a, 1.0 / 1024.0));
     }
     return vec4<f32>(c * w, a);
@@ -1278,7 +1285,7 @@ fn part_shade_low(in: PartOut, base: vec3<f32>, alpha: f32, kind: f32) -> vec4<f
         c = base * light;
     }
     c = c + vec3<f32>(0.004, 0.008, 0.014) * step(1.5, in.extra.z);
-    let see_through_neon = kind > 0.5 && kind < 1.5 && alpha < 0.999;
+    let see_through_neon = kind > 0.5 && kind < 1.5 && alpha < OPAQUE_ALPHA;
     var visibility = 1.0;
     if (g.fog.z > 0.5) {
         let f = fog_amount(length(in.world - g.cam_pos.xyz));
@@ -1376,7 +1383,8 @@ fn shade_opaque_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     let light = g.low_ambient.rgb + g.low_outdoor.rgb * grid.x * sky_gain()
         + local_grid_light(in.world, n) + direct * shadow * sun_cover();
     let highlight = lamp * (0.1 * in.mscale.w * shadow * sun_cover());
-    var color = select(base * light + highlight, base * base * NEON_GLOW, kind > 0.5 && kind < 1.5);
+    let diffuse_textured_mesh = !(in.tint.w > 0.5) && (mode == 1u || mode == 3u || mode == 5u);
+    var color = select(base * light + highlight, base * base * NEON_GLOW, !diffuse_textured_mesh && kind > 0.5 && kind < 1.5);
     if (g.fog.z > 0.5) {
         color = mix(color, fog_rgb_at(in.world), fog_amount(length(in.world - g.cam_pos.xyz)));
     }
@@ -1411,7 +1419,7 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     let vertex_tint = sq(in.vtint.rgb);
     var base = in.color.rgb * vertex_tint;
     var alpha = in.color.a;
-    let translucent = alpha < 0.999;
+    let translucent = alpha < OPAQUE_ALPHA;
     if (translucent) {
         alpha = alpha * in.vtint.a;
     }
@@ -1492,7 +1500,8 @@ fn shade_transparent_low(in: PartOut, use_shadow_map: bool) -> vec4<f32> {
     let light = g.low_ambient.rgb + g.low_outdoor.rgb * grid.x * sky_gain()
         + local_grid_light(in.world, n) + direct * shadow * sun_cover();
     let highlight = lamp * (0.1 * in.mscale.w * shadow * sun_cover());
-    var color = select(base * light + highlight, base * base * NEON_GLOW, kind > 0.5 && kind < 1.5);
+    let diffuse_textured_mesh = !(in.tint.w > 0.5) && (mode == 1u || mode == 3u || mode == 5u);
+    var color = select(base * light + highlight, base * base * NEON_GLOW, !diffuse_textured_mesh && kind > 0.5 && kind < 1.5);
     if (g.fog.z > 0.5) {
         color = mix(color, fog_rgb_at(in.world), fog_amount(length(in.world - g.cam_pos.xyz)));
     }
@@ -1556,7 +1565,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     // TextureID, SpecialMesh TextureId: transparent texels draw their RGB);
     // once the part is translucent (Transparency > 0) both multiply alpha
     // (2026-11-13 Studio quads, docs/MECHANICS.md "Lighting model").
-    let translucent = alpha < 0.999;
+    let translucent = alpha < OPAQUE_ALPHA;
     if (translucent) {
         alpha = alpha * in.vtint.a;
     }
@@ -1569,6 +1578,11 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     // An untiled Decal clamps at the image's edges (a skinned mesh's
     // projection reaches past them: skin.rs decal_base); tiled Textures repeat.
     let mode = select(0u, u32(in.extra.w + 0.5), SPEC_TEXTURED);
+    // Textured diffuse MeshPart / SpecialMesh / FileMesh parts (without
+    // SurfaceAppearance) do not inherit Neon emissive glow or Glass reflections;
+    // ForceField (kind == 6) and SurfaceAppearance (in.tint.w > 0.5) stay intact.
+    let diffuse_textured_mesh = SPEC_TEXTURED && !(in.tint.w > 0.5) && (mode == 1u || mode == 3u || mode == 5u);
+    let eff_kind = select(kind, 0.0, diffuse_textured_mesh && ((kind > 0.5 && kind < 1.5) || (kind > 2.5 && kind < 3.5)));
     var t_raw = vec3<f32>(0.0);
     var t = vec4<f32>(0.0, 0.0, 0.0, 1.0);
     var emask = 0.0;
@@ -1810,7 +1824,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     // Performance > Shading detail Low: the box faces' surfaces above still
     // draw (one texel); the lighting below is what costs.
     if (low_part) {
-        return part_shade_low(in, base, alpha, kind);
+        return part_shade_low(in, base, alpha, eff_kind);
     }
     if (spec_pred(8u, g.lamp1.w > 1.5)) {
         // A ViewportFrame (vf_render.rs): Ambient² + LightColor² × N·L
@@ -1855,11 +1869,11 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
             c = mix(c, fog_rgb_at(in.world), f);
         }
         return see_out(c, alpha, alpha);
-    } else if (kind > 0.5 && kind < 1.5) {
+    } else if (eff_kind > 0.5 && eff_kind < 1.5) {
         // Neon glows at its own colour, unlit (and blooms). See-through
         // Neon blends the same radiance (neon_over_scene below).
         c = base * base * NEON_GLOW;
-    } else if (spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5)) {
+    } else if (spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && eff_kind > 2.5 && eff_kind < 3.5)) {
         // Performance > Shading detail "Medium": the same diffuse light as
         // High (sun shadow, sky light grid, ambient), without the
         // environment BRDF, sky reflections, sun highlight or local lights.
@@ -1895,7 +1909,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
         if (ndl > 0.0) {
             shadow = sun_visibility_with_voxel(in.world, grid_h.y, cam_dist);
         }
-        let is_glass = SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5;
+        let is_glass = SPEC_SPECIAL_KINDS && eff_kind > 2.5 && eff_kind < 3.5;
         let nv = max(dot(n, v), 1e-4);
         let fade = clamp(1.0 - cam_dist * ENV_SPEC_FADE, 0.0, 1.0);
         let sS = select(0.0, g.sky_grad[1].w * fade, spec_pred(32u, g.env_spec.z > 0.5));
@@ -1994,7 +2008,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
                 * mix(vec3<f32>(1.0), base, 0.5);
             let grazing = 0.8 * (1.0 - nv) * (1.0 - nv) * clamp(2.0 * alpha, 0.0, 1.0);
             var scene = vec4<f32>(0.0);
-            if (alpha < 0.999) { scene = glass_scene_at(in.world, n, alpha); }
+            if (alpha < OPAQUE_ALPHA) { scene = glass_scene_at(in.world, n, alpha); }
             let tinted = scene.rgb * mix(vec3<f32>(1.0), sqrt(max(in.color.rgb, vec3<f32>(0.0))), clamp(2.0 * alpha, 0.0, 1.0));
             // GlassTransparentFS.8 _1111 includes alpha once here and
             // once in the scene composite below (the shader's intentional a²).
@@ -2029,7 +2043,7 @@ fn part_shade(in: PartOut, front: bool) -> vec4<f32> {
     // Hover highlight.
     c = c + vec3<f32>(0.004, 0.008, 0.014) * step(1.5, in.extra.z);
     // Premultiplied (see-through parts blend One, OneMinusSrcAlpha).
-    let see_through_neon = kind > 0.5 && kind < 1.5 && alpha < 0.999;
+    let see_through_neon = eff_kind > 0.5 && eff_kind < 1.5 && alpha < OPAQUE_ALPHA;
     // Fog (FogStart..FogEnd, FogColor); DefaultUnifiedNeonFS mixes Neon
     // toward the fog colour by the same visibility.
     var visibility = 1.0;
@@ -3877,4 +3891,72 @@ fn fs_glass_depth(in: PostOut) -> @location(0) vec4<f32> {
     var z = 0.0;
     for (var i = 0; i < VIEWPORT_SAMPLES; i++) { z = max(z, textureLoad(ssao_depth_ms, pixel, i)); }
     return vec4<f32>(z, 0.0, 0.0, 1.0);
+}
+
+// --------------------------------------------------------------- wireframe
+// Desktop devices with Features::POLYGON_MODE_LINE use fs_wireframe_line with
+// PolygonMode::Line. Android GLES / Vulkan devices without POLYGON_MODE_LINE
+// use PolygonMode::Fill + fs_wireframe_bary with screen-space edge derivatives.
+
+struct WireOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec3<f32>,
+    @location(1) bary: vec3<f32>,
+};
+
+fn wire_bary(vid: u32) -> vec3<f32> {
+    let m = vid % 3u;
+    if (m == 0u) {
+        return vec3<f32>(1.0, 0.0, 0.0);
+    } else if (m == 1u) {
+        return vec3<f32>(0.0, 1.0, 0.0);
+    }
+    return vec3<f32>(0.0, 0.0, 1.0);
+}
+
+fn wire_tint(base: vec3<f32>) -> vec3<f32> {
+    let luma = dot(base, vec3<f32>(0.299, 0.587, 0.114));
+    let lifted = mix(vec3<f32>(0.18, 0.82, 0.96), clamp(base * 1.4 + vec3<f32>(0.12), vec3<f32>(0.0), vec3<f32>(1.0)), step(0.02, luma));
+    return lifted;
+}
+
+@vertex
+fn vs_part_wireframe(v: PartIn, @builtin(vertex_index) vid: u32) -> WireOut {
+    let world = part_world(v);
+    var o: WireOut;
+    o.clip = g.view_proj * vec4<f32>(world, 1.0);
+    o.clip.z = o.clip.z * (1.0 + v.size.w);
+    let col = select(v.color.rgb, sq(v.vcol.rgb), v.vcol.a > 0.5);
+    o.color = wire_tint(col);
+    o.bary = wire_bary(vid);
+    return o;
+}
+
+@vertex
+fn vs_terrain_wireframe(v: TerrainIn, @builtin(vertex_index) vid: u32) -> WireOut {
+    var o: WireOut;
+    o.clip = g.view_proj * vec4<f32>(v.pos, 1.0);
+    o.color = vec3<f32>(0.24, 0.88, 0.54);
+    o.bary = wire_bary(vid);
+    return o;
+}
+
+@fragment
+fn fs_wireframe_line(in: WireOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color, 1.0);
+}
+
+@fragment
+fn fs_wireframe_bary(in: WireOut) -> @location(0) vec4<f32> {
+    let d = fwidth(in.bary);
+    let raw_edge = smoothstep(vec3<f32>(0.0), max(d * 1.35, vec3<f32>(1e-5)), in.bary);
+    // On indexed meshes where two vertices share (vertex_index % 3), the
+    // unused barycentric channel has zero screen derivative; treat it as 1.0
+    // so the triangle interior is never filled solid.
+    let edge = select(raw_edge, vec3<f32>(1.0), d < vec3<f32>(1e-6));
+    let line = 1.0 - min(edge.x, min(edge.y, edge.z));
+    if (line < 0.08) {
+        discard;
+    }
+    return vec4<f32>(in.color * (0.65 + 0.35 * line), 1.0);
 }

@@ -472,17 +472,21 @@ impl Editor {
                 if cfg!(target_os = "android") && !self.ui.ribbon_collapsed {
                     let cur_x = ui.cursor().min.x;
                     let spare = (right_rect.min.x - 16.0 - tabs_total - cur_x).max(0.0);
-                    let avail = spare.min(168.0);
+                    let avail = spare.min(198.0);
                     if avail >= 36.0 {
                         let has_sel = !self.game.doc.selection.is_empty();
                         let can_undo = mode.is_none() && self.game.doc.can_undo().is_some();
                         let can_redo = mode.is_none() && self.game.doc.can_redo().is_some();
                         let can_edit_sel = mode.is_none() && has_sel;
+                        let can_focus = self.can_focus_or_lock_camera();
+                        let cam_locked = self.is_camera_locked();
+                        let can_lock_cam = cam_locked || can_focus;
                         let mut do_undo = false;
                         let mut do_redo = false;
                         let mut do_dup = false;
                         let mut do_del = false;
                         let mut do_focus = false;
+                        let mut do_toggle_cam_lock = false;
 
                         ui.allocate_ui_with_layout(
                             Vec2::new(avail, 24.0),
@@ -529,12 +533,31 @@ impl Editor {
                                             {
                                                 do_del = true;
                                             }
-                                            if top_icon(ui, "focus-2", pal.accent, has_sel)
-                                                .on_hover_text("Teleport Camera to Selection (F)")
+                                            if top_icon(ui, "focus-2", pal.accent, can_focus)
+                                                .on_hover_text("Focus Camera (F)")
                                                 .clicked()
-                                                && has_sel
+                                                && can_focus
                                             {
                                                 do_focus = true;
+                                            }
+                                            let lock_icon = if cam_locked { "pinned" } else { "pin" };
+                                            let lock_tip = if cam_locked { "Unlock Camera" } else { "Lock Camera" };
+                                            let lock_resp = top_icon(
+                                                ui,
+                                                lock_icon,
+                                                if cam_locked { pal.accent } else { pal.text },
+                                                can_lock_cam,
+                                            );
+                                            if cam_locked {
+                                                ui.painter().rect_stroke(
+                                                    lock_resp.rect,
+                                                    6.0,
+                                                    egui::Stroke::new(1.0, pal.accent),
+                                                    egui::StrokeKind::Inside,
+                                                );
+                                            }
+                                            if lock_resp.on_hover_text(lock_tip).clicked() && can_lock_cam {
+                                                do_toggle_cam_lock = true;
                                             }
                                         });
                                     });
@@ -554,7 +577,10 @@ impl Editor {
                             self.delete();
                         }
                         if do_focus {
-                            self.focus_selection();
+                            self.focus_camera_on_selection();
+                        }
+                        if do_toggle_cam_lock {
+                            self.toggle_camera_lock();
                         }
                     }
                 }
@@ -697,14 +723,118 @@ impl Editor {
                                 ed.ui.tab = t;
                             }
                         }
-                        let (plus, plus_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::hover());
+                        let plus_popup_id = egui::Id::new("ribbon_plus_quick_menu");
+                        let plus_open = egui::Popup::is_id_open(ui.ctx(), plus_popup_id);
+                        let (plus, plus_resp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
+                        if plus_open {
+                            ui.painter().rect_filled(plus, 6.0, pal.tab_active);
+                            ui.painter().rect_stroke(
+                                plus,
+                                6.0,
+                                egui::Stroke::new(1.0, pal.border_strong),
+                                egui::StrokeKind::Inside,
+                            );
+                        } else if plus_resp.hovered() {
+                            ui.painter().rect_filled(plus, 6.0, pal.hover);
+                        }
                         rostudio_engine::ti::paint(
                             ui.painter(),
                             plus.shrink(5.0),
                             "plus",
-                            pal.text_muted,
+                            if plus_open || plus_resp.hovered() {
+                                pal.text
+                            } else {
+                                pal.text_muted
+                            },
                         );
-                        plus_resp.on_hover_text("Custom tabs: not in Ro-Studio yet");
+                        ed.ui_rects.insert("ribbon.add", plus);
+                        let mut plus_act: Option<&'static str> = None;
+                        let mut toggle_wireframe = false;
+                        egui::Popup::menu(&plus_resp)
+                            .id(plus_popup_id)
+                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                            .show(|ui| {
+                                ui.set_min_width(200.0);
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                let row = |ui: &mut egui::Ui,
+                                           icon: &str,
+                                           label: &str,
+                                           enabled: bool,
+                                           checked: bool|
+                                 -> bool {
+                                    let sense = if enabled { Sense::click() } else { Sense::hover() };
+                                    let (rr, rresp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width().max(200.0), 30.0),
+                                        sense,
+                                    );
+                                    if enabled && rresp.hovered() {
+                                        ui.painter().rect_filled(rr, 5.0, pal.hover);
+                                    }
+                                    let ir = Rect::from_center_size(
+                                        egui::pos2(rr.left() + 15.0, rr.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    let base_icon_col = ribbon_icon_color(icon, &pal);
+                                    let icon_col = if enabled {
+                                        base_icon_col
+                                    } else {
+                                        base_icon_col.gamma_multiply(0.45)
+                                    };
+                                    rostudio_engine::ti::paint(ui.painter(), ir, icon, icon_col);
+                                    ui.painter().text(
+                                        egui::pos2(rr.left() + 30.0, rr.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        label,
+                                        egui::FontId::proportional(13.0),
+                                        if enabled { pal.text } else { pal.text_dim },
+                                    );
+                                    if checked {
+                                        let cr = Rect::from_center_size(
+                                            egui::pos2(rr.right() - 14.0, rr.center().y),
+                                            Vec2::splat(14.0),
+                                        );
+                                        rostudio_engine::ti::paint(ui.painter(), cr, "check", pal.accent);
+                                    }
+                                    enabled && rresp.clicked()
+                                };
+                                {
+                                    let mut act_row = |ui: &mut egui::Ui,
+                                                       icon: &str,
+                                                       label: &str,
+                                                       action: &'static str| {
+                                        let (en, active) = ed.action_state(action);
+                                        if row(ui, icon, label, en, active == Some(true)) {
+                                            plus_act = Some(action);
+                                            ui.close();
+                                        }
+                                    };
+                                    act_row(ui, "cube", "Insert Part", "part");
+                                    act_row(ui, "file-code", "Insert Script", "script");
+                                    act_row(ui, "app-window", "Insert ScreenGui", "gui");
+                                    act_row(ui, "user-plus", "Insert Character", "character");
+                                    act_row(ui, "sparkles", "Insert Object…", "insert_object");
+                                    ui.separator();
+                                    act_row(ui, "file-import", "Import Local Plugin…", "import_local_plugin");
+                                    act_row(ui, "settings", "Manage Plugins", "manage_plugins");
+                                    act_row(ui, "tools", "Toolbox", "toolbox");
+                                    act_row(ui, "mountain", "Terrain Editor", "terrain_editor");
+                                    ui.separator();
+                                    act_row(ui, "list-tree", "Explorer", "panel_explorer");
+                                    act_row(ui, "list-details", "Properties", "panel_properties");
+                                    act_row(ui, "terminal", "Output", "panel_output");
+                                }
+                                if row(ui, "polygon", "Wireframe View", true, ed.ui.wireframe_mode) {
+                                    toggle_wireframe = true;
+                                    ui.close();
+                                }
+                            });
+                        plus_resp.on_hover_text("Quick Add & Studio Actions");
+                        if let Some(a) = plus_act {
+                            ed.ui_action(&top_ctx, a);
+                        }
+                        if toggle_wireframe {
+                            ed.ui.wireframe_mode = !ed.ui.wireframe_mode;
+                        }
 
                         // Collapse ribbon toolbar toggle.
                         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(24.0, 24.0), Sense::click());
@@ -915,6 +1045,13 @@ impl Editor {
                     divider(ui);
                     let align_on = self.action_state("align").1 == Some(true);
                     self.rb(ui, "layout-align-center", "Align", "align", align_on, a);
+                    divider(ui);
+                    let wf_resp = ribbon_button(ui, "polygon", "Wireframe", self.ui.wireframe_mode, true)
+                        .on_hover_text("Toggle Wireframe View");
+                    self.ui_rects.insert("model.wireframe", wf_resp.rect);
+                    if wf_resp.clicked() {
+                        self.ui.wireframe_mode = !self.ui.wireframe_mode;
+                    }
                 }
                 RibbonTab::Avatar => {
                     self.ribbon_tools(ui, a);
@@ -2154,6 +2291,7 @@ impl Editor {
 
         let mut act: Option<String> = None;
         let mut do_focus = false;
+        let mut do_toggle_cam_lock = false;
 
         // ── 1. Top-Left `[Icon] <ActiveTab> ▾` Mode-Switcher Pill ─────────────
         let top_bar_pos = egui::pos2(rect.min.x + 8.0, rect.min.y + 8.0);
@@ -2366,7 +2504,7 @@ impl Editor {
         if right_max_h >= 44.0 {
             let (right_icons, right_dividers) = match self.ui.tab {
                 RibbonTab::Home => (8, 1),
-                RibbonTab::Model => (11, 2),
+                RibbonTab::Model => (12, 2),
                 RibbonTab::Avatar => (5, 0),
                 RibbonTab::Ui => (4, 1),
                 RibbonTab::Script => (7, 1),
@@ -2433,6 +2571,21 @@ impl Editor {
                                             Self::rail_divider(ui);
                                             let align_on = ed.action_state("align").1 == Some(true);
                                             ed.rail_action(ui, "layout-align-center", "Align", "align", align_on, a);
+                                            let wf_on = ed.ui.wireframe_mode;
+                                            if ed
+                                                .rail_icon_btn(
+                                                    ui,
+                                                    "polygon",
+                                                    None,
+                                                    "Wireframe View",
+                                                    wf_on,
+                                                    true,
+                                                    if wf_on { Some(pal.accent) } else { None },
+                                                )
+                                                .clicked()
+                                            {
+                                                ed.ui.wireframe_mode = !ed.ui.wireframe_mode;
+                                            }
                                         }
                                         RibbonTab::Avatar => {
                                             let clip_on = ed.action_state("clip_editor").1 == Some(true);
@@ -2499,9 +2652,11 @@ impl Editor {
             }
         }
 
-        // ── 4. Bottom-Center Quick Pill (when selection is non-empty) ─────────
-        if !self.game.doc.selection.is_empty() {
-            let est_pill_w = 3.0 * 34.0 + 2.0 * 4.0 + 12.0;
+        // ── 4. Bottom-Center Quick Pill (when selection is non-empty or camera is locked) ─
+        let cam_locked = self.is_camera_locked();
+        let can_focus = self.can_focus_or_lock_camera();
+        if !self.game.doc.selection.is_empty() || cam_locked {
+            let est_pill_w = 4.0 * 34.0 + 3.0 * 4.0 + 12.0;
             let right_margin = if right_max_h >= 44.0 { 58.0 } else { 8.0 };
             let max_cx = (rect.max.x - right_margin - est_pill_w * 0.5).max(rect.center().x);
             let mut cx = rect.center().x.min(max_cx);
@@ -2535,10 +2690,22 @@ impl Editor {
                                 *a = Some("delete".into());
                             }
                             if self
-                                .rail_icon_btn(ui, "focus-2", None, "Focus Selection (F)", false, true, Some(pal.accent))
+                                .rail_icon_btn(ui, "focus-2", None, "Focus Camera (F)", false, can_focus, Some(pal.accent))
                                 .clicked()
+                                && can_focus
                             {
                                 do_focus = true;
+                            }
+                            let lock_en = cam_locked || can_focus;
+                            let lock_icon = if cam_locked { "pinned" } else { "pin" };
+                            let lock_tip = if cam_locked { "Unlock Camera" } else { "Lock Camera" };
+                            let lock_tint = if cam_locked { Some(pal.accent) } else { None };
+                            if self
+                                .rail_icon_btn(ui, lock_icon, None, lock_tip, cam_locked, lock_en, lock_tint)
+                                .clicked()
+                                && lock_en
+                            {
+                                do_toggle_cam_lock = true;
                             }
                         });
                     });
@@ -2549,7 +2716,10 @@ impl Editor {
 
         self.ribbon_color_popup(ctx);
         if do_focus {
-            self.focus_selection();
+            self.focus_camera_on_selection();
+        }
+        if do_toggle_cam_lock {
+            self.toggle_camera_lock();
         }
         if let Some(a) = act {
             self.ui_action(ctx, &a);
@@ -2581,7 +2751,7 @@ mod tests {
                 missing.push(w[1]);
             }
         }
-        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check"] {
+        for i in ["pointer", "arrows-move", "resize", "rotate-clockwise-2", "user", "chevron-down", "rotate", "check", "focus-2", "pin", "pinned", "polygon", "plus"] {
             if !rostudio_engine::ti::has(i) {
                 missing.push(i);
             }

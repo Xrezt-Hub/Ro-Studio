@@ -1,5 +1,5 @@
 //! Legacy in-memory DataStores, isolated for explicit local testing.
-pub const SOURCE: &str = r###"local local_mode, create, set_props = ...
+pub const SOURCE: &str = r###"local local_mode, create, set_props, persist = ...
 local M = __rs_lua_methods
 ---------------------------------------------------------- DataStoreService
 -- Explicit local test mode only; never used as a successful live backend.
@@ -11,6 +11,11 @@ local function copy(v, depth)
     local t = {}
     for k, x in pairs(v) do t[k] = copy(x, (depth or 0) + 1) end
     return t
+end
+local function persist_write(s, key, value)
+    if persist and persist.set and s.store_key then
+        persist.set(s.store_key, key, value)
+    end
 end
 local DataStore = {}
 DataStore.__index = DataStore
@@ -61,6 +66,7 @@ local function write(self, key, value, ids, metadata)
     rec.metadata = copy(metadata or {})
     s.data[key] = copy(value)
     s.updated = t
+    persist_write(s, key, s.data[key])
     return rec
 end
 local function options_metadata(options)
@@ -95,8 +101,10 @@ end
 function DataStore:SetAsync(key, value, ids, options)
     local s = state(self)
     if s.ordered then
-        s.data[tostring(key)] = copy(value)
+        local k = tostring(key)
+        s.data[k] = copy(value)
         s.updated = now_ms()
+        persist_write(s, k, s.data[k])
         notify(self, key, value)
         return
     end
@@ -134,8 +142,10 @@ function DataStore:UpdateAsync(key, fn)
     if s.ordered then
         local new = fn(current)
         if new ~= nil then
-            s.data[tostring(key)] = copy(new)
+            local k = tostring(key)
+            s.data[k] = copy(new)
             s.updated = now_ms()
+            persist_write(s, k, s.data[k])
             notify(self, key, new)
         end
         return new
@@ -157,6 +167,7 @@ function DataStore:IncrementAsync(key, delta, user_ids, options)
     if s.ordered then
         s.data[k] = v
         s.updated = now_ms()
+        persist_write(s, k, v)
         notify(self, key, v)
         return v
     end
@@ -171,6 +182,7 @@ function DataStore:RemoveAsync(key)
     local rec = not s.ordered and record(self, key) or nil
     s.data[k] = nil
     s.updated = now_ms()
+    persist_write(s, k, nil)
     notify(self, key, nil)
     if rec then entries[self][k] = nil end
     if s.ordered or old == nil then return old end
@@ -256,7 +268,11 @@ end
 local function get_store(name, scope, is_ordered)
     if not warned_store then
         warned_store = true
-        warn("DataStores in rostudio keep data in memory for this play session only")
+        if persist then
+            warn("DataStores in rostudio are persisted locally for this place")
+        else
+            warn("DataStores in rostudio keep data in memory for this play session only")
+        end
     end
     local raw_name = tostring(name)
     local store_name = is_ordered and ("ordered:" .. raw_name) or raw_name
@@ -265,15 +281,26 @@ local function get_store(name, scope, is_ordered)
     if not stores[key] then
         local obj = create and create(is_ordered and "OrderedDataStore" or "DataStore") or setmetatable({}, DataStore)
         local t = now_ms()
+        local initial = (persist and persist.load_store and persist.load_store(key)) or {}
         states[obj] = {
             name = store_name,
+            store_key = key,
             raw_name = raw_name,
             scope = store_scope,
             ordered = is_ordered == true,
-            data = {},
+            data = initial,
             created = t,
             updated = t,
         }
+        if not is_ordered then
+            local recs = {}
+            for k, _ in pairs(initial) do
+                version_n += 1
+                local version = string.format("%016X.%010d.%016X.01", t, version_n, t)
+                recs[k] = { version = version, created = t, updated = t, ids = {}, metadata = {} }
+            end
+            entries[obj] = recs
+        end
         stores[key] = obj
     end
     return stores[key]

@@ -68,34 +68,53 @@ local function fake_signal()
 end
 -- A plain Luau signal for objects that aren't Instances.
 local function make_connection(list, fn)
-    local entry = { connected = true, fn = fn }
-    local function disconnect()
-        entry.connected = false
-        local i = table.find(list, entry)
-        if i then table.remove(list, i) end
-    end
-    local c = setmetatable({}, {
-        __type = "RBXScriptConnection",
-        __metatable = "The metatable is locked",
-        __tostring = function() return "Connection" end,
-        __index = function(_, k)
-            if k == "Connected" then return entry.connected end
-            if k == "Disconnect" or k == "disconnect" then return disconnect end
-            error(tostring(k) .. " is not a valid member of RBXScriptConnection", 2)
-        end,
-        __newindex = function(_, k)
-            error(tostring(k) .. " is not a valid member of RBXScriptConnection", 2)
-        end,
-    })
+    local holder = Instance.new("BindableEvent")
+    local conn = holder.Event:Connect(function() end)
+    local entry = { conn = conn, fn = fn }
     table.insert(list, entry)
-    return c
+    return conn
 end
-local function under_actor(level)
-    local ok, env = pcall(getfenv, level + 1)
-    local s = ok and type(env) == "table" and env.script
-    if typeof(s) ~= "Instance" then return false end
+-- Parallel Luau execution phase tracking (weak-keyed by coroutine so dead threads are GC'd).
+local thread_desync = setmetatable({}, { __mode = "k" })
+local thread_actor = setmetatable({}, { __mode = "k" })
+local function caller_actor(level)
+    local s = __rs_caller_script and __rs_caller_script() or nil
+    if typeof(s) ~= "Instance" then
+        local ok, env = pcall(getfenv, (level or 1) + 1)
+        s = ok and type(env) == "table" and env.script
+    end
+    if typeof(s) ~= "Instance" then return nil end
     local ok2, a = pcall(function() return s:FindFirstAncestorWhichIsA("Actor") end)
-    return ok2 and a ~= nil
+    return ok2 and a or nil
+end
+local function run_in_phase(actor, parallel, fn, ...)
+    local th = coroutine.running()
+    local prev_desync = th and thread_desync[th] or nil
+    local prev_actor = th and thread_actor[th] or nil
+    if th then
+        thread_actor[th] = actor
+        thread_desync[th] = parallel and true or nil
+    end
+    local ok, err = pcall(fn, ...)
+    if th then
+        thread_desync[th] = prev_desync
+        thread_actor[th] = prev_actor
+    end
+    if not ok then
+        error(err, 0)
+    end
+end
+function __rs_is_desynchronized(th)
+    return thread_desync[th or coroutine.running()] == true
+end
+function __rs_set_desynchronized(th, desync)
+    th = th or coroutine.running()
+    if th then
+        thread_desync[th] = desync and true or nil
+    end
+end
+function __rs_run_in_phase(actor, parallel, fn, ...)
+    return run_in_phase(actor, parallel, fn, ...)
 end
 local LuaSignal = {}
 LuaSignal.__index = LuaSignal
@@ -106,7 +125,14 @@ function LuaSignal:Connect(fn)
 end
 LuaSignal.connect = LuaSignal.Connect
 function LuaSignal:ConnectParallel(fn)
-    if not under_actor(2) then error("Scripts that connect in parallel must be rooted under an Actor.", 0) end
+    local actor = caller_actor(2)
+    if not actor then error("Scripts that connect in parallel must be rooted under an Actor.", 0) end
+    if type(fn) == "function" then
+        local cb = fn
+        fn = function(...)
+            return run_in_phase(actor, true, cb, ...)
+        end
+    end
     return self:Connect(fn)
 end
 function LuaSignal:Once(fn)
@@ -122,7 +148,7 @@ end
 LuaSignal.wait = LuaSignal.Wait
 function LuaSignal:Fire(...)
     for _, entry in table.clone(self.handlers) do
-        if entry.connected then task.spawn(entry.fn, ...) end
+        if entry.conn.Connected then task.spawn(entry.fn, ...) end
     end
 end
 
@@ -420,35 +446,63 @@ function M.GetActor(self)
     return nil
 end
 
--- Actor messaging. One Luau state per side here, so a parallel handler
--- runs like a serial one (task.desynchronize / synchronize are no-ops);
--- either kind runs at the next resumption point after SendMessage.
+-- Actor messaging and Parallel Luau phase transitions.
+-- BindToMessage runs in synchronized (serial) phase; BindToMessageParallel runs
+-- in desynchronized (parallel) phase with automatic cleanup on return or error.
 local actor_topics = setmetatable({}, { __mode = "k" })
-local function bind_message(actor, topic, fn)
+local function bind_message(actor, topic, fn, parallel)
     if type(topic) ~= "string" then error("Unable to cast value to std::string", 3) end
     if type(fn) ~= "function" then error("Attempt to bind a non-function to message '" .. topic .. "'", 3) end
     local topics = actor_topics[actor]
     if not topics then topics = {}; actor_topics[actor] = topics end
     local list = topics[topic]
     if not list then list = {}; topics[topic] = list end
-    return make_connection(list, fn)
+    return make_connection(list, function(...)
+        run_in_phase(actor, parallel, fn, ...)
+    end)
 end
-function M.BindToMessage(self, topic, fn) return bind_message(self, topic, fn) end
-function M.BindToMessageParallel(self, topic, fn) return bind_message(self, topic, fn) end
+function M.BindToMessage(self, topic, fn) return bind_message(self, topic, fn, false) end
+function M.BindToMessageParallel(self, topic, fn) return bind_message(self, topic, fn, true) end
 function M.SendMessage(self, topic, ...)
     if type(topic) ~= "string" then error("Unable to cast value to std::string", 2) end
     local actor, args = self, table.pack(...)
     task.defer(function()
-        local list = actor_topics[actor] and actor_topics[actor][topic]
+        local topics = actor_topics[actor]
+        local list = topics and topics[topic]
         if not list then return end
         for _, entry in table.clone(list) do
-            if entry.connected then task.spawn(entry.fn, table.unpack(args, 1, args.n)) end
+            if entry.conn.Connected then task.spawn(entry.fn, table.unpack(args, 1, args.n)) end
         end
     end)
 end
 -- (Named: Studio's read "synchronize"/"desynchronize" in debug.info.)
-if not task.synchronize then function task.synchronize() end end
-if not task.desynchronize then function task.desynchronize() end end
+if not task.synchronize then
+    function task.synchronize()
+        local th = coroutine.running()
+        if not th or not thread_desync[th] then return end
+        thread_desync[th] = nil
+        if coroutine.isyieldable() then
+            task.defer(th)
+            coroutine.yield()
+        end
+    end
+end
+if not task.desynchronize then
+    function task.desynchronize()
+        local th = coroutine.running()
+        local actor = caller_actor(2) or (th and thread_actor[th])
+        if not actor then
+            error("Scripts that desynchronize must be rooted under an Actor.", 0)
+        end
+        if not th or thread_desync[th] then return end
+        thread_actor[th] = actor
+        thread_desync[th] = true
+        if coroutine.isyieldable() then
+            task.defer(th)
+            coroutine.yield()
+        end
+    end
+end
 
 ------------------------------------------------------------ AnimationTrack
 -- Tracks play KeyframeSequences (registered with KeyframeSequenceProvider,

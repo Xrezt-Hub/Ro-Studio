@@ -216,7 +216,7 @@ fn fallback_rows_from_reflection(class: &str) -> Vec<Category> {
             collapsed: false,
         });
     }
-    props.sort_by_key(|(p, _)| p.to_lowercase());
+    props.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
     if !props.is_empty() {
         cats.push(Category {
             name: "Data".to_string(),
@@ -297,7 +297,10 @@ pub fn rows(class: &str, can_collide: bool) -> Vec<Category> {
     for cat in names {
         let mut props: Vec<&(String, String, Option<i32>, bool)> = found.iter().filter(|f| f.0 == cat).collect();
         props.sort_by(|a, b| {
-            a.2.unwrap_or(i32::MAX).cmp(&b.2.unwrap_or(i32::MAX)).then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+            a.2.unwrap_or(i32::MAX)
+                .cmp(&b.2.unwrap_or(i32::MAX))
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+                .then_with(|| a.1.cmp(&b.1))
         });
         let mut rows: Vec<Row> = props.iter().map(|f| Row::Prop(f.1.clone(), f.3)).collect();
         // Composite rows (captured): a part's Transform is Size, CFrame and

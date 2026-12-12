@@ -478,19 +478,36 @@ fn compute(id: &str, fidelity: u32) -> Option<Vec<Vec<Vec3>>> {
     };
 
     // parry's VHACD can panic or produce 0 hulls on thin/open/degenerate meshes.
-    // Catch panics and fall back cleanly to the sanitized convex hull when empty.
+    // If compute_exact_convex_hulls panics or returns empty, try voxel-based
+    // compute_convex_hulls(1) first so concave holes stay preserved before
+    // falling back to a single convex hull.
     let decomposed = rostudio_core::crash::recoverable(|| {
         let decomp = VHACD::decompose(&params(fidelity), &verts, &faces, true);
-        decomp
-            .compute_exact_convex_hulls(&verts, &faces)
-            .into_iter()
-            .map(|(pts, _)| {
-                pts.iter()
-                    .filter_map(|v| clean_vec3(Vec3::new(v.x, v.y, v.z)))
-                    .collect::<Vec<_>>()
-            })
-            .filter(|p| p.len() >= 3)
-            .collect::<Vec<_>>()
+        let exact = rostudio_core::crash::recoverable(|| {
+            decomp
+                .compute_exact_convex_hulls(&verts, &faces)
+                .into_iter()
+                .map(|(pts, _)| {
+                    pts.iter()
+                        .filter_map(|v| clean_vec3(Vec3::new(v.x, v.y, v.z)))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|p| p.len() >= 3)
+                .collect::<Vec<_>>()
+        });
+        match exact {
+            Ok(h) if !h.is_empty() => h,
+            _ => decomp
+                .compute_convex_hulls(1)
+                .into_iter()
+                .map(|(pts, _)| {
+                    pts.iter()
+                        .filter_map(|v| clean_vec3(Vec3::new(v.x, v.y, v.z)))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|p| p.len() >= 3)
+                .collect::<Vec<_>>(),
+        }
     });
     let hulls: Vec<Vec<Vec3>> = match decomposed {
         Ok(h) if !h.is_empty() => h,
@@ -715,6 +732,46 @@ pub fn trimesh(id: &str, size: Vec3) -> Option<rp::SharedShape> {
     })
     .ok()
     .flatten()
+}
+
+/// A 10×8×1 wall with a centered 4×6 doorway hole as OBJ text (for tests):
+/// spans x in -5..5, y in 0..8, z in -0.5..0.5, with an open cutout at
+/// x in -2..2, y in 0..6, z in -0.5..0.5.
+pub fn wall_with_hole_obj() -> String {
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut push_box = |lo: [f32; 3], hi: [f32; 3]| {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        let faces = [
+            // +Z
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            // -Z
+            [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]],
+            // +X
+            [[x1, y0, z1], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1]],
+            // -X
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]],
+            // +Y
+            [[x0, y1, z1], [x1, y1, z1], [x1, y1, z0], [x0, y1, z0]],
+            // -Y
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+        ];
+        for q in faces {
+            pos.extend([q[0], q[1], q[2], q[0], q[2], q[3]]);
+        }
+    };
+    // Left pillar, right pillar, and top lintel around the 4×6 doorway.
+    push_box([-5.0, 0.0, -0.5], [-2.0, 8.0, 0.5]);
+    push_box([2.0, 0.0, -0.5], [5.0, 8.0, 0.5]);
+    push_box([-2.0, 6.0, -0.5], [2.0, 8.0, 0.5]);
+    let mut obj = String::new();
+    for p in &pos {
+        obj += &format!("v {} {} {}\n", p[0], p[1], p[2]);
+    }
+    for i in 0..pos.len() / 3 {
+        obj += &format!("f {} {} {}\n", i * 3 + 1, i * 3 + 2, i * 3 + 3);
+    }
+    obj
 }
 
 /// An L-shaped prism as OBJ text (our own geometry, for the tests): the
@@ -1114,6 +1171,26 @@ f {} {} {}
             !cache_file(id, FIDELITY_HULL).exists(),
             "ephemeral rbxtemp:// meshes must not pollute persistent disk cache"
         );
+    }
+
+    #[test]
+    fn wall_with_hole_trimesh_preserves_doorway() {
+        use rapier3d::parry::query::RayCast;
+        let id = "rbxtemp://rostudio/test/wall-with-hole.obj";
+        rostudio_core::assets::register_generated(id, wall_with_hole_obj().into_bytes());
+        let size = Vec3::new(10.0, 8.0, 1.0);
+        let shape = trimesh(id, size).expect("wall trimesh");
+        let ray_hole = rp::Ray::new(rp::Vector::new(0.0, -1.0, -5.0), rp::Vector::new(0.0, 0.0, 1.0));
+        assert!(
+            shape.cast_local_ray(&ray_hole, 10.0, true).is_none(),
+            "ray through doorway hole must pass cleanly"
+        );
+        let ray_left = rp::Ray::new(rp::Vector::new(-3.5, -1.0, -5.0), rp::Vector::new(0.0, 0.0, 1.0));
+        let hit_left = shape.cast_local_ray(&ray_left, 10.0, true);
+        assert!(hit_left.is_some_and(|t| (t - 4.5).abs() < 0.05), "left pillar hit: {hit_left:?}");
+        let ray_lintel = rp::Ray::new(rp::Vector::new(0.0, 3.0, -5.0), rp::Vector::new(0.0, 0.0, 1.0));
+        let hit_lintel = shape.cast_local_ray(&ray_lintel, 10.0, true);
+        assert!(hit_lintel.is_some_and(|t| (t - 4.5).abs() < 0.05), "lintel hit: {hit_lintel:?}");
     }
 }
 

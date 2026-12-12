@@ -160,6 +160,28 @@ fn icon(p: &egui::Painter, r: Rect, name: &str, c: Color32) {
     rostudio_engine::ti::paint(p, r, name, c);
 }
 
+/// Whether Toolbox cards/rows should accept pointer drag-and-drop into the 3D
+/// viewport. Disabled for Android touch (unless hardware KBM is active) so
+/// vertical finger swipes over cards smoothly scroll the grid instead of being
+/// hijacked by card drag-and-drop; tap-to-insert remains active.
+fn allow_card_drag() -> bool {
+    !cfg!(target_os = "android") || rostudio_engine::touch_input::kbm_active()
+}
+
+fn card_sense(allow_drag: bool) -> Sense {
+    if allow_drag { Sense::click_and_drag() } else { Sense::click() }
+}
+
+/// Scroll source for Toolbox vertical scroll areas: enables touch drag-to-scroll
+/// alongside wheel and scrollbar input so both fast swipes (wheel events from
+/// `Touch::filter`) and slower touch drags over cards scroll cleanly on Android.
+fn toolbox_scroll_source() -> egui::scroll_area::ScrollSource {
+    egui::scroll_area::ScrollSource {
+        drag: egui::scroll_area::DragScroll::OnTouch,
+        ..Default::default()
+    }
+}
+
 /// An icon button (square), returns the response.
 fn icon_button(ui: &mut egui::Ui, name: &str, size: f32, active: bool, tip: &str) -> egui::Response {
     let pal = current_pal();
@@ -530,7 +552,7 @@ impl Editor {
         let max_h = (ui.clip_rect().max.y - anchor.y - 20.0).max(160.0).min(520.0);
         let area = toolbox_popup(ui, "tbham", anchor + Vec2::new(8.0, 0.0), |ui| {
             ui.set_width(w);
-            egui::ScrollArea::vertical().max_height(max_h).scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() }).show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(max_h).scroll_source(toolbox_scroll_source()).show(ui, |ui| {
                 for t in categories::TOP {
                     let open = self.toolbox.ui.expanded.contains(t.key) || t.key == "3d" && self.toolbox.ui.expanded.is_empty();
                     let kids = categories::children(t.key);
@@ -605,7 +627,7 @@ impl Editor {
     /// (across hiding and restarts) and reports when the end is near.
     fn scroll_view(&mut self, ui: &mut egui::Ui, add: impl FnOnce(&mut Self, &mut egui::Ui, Rect) -> ()) -> bool {
         let key = self.view_key();
-        let mut sa = egui::ScrollArea::vertical().id_salt(("tbscroll", key.clone())).auto_shrink([false, false]).scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() });
+        let mut sa = egui::ScrollArea::vertical().id_salt(("tbscroll", key.clone())).auto_shrink([false, false]).scroll_source(toolbox_scroll_source());
         if self.toolbox.ui.scroll_to_top {
             sa = sa.vertical_scroll_offset(0.0);
             self.toolbox.ui.scroll_to_top = false;
@@ -1070,8 +1092,9 @@ impl Editor {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let resp = ui.interact(r, ui.id().with(("tbcard", id, small)), Sense::click_and_drag());
-        let hovered = resp.hovered() || resp.dragged() || self.toolbox.ui.force_hover == Some(id);
+        let allow_drag = allow_card_drag();
+        let resp = ui.interact(r, ui.id().with(("tbcard", id, small)), card_sense(allow_drag));
+        let hovered = resp.hovered() || (allow_drag && resp.dragged()) || self.toolbox.ui.force_hover == Some(id);
         let pal = current_pal();
         let thumb_r = Rect::from_min_size(r.min, Vec2::splat(cell));
         ui.painter().rect_filled(thumb_r, 8.0, if hovered { pal.card_hover } else { pal.card });
@@ -1125,7 +1148,7 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if resp.drag_started() {
+        if allow_drag && resp.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
         }
         if resp.clicked() {
@@ -1145,7 +1168,8 @@ impl Editor {
         if !ui.is_rect_visible(r) {
             return;
         }
-        let resp = ui.interact(r, ui.id().with(("tbaudiorow", id)), Sense::click_and_drag());
+        let allow_drag = allow_card_drag();
+        let resp = ui.interact(r, ui.id().with(("tbaudiorow", id)), card_sense(allow_drag));
         let pal = current_pal();
         let bg = if resp.hovered() { pal.card_hover } else if index % 2 == 0 { pal.panel_alt } else { pal.panel };
         ui.painter().rect_filled(r, 0.0, bg);
@@ -1180,7 +1204,7 @@ impl Editor {
             }
         }
         self.toolbox.ui.card_rects.push((id, resp.rect));
-        if resp.drag_started() {
+        if allow_drag && resp.drag_started() {
             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
         }
         if resp.clicked() && !pb.clicked() && !pb.hovered() {
@@ -1480,7 +1504,7 @@ impl Editor {
     fn asset_media(&mut self, ui: &mut egui::Ui, a: &Asset, kind: Kind, three_d: bool, w: f32, cmds: &mut Vec<Cmd>) {
         let id = a.id;
         let side = w.max(80.0);
-        let (r, resp) = ui.allocate_exact_size(Vec2::new(side, side), Sense::click_and_drag());
+        let (r, resp) = ui.allocate_exact_size(Vec2::new(side, side), if three_d { Sense::click_and_drag() } else { Sense::click() });
         ui.painter().rect_filled(r, 6.0, current_pal().card);
         if three_d {
             let px = ui.ctx().pixels_per_point();
@@ -1820,7 +1844,8 @@ impl Editor {
                         if !ui.is_rect_visible(r) {
                             continue;
                         }
-                        let resp = ui.interact(r, ui.id().with(("tbsmall", id)), Sense::click_and_drag());
+                        let allow_drag = allow_card_drag();
+                        let resp = ui.interact(r, ui.id().with(("tbsmall", id)), card_sense(allow_drag));
                         let pal = current_pal();
                         let tr = Rect::from_min_size(r.min, Vec2::splat(cell));
                         ui.painter().rect_filled(tr, 8.0, if resp.hovered() { pal.card_hover } else { pal.card });
@@ -1842,7 +1867,7 @@ impl Editor {
                             ui.painter().rect_stroke(r.expand(1.0), 8.0, Stroke::new(1.5, pal.accent), StrokeKind::Outside);
                         }
                         self.toolbox.ui.card_rects.push((id, resp.rect));
-                        if resp.drag_started() {
+                        if allow_drag && resp.drag_started() {
                             egui::DragAndDrop::set_payload(ui.ctx(), ToolboxDrag(id));
                         }
                         if resp.clicked() {
@@ -1926,7 +1951,7 @@ impl Editor {
             let ui = &mut inner;
             egui::Frame::new().fill(pal.panel).stroke(Stroke::new(1.0, pal.border)).corner_radius(8.0).inner_margin(10.0).show(ui, |ui| {
                 ui.set_width(sheet.width() - 20.0);
-                egui::ScrollArea::vertical().max_height(sheet.height() - 20.0).scroll_source(egui::scroll_area::ScrollSource { drag: if cfg!(target_os = "android") { egui::scroll_area::DragScroll::Never } else { egui::scroll_area::DragScroll::OnTouch }, ..Default::default() }).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(sheet.height() - 20.0).scroll_source(toolbox_scroll_source()).show(ui, |ui| {
                     ui.label(egui::RichText::new("Sort By").font(bold(13.0)).color(current_pal().text));
                     ui.radio_value(&mut f.sort, Sort::Relevance, "Relevance");
                     ui.radio_value(&mut f.sort, Sort::Ratings, "Rating");
@@ -2416,5 +2441,14 @@ mod tests {
         assert_eq!(label, "Installing…");
         assert!(!enabled);
         assert_eq!(action, super::PluginMainAction::Installing);
+    }
+
+    #[test]
+    fn toolbox_touch_scroll_and_card_sense() {
+        let ss = super::toolbox_scroll_source();
+        assert_eq!(ss.drag, egui::scroll_area::DragScroll::OnTouch);
+        assert!(ss.mouse_wheel);
+        assert_eq!(super::card_sense(true), egui::Sense::click_and_drag());
+        assert_eq!(super::card_sense(false), egui::Sense::click());
     }
 }
