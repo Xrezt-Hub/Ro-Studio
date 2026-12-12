@@ -365,6 +365,8 @@ pub struct GizmoDrag {
     joint_drag: Option<JointDragState>,
     /// Active Attachment gizmo drag (updates Attachment.CFrame + live Accessory sync).
     attachment_drag: Option<AttachmentDragState>,
+    /// Camera snapshot at drag start so locked-camera following never feeds back into raycasts.
+    start_cam: rostudio_render::camera::Camera,
 }
 
 pub fn fly_boost_at(held: f32) -> f32 {
@@ -1069,6 +1071,7 @@ impl Editor {
             last_good: 0.0,
             joint_drag,
             attachment_drag,
+            start_cam: self.game.cam.clone(),
         });
     }
 
@@ -1079,7 +1082,7 @@ impl Editor {
         let h = drag.handle;
         drag.last_pointer = p;
         let dir = drag.world_axis * h.sign;
-        let ray = self.game.cam.ray(rect, p);
+        let ray = drag.start_cam.ray(rect, p);
         // The wanted amount (studs or degrees), snapped.
         let wanted = match h.tool {
             Tool::Move | Tool::Scale => {
@@ -1100,7 +1103,7 @@ impl Editor {
                     drag.last_angle = a;
                     // Screen y points down, so a clockwise screen turn is a
                     // counter-clockwise turn about an axis that faces the camera.
-                    let facing = drag.world_axis.dot(self.game.cam.pos - drag.origin) > 0.0;
+                    let facing = drag.world_axis.dot(drag.start_cam.pos - drag.origin) > 0.0;
                     let mut deg = drag.turned.to_degrees();
                     if facing {
                         deg = -deg;
@@ -1856,7 +1859,7 @@ impl Editor {
                     look_grab_rotated = true;
                 }
             }
-            if resp.dragged_by(PointerButton::Middle) {
+            if resp.dragged_by(PointerButton::Middle) && !self.game.cam.locked {
                 self.game.cam.pan(delta.x, delta.y, &cam_prefs);
             }
             if alt && resp.dragged_by(PointerButton::Primary) && self.drag.is_none() && !blocked_by_core_gui {
@@ -2049,21 +2052,27 @@ impl Editor {
                     }
                 } else {
                     let prefs = crate::studio_settings::camera_prefs();
-                    if notches.abs() > 1e-4 {
-                        let ray = self.game.cam.ray(rect, mt.center_pos);
-                        let hit = if self.harness.selftest.is_some() {
-                            self.ray_distance(&ray)
-                        } else {
-                            None
-                        };
-                        self.game.cam.zoom_toward(ray.dir, notches, shift, &prefs);
-                        if self.harness.selftest.is_some() {
-                            self.last_zoom = Some((ray.dir, hit));
+                    if self.game.cam.locked {
+                        if (mt.zoom_delta - 1.0).abs() > 1e-4 {
+                            self.game.cam.orbit_zoom(mt.zoom_delta);
                         }
-                    }
-                    let t = mt.translation_delta;
-                    if t != Vec2::ZERO {
-                        self.game.cam.pan(t.x, t.y, &prefs);
+                    } else {
+                        if notches.abs() > 1e-4 {
+                            let ray = self.game.cam.ray(rect, mt.center_pos);
+                            let hit = if self.harness.selftest.is_some() {
+                                self.ray_distance(&ray)
+                            } else {
+                                None
+                            };
+                            self.game.cam.zoom_toward(ray.dir, notches, shift, &prefs);
+                            if self.harness.selftest.is_some() {
+                                self.last_zoom = Some((ray.dir, hit));
+                            }
+                        }
+                        let t = mt.translation_delta;
+                        if t != Vec2::ZERO {
+                            self.game.cam.pan(t.x, t.y, &prefs);
+                        }
                     }
                 }
                 ctx.request_repaint();
@@ -2084,7 +2093,7 @@ impl Editor {
             && !ctrl;
         let dt = self.game.fixed_dt.unwrap_or(dt);
         let mut moving = false;
-        if keyboard_ok {
+        if keyboard_ok && !self.game.cam.locked {
             let mut dir = Vec3::ZERO;
             use egui::Key;
             if self.game.phys.down(Key::W) {
@@ -2130,6 +2139,9 @@ impl Editor {
             if self.game.scene_synced_frame != self.game.frame_no {
                 self.game.scene.sync(&mut self.game.doc);
                 self.game.scene_synced_frame = self.game.frame_no;
+            }
+            if !self.game.is_playing() {
+                self.sync_locked_camera();
             }
             // The parts of the ViewportFrames the GUI drew last frame
             // (plus Toolbox detail previews, plugin widgets, and pending
@@ -2504,6 +2516,9 @@ impl Editor {
         }
         let has_extra_batches = !self.plugin_ui.core_world_batches().is_empty() || self.has_core_world_gui_roots();
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("rostudio_has_extra_world_batches"), has_extra_batches));
+        if let Some(rend) = self.game.renderer.as_mut() {
+            rend.set_wireframe_mode(self.ui.wireframe_mode);
+        }
         self.game.draw_world(&ctx, &painter, rect, lines, &overlay, self.harness.run.started);
         if self.game.viewport_drawn {
             crate::note_3d_renderer_frame_ok();
@@ -2700,12 +2715,18 @@ impl Editor {
             if let Some(p) = ctx.input(|i| i.pointer.interact_pos()) {
                 if self.drag.is_some() {
                     self.update_drag(rect, p, ctrl, alt);
+                    if self.is_camera_locked() {
+                        ctx.request_repaint();
+                    }
                 } else if let Some(d) = self.part_drag.as_mut() {
                     // Shift held: no grid snapping (DraggerContext.shouldGridSnap).
                     d.shift = shift;
                     // Alt held: keep the starting orientation (no Align Dragged Objects).
                     d.alt = alt;
                     self.update_part_drag(rect, p);
+                    if self.is_camera_locked() {
+                        ctx.request_repaint();
+                    }
                 } else if let Some(start) = self.marquee {
                     // Studio highlights what the box holds while it is dragged.
                     // From 3 px of mouse travel (DragSelector.updateDrag).

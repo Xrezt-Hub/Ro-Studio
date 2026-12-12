@@ -75,12 +75,17 @@ impl Editor {
                 let enabled = match command {
                     "parents" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| i.parent().is_some())),
                     "children" => self.game.doc.selection.iter().any(|r| self.game.doc.dom.get_by_ref(*r).is_some_and(|i| !i.children().is_empty())),
-                    "focus" => self.selection_bounds().is_some(),
+                    "focus" => self.can_focus_or_lock_camera(),
+                    "lock_camera" => self.is_camera_locked() || self.can_focus_or_lock_camera(),
                     "gui_to_scale" | "gui_to_offset" | "gui_z_up" | "gui_z_down" | "gui_center" | "gui_fill" => !self.selected_gui_objects().is_empty(),
                     _ => self.action_state(command).0,
                 };
-                // Checkable items (Align Dragged Objects) show their tick.
-                let checked = if command == "align_dragged" { self.action_state(command).1 } else { None };
+                // Checkable items (Align Dragged Objects, Lock Camera) show their tick.
+                let checked = match command {
+                    "align_dragged" => self.action_state(command).1,
+                    "lock_camera" => Some(self.is_camera_locked()),
+                    _ => None,
+                };
                 if viewport_menu_item(ui, &pal, label, shortcut, enabled, checked, 182.0, 254.0).clicked() {
                     action = Some(command);
                     ui.close();
@@ -115,7 +120,9 @@ impl Editor {
             ui.add_enabled_ui(false, |ui| { ui.menu_button("Generate", |_| {}); });
             item(ui,"Select Parent(s)","","parents");
             item(ui,"Select Children","","children");
-            item(ui,"Zoom to","F","focus");
+            item(ui,"Focus Camera","F","focus");
+            let lock_cam_label = if self.is_camera_locked() { "Unlock Camera" } else { "Lock Camera" };
+            item(ui,lock_cam_label,"","lock_camera");
             item(ui,"Show Orientation Indicator","","orientation_indicator");
             item(ui,"Align Dragged Objects","","align_dragged");
             ui.separator();
@@ -204,7 +211,8 @@ impl Editor {
                     }
                     self.select(refs);
                 }
-                "focus" => self.focus_selection(),
+                "focus" => self.focus_camera_on_selection(),
+                "lock_camera" => self.toggle_camera_lock(),
                 _ => self.ui_action(ui.ctx(), action),
             }
         }

@@ -150,6 +150,8 @@ pub struct UiState {
     pub tools: crate::studio_panels::studio_tools_panels::StudioToolsState,
     pub anim: crate::studio_panels::anim_editor::AnimEditorState,
     pub smart_bones: crate::smart_bones::SmartBonesState,
+    pub camera_lock_target: Option<rbx_dom_weak::types::Ref>,
+    pub wireframe_mode: bool,
     pub recent: Vec<PathBuf>,
 }
 
@@ -193,6 +195,8 @@ impl Default for UiState {
             tools: Default::default(),
             anim: Default::default(),
             smart_bones: Default::default(),
+            camera_lock_target: None,
+            wireframe_mode: false,
             recent: load_recent(),
         }
     }
