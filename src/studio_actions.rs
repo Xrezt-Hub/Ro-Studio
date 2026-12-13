@@ -1268,6 +1268,10 @@ impl Editor {
                 let sg = self.service("StarterGui");
                 self.insert_class("ScreenGui", sg);
             }
+            "ui_frame" => self.run_action("class:Frame"),
+            "ui_label" => self.run_action("class:TextLabel"),
+            "ui_button" => self.run_action("class:TextButton"),
+            "ui_input" => self.run_action("class:TextBox"),
             "script" => {
                 // Into the selection, else ServerScriptService (Studio's Script button).
                 let p = match self.game.doc.selection.first() {

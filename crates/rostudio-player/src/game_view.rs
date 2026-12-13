@@ -2694,6 +2694,7 @@ impl Game {
                 r.defer_postfx = has_world_gui_or_fx;
                 r.need_depth_after_render = has_world_gui_or_fx || !self.extra_adorn.is_empty() || has_highlights;
                 r.batch_frame_submit = true;
+                r.ui_blur_active = rostudio_engine::gui::share().ui_blur_used;
                 r.render(
                 rs,
                 size,
@@ -2732,7 +2733,17 @@ impl Game {
             self.quality_cpu_ms = start.elapsed().as_secs_f32() * 1_000.0;
         }
         // The 3D view behind the GUI (UIBlur samples it).
-        rostudio_engine::gui::share().scene = tex.map(|id| (id, view_rect));
+        {
+            let mut sh = rostudio_engine::gui::share();
+            sh.scene = tex.map(|id| (id, view_rect));
+            let blur_ids = self.renderer.as_ref().and_then(|r| r.ui_blur_ids());
+            sh.scene_blur = if self.renderer.as_ref().is_some_and(|r| r.ui_blur_active) {
+                blur_ids.map(|ids| (ids, view_rect))
+            } else {
+                None
+            };
+            sh.ui_blur_used = false;
+        }
         match tex {
             Some(id) => {
                 painter.image(

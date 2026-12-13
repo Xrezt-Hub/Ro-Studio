@@ -2613,16 +2613,13 @@ impl Editor {
             let is_touch = cfg!(target_os = "android") || p.ui.ctx().input(|i| i.any_touches());
             let scrubbing = self.props.audio_scrub_active == Some(r);
             let slider_sense = if edit && len > 0.0 {
-                if is_touch && !scrubbing {
-                    Sense::click()
-                } else {
-                    Sense::click_and_drag()
-                }
+                Sense::click_and_drag()
             } else {
                 Sense::hover()
             };
+            let slider_hit = if is_touch { slider.expand2(Vec2::new(4.0, 4.0)) } else { slider };
             let sresp = p.ui.interact(
-                slider,
+                slider_hit,
                 p.ui.id().with(("audio_preview_slider", r)),
                 slider_sense,
             );
@@ -2737,15 +2734,11 @@ impl Editor {
         }
         ps::paint_slider(&painter, slider, spec.fraction(cur));
         let is_touch = cfg!(target_os = "android") || p.ui.ctx().input(|i| i.any_touches());
-        // On touch input, keep the slider as `Sense::click()` until a predominantly
-        // horizontal drag is confirmed, so vertical swipes over any slider (even the
-        // active row) always scroll the Properties ScrollArea smoothly.
-        let slider_sense = if is_touch && !dragging {
-            Sense::click()
-        } else {
-            Sense::click_and_drag()
-        };
-        let sresp = p.ui.interact(slider, p.ui.id().with(("slider", name)), slider_sense);
+        // Always allow direct touch-and-drag on the slider track itself (vertical scrolling
+        // still works freely on the property label and numeric spin box columns).
+        let slider_sense = Sense::click_and_drag();
+        let slider_hit = if is_touch { slider.expand2(Vec2::new(4.0, 4.0)) } else { slider };
+        let sresp = p.ui.interact(slider_hit, p.ui.id().with(("slider", name)), slider_sense);
         let touch_horiz_start = is_touch
             && !dragging
             && p.ui.input(|i| {

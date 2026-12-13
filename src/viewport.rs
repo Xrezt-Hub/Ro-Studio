@@ -2258,7 +2258,7 @@ impl Editor {
                 )
             })
             || ctx.input(|i| i.multi_touch().is_some());
-        let handles_computed = !camera_moving && !plugin_owns_viewport && !plugin_adorn_yields && !terrain_tool_owns_pointer && (pointer.is_some() || resp.drag_started_by(PointerButton::Primary));
+        let handles_computed = !camera_moving && !gui_drag_active() && !plugin_owns_viewport && !plugin_adorn_yields && !terrain_tool_owns_pointer && (pointer.is_some() || resp.drag_started_by(PointerButton::Primary));
         let handles = if handles_computed {
             self.handles(rect)
         } else {
@@ -2822,7 +2822,7 @@ impl Editor {
         }
 
         // ------------------------------------------------------- overlays
-        if self.game.doc.revision != pre_interaction_rev {
+        if self.game.doc.revision != pre_interaction_rev && !gui_drag_took {
             self.game.scene.sync(&mut self.game.doc);
             self.game.scene_synced_frame = self.game.frame_no;
         }
@@ -2852,7 +2852,7 @@ impl Editor {
             self.hover_outline_refs.1 = refs;
         }
         // A free drag hides the handles (Studio draws only the pivot then).
-        let handles = if self.part_drag.is_some() {
+        let handles = if self.part_drag.is_some() || gui_drag_took {
             Vec::new()
         } else if handles_computed
             && self.game.doc.revision == pre_interaction_rev

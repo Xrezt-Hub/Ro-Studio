@@ -543,7 +543,12 @@ impl Walk<'_, '_> {
         let Some(origin) = self.screen else { return };
         self.gui.no_cache = Some("uiblur");
         // Official Roblox default for UIBlur.Strength is Enum.UIBlurStrength.Heavy (2).
-        let radius = match enum_u32(d.prop(b, "Strength")).unwrap_or(2) {
+        let strength_idx: usize = match enum_u32(d.prop(b, "Strength")).unwrap_or(2) {
+            0 => 0,
+            1 => 1,
+            _ => 2,
+        };
+        let radius = match strength_idx {
             0 => 4.0,
             1 => 8.0,
             _ => 16.0,
@@ -551,27 +556,59 @@ impl Walk<'_, '_> {
         let grad = child_of_class(d, b, "UIGradient")
             .filter(|g| boolp(d, *g, "Enabled", true))
             .map(|g| GradLut::new(d, g, rect));
-        let scene = super::share().scene;
-        // What was drawn behind it so far in this GUI.
-        let behind_cap = if cfg!(target_os = "android") { 24 } else { usize::MAX };
-        let behind: Vec<(Shape, Rect, super::walk::Aff, i32)> = self
-            .items
-            .iter()
-            .filter(|it| it.z <= me.z || !self.global_z)
-            .filter(|it| it.shape.visual_bounding_rect().intersects(rect.expand(radius)))
-            .take(behind_cap)
-            .map(|it| (it.shape.clone(), it.clip, it.aff, it.z))
-            .collect();
-        let taps: usize = if cfg!(target_os = "android") { 8 } else { 12 };
+        let (scene, scene_blur) = {
+            let mut sh = super::share();
+            sh.ui_blur_used = true;
+            (sh.scene, sh.scene_blur)
+        };
+        if scene_blur.is_none() && scene.is_some() {
+            // Request one follow-up frame so the GPU blur pass populates immediately on first insert.
+            self.ctx.request_repaint();
+        }
         let grid_divs: usize = if grad.is_some() { 6 } else { 1 };
-        for k in 0..taps {
-            // Golden-angle disc.
-            let f = (k as f32 + 0.5) / taps as f32;
-            let ang = k as f32 * 2.399_963;
-            let off = egui::vec2(ang.cos(), ang.sin()) * radius * f.sqrt();
-            let a = keep / (k + 1) as f32;
-            if let Some((tex, srect)) = scene {
-                if srect.width() > 0.0 && srect.height() > 0.0 {
+        // 1. Real GPU separable Gaussian blur of the 3D scene (single quad — smooth & 60 FPS on mobile).
+        if let Some((blur_ids, srect)) = scene_blur {
+            if srect.width() > 0.0 && srect.height() > 0.0 {
+                let tex = blur_ids[strength_idx];
+                let s0 = rect.min + origin.to_vec2();
+                let s1 = rect.max + origin.to_vec2();
+                let uv = Rect::from_min_max(
+                    egui::pos2(
+                        ((s0.x - srect.min.x) / srect.width()).clamp(0.0, 1.0),
+                        ((s0.y - srect.min.y) / srect.height()).clamp(0.0, 1.0),
+                    ),
+                    egui::pos2(
+                        ((s1.x - srect.min.x) / srect.width()).clamp(0.0, 1.0),
+                        ((s1.y - srect.min.y) / srect.height()).clamp(0.0, 1.0),
+                    ),
+                );
+                let base_c = Color32::from_rgba_unmultiplied(
+                    (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                    (keep * 255.0).round().clamp(0.0, 255.0) as u8,
+                );
+                let color_at = |p: Pos2| -> Color32 {
+                    match &grad {
+                        Some(gl) => gl.tint(p, base_c),
+                        None => base_c,
+                    }
+                };
+                let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
+                    Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, Some(uv), tex, &color_at, false),
+                    None => quad_mesh(rect, uv, tex, &color_at, grid_divs),
+                };
+                self.push_item(Shape::Mesh(m.into()), me);
+            }
+        } else if let Some((tex, srect)) = scene {
+            // Fallback on the very first frame before GPU blur pass runs (4 tight taps).
+            if srect.width() > 0.0 && srect.height() > 0.0 {
+                const FALLBACK_TAPS: usize = 4;
+                for k in 0..FALLBACK_TAPS {
+                    let f = (k as f32 + 0.5) / FALLBACK_TAPS as f32;
+                    let ang = k as f32 * 2.399_963;
+                    let off = egui::vec2(ang.cos(), ang.sin()) * (radius * 0.45) * f.sqrt();
+                    let a = keep / (k + 1) as f32;
                     let s0 = rect.min + origin.to_vec2() + off;
                     let s1 = rect.max + origin.to_vec2() + off;
                     let uv = Rect::from_min_max(
@@ -603,7 +640,24 @@ impl Walk<'_, '_> {
                     self.push_item(Shape::Mesh(m.into()), me);
                 }
             }
-            if !cfg!(target_os = "android") || k < 6 {
+        }
+        // 2. Blur UI elements drawn behind this GuiObject (only when overlapping shapes exist).
+        let behind_cap = if cfg!(target_os = "android") { 12 } else { 32 };
+        let behind: Vec<(Shape, Rect, super::walk::Aff, i32)> = self
+            .items
+            .iter()
+            .filter(|it| it.by != self.cur && (it.z <= me.z || !self.global_z))
+            .filter(|it| it.shape.visual_bounding_rect().intersects(rect.expand(radius)))
+            .take(behind_cap)
+            .map(|it| (it.shape.clone(), it.clip, it.aff, it.z))
+            .collect();
+        if !behind.is_empty() {
+            let ui_taps: usize = if cfg!(target_os = "android") { 4 } else { 8 };
+            for k in 0..ui_taps {
+                let f = (k as f32 + 0.5) / ui_taps as f32;
+                let ang = k as f32 * 2.399_963;
+                let off = egui::vec2(ang.cos(), ang.sin()) * (radius * 0.5) * f.sqrt();
+                let a = keep / (k + 1) as f32;
                 for (shape, clip, aff, z) in &behind {
                     let blur_clip = clip.intersect(host_clip);
                     if blur_clip.width() <= 0.0 || blur_clip.height() <= 0.0 {
