@@ -4492,6 +4492,44 @@ pub fn bump_mesh_generation() {
     MESH_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
+/// Normalized triangles (`-0.5..0.5` per axis) plus optional per-triangle sRGB
+/// color (from vertex colors when present and not overridden by `#partcolor`).
+pub fn mesh_colored_triangles(id: &str) -> Option<Arc<Vec<([Vec3; 3], Option<[f32; 3]>)>>> {
+    if !place_content_ok(id) {
+        return None;
+    }
+    let bytes: Option<Vec<u8>> = generated(id)
+        .map(|b| b.to_vec())
+        .or_else(|| match asset_ref(id) {
+            Some(a) => local_asset(a.id).or_else(|| std::fs::read(cache_path(a)).ok()),
+            None => resolve(id, None).and_then(|p| std::fs::read(p).ok()),
+        });
+    let m = bytes.and_then(|b| mesh::parse(&b).ok())?;
+    if m.positions.is_empty() {
+        return None;
+    }
+    let ext = (m.max - m.min).max(Vec3::splat(1e-4));
+    let c = (m.max + m.min) * 0.5;
+    let part_color = id.ends_with("#partcolor") || id.contains("#partcolor#");
+    let has_vcols = !part_color && m.colors.len() == m.positions.len();
+    let tris = m
+        .positions
+        .chunks_exact(3)
+        .enumerate()
+        .map(|(ti, t)| {
+            let tri = [(t[0] - c) / ext, (t[1] - c) / ext, (t[2] - c) / ext];
+            let col = if has_vcols {
+                let vc = m.colors[ti * 3];
+                (vc.w > 0.5).then_some([vc.x, vc.y, vc.z])
+            } else {
+                None
+            };
+            (tri, col)
+        })
+        .collect::<Vec<_>>();
+    Some(Arc::new(tris))
+}
+
 pub fn mesh_triangles(id: &str) -> Option<Arc<Vec<[Vec3; 3]>>> {
     if !place_content_ok(id) {
         return None;

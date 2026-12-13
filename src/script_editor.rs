@@ -3470,9 +3470,14 @@ impl Editor {
                             ));
                         }
                     }
+                    let mut gutter_diag_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
                     for d in &buf.diagnostics {
-                        if d.line >= 1 && d.line <= lines {
-                            let cy = rect.min.y + 2.0 + (d.line as f32 - 0.5) * line_h;
+                        if d.line >= 1 && d.line <= lines && gutter_diag_lines.insert(d.line) {
+                            let cy = galley
+                                .rows
+                                .get(d.line - 1)
+                                .map(|row| rect.min.y + 2.0 + 0.5 * (row.min_y() + row.max_y()))
+                                .unwrap_or_else(|| rect.min.y + 2.0 + (d.line as f32 - 0.5) * line_h);
                             let col = if d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
                                 pal.danger
                             } else {
@@ -3583,40 +3588,47 @@ impl Editor {
                     }
                     if !buf.diagnostics.is_empty() {
                         let te_rect = out.response.rect;
-                        let painter = ui.painter_at(te_rect);
-                        let src_lines: Vec<&str> = buf.text.split('\n').collect();
+                        let clip_rect = te_rect.intersect(ui.clip_rect());
+                        let painter = ui.painter_at(clip_rect);
                         let char_w = monospace_glyph_advance(ui, &font);
-                        let mut drawn_lines: std::collections::HashSet<usize> = std::collections::HashSet::new();
+                        let mut drawn_spans: std::collections::HashSet<(usize, usize)> =
+                            std::collections::HashSet::new();
                         for d in &buf.diagnostics {
-                            if d.line < 1 || d.line > src_lines.len() || !drawn_lines.insert(d.line) {
+                            let Some((start_char, end_char)) =
+                                diagnostic_char_span(&buf.text, d.line, d.col_start, d.col_end)
+                            else {
+                                continue;
+                            };
+                            if !drawn_spans.insert((start_char, end_char)) {
                                 continue;
                             }
-                            let raw_l = src_lines[d.line - 1];
-                            let lead_ws = raw_l.chars().take_while(|c| *c == ' ' || *c == '\t').count();
-                            let trimmed_len = raw_l.trim().chars().count().max(1);
-                            let x0 = te_rect.min.x + (lead_ws as f32) * char_w;
-                            let x1 = (x0 + (trimmed_len as f32) * char_w).min(te_rect.max.x - 4.0);
-                            let y_base = te_rect.min.y + 2.0 + (d.line as f32) * line_h - 1.5;
                             let col = if d.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
                                 pal.danger
                             } else {
                                 pal.warning
                             };
-                            let mut pts = Vec::new();
-                            let step = 3.0f32;
-                            let mut x = x0;
-                            let mut up = true;
-                            while x <= x1 {
-                                pts.push(egui::pos2(x, y_base + if up { -1.2 } else { 1.2 }));
-                                x += step;
-                                up = !up;
-                            }
-                            if pts.len() >= 2 {
-                                painter.add(egui::Shape::line(pts, Stroke::new(1.2, col)));
+                            let segments = compute_squiggle_segments(
+                                &out.galley,
+                                out.galley_pos,
+                                clip_rect,
+                                start_char,
+                                end_char,
+                                char_w,
+                            );
+                            for seg in segments {
+                                let pts = squiggle_wave_points(seg);
+                                if pts.len() >= 2 {
+                                    painter.add(egui::Shape::line(pts, Stroke::new(1.2, col)));
+                                }
                             }
                         }
                         if let Some(hover_pos) = out.response.hover_pos() {
-                            let hovered_line = hovered_line_index(hover_pos.y, te_rect.min.y + 2.0, line_h, lines);
+                            let galley_origin =
+                                out.galley_pos.to_vec2() - egui::vec2(out.galley.rect.left(), 0.0);
+                            let hovered_cursor =
+                                out.galley.cursor_from_pos(hover_pos.to_vec2() - galley_origin);
+                            let hovered_line =
+                                line_1based_for_char_index(&buf.text, hovered_cursor.index.0);
                             let line_diags = filter_line_diagnostics(&buf.diagnostics, hovered_line);
                             if !line_diags.is_empty() {
                                 egui::Tooltip::always_open(
@@ -4457,6 +4469,147 @@ fn monospace_glyph_advance(ui: &egui::Ui, font: &FontId) -> f32 {
     ui.fonts_mut(|fonts| fonts.glyph_width(font, ' ')).max(6.0)
 }
 
+/// Maps a 1-based line number and 0-based character column range `[col_start, col_end)`
+/// to global 0-based character indices `(start_char, end_char)` in `text`.
+/// Falls back to the line's trimmed non-whitespace span when `col_end <= col_start`.
+fn diagnostic_char_span(
+    text: &str,
+    line_1based: usize,
+    col_start: usize,
+    col_end: usize,
+) -> Option<(usize, usize)> {
+    if line_1based == 0 {
+        return None;
+    }
+    let mut line_char_start = 0usize;
+    for (idx, raw_line) in text.split('\n').enumerate() {
+        let raw_chars = raw_line.chars().count();
+        if idx + 1 == line_1based {
+            let clean_line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+            let line_char_len = clean_line.chars().count();
+            if col_end > col_start && col_start < line_char_len {
+                let s = col_start;
+                let e = col_end.min(line_char_len);
+                return Some((line_char_start + s, line_char_start + e));
+            }
+            let lead = clean_line
+                .chars()
+                .take_while(|c| *c == ' ' || *c == '\t')
+                .count();
+            let trimmed_end = clean_line
+                .trim_end_matches([' ', '\t'])
+                .chars()
+                .count();
+            return if trimmed_end > lead {
+                Some((line_char_start + lead, line_char_start + trimmed_end))
+            } else {
+                Some((line_char_start + lead, line_char_start + lead))
+            };
+        }
+        line_char_start += raw_chars + 1;
+    }
+    None
+}
+
+/// Returns the 1-based line number containing global 0-based character index `char_idx`.
+fn line_1based_for_char_index(text: &str, char_idx: usize) -> usize {
+    text.chars()
+        .take(char_idx)
+        .filter(|&c| c == '\n')
+        .count()
+        + 1
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SquiggleSegment {
+    x0: f32,
+    x1: f32,
+    y_base: f32,
+}
+
+/// Computes screen-space squiggle segments for `[start_char, end_char)` using exact
+/// `egui::Galley` row/glyph geometry, strictly clamped to each row's bounds and `clip_rect`.
+fn compute_squiggle_segments(
+    galley: &egui::Galley,
+    galley_pos: egui::Pos2,
+    clip_rect: egui::Rect,
+    start_char: usize,
+    end_char: usize,
+    fallback_char_w: f32,
+) -> Vec<SquiggleSegment> {
+    if galley.rows.is_empty() || !clip_rect.is_positive() {
+        return Vec::new();
+    }
+    let galley_origin = galley_pos.to_vec2() - egui::vec2(galley.rect.left(), 0.0);
+    let is_empty_span = end_char <= start_char;
+    let c0 = egui::text::CCursor {
+        index: start_char.into(),
+        prefer_next_row: !is_empty_span,
+    };
+    let c1 = egui::text::CCursor {
+        index: end_char.max(start_char).into(),
+        prefer_next_row: false,
+    };
+    let lc0 = galley.layout_from_cursor(c0);
+    let lc1 = galley.layout_from_cursor(c1);
+    let first_row = lc0.row.min(lc1.row);
+    let last_row = lc0.row.max(lc1.row);
+
+    let mut segments = Vec::new();
+    for row_idx in first_row..=last_row {
+        let Some(row) = galley.rows.get(row_idx) else {
+            continue;
+        };
+        let row_min_y = row.min_y() + galley_origin.y;
+        let row_max_y = row.max_y() + galley_origin.y;
+        if row_max_y < clip_rect.min.y || row_min_y > clip_rect.max.y {
+            continue;
+        }
+        let y_base = (row_max_y - 1.5).clamp(row_min_y + 1.2, (row_max_y - 1.2).max(row_min_y + 1.2));
+
+        let row_left = row.pos.x + galley_origin.x;
+        let row_right = row.pos.x + row.size.x + galley_origin.x;
+        let raw_x0 = if row_idx == lc0.row {
+            row.x_offset(lc0.column) + row_left
+        } else {
+            row_left
+        };
+        let raw_x1 = if is_empty_span {
+            raw_x0 + fallback_char_w.max(6.0)
+        } else if row_idx == lc1.row {
+            (row.x_offset(lc1.column) + row_left).min(row_right)
+        } else {
+            row_right
+        };
+
+        let x0 = raw_x0.max(clip_rect.min.x);
+        let x1 = raw_x1.min(clip_rect.max.x);
+        if x1 - x0 >= 1.5 {
+            segments.push(SquiggleSegment { x0, x1, y_base });
+        }
+    }
+    segments
+}
+
+/// Generates zig-zag wave vertices strictly bounded within `[seg.x0, seg.x1]`
+/// and `[seg.y_base - 1.2, seg.y_base + 1.2]`.
+fn squiggle_wave_points(seg: SquiggleSegment) -> Vec<egui::Pos2> {
+    let mut pts = Vec::new();
+    let step = 3.0_f32;
+    let amp = 1.2_f32;
+    let mut x = seg.x0;
+    let mut up = true;
+    while x < seg.x1 {
+        pts.push(egui::pos2(x, seg.y_base + if up { -amp } else { amp }));
+        x += step;
+        up = !up;
+    }
+    if pts.last().is_none_or(|p| (seg.x1 - p.x) > 0.25) {
+        pts.push(egui::pos2(seg.x1, seg.y_base + if up { -amp } else { amp }));
+    }
+    pts
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4960,4 +5113,117 @@ end";
         assert!(ui_state.ribbon_collapsed);
         assert!(ui_state.effective_ribbon_collapsed());
     }
+
+    #[test]
+    fn diagnostic_char_span_handles_tabs_indentation_crlf_and_fallback() {
+        let text = "local a = 1\r\n\t\tlocal Requester = foo()\n\t\t   \nlocal b = 2";
+        // Explicit token span on line 2: "\t\tlocal Requester = foo()" -> "Requester" is cols 8..17
+        let (s, e) = diagnostic_char_span(text, 2, 8, 17).expect("line 2 span");
+        let chars: Vec<char> = text.chars().collect();
+        let slice: String = chars[s..e].iter().collect();
+        assert_eq!(slice, "Requester");
+
+        // Fallback when col_end <= col_start underlines trimmed content only (skipping tabs)
+        let (fs, fe) = diagnostic_char_span(text, 2, 0, 0).expect("line 2 fallback");
+        let fslice: String = chars[fs..fe].iter().collect();
+        assert_eq!(fslice, "local Requester = foo()");
+
+        // Blank/whitespace-only line returns zero-width span at end of indent
+        let (bs, be) = diagnostic_char_span(text, 3, 0, 0).expect("line 3 blank");
+        assert_eq!(bs, be);
+
+        // Out-of-bounds line 0 or past EOF returns None
+        assert!(diagnostic_char_span(text, 0, 0, 1).is_none());
+        assert!(diagnostic_char_span(text, 99, 0, 1).is_none());
+
+        // line_1based_for_char_index matches exact lines
+        assert_eq!(line_1based_for_char_index(text, 0), 1);
+        assert_eq!(line_1based_for_char_index(text, s), 2);
+    }
+
+    #[test]
+    fn squiggle_segments_align_to_galley_rows_with_tabs_and_strict_clamping() {
+        let ctx = egui::Context::default();
+        let font = FontId::monospace(13.0);
+
+        // Build a 65-line script with tabs to catch cumulative vertical drift & tab x-offset bugs.
+        let mut lines = Vec::new();
+        for i in 1..=60 {
+            lines.push(format!("local v{i} = {i}"));
+        }
+        lines.push("\t\tlocal Requester = Services.Players:GetPlayerByUserId(ReceiptInfo.PlayerId)".to_string());
+        lines.push("\t\tif not Requester then".to_string());
+        lines.push("\t\t\tlocal Ok = pcall(function()".to_string());
+        lines.push("\t\t\t\tfor _, Callback in ipairs(Callbacks) do".to_string());
+        let text = lines.join("\n");
+
+        ctx.begin_pass(egui::RawInput::default());
+        let galley = ctx.fonts_mut(|fonts| {
+            fonts.layout_no_wrap(text.clone(), font.clone(), Color32::WHITE)
+        });
+        let mut pass_out = ctx.end_pass();
+        pass_out.textures_delta.clear();
+        let galley_pos = egui::pos2(48.0, 20.0);
+        let full_clip = egui::Rect::from_min_max(
+            egui::pos2(48.0, 20.0),
+            egui::pos2(900.0, 4000.0),
+        );
+
+        // Line 61: "\t\tlocal Requester = ..." -> "Requester" is cols 8..17
+        let (s61, e61) = diagnostic_char_span(&text, 61, 8, 17).unwrap();
+        let segs = compute_squiggle_segments(&galley, galley_pos, full_clip, s61, e61, 7.5);
+        assert_eq!(segs.len(), 1);
+        let seg = segs[0];
+
+        // Verify vertical placement sits strictly inside row 60 (0-based) and NEVER inside row 61 (next line)
+        let row60 = &galley.rows[60];
+        let row61 = &galley.rows[61];
+        let origin_y = galley_pos.y;
+        let row60_min_y = row60.min_y() + origin_y;
+        let row60_max_y = row60.max_y() + origin_y;
+        let row61_min_y = row61.min_y() + origin_y;
+        let pts = squiggle_wave_points(seg);
+        assert!(pts.len() >= 2);
+        for p in &pts {
+            assert!(
+                p.y >= row60_min_y && p.y <= row60_max_y,
+                "Squiggle point y={} escaped row 60 [{}, {}] (next row starts at {})",
+                p.y, row60_min_y, row60_max_y, row61_min_y
+            );
+            assert!(
+                p.x >= seg.x0 && p.x <= seg.x1,
+                "Wave vertex x={} exceeded segment [{}, {}]",
+                p.x, seg.x0, seg.x1
+            );
+        }
+
+        // Verify horizontal alignment respects tabs (starts well past column 0 and ends before row end)
+        let row60_left = row60.pos.x + galley_pos.x - galley.rect.left();
+        let row60_right = row60_left + row60.size.x;
+        let expected_x0 = row60.x_offset(8.into()) + row60_left;
+        let expected_x1 = row60.x_offset(17.into()) + row60_left;
+        assert!((seg.x0 - expected_x0).abs() < 0.01);
+        assert!((seg.x1 - expected_x1).abs() < 0.01);
+        assert!(seg.x0 > row60_left + 20.0, "Tab indentation must shift x0 well past left edge");
+        assert!(seg.x1 < row60_right, "Token span must not extend past end of line");
+
+        // Verify strict viewport clamping (narrow clip rect truncates squiggle within bounds)
+        let narrow_clip = egui::Rect::from_min_max(
+            egui::pos2(expected_x0 + 5.0, row60_min_y - 2.0),
+            egui::pos2(expected_x1 - 5.0, row60_max_y + 2.0),
+        );
+        let clamped = compute_squiggle_segments(&galley, galley_pos, narrow_clip, s61, e61, 7.5);
+        assert_eq!(clamped.len(), 1);
+        assert!(clamped[0].x0 >= narrow_clip.min.x);
+        assert!(clamped[0].x1 <= narrow_clip.max.x);
+        for p in squiggle_wave_points(clamped[0]) {
+            assert!(p.x >= narrow_clip.min.x && p.x <= narrow_clip.max.x);
+        }
+
+        // Verify off-screen lines are culled cleanly
+        let offscreen_clip = egui::Rect::from_min_max(egui::pos2(48.0, 20.0), egui::pos2(400.0, 100.0));
+        let culled = compute_squiggle_segments(&galley, galley_pos, offscreen_clip, s61, e61, 7.5);
+        assert!(culled.is_empty(), "Off-screen diagnostic row should be culled");
+    }
+
 }

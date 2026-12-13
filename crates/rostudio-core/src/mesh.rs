@@ -139,7 +139,7 @@ pub fn parse_with_lods(bytes: &[u8]) -> Result<(MeshData, MeshLods), String> {
     Ok((mesh, lods))
 }
 
-fn parse_impl(bytes: &[u8], lods: Option<&mut MeshLods>, depth: usize) -> Result<MeshData, String> {
+fn parse_impl(bytes: &[u8], mut lods: Option<&mut MeshLods>, depth: usize) -> Result<MeshData, String> {
     if depth >= MAX_WRAPPER_DEPTH {
         return Err("mesh: wrapper nesting depth limit exceeded".into());
     }
@@ -155,6 +155,7 @@ fn parse_impl(bytes: &[u8], lods: Option<&mut MeshLods>, depth: usize) -> Result
         } else {
             rbx_xml::from_reader_default(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?
         };
+        let mut last_err: Option<String> = None;
         for inst in dom.descendants() {
             let is_po = matches!(
                 inst.class.as_str(),
@@ -167,11 +168,15 @@ fn parse_impl(bytes: &[u8], lods: Option<&mut MeshLods>, depth: usize) -> Result
             if !is_po {
                 continue;
             }
-            if let Some(blob) = extract_part_operation_blob(inst) {
-                return parse_impl(blob, lods, depth + 1);
+            for blob in extract_part_operation_blobs(inst) {
+                match parse_impl(blob, lods.as_deref_mut(), depth + 1) {
+                    Ok(m) if !m.positions.is_empty() => return Ok(m),
+                    Ok(_) => last_err = Some("PartOperationAsset: empty mesh".into()),
+                    Err(e) => last_err = Some(e),
+                }
             }
         }
-        return Err("PartOperationAsset: missing MeshData".into());
+        return Err(last_err.unwrap_or_else(|| "PartOperationAsset: missing MeshData".into()));
     }
     if let Some(at) = solid_mesh_start(bytes) {
         parse_solid_mesh(&bytes[at..])
@@ -210,9 +215,10 @@ fn studio_format_depth(bytes: &[u8], depth: usize) -> bool {
         || bytes.starts_with(b"version ")
 }
 
-fn extract_part_operation_blob<'a>(
+fn extract_part_operation_blobs<'a>(
     inst: &'a rbx_dom_weak::Instance,
-) -> Option<&'a [u8]> {
+) -> Vec<&'a [u8]> {
+    let mut out = Vec::new();
     for key in ["SolidMeshHolder", "MeshData2", "MeshData"] {
         let data: Option<&[u8]> = match inst.properties.get(&key.into()) {
             Some(Variant::NetAssetRef(h)) if !h.data().is_empty() => Some(h.data()),
@@ -224,13 +230,13 @@ fn extract_part_operation_blob<'a>(
         };
         if let Some(raw) = data {
             // Skip legacy CSG dictionary keys (`CSGK<md5>`); they are not raw mesh bytes.
-            if key == "MeshData" && raw.starts_with(b"CSGK") && raw.len() <= 64 {
+            if raw.starts_with(b"CSGK") && raw.len() <= 64 {
                 continue;
             }
-            return Some(raw);
+            out.push(raw);
         }
     }
-    None
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1511,12 +1517,13 @@ fn parse_csgmdl_legacy(bytes: &[u8], version: u32, obfuscated: bool) -> Result<M
     let mut r = Reader::new(data);
     r.take(42)?;
     let count = r.u32()? as usize;
+    if count == 0 { return Err("CSGMDL: empty mesh".into()); }
     if count > 60000 { return Err("CSGMDL: vertex count over 60000".into()); }
     let stride = r.u32()? as usize;
     if !(40..=256).contains(&stride) { return Err(format!("CSGMDL v2: unsupported vertex stride {stride}")); }
     let raw = r.take(count.checked_mul(stride).ok_or("CSGMDL v2: vertex count")?)?;
     let ni = r.u32()? as usize;
-    if ni > 600_000 || ni % 3 != 0 { return Err("CSGMDL: index count".into()); }
+    if ni == 0 || ni > 600_000 || ni % 3 != 0 { return Err("CSGMDL: index count".into()); }
     let indices = r.take(ni.checked_mul(4).ok_or("CSGMDL v2: index count")?)?;
     // Studio v4 branch: raw u32 indices, followed by
     // a u32-counted LOD offset array, not v5 delta coding.
@@ -1550,10 +1557,13 @@ fn parse_csgmdl_legacy(bytes: &[u8], version: u32, obfuscated: bool) -> Result<M
             if ix >= count { return Err("CSGMDL v2: index out of range".into()); }
             let v = &raw[ix * stride..(ix + 1) * stride];
             p[k] = Vec3::new(f32_at(v, 0), f32_at(v, 4), f32_at(v, 8));
-            n[k] = Some(Vec3::new(f32_at(v, 12), f32_at(v, 16), f32_at(v, 20)));
-            uv[k] = Vec2::new(f32_at(v, 32), f32_at(v, 36));
-            if !p[k].is_finite() || !n[k].unwrap().is_finite() || !uv[k].is_finite() { return Err("CSGMDL: non-finite vertex".into()); }
-            colors.push(glam::Vec4::new(v[24] as f32, v[25] as f32, v[26] as f32, v[27] as f32) / 255.0);
+            if !p[k].is_finite() { return Err("CSGMDL: non-finite vertex".into()); }
+            let raw_n = Vec3::new(f32_at(v, 12), f32_at(v, 16), f32_at(v, 20));
+            n[k] = raw_n.is_finite().then_some(raw_n);
+            let raw_uv = Vec2::new(f32_at(v, 32), f32_at(v, 36));
+            uv[k] = if raw_uv.is_finite() { raw_uv } else { Vec2::ZERO };
+            // Shader uses vcol.a > 0.5 as the per-vertex color flag; match v5/SolidMesh by forcing alpha = 1.0.
+            colors.push(glam::Vec4::new(v[24] as f32, v[25] as f32, v[26] as f32, 255.0) / 255.0);
             tags.push(u32_at(v, 28).min(6) as u8);
         }
         out.push(p, n, uv);
@@ -1664,8 +1674,11 @@ fn parse_csgmdl(bytes: &[u8]) -> Result<MeshData, String> {
         for k in 0..3 {
             let i = t[k] as usize;
             p[k] = *positions.get(i).ok_or("CSGMDL: index out of range")?;
-            nrm[k] = normals.get(i).copied();
-            uv[k] = uvs.get(i).copied().unwrap_or(Vec2::ZERO);
+            if !p[k].is_finite() {
+                return Err("CSGMDL: non-finite vertex".into());
+            }
+            nrm[k] = normals.get(i).copied().filter(|v| v.is_finite());
+            uv[k] = uvs.get(i).copied().filter(|v| v.is_finite()).unwrap_or(Vec2::ZERO);
             corner_tags.push(tags.get(i).copied().unwrap_or(0));
             corner_colors.push(colors.get(i).copied().unwrap_or(glam::Vec4::ZERO));
         }
@@ -3685,21 +3698,66 @@ f 4 5 6
 // ------------------------------------------------------------------ unions
 
 fn csg_dictionary_blob(doc: &Document, key: &[u8]) -> Option<Vec<u8>> {
-    let name = std::str::from_utf8(key).ok()?;
-    let dict = doc.find_child(doc.dom.root_ref(), "CSGDictionaryService")?;
-    let entry = doc
-        .dom
-        .get_by_ref(dict)?
-        .children()
-        .iter()
-        .copied()
-        .find(|&c| doc.dom.get_by_ref(c).is_some_and(|i| i.name == name))?;
-    match doc.prop(entry, "Value") {
-        Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-            Some(AsRef::<[u8]>::as_ref(&b).to_vec())
-        }
-        _ => None,
+    let trimmed = std::str::from_utf8(key)
+        .ok()?
+        .trim_matches(|c: char| c == '\0' || c.is_ascii_whitespace());
+    if trimmed.is_empty() {
+        return None;
     }
+    for service in ["CSGDictionaryService", "NonReplicatedCSGDictionaryService"] {
+        let Some(dict) = doc.find_child(doc.dom.root_ref(), service) else {
+            continue;
+        };
+        let Some(entry) = doc
+            .dom
+            .get_by_ref(dict)
+            .and_then(|d| {
+                d.children()
+                    .iter()
+                    .copied()
+                    .find(|&c| doc.dom.get_by_ref(c).is_some_and(|i| i.name == trimmed))
+            })
+        else {
+            continue;
+        };
+        let bytes = match doc.prop(entry, "Value") {
+            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+                Some(AsRef::<[u8]>::as_ref(&b).to_vec())
+            }
+            Some(Variant::SharedString(s)) if !s.data().is_empty() => Some(s.data().to_vec()),
+            Some(Variant::String(s)) if !s.is_empty() => Some(s.into_bytes()),
+            _ => None,
+        };
+        if bytes.is_some() {
+            return bytes;
+        }
+    }
+    None
+}
+
+/// Resolves a `PartOperation`'s child part archive (`ChildData2` or legacy
+/// `ChildData`, including `CSGK...` dictionary keys) for Separate / Un-Negate.
+pub fn csg_child_data_bytes(doc: &Document, r: Ref) -> Option<Vec<u8>> {
+    for prop in ["ChildData2", "ChildData"] {
+        let raw: Option<Vec<u8>> = match doc.prop(r, prop) {
+            Some(Variant::SharedString(s)) if !s.data().is_empty() => Some(s.data().to_vec()),
+            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+                Some(AsRef::<[u8]>::as_ref(&b).to_vec())
+            }
+            Some(Variant::String(s)) if !s.is_empty() => Some(s.into_bytes()),
+            _ => None,
+        };
+        let Some(raw) = raw else { continue };
+        let resolved = if raw.starts_with(b"CSGK") && raw.len() <= 64 {
+            csg_dictionary_blob(doc, &raw)
+        } else {
+            Some(raw)
+        };
+        if let Some(bytes) = resolved.filter(|b| !b.is_empty()) {
+            return Some(bytes);
+        }
+    }
+    None
 }
 
 /// A short content hash for a mesh blob without its own (MeshData).
@@ -3710,60 +3768,72 @@ fn blake3_hex(data: &[u8]) -> String {
     format!("{:016x}{:08x}", h.finish(), data.len())
 }
 
+fn is_valid_union_blob(bytes: &[u8], hash: &str) -> bool {
+    static VALID: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let cache = VALID.get_or_init(Default::default);
+    if let Ok(g) = cache.lock() {
+        if let Some(&ok) = g.get(hash) {
+            return ok;
+        }
+    }
+    let ok = crate::mesh::parse(bytes).is_ok_and(|m| !m.positions.is_empty());
+    if let Ok(mut g) = cache.lock() {
+        if g.len() > 4096 {
+            g.clear();
+        }
+        g.insert(hash.to_string(), ok);
+    }
+    ok
+}
+
 /// A union's solved geometry (its SolidMeshHolder: the implementation "Unions"),
 /// registered as generated content under an id from the blob's hash. With
 /// UsePartColor the id ends in `#partcolor` and the loader drops the child
 /// colours, so the union's own Color shows.
 pub fn union_mesh(doc: &Document, r: Ref) -> Option<MeshAsset> {
-    let resolve_mesh_data = |raw: &[u8]| -> Option<(Vec<u8>, String)> {
+    let resolve_candidate = |raw: &[u8], pre_hash: Option<String>| -> Option<(Vec<u8>, String)> {
         if raw.is_empty() {
             return None;
         }
-        if raw.starts_with(b"CSGK") && raw.len() <= 64 {
+        let (data, hash) = if raw.starts_with(b"CSGK") && raw.len() <= 64 {
             // Legacy CSG dictionary key (`CSGK<md5>`), not raw mesh bytes:
-            // resolve via CSGDictionaryService if present, else fall back to Content/AssetId.
-            csg_dictionary_blob(doc, raw).map(|data| {
-                let h = blake3_hex(&data);
-                (data, h)
-            })
+            // resolve via CSGDictionaryService / NonReplicatedCSGDictionaryService,
+            // else fall through to the next property or Content/AssetId.
+            let data = csg_dictionary_blob(doc, raw)?;
+            let h = blake3_hex(&data);
+            (data, h)
         } else {
-            let data: Vec<u8> = raw.to_vec();
-            let h = blake3_hex(&data);
-            Some((data, h))
-        }
+            let data = raw.to_vec();
+            let h = pre_hash.unwrap_or_else(|| blake3_hex(&data));
+            (data, h)
+        };
+        is_valid_union_blob(&data, &hash).then_some((data, hash))
     };
-    // The solved SolidMesh, else the legacy CSGMDL mesh (MeshData2 / MeshData),
-    // accepting NetAssetRef, SharedString, and BinaryString variants.
-    let blob: Option<(Vec<u8>, String)> = match doc.prop(r, "SolidMeshHolder") {
-        Some(Variant::NetAssetRef(h)) if !h.data().is_empty() => Some((
-            h.data().to_vec(),
-            h.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
-        )),
-        Some(Variant::SharedString(s)) if !s.data().is_empty() => Some((
-            s.data().to_vec(),
-            s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
-        )),
-        Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-            let data = AsRef::<[u8]>::as_ref(&b).to_vec();
-            let h = blake3_hex(&data);
-            Some((data, h))
-        }
-        _ => match doc.prop(r, "MeshData2") {
+    // Try SolidMeshHolder, then MeshData2, then MeshData; skip unparseable stubs
+    // or unresolved CSGK keys so valid fallbacks (including AssetId) are never masked.
+    let mut blob: Option<(Vec<u8>, String)> = None;
+    for prop in ["SolidMeshHolder", "MeshData2", "MeshData"] {
+        let candidate = match doc.prop(r, prop) {
+            Some(Variant::NetAssetRef(h)) if !h.data().is_empty() => {
+                let hash = h.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect();
+                resolve_candidate(h.data(), Some(hash))
+            }
             Some(Variant::SharedString(s)) if !s.data().is_empty() => {
-                Some((s.data().to_vec(), s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect()))
+                let hash = s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect();
+                resolve_candidate(s.data(), Some(hash))
             }
             Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-                let data = AsRef::<[u8]>::as_ref(&b).to_vec();
-                let h = blake3_hex(&data);
-                Some((data, h))
+                resolve_candidate(AsRef::<[u8]>::as_ref(&b), None)
             }
-            _ => match doc.prop(r, "MeshData") {
-                Some(Variant::BinaryString(b)) => resolve_mesh_data(AsRef::<[u8]>::as_ref(&b)),
-                Some(Variant::SharedString(s)) => resolve_mesh_data(s.data()),
-                _ => None,
-            },
-        },
-    };
+            Some(Variant::String(s)) if !s.is_empty() => resolve_candidate(s.as_bytes(), None),
+            _ => None,
+        };
+        if candidate.is_some() {
+            blob = candidate;
+            break;
+        }
+    }
     let Some((bytes, hash)) = blob else {
         let mut id = content_string(doc.prop(r, "Content"))
             .or_else(|| content_string(doc.prop(r, "SolidModelContent")))
@@ -3981,5 +4051,170 @@ mod csg_union_regression_tests {
 
         let a_aid = union_mesh(&doc, u_aid).expect("AssetId fallback");
         assert_eq!(a_aid.id, "rbxassetid://777666");
+    }
+
+    #[test]
+    fn csgmdl_v2_and_v4_force_alpha_one_and_repair_nonfinite_normals_uvs() {
+        // Build CSGMDL v2 and v4 with v[27] == 0 (legacy zero alpha) and a NaN normal + NaN UV.
+        for version in [2u32, 4u32] {
+            let mut raw = Vec::new();
+            raw.extend_from_slice(b"CSGMDL");
+            raw.extend_from_slice(&version.to_le_bytes());
+            raw.extend_from_slice(&[0u8; 32]);
+            raw.extend_from_slice(&3u32.to_le_bytes());
+            raw.extend_from_slice(&84u32.to_le_bytes());
+            for (idx, p) in [[0.0f32, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]].iter().enumerate() {
+                let mut v = [0u8; 84];
+                v[0..4].copy_from_slice(&p[0].to_le_bytes());
+                v[4..8].copy_from_slice(&p[1].to_le_bytes());
+                v[8..12].copy_from_slice(&p[2].to_le_bytes());
+                if idx == 0 {
+                    v[12..16].copy_from_slice(&f32::NAN.to_le_bytes());
+                    v[32..36].copy_from_slice(&f32::INFINITY.to_le_bytes());
+                } else {
+                    v[20..24].copy_from_slice(&1.0f32.to_le_bytes());
+                }
+                // Alpha byte = 0 (legacy unused byte)
+                v[24..28].copy_from_slice(&[40, 120, 220, 0]);
+                raw.extend_from_slice(&v);
+            }
+            raw.extend_from_slice(&3u32.to_le_bytes());
+            for ix in [0u32, 1, 2] {
+                raw.extend_from_slice(&ix.to_le_bytes());
+            }
+            if version == 4 {
+                raw.extend_from_slice(&2u32.to_le_bytes());
+                raw.extend_from_slice(&0u32.to_le_bytes());
+                raw.extend_from_slice(&3u32.to_le_bytes());
+            }
+            let m = parse(&raw).expect("legacy CSGMDL with NaN normal/UV and zero alpha should parse");
+            assert_eq!(m.positions.len(), 3);
+            assert!(m.normals.iter().all(|n| n.is_finite() && (n.length() - 1.0).abs() < 1e-4));
+            assert!(m.uvs.iter().all(|uv| uv.is_finite()));
+            assert!(m.colors.iter().all(|c| (c.w - 1.0).abs() < 1e-6 && c.z > 0.8));
+        }
+
+        // Empty CSGMDL v2 (0 vertices) must return Err so fallback chains advance.
+        let mut empty = Vec::new();
+        empty.extend_from_slice(b"CSGMDL");
+        empty.extend_from_slice(&2u32.to_le_bytes());
+        empty.extend_from_slice(&[0u8; 32]);
+        empty.extend_from_slice(&0u32.to_le_bytes());
+        empty.extend_from_slice(&84u32.to_le_bytes());
+        empty.extend_from_slice(&0u32.to_le_bytes());
+        assert!(parse(&empty).is_err());
+    }
+
+    #[test]
+    fn union_mesh_skips_unparseable_and_csgk_stubs_to_fall_back() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        use rbx_dom_weak::types::{BinaryString, ContentId, SharedString};
+
+        let valid_blob = build_csgmdl_v5(true, &[0, 3]);
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+
+        // NonReplicatedCSGDictionaryService holding a SharedString entry
+        dom.insert(
+            root,
+            InstanceBuilder::new("NonReplicatedCSGDictionaryService").with_child(
+                InstanceBuilder::new("BinaryStringValue")
+                    .with_name("CSGKdeadbeef")
+                    .with_property("Value", Variant::SharedString(SharedString::new(valid_blob.clone()))),
+            ),
+        );
+
+        // 1. Corrupt SolidMeshHolder + unresolved CSGK MeshData2 -> falls back to valid MeshData
+        let u_fallback_md = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("SolidMeshHolder", Variant::BinaryString(BinaryString::from(b"STUB".to_vec())))
+                .with_property("MeshData2", Variant::BinaryString(BinaryString::from(b"CSGKmissing".to_vec())))
+                .with_property("MeshData", Variant::BinaryString(BinaryString::from(valid_blob.clone()))),
+        );
+
+        // 2. MeshData2 with CSGK key + trailing NUL resolved via NonReplicatedCSGDictionaryService
+        let u_dict = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKdeadbeef ".to_vec()))),
+        );
+
+        // 3. Corrupt MeshData2 + corrupt MeshData -> falls back to AssetId with #partcolor
+        let u_asset = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("MeshData2", Variant::BinaryString(BinaryString::from(b"NOT_A_MESH".to_vec())))
+                .with_property("MeshData", Variant::BinaryString(BinaryString::from(b"ALSO_BAD".to_vec())))
+                .with_property("AssetId", Variant::ContentId(ContentId::from("rbxassetid://555444")))
+                .with_property("UsePartColor", Variant::Bool(true)),
+        );
+
+        let doc = Document::from_play_dom(dom, "union-fallback-test".into());
+
+        let m1 = union_mesh(&doc, u_fallback_md).expect("should fall back to MeshData");
+        assert!(m1.id.starts_with("rbxtemp://rostudio/union/"));
+        assert!(crate::assets::mesh_triangles(&m1.id).is_some());
+
+        let m2 = union_mesh(&doc, u_dict).expect("should resolve CSGK via NonReplicatedCSGDictionaryService");
+        assert!(m2.id.starts_with("rbxtemp://rostudio/union/"));
+        assert!(crate::assets::mesh_triangles(&m2.id).is_some());
+
+        let m3 = union_mesh(&doc, u_asset).expect("should fall back to AssetId");
+        assert_eq!(m3.id, "rbxassetid://555444#partcolor");
+
+        // 4. PartOperationAsset with CSGK MeshData2 and valid MeshData parses cleanly
+        let po_dom = WeakDom::new(
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("PartOperationAsset")
+                    .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKignored".to_vec())))
+                    .with_property("MeshData", Variant::BinaryString(BinaryString::from(valid_blob))),
+            ),
+        );
+        let mut rbxm = Vec::new();
+        rbx_binary::to_writer(&mut rbxm, &po_dom, po_dom.root().children()).unwrap();
+        let parsed = parse(&rbxm).expect("PartOperationAsset should skip CSGK MeshData2 and parse MeshData");
+        assert_eq!(parsed.positions.len(), 3);
+    }
+
+    #[test]
+    fn csg_child_data_bytes_supports_legacy_child_data_and_csgk_and_colored_tris() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        use rbx_dom_weak::types::BinaryString;
+
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        dom.insert(
+            root,
+            InstanceBuilder::new("NonReplicatedCSGDictionaryService").with_child(
+                InstanceBuilder::new("BinaryStringValue")
+                    .with_name("CSGKchild1")
+                    .with_property("Value", Variant::BinaryString(BinaryString::from(b"CHILD_ARCHIVE".to_vec()))),
+            ),
+        );
+        let u_cd = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("ChildData", Variant::BinaryString(BinaryString::from(b"LEGACY_BYTES".to_vec()))),
+        );
+        let u_csgk = dom.insert(
+            root,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("ChildData", Variant::BinaryString(BinaryString::from(b"CSGKchild1".to_vec()))),
+        );
+        let doc = Document::from_play_dom(dom, "child-data-test".into());
+        assert_eq!(csg_child_data_bytes(&doc, u_cd).as_deref(), Some(b"LEGACY_BYTES".as_slice()));
+        assert_eq!(csg_child_data_bytes(&doc, u_csgk).as_deref(), Some(b"CHILD_ARCHIVE".as_slice()));
+
+        // Verify mesh_colored_triangles preserves vertex colors unless #partcolor is set
+        let blob = build_csgmdl_v5(true, &[0, 3]);
+        let id = "rbxtemp://rostudio/union/test_colored_tris_unit";
+        crate::assets::register_generated(id, blob);
+        let colored = crate::assets::mesh_colored_triangles(id).expect("colored tris");
+        assert_eq!(colored.len(), 1);
+        assert!(colored[0].1.is_some());
+        let pc = crate::assets::mesh_colored_triangles(&format!("{id}#partcolor")).expect("partcolor tris");
+        assert_eq!(pc.len(), 1);
+        assert!(pc[0].1.is_none());
     }
 }

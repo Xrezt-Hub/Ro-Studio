@@ -691,3 +691,54 @@ print("find",q.Status.Name,#q:GetWaypoints()==#p:GetWaypoints())
     assert_eq!(out[at("find")], "find Success true");
     assert!(super::nav::SOLVED_OFF_MAIN.load(std::sync::atomic::Ordering::Relaxed) >= before + 2);
 }
+
+#[test]
+fn substitute_geometry_clears_stale_solid_mesh_holder() {
+    use rbx_dom_weak::types::{BinaryString, Variant};
+    let mut d = Document::new_place();
+    let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+    // Seed a UnionOperation with a stale SolidMeshHolder and AssetId, then substitute a 10x4x6 Part.
+    let stale_blob = super::csg::csgmdl(&[(
+        [glam::Vec3::ZERO, glam::Vec3::new(1.0, 0.0, 0.0), glam::Vec3::new(0.0, 1.0, 0.0)],
+        [1.0, 0.0, 0.0],
+    )])
+    .unwrap();
+    let u_ref = d.dom.insert(
+        ws,
+        InstanceBuilder::new("UnionOperation")
+            .with_name("TargetUnion")
+            .with_property("SolidMeshHolder", Variant::BinaryString(BinaryString::from(stale_blob)))
+            .with_property("AssetId", Variant::ContentId("rbxassetid://111111".into())),
+    );
+    let sss = d.find_child(d.dom.root_ref(), "ServerScriptService").unwrap();
+    let s = d.dom.insert(
+        sss,
+        InstanceBuilder::new("Script").with_name("T").with_property(
+            "Source",
+            r#"
+local u = workspace:WaitForChild("TargetUnion")
+local big = Instance.new("Part"); big.Size = Vector3.new(10, 4, 6); big.Position = Vector3.new(20, 0, 0); big.Parent = workspace
+u:SubstituteGeometry(big)
+print(u.Size.X, u.Size.Y, u.Size.Z)
+"#
+            .to_string(),
+        ),
+    );
+    let rt = Runtime::new().unwrap();
+    rt.enter(World::new(d, RunMode::Run));
+    rt.bind_globals().unwrap();
+    rt.run_script(s);
+    for _ in 0..3 {
+        rt.step(1.0 / 60.0);
+    }
+    let w = rt.leave();
+    let out = w.output.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join("\n");
+    assert!(out.contains("10") && out.contains("4") && out.contains("6"), "out={out}");
+    let doc = w.d();
+    let inst = doc.dom.get_by_ref(u_ref).unwrap();
+    assert!(!inst.properties.contains_key(&rbx_dom_weak::ustr("SolidMeshHolder")), "stale SolidMeshHolder should be cleared");
+    assert!(!inst.properties.contains_key(&rbx_dom_weak::ustr("AssetId")), "stale AssetId should be cleared");
+    let ma = rostudio_core::mesh::union_mesh(doc, u_ref).expect("union_mesh after SubstituteGeometry");
+    let ext = rostudio_core::assets::mesh_extent(&ma.id).expect("mesh_extent");
+    assert!((ext - glam::Vec3::new(10.0, 4.0, 6.0)).length() < 0.05, "ext={ext:?}");
+}

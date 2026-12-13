@@ -343,40 +343,10 @@ pub fn of_part_id(d: &Document, r: Ref) -> Option<(Geometry, u32)> {
 }
 
 /// Resolves a PartOperation's triangle mesh asset id for physics and spatial
-/// queries, delegating to `rostudio_core::mesh::union_mesh` first and also
-/// accepting BinaryString `MeshData2` and SharedString `MeshData` blobs.
+/// queries, delegating to `rostudio_core::mesh::union_mesh` (which validates
+/// blobs, resolves CSGK dictionary keys, and falls back to AssetId/Content).
 pub fn union_mesh_id(d: &Document, r: Ref) -> Option<String> {
-    if let Some(m) = rostudio_core::mesh::union_mesh(d, r) {
-        return Some(m.id);
-    }
-    let blob: Option<(Vec<u8>, String)> = match d.prop(r, "MeshData2") {
-        Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-            let data = AsRef::<[u8]>::as_ref(&b).to_vec();
-            let h = blob_hex(&data);
-            Some((data, h))
-        }
-        _ => match d.prop(r, "MeshData") {
-            Some(Variant::SharedString(s)) if !s.data().is_empty() => Some((
-                s.data().to_vec(),
-                s.hash().as_bytes().iter().take(16).map(|b| format!("{b:02x}")).collect(),
-            )),
-            _ => None,
-        },
-    };
-    let (bytes, hash) = blob?;
-    let base = format!("rbxtemp://rostudio/union/{hash}");
-    if rostudio_core::assets::generated(&base).is_none() {
-        rostudio_core::assets::register_generated(&base, bytes.clone());
-    }
-    if matches!(d.prop(r, "UsePartColor"), Some(Variant::Bool(true))) {
-        let id = format!("{base}#partcolor");
-        if rostudio_core::assets::generated(&id).is_none() {
-            rostudio_core::assets::register_generated(&id, bytes);
-        }
-        Some(id)
-    } else {
-        Some(base)
-    }
+    rostudio_core::mesh::union_mesh(d, r).map(|m| m.id)
 }
 
 pub fn of_part(d: &Document, r: Ref) -> Option<Geometry> {

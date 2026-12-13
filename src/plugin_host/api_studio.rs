@@ -172,11 +172,7 @@ fn separate_one(lua: &Lua, op: Ref) -> mlua::Result<Vec<Ref>> {
         if !ok {
             return Ok(Vec::new());
         }
-        let b = match d.dom.get_by_ref(op).and_then(|i| i.properties.get(&rbx_dom_weak::ustr("ChildData2")).cloned()) {
-            Some(rbx_dom_weak::types::Variant::SharedString(s)) => s.data().to_vec(),
-            Some(rbx_dom_weak::types::Variant::BinaryString(s)) => AsRef::<[u8]>::as_ref(&s).to_vec(),
-            _ => Vec::new(),
-        };
+        let b = rostudio_core::mesh::csg_child_data_bytes(d, op).unwrap_or_default();
         (b, d.dom.get_by_ref(op).map(|i| i.parent()).unwrap_or_else(Ref::none))
     };
     let Ok(mut tmp) = rostudio_core::doc::Document::decode(&bytes) else {

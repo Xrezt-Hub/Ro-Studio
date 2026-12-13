@@ -1719,10 +1719,8 @@ impl Editor {
 
     pub(crate) fn can_csg_negate(&self) -> bool {
         self.selected_csg_parts().iter().any(|&r| {
-            self.game
-                .doc
-                .class_of(r)
-                .is_some_and(|c| c != "NegateOperation")
+            let is_neg = self.game.doc.class_of(r).as_deref() == Some("NegateOperation");
+            !is_neg || rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r).is_some()
         })
     }
 
@@ -1732,10 +1730,7 @@ impl Editor {
                 .doc
                 .class_of(r)
                 .is_some_and(|c| rostudio_core::doc::is_a(&c, "PartOperation"))
-                && matches!(
-                    self.game.doc.prop(r, "ChildData2"),
-                    Some(Variant::SharedString(s)) if !s.data().is_empty()
-                )
+                && rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r).is_some()
         })
     }
 
@@ -1779,9 +1774,16 @@ impl Editor {
             match mesh_id {
                 Some(id) => {
                     let off = rostudio_core::mesh_bvh::union_offset(&id);
-                    match rostudio_core::assets::mesh_triangles(&id) {
-                        Some(t) => csg::Shape::Mesh(t, off),
-                        None => return Err("CSG source mesh not loaded yet".into()),
+                    if rostudio_core::doc::is_a(class, "PartOperation") {
+                        match rostudio_core::assets::mesh_colored_triangles(&id) {
+                            Some(t) => csg::Shape::ColoredMesh(t, off),
+                            None => return Err("CSG source mesh not loaded yet".into()),
+                        }
+                    } else {
+                        match rostudio_core::assets::mesh_triangles(&id) {
+                            Some(t) => csg::Shape::Mesh(t, off),
+                            None => return Err("CSG source mesh not loaded yet".into()),
+                        }
                     }
                 }
                 None => csg::Shape::Block,
@@ -1817,13 +1819,15 @@ impl Editor {
             }
         }
         let s = piece.size;
+        let v3 = rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z);
         b = b
             .with_property("CFrame", Variant::CFrame(piece.xf.to_cframe()))
-            .with_property("Size", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))
-            .with_property("InitialSize", Variant::Vector3(rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z)))
+            .with_property("Size", Variant::Vector3(v3))
+            .with_property("InitialSize", Variant::Vector3(v3))
+            .with_property("MeshSize", Variant::Vector3(v3))
             .with_property("MeshData2", Variant::SharedString(rbx_dom_weak::types::SharedString::new(piece.blob.clone())))
             .with_property("ChildData2", Variant::SharedString(rbx_dom_weak::types::SharedString::new(child_data)))
-            .with_property("UsePartColor", Variant::Bool(false))
+            .with_property("UsePartColor", Variant::Bool(negate_tint))
             .with_property("TriangleCount", Variant::Int32(piece.tris as i32))
             .with_property("CollisionFidelity", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)))
             .with_property("RenderFidelity", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)));
@@ -1883,14 +1887,12 @@ impl Editor {
                 csg::union(acc, p)
             };
         }
-        if !intersect {
-            for &r in &negatives {
-                let (p, _) = match self.csg_part_polys(r) {
-                    Ok(v) => v,
-                    Err(e) => return self.error(format!("CSG failed: {e}")),
-                };
-                acc = csg::subtract(acc, p);
-            }
+        for &r in &negatives {
+            let (p, _) = match self.csg_part_polys(r) {
+                Ok(v) => v,
+                Err(e) => return self.error(format!("CSG failed: {e}")),
+            };
+            acc = csg::subtract(acc, p);
         }
         let tris = csg::triangles(&acc);
         if tris.is_empty() {
@@ -1933,14 +1935,100 @@ impl Editor {
         self.info(format!("Created {name} ({} triangles)", piece.tris));
     }
 
-    /// Real BSP-tree Solid Modeling: Negate selected part(s) into NegateOperation(s).
+    /// Transforms restored child parts to match a `PartOperation`'s current
+    /// `CFrame` and `Size` when the operation was moved, rotated, or resized
+    /// after creation.
+    fn apply_separate_delta(
+        &mut self,
+        inserted: &[Ref],
+        cur_xf: rostudio_core::math::Xform,
+        cur_size: glam::Vec3,
+        initial_size: Option<glam::Vec3>,
+    ) {
+        let doc = &self.game.doc;
+        let parts: Vec<(Ref, rostudio_core::math::Xform, glam::Vec3)> = inserted
+            .iter()
+            .copied()
+            .filter_map(|r| {
+                let is_bp = doc.class_of(r).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart"));
+                if !is_bp {
+                    return None;
+                }
+                let xf = rostudio_core::doc::xform_of(doc, r)?;
+                let sz = rostudio_core::doc::vec3_of(doc.prop(r, "Size")).unwrap_or(glam::Vec3::ONE);
+                Some((r, xf, sz))
+            })
+            .collect();
+        if parts.is_empty() {
+            return;
+        }
+        let orig_rot = parts
+            .iter()
+            .find(|(r, _, _)| doc.class_of(*r).as_deref() != Some("NegateOperation"))
+            .unwrap_or(&parts[0])
+            .1
+            .rot;
+        let inv_orig_rot = orig_rot.transpose();
+        let mut lo = glam::Vec3::splat(f32::MAX);
+        let mut hi = glam::Vec3::splat(f32::MIN);
+        for (_, xf, sz) in &parts {
+            let h = *sz * 0.5;
+            for sx in [-1.0f32, 1.0] {
+                for sy in [-1.0f32, 1.0] {
+                    for sz_s in [-1.0f32, 1.0] {
+                        let corner = xf.pos + xf.rot * glam::Vec3::new(sx * h.x, sy * h.y, sz_s * h.z);
+                        let local = inv_orig_rot * corner;
+                        lo = lo.min(local);
+                        hi = hi.max(local);
+                    }
+                }
+            }
+        }
+        let orig_pos = orig_rot * ((lo + hi) * 0.5);
+        let orig_ext = initial_size
+            .filter(|v| v.is_finite() && v.min_element() > 1e-4)
+            .unwrap_or_else(|| (hi - lo).max(glam::Vec3::splat(1e-4)));
+        let scale = glam::Vec3::new(
+            if orig_ext.x > 1e-4 { cur_size.x / orig_ext.x } else { 1.0 },
+            if orig_ext.y > 1e-4 { cur_size.y / orig_ext.y } else { 1.0 },
+            if orig_ext.z > 1e-4 { cur_size.z / orig_ext.z } else { 1.0 },
+        );
+        let moved = (cur_xf.pos - orig_pos).length() > 1e-4;
+        let rot_delta = cur_xf.rot * inv_orig_rot;
+        let rotated = (rot_delta.x_axis - glam::Vec3::X).length() > 1e-4
+            || (rot_delta.y_axis - glam::Vec3::Y).length() > 1e-4
+            || (rot_delta.z_axis - glam::Vec3::Z).length() > 1e-4;
+        let scaled = (scale - glam::Vec3::ONE).abs().max_element() > 1e-4;
+        if !moved && !rotated && !scaled {
+            return;
+        }
+        let mut updates: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+        for (r, xf, sz) in parts {
+            let rel = inv_orig_rot * (xf.pos - orig_pos);
+            let new_xf = rostudio_core::math::Xform {
+                pos: cur_xf.pos + cur_xf.rot * (rel * scale),
+                rot: rot_delta * xf.rot,
+            };
+            updates.push((r, rbx_dom_weak::ustr("CFrame"), Variant::CFrame(new_xf.to_cframe())));
+            if scaled {
+                let ns = (sz * scale).max(glam::Vec3::splat(0.001));
+                updates.push((
+                    r,
+                    rbx_dom_weak::ustr("Size"),
+                    Variant::Vector3(rbx_dom_weak::types::Vector3::new(ns.x, ns.y, ns.z)),
+                ));
+            }
+        }
+        if !updates.is_empty() {
+            self.game.doc.set_props("Transform separated CSG parts", updates, None);
+        }
+    }
+
+    /// Real BSP-tree Solid Modeling: Negate selected part(s) into NegateOperation(s),
+    /// or un-negate selected NegateOperation(s) back into their source part(s).
     pub(crate) fn csg_negate(&mut self) {
         use rostudio_engine::runtime::domains::geometry::{csg, ops};
-        let parts: Vec<Ref> = self
-            .selected_csg_parts()
-            .into_iter()
-            .filter(|&r| self.game.doc.class_of(r).as_deref() != Some("NegateOperation"))
-            .collect();
+        let parts = self.selected_csg_parts();
         if parts.is_empty() {
             self.warn("Select at least 1 part to Negate");
             return;
@@ -1955,6 +2043,22 @@ impl Editor {
                 .get_by_ref(r)
                 .map(|i| i.parent())
                 .unwrap_or_else(|| self.game.doc.default_parent());
+            if self.game.doc.class_of(r).as_deref() == Some("NegateOperation") {
+                if let Some(bytes) = rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r) {
+                    let cur_xf = rostudio_core::doc::xform_of(&self.game.doc, r);
+                    let cur_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "Size"));
+                    let init_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "InitialSize"));
+                    let inserted = self.game.doc.paste(&bytes, parent, "Un-Negate");
+                    if !inserted.is_empty() {
+                        if let (Some(xf), Some(sz)) = (cur_xf, cur_size) {
+                            self.apply_separate_delta(&inserted, xf, sz, init_size);
+                        }
+                        created.extend(inserted);
+                        to_remove.push(r);
+                    }
+                }
+                continue;
+            }
             let (polys, xf) = match self.csg_part_polys(r) {
                 Ok(v) => v,
                 Err(e) => {
@@ -1982,9 +2086,10 @@ impl Editor {
         }
     }
 
-    /// Real Solid Modeling: Separate PartOperation(s) back into their original source parts from ChildData2.
+    /// Real Solid Modeling: Separate PartOperation(s) back into their original source parts
+    /// from ChildData2 or legacy ChildData, preserving any post-union movement/rotation/scaling.
     pub(crate) fn csg_separate(&mut self) {
-        let targets: Vec<(Ref, Ref, Vec<u8>)> = self
+        let targets: Vec<(Ref, Ref, Vec<u8>, Option<rostudio_core::math::Xform>, Option<glam::Vec3>, Option<glam::Vec3>)> = self
             .game
             .doc
             .selection
@@ -1999,12 +2104,7 @@ impl Editor {
                 if !is_op {
                     return None;
                 }
-                let Variant::SharedString(ss) = self.game.doc.prop(r, "ChildData2")? else {
-                    return None;
-                };
-                if ss.data().is_empty() {
-                    return None;
-                }
+                let bytes = rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r)?;
                 let parent = self
                     .game
                     .doc
@@ -2012,18 +2112,24 @@ impl Editor {
                     .get_by_ref(r)
                     .map(|i| i.parent())
                     .unwrap_or_else(|| self.game.doc.default_parent());
-                Some((r, parent, ss.data().to_vec()))
+                let cur_xf = rostudio_core::doc::xform_of(&self.game.doc, r);
+                let cur_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "Size"));
+                let init_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "InitialSize"));
+                Some((r, parent, bytes, cur_xf, cur_size, init_size))
             })
             .collect();
         if targets.is_empty() {
-            self.warn("Selected operation has no ChildData2 to separate");
+            self.warn("Selected operation has no child data to separate");
             return;
         }
         let mut restored = Vec::new();
         let mut to_remove = Vec::new();
-        for (op_ref, parent, bytes) in targets {
+        for (op_ref, parent, bytes, cur_xf, cur_size, init_size) in targets {
             let inserted = self.game.doc.paste(&bytes, parent, "Separate");
             if !inserted.is_empty() {
+                if let (Some(xf), Some(sz)) = (cur_xf, cur_size) {
+                    self.apply_separate_delta(&inserted, xf, sz, init_size);
+                }
                 restored.extend(inserted);
                 to_remove.push(op_ref);
             }
@@ -2516,5 +2622,39 @@ mod tests {
         assert_eq!(indented, "    local x = 1\n\n    print(x)\n");
         let unindented = indent_luau_source(&indented, "    ", true);
         assert_eq!(unindented, raw);
+    }
+
+    #[test]
+    fn csg_separate_child_data_and_union_mesh_fallback() {
+        use rbx_dom_weak::{InstanceBuilder, WeakDom};
+        use rbx_dom_weak::types::{BinaryString, ContentId, SharedString};
+
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let ws = dom.insert(root, InstanceBuilder::new("Workspace"));
+        let p1 = dom.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("PartA")
+                .with_property("Size", Variant::Vector3(rbx_dom_weak::types::Vector3::new(4.0, 2.0, 2.0))),
+        );
+        let doc_tmp = rostudio_core::doc::Document::from_play_dom(dom, "sep-test".into());
+        let child_rbxm = doc_tmp.encode(&[p1], false).expect("encode child");
+
+        let mut dom2 = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root2 = dom2.root_ref();
+        let ws2 = dom2.insert(root2, InstanceBuilder::new("Workspace"));
+        let u = dom2.insert(
+            ws2,
+            InstanceBuilder::new("UnionOperation")
+                .with_property("ChildData", Variant::BinaryString(BinaryString::from(child_rbxm.clone())))
+                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKmissing".to_vec())))
+                .with_property("AssetId", Variant::ContentId(ContentId::from("rbxassetid://1234567")))
+                .with_property("UsePartColor", Variant::Bool(true)),
+        );
+        let doc2 = rostudio_core::doc::Document::from_play_dom(dom2, "sep-test-2".into());
+        assert_eq!(rostudio_core::mesh::csg_child_data_bytes(&doc2, u), Some(child_rbxm));
+        let ma = rostudio_core::mesh::union_mesh(&doc2, u).expect("union_mesh fallback");
+        assert_eq!(ma.id, "rbxassetid://1234567#partcolor");
     }
 }
