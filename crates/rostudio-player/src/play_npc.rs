@@ -358,13 +358,37 @@ impl Game {
                 self.doc.mark_prop(b, ustr("Enabled"));
                 self.record(RepOp::Prop(b, "Enabled".into()));
             }
-            for r in &parts {
-                if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
-                    inst.properties.insert(ustr("CanCollide"), Variant::Bool(true));
+        } else {
+            let anim_constraints: Vec<Ref> = self
+                .doc
+                .dom
+                .descendants_of(model)
+                .filter(|i| i.class == "AnimationConstraint")
+                .map(|i| i.referent())
+                .collect();
+            for ac in anim_constraints {
+                if let Some(inst) = self.doc.dom.get_by_ref_mut(ac) {
+                    inst.properties.insert(ustr("Enabled"), Variant::Bool(false));
+                    inst.properties.insert(ustr("IsKinematic"), Variant::Bool(false));
                 }
-                self.doc.mark_prop(*r, ustr("CanCollide"));
-                self.record(RepOp::Prop(*r, "CanCollide".into()));
+                self.doc.mark_prop(ac, ustr("Enabled"));
+                self.doc.mark_prop(ac, ustr("IsKinematic"));
+                self.record(RepOp::Prop(ac, "Enabled".into()));
+                self.record(RepOp::Prop(ac, "IsKinematic".into()));
             }
+        }
+        for r in &parts {
+            let is_root = self
+                .doc
+                .dom
+                .get_by_ref(*r)
+                .is_some_and(|i| i.name == "HumanoidRootPart");
+            let collide = !is_root;
+            if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
+                inst.properties.insert(ustr("CanCollide"), Variant::Bool(collide));
+            }
+            self.doc.mark_prop(*r, ustr("CanCollide"));
+            self.record(RepOp::Prop(*r, "CanCollide".into()));
         }
         let root_state = self.play.as_ref().and_then(|s| s.physics.humanoid_root(model));
         let center = root_state.map(|(xf, _, _)| xf.pos).unwrap_or(Vec3::ZERO);
@@ -380,16 +404,21 @@ impl Game {
                 })
                 .collect()
         } else {
-            parts.iter().map(|&r| (r, base_v, base_w)).collect()
+            parts
+                .iter()
+                .enumerate()
+                .map(|(idx, &r)| {
+                    let (lin, ang) = Self::death_ragdoll_motion(&self.doc, r, idx, base_v, base_w);
+                    (r, lin, ang)
+                })
+                .collect()
         };
         self.npc_remove(model);
         if let Some(s) = self.play.as_mut() {
             s.physics.dead_parts.extend(parts.iter().copied());
             for (r, lin, ang) in impulses {
                 s.physics.set_velocity(r, lin);
-                if break_joints {
-                    s.physics.set_angular_velocity(r, ang);
-                }
+                s.physics.set_angular_velocity(r, ang);
             }
             s.physics.refresh(parts.iter().copied());
         }

@@ -286,19 +286,36 @@ fn blob_hex(data: &[u8]) -> String {
     format!("{:016x}{:08x}", h.finish(), data.len())
 }
 
+fn extract_blob(v: &Variant) -> Option<(Vec<u8>, Vec<u8>)> {
+    match v {
+        Variant::SharedString(s) if !s.data().is_empty() => {
+            Some((s.hash().as_bytes().to_vec(), s.data().to_vec()))
+        }
+        Variant::BinaryString(b) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
+            let data = AsRef::<[u8]>::as_ref(&b).to_vec();
+            let mut key = b"bin:".to_vec();
+            key.extend_from_slice(blob_hex(&data).as_bytes());
+            Some((key, data))
+        }
+        _ => None,
+    }
+}
+
 fn physics_blob(d: &Document, r: Ref) -> Option<(Vec<u8>, Vec<u8>)> {
+    if let Some(inst) = d.dom.get_by_ref(r) {
+        for prop in ["PhysicalConfigData", "PhysicsData"] {
+            if let Some(v) = inst.properties.get(&rbx_dom_weak::ustr(prop)) {
+                if let Some(blob) = extract_blob(v) {
+                    return Some(blob);
+                }
+            }
+        }
+    }
     for prop in ["PhysicalConfigData", "PhysicsData"] {
-        match d.prop(r, prop) {
-            Some(Variant::SharedString(s)) if !s.data().is_empty() => {
-                return Some((s.hash().as_bytes().to_vec(), s.data().to_vec()));
+        if let Some(v) = d.prop(r, prop) {
+            if let Some(blob) = extract_blob(&v) {
+                return Some(blob);
             }
-            Some(Variant::BinaryString(b)) if !AsRef::<[u8]>::as_ref(&b).is_empty() => {
-                let data = AsRef::<[u8]>::as_ref(&b).to_vec();
-                let mut key = b"bin:".to_vec();
-                key.extend_from_slice(blob_hex(&data).as_bytes());
-                return Some((key, data));
-            }
-            _ => {}
         }
     }
     None

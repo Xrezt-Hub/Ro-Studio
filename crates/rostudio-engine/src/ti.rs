@@ -194,7 +194,7 @@ pub fn glyph(name: &str) -> Option<(char, FontFamily)> {
             .get(n)
             .map(|c| (*c, FontFamily::Name("tabler-filled".into()))),
         None => outline()
-            .get(name)
+            .get(lookup)
             .map(|c| (*c, FontFamily::Name("tabler".into()))),
     }
 }

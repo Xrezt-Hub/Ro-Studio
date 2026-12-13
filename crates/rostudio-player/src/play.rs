@@ -3735,6 +3735,39 @@ impl Game {
         (lin, ang)
     }
 
+    /// Computes a gentle, physically natural collapse impulse for ragdoll death
+    /// (`BreakJointsOnDeath = false` with AvatarJointUpgrade BallSocketConstraints)
+    /// so a character dying while standing still buckles and collapses onto the
+    /// floor instead of balancing upright like a rigid statue.
+    pub(super) fn death_ragdoll_motion(
+        doc: &Document,
+        part: Ref,
+        idx: usize,
+        base_v: Vec3,
+        base_w: Vec3,
+    ) -> (Vec3, Vec3) {
+        let name = doc.dom.get_by_ref(part).map(|i| i.name.as_str()).unwrap_or("");
+        let (lin_nudge, ang_nudge) = match name {
+            "Head" => (Vec3::new(0.8, 0.2, 2.2), Vec3::new(3.2, 0.8, -1.4)),
+            "UpperTorso" | "Torso" => (Vec3::new(0.6, 0.0, 2.0), Vec3::new(2.8, 0.5, -1.2)),
+            "LowerTorso" => (Vec3::new(0.3, -0.3, 1.0), Vec3::new(1.8, 0.3, -0.8)),
+            "HumanoidRootPart" => (Vec3::new(0.3, -0.2, 1.0), Vec3::new(1.6, 0.2, -0.6)),
+            _ if name.contains("Arm") || name.contains("Hand") => {
+                let side = if name.starts_with("Left") { -1.0 } else { 1.0 };
+                (Vec3::new(side * 1.4, 0.3, 1.2), Vec3::new(2.2, side * 1.0, side * -2.4))
+            }
+            _ if name.contains("Leg") || name.contains("Foot") => {
+                let side = if name.starts_with("Left") { -1.0 } else { 1.0 };
+                (Vec3::new(side * 0.5, 0.0, -0.8), Vec3::new(-1.8, side * 0.4, side * -0.6))
+            }
+            _ => {
+                let sign = if idx % 2 == 0 { 1.0 } else { -1.0 };
+                (Vec3::new(sign * 0.6, 0.1, 1.2), Vec3::new(2.0, sign * 0.5, -1.0))
+            }
+        };
+        (base_v + lin_nudge, base_w + ang_nudge)
+    }
+
     /// Death: joints break (BreakJointsOnDeath), the parts fall loose, and
     /// the character respawns after Players.RespawnTime.
     fn kill_character(&mut self) {
@@ -3803,16 +3836,45 @@ impl Game {
                 self.doc.mark_prop(b, ustr("Enabled"));
                 self.record(RepOp::Prop(b, "Enabled".into()));
             }
-            for r in &parts {
-                if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
-                    inst.properties
-                        .insert(ustr("CanCollide"), Variant::Bool(true));
+        } else {
+            // AvatarJointUpgrade ragdoll death (BreakJointsOnDeath = false,
+            // Roblox Studio 2026 Baseplate default): disable AnimationConstraints
+            // so kinematic motor welds release and the limbs collapse dynamically
+            // on their enabled BallSocketConstraints instead of dropping as one
+            // rigid upright block.
+            let anim_constraints: Vec<Ref> = self
+                .doc
+                .dom
+                .descendants_of(model)
+                .filter(|i| i.class == "AnimationConstraint")
+                .map(|i| i.referent())
+                .collect();
+            for ac in anim_constraints {
+                if let Some(inst) = self.doc.dom.get_by_ref_mut(ac) {
+                    inst.properties.insert(ustr("Enabled"), Variant::Bool(false));
+                    inst.properties.insert(ustr("IsKinematic"), Variant::Bool(false));
                 }
-                self.doc.mark_prop(*r, ustr("CanCollide"));
-                // (The client reads it too: Studio's probe T14 sees every limb
-                // CanCollide true in the frame the joints go.)
-                self.record(RepOp::Prop(*r, "CanCollide".into()));
+                self.doc.mark_prop(ac, ustr("Enabled"));
+                self.doc.mark_prop(ac, ustr("IsKinematic"));
+                self.record(RepOp::Prop(ac, "Enabled".into()));
+                self.record(RepOp::Prop(ac, "IsKinematic".into()));
             }
+        }
+        for r in &parts {
+            let is_root = self
+                .doc
+                .dom
+                .get_by_ref(*r)
+                .is_some_and(|i| i.name == "HumanoidRootPart");
+            let collide = !is_root;
+            if let Some(inst) = self.doc.dom.get_by_ref_mut(*r) {
+                inst.properties
+                    .insert(ustr("CanCollide"), Variant::Bool(collide));
+            }
+            self.doc.mark_prop(*r, ustr("CanCollide"));
+            // (The client reads it too: Studio's probe T14 sees limbs
+            // CanCollide true on death while invisible HumanoidRootPart stays non-colliding.)
+            self.record(RepOp::Prop(*r, "CanCollide".into()));
         }
         let root_state = self
             .play
@@ -3841,19 +3903,24 @@ impl Game {
                 })
                 .collect()
         } else {
-            parts.iter().map(|&r| (r, base_v, base_w)).collect()
+            parts
+                .iter()
+                .enumerate()
+                .map(|(idx, &r)| {
+                    let (lin, ang) = Self::death_ragdoll_motion(&self.doc, r, idx, base_v, base_w);
+                    (r, lin, ang)
+                })
+                .collect()
         };
         if let Some(s) = self.play.as_mut() {
-            // The character's assembly splits (BreakJointsOnDeath): each part
-            // becomes its own dynamic body with outward scatter & tumble impulses.
+            // Release the Humanoid controller: each part becomes dynamic
+            // (detached scatter if BreakJointsOnDeath, or BallSocket ragdoll if false).
             s.physics.remove_humanoid(model);
             s.physics.skip.retain(|x| !parts.contains(x));
             s.physics.dead_parts.extend(parts.iter().copied());
             for (r, lin, ang) in impulses {
                 s.physics.set_velocity(r, lin);
-                if break_joints {
-                    s.physics.set_angular_velocity(r, ang);
-                }
+                s.physics.set_angular_velocity(r, ang);
             }
             // The server takes the loose parts over; the client shows its copy through
             // the interpolation buffer from now on (studio path).
@@ -4772,10 +4839,12 @@ impl Game {
                 });
                 if has_live {
                     let out = self.hum_pre(dt);
-                    // (the roots the Animator's markers / Stepped / PreSimulation
-                    // write against: `hum_stepped_root`)
-                    self.hum_roots_seen();
-                    hum_outs.push((idx, out));
+                    if self.play.as_ref().is_some_and(|s| s.character.as_ref().is_some_and(|c| !c.dead)) {
+                        // (the roots the Animator's markers / Stepped / PreSimulation
+                        // write against: `hum_stepped_root`)
+                        self.hum_roots_seen();
+                        hum_outs.push((idx, out));
+                    }
                 }
             }
             if let Some(s) = self.play.as_mut() {
@@ -8824,4 +8893,208 @@ mod multi_client_and_authority_tests {
 
         game.stop_play(&mut ());
     }
+
+    #[test]
+    fn baseplate_r15_ragdoll_death_collapses_and_respawns() {
+        let mut game = Game::new(None);
+        game.doc = rostudio_core::doc::Document::new_place();
+        let root_ref = game.doc.dom.root_ref();
+        if let Some(sp) = game.doc.find_child(root_ref, "StarterPlayer") {
+            if let Some(inst) = game.doc.dom.get_by_ref_mut(sp) {
+                inst.properties.insert(
+                    rbx_dom_weak::ustr("CharacterBreakJointsOnDeath"),
+                    rbx_dom_weak::types::Variant::Bool(false),
+                );
+                inst.properties.insert(
+                    rbx_dom_weak::ustr("AvatarJointUpgrade"),
+                    rbx_dom_weak::types::Variant::Enum(rbx_dom_weak::types::Enum::from_u32(2)),
+                );
+            }
+        }
+        if let Some(players) = game.doc.find_child(root_ref, "Players") {
+            if let Some(inst) = game.doc.dom.get_by_ref_mut(players) {
+                inst.properties.insert(
+                    rbx_dom_weak::ustr("RespawnTime"),
+                    rbx_dom_weak::types::Variant::Float32(1.0),
+                );
+            }
+        }
+        game.start_play(RunMode::Play, &mut (), false, None);
+        tick(&mut game, 25);
+
+        let (model, parts_by_name) = {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("character spawned");
+            let sdoc = if s.showing == Side::Server { &game.doc } else { s.other_doc.as_ref().unwrap() };
+            let mut map = std::collections::HashMap::new();
+            for i in sdoc.dom.descendants_of(ch.model) {
+                if rostudio_core::doc::is_a(&i.class, "BasePart") {
+                    map.insert(i.name.clone(), i.referent());
+                }
+            }
+            (ch.model, map)
+        };
+
+        // Trigger Escape -> Respawn path
+        game.play.as_mut().unwrap().game.reset_request = true;
+        tick(&mut game, 45);
+
+        {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("dead character still present");
+            assert!(ch.dead, "character should be dead");
+            let (sdoc, cdoc) = if s.showing == Side::Server {
+                (&game.doc, s.other_doc.as_ref().unwrap())
+            } else {
+                (s.other_doc.as_ref().unwrap(), &game.doc)
+            };
+
+            // AnimationConstraints must be disabled so ragdoll releases
+            let mut anim_count = 0usize;
+            let mut socket_enabled = 0usize;
+            for i in sdoc.dom.descendants_of(model) {
+                if i.class == "AnimationConstraint" {
+                    anim_count += 1;
+                    assert_eq!(
+                        sdoc.prop(i.referent(), "Enabled"),
+                        Some(rbx_dom_weak::types::Variant::Bool(false)),
+                        "AnimationConstraint {} must be disabled on ragdoll death",
+                        i.name
+                    );
+                } else if i.class == "BallSocketConstraint" {
+                    if matches!(sdoc.prop(i.referent(), "Enabled"), Some(rbx_dom_weak::types::Variant::Bool(true)) | None) {
+                        socket_enabled += 1;
+                    }
+                }
+            }
+            assert!(anim_count >= 10, "expected upgraded R15 AnimationConstraints, got {anim_count}");
+            assert!(socket_enabled >= 10, "expected BallSocketConstraints to remain enabled, got {socket_enabled}");
+
+            let head = parts_by_name["Head"];
+            let torso = parts_by_name["UpperTorso"];
+            let foot = parts_by_name["LeftFoot"];
+            let s_head = rostudio_render::scene::xform_of(sdoc, head).unwrap();
+            let s_torso = rostudio_render::scene::xform_of(sdoc, torso).unwrap();
+            let s_foot = rostudio_render::scene::xform_of(sdoc, foot).unwrap();
+            let c_head = rostudio_render::scene::xform_of(cdoc, s.map.s2c[&head]).unwrap();
+            let c_torso = rostudio_render::scene::xform_of(cdoc, s.map.s2c[&torso]).unwrap();
+            let c_foot = rostudio_render::scene::xform_of(cdoc, s.map.s2c[&foot]).unwrap();
+
+            // Feet must not clip halfway underground like the old rigid statue bug (-0.86)
+            assert!(s_foot.pos.y > -0.25, "server LeftFoot clipped underground: {}", s_foot.pos.y);
+            assert!(c_foot.pos.y > -0.25, "client LeftFoot clipped underground: {}", c_foot.pos.y);
+            // Torso or Head must collapse/tilt rather than staying a rigid upright statue (up_y == 1.00)
+            assert!(
+                s_torso.rot.y_axis.y < 0.85 || s_head.rot.y_axis.y < 0.85,
+                "server ragdoll stayed rigid upright: torso_up={:.2} head_up={:.2}",
+                s_torso.rot.y_axis.y,
+                s_head.rot.y_axis.y
+            );
+            assert!(
+                c_torso.rot.y_axis.y < 0.85 || c_head.rot.y_axis.y < 0.85,
+                "client ragdoll stayed rigid upright: torso_up={:.2} head_up={:.2}",
+                c_torso.rot.y_axis.y,
+                c_head.rot.y_axis.y
+            );
+        }
+
+        // Wait for respawn (1.0s = 60 ticks; we already ran 45 ticks, run 35 more)
+        tick(&mut game, 35);
+        {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("character respawned");
+            assert!(!ch.dead, "character should be alive after respawn");
+            assert_ne!(ch.model, model, "respawn should create a fresh character model");
+        }
+        game.stop_play(&mut ());
+    }
+
+    #[test]
+    fn classic_break_joints_death_scatters_and_repeated_deaths_recover() {
+        let mut game = Game::new(None);
+        game.doc = rostudio_core::doc::Document::new_place();
+        let root_ref = game.doc.dom.root_ref();
+        if let Some(sp) = game.doc.find_child(root_ref, "StarterPlayer") {
+            if let Some(inst) = game.doc.dom.get_by_ref_mut(sp) {
+                inst.properties.insert(
+                    rbx_dom_weak::ustr("CharacterBreakJointsOnDeath"),
+                    rbx_dom_weak::types::Variant::Bool(true),
+                );
+            }
+        }
+        if let Some(players) = game.doc.find_child(root_ref, "Players") {
+            if let Some(inst) = game.doc.dom.get_by_ref_mut(players) {
+                inst.properties.insert(
+                    rbx_dom_weak::ustr("RespawnTime"),
+                    rbx_dom_weak::types::Variant::Float32(0.8),
+                );
+            }
+        }
+        game.start_play(RunMode::Play, &mut (), false, None);
+        tick(&mut game, 20);
+
+        // Death 1: via server TakeDamage(200)
+        assert_eq!(
+            game.run_luau(
+                Side::Server,
+                r#"
+                local p = game:GetService("Players"):GetPlayers()[1]
+                local h = p.Character:FindFirstChildOfClass("Humanoid")
+                h.Jump = true
+                h:TakeDamage(200)
+                "#,
+            ),
+            None
+        );
+        tick(&mut game, 30);
+        {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("character present");
+            assert!(ch.dead, "character should be dead after TakeDamage(200)");
+            let (sdoc, cdoc) = if s.showing == Side::Server {
+                (&game.doc, s.other_doc.as_ref().unwrap())
+            } else {
+                (s.other_doc.as_ref().unwrap(), &game.doc)
+            };
+            let head = sdoc.dom.descendants_of(ch.model).find(|i| i.name == "Head").map(|i| i.referent()).expect("Head in server model");
+            let torso = sdoc.dom.descendants_of(ch.model).find(|i| i.name == "UpperTorso").map(|i| i.referent()).expect("UpperTorso in server model");
+            let s_head = rostudio_render::scene::xform_of(sdoc, head).unwrap();
+            let s_torso = rostudio_render::scene::xform_of(sdoc, torso).unwrap();
+            let c_head = rostudio_render::scene::xform_of(cdoc, s.map.s2c[&head]).unwrap();
+            let c_torso = rostudio_render::scene::xform_of(cdoc, s.map.s2c[&torso]).unwrap();
+            assert!(
+                (s_head.pos - s_torso.pos).length() > 1.8 || s_head.rot.y_axis.y < 0.7,
+                "classic death should scatter/tumble limbs on server"
+            );
+            assert!(
+                (c_head.pos - c_torso.pos).length() > 1.8 || c_head.rot.y_axis.y < 0.7,
+                "classic death should scatter/tumble limbs on client"
+            );
+        }
+
+        // Wait for respawn 1
+        tick(&mut game, 35);
+        let first_respawn_model = {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("respawned 1");
+            assert!(!ch.dead, "alive after respawn 1");
+            ch.model
+        };
+
+        // Death 2: repeated death via reset_request
+        game.play.as_mut().unwrap().game.reset_request = true;
+        tick(&mut game, 25);
+        assert!(game.play.as_ref().unwrap().character.as_ref().unwrap().dead, "dead on death 2");
+
+        // Wait for respawn 2
+        tick(&mut game, 40);
+        {
+            let s = game.play.as_ref().unwrap();
+            let ch = s.character.as_ref().expect("respawned 2");
+            assert!(!ch.dead, "alive after respawn 2");
+            assert_ne!(ch.model, first_respawn_model, "fresh model on respawn 2");
+        }
+        game.stop_play(&mut ());
+    }
+
 }

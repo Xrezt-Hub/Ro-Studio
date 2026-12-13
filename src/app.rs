@@ -1056,6 +1056,7 @@ impl Editor {
                         Err(e) => {
                             b.ids.remove(&src.id);
                             b.loaded.retain(|l| *l != src.id);
+                            self.plugin_store.record_host_load_error(&src.name, e.clone());
                             self.push_log(Level::Error, format!("Plugin {} failed to load: {e}", src.id));
                         }
                     }
@@ -1105,6 +1106,14 @@ impl Editor {
         self.customize_shortcuts_window(ctx);
         self.plugin_shortcut_keys(ctx);
         crate::plugin_host::prompts::ui(ctx, &self.game.doc);
+        let show_loading = !self.on_start_page()
+            && !self.place_loading()
+            && !self.harness.run.no_ui
+            && self.harness.run.screenshot.is_none()
+            && self.harness.selftest.is_none();
+        if show_loading {
+            crate::plugin_store::ui::show_loading_dialog(ctx, &mut self.plugin_store);
+        }
     }
     pub fn warn(&mut self, t: impl Into<String>) {
         self.push_log(Level::Warn, t)

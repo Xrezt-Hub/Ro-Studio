@@ -512,9 +512,10 @@ assert(not ok and string.find(err,'Could not find a keyframe by that name!',1,tr
 -- Play restarts a playing track (a blaster's Shoot:Play(0) every shot)
 k:Play(0);task.wait(.3);assert(k.TimePosition>.2)
 k:Play(0);assert(k.TimePosition==0,tostring(k.TimePosition))
--- Stop(0): gone at once, WeightCurrent kept; the next Play() snaps in
+-- Stop(0): gone at once, WeightCurrent kept, joints reset to Identity (Studio v750)
 task.wait(.05);k:Stop(0);task.wait(.05)
 assert(#animator:GetPlayingAnimationTracks()==0 and k.WeightCurrent==1,tostring(k.WeightCurrent))
+near(motor.Transform.X,0)
 k:Play();task.wait();near(k.WeightCurrent,1)
 k:Stop(0);task.wait()
 -- a non-looped track at its end with Speed 0 has ended and fades out

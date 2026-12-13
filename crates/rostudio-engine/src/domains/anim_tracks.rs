@@ -1642,28 +1642,38 @@ fn step_filtered(lua: &Lua, only_owner: Option<Ref>, dt: f64) -> mlua::Result<()
             write_facs(lua, &face_controls, &tracks)?;
         }
     }
-    // Drop cached rig bindings once no active tracks remain (smooth fade-outs
-    // already wrote Identity on the frame weight reached 0; Stop(0) keeps the
-    // last pose in Studio, so we do not force-reset Transforms here).
+    // Drop cached rig bindings once no active tracks remain and reset their
+    // joint Transforms back to Identity (matching Roblox Studio v750, Dec 2026:
+    // Stop(0) no longer leaves joints frozen in their last animated pose).
     if only_owner.is_none() {
-        let mut t = tracks(lua);
-        let mut order = std::mem::take(&mut t.animated_order);
-        order.retain(|r| {
-            if rig_at.contains_key(r) {
-                return true;
+        let mut reset_joints: Vec<(Ref, Xform)> = Vec::new();
+        {
+            let mut t = tracks(lua);
+            let mut order = std::mem::take(&mut t.animated_order);
+            order.retain(|r| {
+                if rig_at.contains_key(r) {
+                    return true;
+                }
+                if let Some(bindings) = t.animated.remove(r) {
+                    for joint in bindings.joints.iter() {
+                        reset_joints.push((joint.instance, Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY }));
+                    }
+                }
+                t.char_rigs.remove(r);
+                t.retargeters.retain(|k, _| k.1 != *r);
+                false
+            });
+            t.animated_order = order;
+            // The Animator holds playing and fading tracks only: a released one is
+            // the collector's once no script holds it.
+            for st in t.all.values_mut() {
+                if !st.active && !matches!(st.me, Value::Nil) {
+                    st.me = Value::Nil;
+                }
             }
-            t.animated.remove(r);
-            t.char_rigs.remove(r);
-            t.retargeters.retain(|k, _| k.1 != *r);
-            false
-        });
-        t.animated_order = order;
-        // The Animator holds playing and fading tracks only: a released one is
-        // the collector's once no script holds it.
-        for st in t.all.values_mut() {
-            if !st.active && !matches!(st.me, Value::Nil) {
-                st.me = Value::Nil;
-            }
+        }
+        if !reset_joints.is_empty() {
+            write_transforms(lua, dt, reset_joints)?;
         }
     }
     Ok(())

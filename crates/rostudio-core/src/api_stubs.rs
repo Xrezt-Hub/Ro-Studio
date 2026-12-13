@@ -2194,7 +2194,7 @@ pub static STUBS: [Stub; 4642] = [
     Stub { class: "Humanoid", member: "AutoJumpEnabled", kind: Kind::Property, read_only: false, default: "false" },
     Stub { class: "Humanoid", member: "AutoRotate", kind: Kind::Property, read_only: false, default: "false" },
     Stub { class: "Humanoid", member: "AutomaticScalingEnabled", kind: Kind::Property, read_only: false, default: "false" },
-    Stub { class: "Humanoid", member: "BreakJointsOnDeath", kind: Kind::Property, read_only: false, default: "false" },
+    Stub { class: "Humanoid", member: "BreakJointsOnDeath", kind: Kind::Property, read_only: false, default: "true" },
     Stub { class: "Humanoid", member: "CameraOffset", kind: Kind::Property, read_only: false, default: "Vector3.new()" },
     Stub { class: "Humanoid", member: "CollisionType", kind: Kind::Property, read_only: true, default: "Enum.HumanoidCollisionType.OuterBox" },
     Stub { class: "Humanoid", member: "DisplayDistanceType", kind: Kind::Property, read_only: false, default: "Enum.HumanoidDisplayDistanceType.Viewer" },
