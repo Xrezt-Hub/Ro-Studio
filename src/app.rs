@@ -6971,6 +6971,7 @@ impl RoStudioApp {
             let _p = rostudio_core::bench::scope("scene_sync");
             ed.game.scene.sync(&mut ed.game.doc);
             ed.game.scene_synced_frame = ed.game.frame_no;
+            ed.game.scene_synced_rev = (ed.game.doc.id, ed.game.doc.revision);
         }
 
         if ctx.input(|i| i.viewport().close_requested())
@@ -8102,6 +8103,7 @@ impl RoStudioApp {
             let _p = rostudio_core::bench::scope("scene_sync");
             ed.game.scene.sync(&mut ed.game.doc);
             ed.game.scene_synced_frame = ed.game.frame_no;
+            ed.game.scene_synced_rev = (ed.game.doc.id, ed.game.doc.revision);
         }
         // The display's scale: a point is a density-independent pixel,
         // Roblox's GUI unit on Android (the editor's zoom returns with its
@@ -8582,6 +8584,7 @@ impl RoStudioApp {
             let _p = rostudio_core::bench::scope("scene_sync");
             ed.game.scene.sync(&mut ed.game.doc);
             ed.game.scene_synced_frame = ed.game.frame_no;
+            ed.game.scene_synced_rev = (ed.game.doc.id, ed.game.doc.revision);
         }
         if (ctx.zoom_factor() - ed.ui.zoom).abs() > 1e-3 {
             ctx.set_zoom_factor(ed.ui.zoom);

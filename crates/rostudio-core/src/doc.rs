@@ -2456,8 +2456,18 @@ impl Document {
         let twins: Vec<_> = edits
             .iter()
             .filter_map(|(r, name, value)| {
-                let class = self.dom.get_by_ref(*r)?.class;
+                let inst = self.dom.get_by_ref(*r)?;
+                let class = inst.class;
                 screen_insets_twin(class.as_str(), name.as_str(), value)
+                    .or_else(|| {
+                        if name.as_str() == "MaterialVariant"
+                            && inst.properties.contains_key(&ustr("MaterialVariantSerialized"))
+                        {
+                            Some(("MaterialVariantSerialized", value.clone()))
+                        } else {
+                            None
+                        }
+                    })
                     .or_else(|| lighting_time_twin(class.as_str(), name.as_str(), value))
                     .or_else(|| text_scaled_twin(class.as_str(), name.as_str(), value))
                     .or_else(|| {

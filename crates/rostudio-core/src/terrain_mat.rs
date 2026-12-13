@@ -343,17 +343,19 @@ pub fn terrain_override(doc: &crate::doc::Document, m: u8, use2022: bool) -> Opt
         .find(|inst| {
             inst.class == "MaterialVariant"
                 && inst.name == override_name
-                && matches!(
-                    doc.prop(inst.referent(), "BaseMaterial"),
-                    Some(Variant::Enum(e)) if e.to_u32() == expected_enum
-                )
+                && match doc.prop(inst.referent(), "BaseMaterial") {
+                    Some(Variant::Enum(e)) => e.to_u32() == expected_enum,
+                    Some(Variant::Int32(n)) => n as u32 == expected_enum,
+                    None => expected_enum == 256,
+                    _ => false,
+                }
         })?
         .referent();
 
     let asset_id = |key: &str| {
         let uri = crate::doc::content_string(doc.prop(variant_ref, key))
             .or_else(|| crate::doc::content_string(doc.prop(variant_ref, &format!("{key}Content"))))?;
-        uri.strip_prefix("rbxassetid://").unwrap_or(&uri).parse::<u64>().ok()
+        crate::assets::asset_ref(&uri).map(|a| a.id)
     };
     let studs_per_tile = match doc.prop(variant_ref, "StudsPerTile") {
         Some(Variant::Float32(v)) => v,

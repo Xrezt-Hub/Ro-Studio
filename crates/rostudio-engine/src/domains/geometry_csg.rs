@@ -272,16 +272,16 @@ pub fn subtract(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
         .map(|first| a.iter().all(|p| p.color == first.color))
         .unwrap_or(false)
         .then(|| a[0].color);
-    let a_samples: Vec<(DVec3, [f32; 3])> = if a_uniform.is_some() {
+    let a_tris: Vec<([DVec3; 3], [f32; 3])> = if a_uniform.is_some() {
         Vec::new()
     } else {
-        a.iter()
-            .map(|p| {
-                let c = p.v.iter().copied().fold(DVec3::ZERO, |acc, v| acc + v)
-                    / (p.v.len().max(1) as f64);
-                (c, p.color)
-            })
-            .collect()
+        let mut tris = Vec::new();
+        for poly in &a {
+            for i in 1..poly.v.len().saturating_sub(1) {
+                tris.push(([poly.v[0], poly.v[i], poly.v[i + 1]], poly.color));
+            }
+        }
+        tris
     };
     let mut a = Node::new(a);
     let mut b = Node::new(b);
@@ -295,11 +295,12 @@ pub fn subtract(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
     for p in &mut cut_polys {
         if let Some(col) = a_uniform {
             p.color = col;
-        } else if !a_samples.is_empty() {
+        } else if !a_tris.is_empty() {
             let c = p.v.iter().copied().fold(DVec3::ZERO, |acc, v| acc + v)
                 / (p.v.len().max(1) as f64);
-            if let Some((_, col)) = a_samples.iter().min_by(|(ca, _), (cb, _)| {
-                ca.distance_squared(c).total_cmp(&cb.distance_squared(c))
+            if let Some((_, col)) = a_tris.iter().min_by(|(ta, _), (tb, _)| {
+                point_to_triangle_dist_sq(c, ta[0], ta[1], ta[2])
+                    .total_cmp(&point_to_triangle_dist_sq(c, tb[0], tb[1], tb[2]))
             }) {
                 p.color = *col;
             }
@@ -310,17 +311,68 @@ pub fn subtract(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
     polys_of(&a)
 }
 
+/// Squared Euclidean distance from point `p` to triangle `(a, b, c)` (Ericson,
+/// Real-Time Collision Detection §5.1.5). Used to match cutout faces in
+/// multi-color `subtract()` to the actual nearest carved face rather than
+/// polygon centroids (which bias large walls toward smaller adjacent parts).
+fn point_to_triangle_dist_sq(p: DVec3, a: DVec3, b: DVec3, c: DVec3) -> f64 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.length_squared();
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.length_squared();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (p - (a + ab * v)).length_squared();
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.length_squared();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (p - (a + ac * w)).length_squared();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (p - (b + (c - b) * w)).length_squared();
+    }
+    let denom = 1.0 / (va + vb + vc);
+    let v = vb * denom;
+    let w = vc * denom;
+    (p - (a + ab * v + ac * w)).length_squared()
+}
+
 pub fn intersect(a: Vec<Poly>, b: Vec<Poly>) -> Vec<Poly> {
     if a.is_empty() || b.is_empty() {
         return Vec::new();
     }
+    // Exact De Morgan intersection: ¬(¬a ∪ ¬b). Including the coplanar-removal
+    // pass (`b.invert(); b.clip_to(&a); b.invert();`) prevents duplicate
+    // coplanar faces from both operands surviving with conflicting colors.
     let mut a = Node::new(a);
     let mut b = Node::new(b);
     a.invert();
-    b.clip_to(&a);
     b.invert();
     a.clip_to(&b);
     b.clip_to(&a);
+    b.invert();
+    b.clip_to(&a);
+    b.invert();
     a.build(polys_of(&b));
     a.invert();
     polys_of(&a)
@@ -890,5 +942,78 @@ mod tests {
         let has_blue = u2.iter().any(|p| p.color[2] > 0.9 && p.color[0] < 0.1 && p.color[1] < 0.1);
         let has_green = u2.iter().any(|p| p.color[1] > 0.9 && p.color[0] < 0.1 && p.color[2] < 0.1);
         assert!(has_red && has_blue && has_green, "re-union must preserve all 3 child colors");
+    }
+
+    #[test]
+    fn subtract_multicolor_union_does_not_bleed_small_neighbor_color() {
+        let red = [1.0, 0.1, 0.1];
+        let blue = [0.1, 0.1, 1.0];
+        let cutter_tint = [0.85, 0.27, 0.27];
+        // Large red wall (20 x 10 x 2 centered at origin) + small blue trim (1 x 2 x 2 at x = 10.5).
+        let wall = part_polys(&Shape::Block, &Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY }, Vec3::new(20.0, 10.0, 2.0), red);
+        let trim = part_polys(&Shape::Block, &Xform { pos: Vec3::new(10.5, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::new(1.0, 2.0, 2.0), blue);
+        let combined = union(wall, trim);
+        // Carve a hole strictly inside the red wall at x = 7.5 (closer to the small blue trim's
+        // polygon centroids than to the huge red wall's centroids!).
+        let cutter = part_polys(&Shape::Block, &Xform { pos: Vec3::new(7.5, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::new(2.0, 2.0, 4.0), cutter_tint);
+        let carved = subtract(combined, cutter);
+        let tris = triangles(&carved);
+        assert!(!tris.is_empty());
+        // Every cutout wall triangle inside x in [6.4, 8.6] must be red, never blue or cutter red-tint.
+        let mut cutout_count = 0usize;
+        for (tri, col) in &tris {
+            let cx = (tri[0].x + tri[1].x + tri[2].x) / 3.0;
+            let cy = (tri[0].y + tri[1].y + tri[2].y) / 3.0;
+            let cz = (tri[0].z + tri[1].z + tri[2].z) / 3.0;
+            if (6.4..=8.6).contains(&cx) && (-1.1..=1.1).contains(&cy) && cz.abs() < 0.95 {
+                cutout_count += 1;
+                assert_eq!(*col, red, "cutout wall at ({cx:.2},{cy:.2},{cz:.2}) bled neighbor color {col:?}");
+            }
+        }
+        assert!(cutout_count > 0, "expected cutout wall triangles inside red wall");
+    }
+
+    #[test]
+    fn intersect_coplanar_multicolor_cubes_emits_no_duplicate_coplanar_faces() {
+        let red = [1.0, 0.0, 0.0];
+        let blue = [0.0, 0.0, 1.0];
+        // Two overlapping 2x2x2 cubes sharing coplanar y=±1 and z=±1 faces.
+        let a = part_polys(&Shape::Block, &Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), red);
+        let b = part_polys(&Shape::Block, &Xform { pos: Vec3::new(1.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), blue);
+        let inter = intersect(a, b);
+        let tris = triangles(&inter);
+        // Expected volume is 1 x 2 x 2 = 4.0.
+        assert!((volume(&inter) - 4.0).abs() < 1e-3, "intersect volume={}", volume(&inter));
+        // On the shared top plane (y = +1), all triangles must have a single consistent color
+        // and total area must equal 1 * 2 = 2.0 (no duplicate overlapping faces!).
+        let mut top_area = 0.0;
+        let mut top_colors = Vec::new();
+        for (t, col) in &tris {
+            if t.iter().all(|v| (v.y - 1.0).abs() < 1e-4) {
+                top_area += 0.5 * (t[1] - t[0]).cross(t[2] - t[0]).length();
+                top_colors.push(*col);
+            }
+        }
+        assert!((top_area - 2.0).abs() < 1e-3, "duplicate coplanar top faces detected: area={top_area}");
+        assert!(top_colors.iter().all(|c| *c == top_colors[0]), "conflicting colors on shared top face: {top_colors:?}");
+    }
+
+    #[test]
+    fn union_multicolor_seam_has_no_interpolated_vertex_color_bleeding() {
+        let red = [1.0, 0.0, 0.0];
+        let blue = [0.0, 0.0, 1.0];
+        let a = part_polys(&Shape::Block, &Xform { pos: Vec3::new(-1.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), red);
+        let b = part_polys(&Shape::Block, &Xform { pos: Vec3::new(1.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), blue);
+        let u = union(a, b);
+        let tris = triangles(&u);
+        let local: Vec<([Vec3; 3], [f32; 3])> = tris.iter().map(|(t, c)| (t.map(|p| p.as_vec3()), *c)).collect();
+        let blob = csgmdl(&local).expect("csgmdl encode");
+        let parsed = rostudio_core::mesh::parse(&blob).expect("csgmdl decode");
+        assert_eq!(parsed.colors.len(), parsed.positions.len());
+        // Every triangle's 3 corners must share the exact same color (no cross-seam interpolation).
+        for tri_cols in parsed.colors.chunks_exact(3) {
+            assert_eq!(tri_cols[0], tri_cols[1], "triangle corners have mixed colors: {tri_cols:?}");
+            assert_eq!(tri_cols[1], tri_cols[2], "triangle corners have mixed colors: {tri_cols:?}");
+        }
     }
 }

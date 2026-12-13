@@ -2140,10 +2140,7 @@ impl Editor {
         let vf_snaps = rostudio_engine::gui::vf_snap_pending();
         {
             let _s = rostudio_core::bench::scope("vp_scene_sync");
-            if self.game.scene_synced_frame != self.game.frame_no {
-                self.game.scene.sync(&mut self.game.doc);
-                self.game.scene_synced_frame = self.game.frame_no;
-            }
+            self.game.sync_scene_if_needed();
             if !self.game.is_playing() {
                 self.sync_locked_camera();
             }
@@ -2786,7 +2783,7 @@ impl Editor {
             }
         }
         if resp.clicked_by(PointerButton::Primary) && !plugin_owns_viewport && !plugin_adorn_yields && !modal_open && !press_started_on_overlay && !ui_scrolling && self.tool != Tool::None && !in_game && !press_taken && !brushing && !gui_drag_took && !joystick_or_look_busy && !pointer_on_joystick && !press_started_on_joystick && !pointer_on_mobile_win && !pointer_on_overlay {
-            if let Some(p) = pointer {
+            if let Some(p) = resp.interact_pointer_pos().or(pointer) {
                 if hover_handle.is_none() && self.handle_at(rect, &handles, p).is_none() {
                     // A GUI object under the cursor is picked first, as in Studio.
                     let hit = self.game
@@ -2826,6 +2823,7 @@ impl Editor {
         if self.game.doc.revision != pre_interaction_rev && !gui_drag_took {
             self.game.scene.sync(&mut self.game.doc);
             self.game.scene_synced_frame = self.game.frame_no;
+            self.game.scene_synced_rev = (self.game.doc.id, self.game.doc.revision);
         }
         let _overlays = rostudio_core::bench::scope("viewport_overlays");
         // Comparison captures show the scene alone (clean_view).
@@ -6388,5 +6386,48 @@ mod gui_2d_drag_tests {
                 && prod.contains("<= vp_area * 0.75"),
             "CoreGui direct_drag rects must filter out fullscreen (>75% viewport) overlays"
         );
+    }
+
+    #[test]
+    fn newly_inserted_part_in_same_frame_is_picked_instead_of_part_behind() {
+        use rbx_dom_weak::InstanceBuilder;
+        use rostudio_core::doc;
+        let mut app = crate::app::RoStudioApp::new_in(
+            &egui::Context::default(),
+            None,
+            None,
+            None,
+            crate::app::Harness::interactive(),
+            false,
+        );
+        let ed = &mut app.ed;
+        ed.game.doc = doc::Document::empty();
+        let root = ed.game.doc.dom.root_ref();
+        let ws = ed.game.doc.insert(root, InstanceBuilder::new("Workspace").with_name("Workspace"));
+        // Background unlocked part at z = -20
+        let bg = ed.game.doc.insert(
+            ws,
+            doc::new_part("BackWall", 1, Vec3::new(0.0, 0.0, -20.0), Vec3::new(20.0, 20.0, 2.0), [120, 120, 120]),
+        );
+        // Position camera looking straight down -Z toward the parts.
+        ed.game.cam.pos = Vec3::new(0.0, 0.0, 10.0);
+        ed.game.cam.yaw = 0.0;
+        ed.game.cam.pitch = 0.0;
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 600.0));
+        ed.game.viewport_rect = rect;
+        ed.game.frame_no = 42;
+        ed.game.sync_scene_if_needed();
+        assert_eq!(ed.pick(rect, rect.center(), true), Some(bg));
+
+        // Same frame: user places a new part in front of BackWall at z = -5.
+        let front = ed.game.doc.insert(
+            ws,
+            doc::new_part("NewPart", 1, Vec3::new(0.0, 0.0, -5.0), Vec3::new(4.0, 4.0, 4.0), [163, 162, 165]),
+        );
+        // Even though frame_no is unchanged (42), doc.revision advanced so
+        // sync_scene_if_needed() must sync the new part into scene.parts.
+        assert!(ed.game.sync_scene_if_needed(), "same-frame part insert must trigger scene sync");
+        assert_eq!(ed.pick(rect, rect.center(), true), Some(front));
+        assert_eq!(ed.hover_pick(rect, rect.center(), true), Some(front));
     }
 }

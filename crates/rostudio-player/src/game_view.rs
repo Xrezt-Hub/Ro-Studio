@@ -1797,7 +1797,7 @@ impl Game {
                 // every shape; render.rs leaves its uvOffset at zero.
                 let k = 1.0 / studs.max(0.01);
                 let union_projection = self.doc.class_of(sp.r).is_some_and(|c|
-                    matches!(c.as_str(), "UnionOperation" | "NegateOperation" | "PartOperation"));
+                    matches!(c.as_str(), "UnionOperation" | "IntersectOperation" | "NegateOperation" | "PartOperation"));
                 let meshpart_projection = d.custom_mesh.is_some() && self.doc.class_of(sp.r).is_some_and(|c| c == "MeshPart");
                 let union_authored = union_projection && mesh_uvs && match self.doc.prop(sp.r, "InitialSize") {
                     Some(rbx_dom_weak::types::Variant::Vector3(v)) =>
@@ -1829,7 +1829,7 @@ impl Game {
                             // per tile (Studio's uvScale). Untextured MeshParts use studs too.
                             let c = rostudio_render::matpack::consts(d.material_id, use2022);
                             let union_projection = self.doc.class_of(sp.r).is_some_and(|c|
-                                matches!(c.as_str(), "UnionOperation" | "NegateOperation" | "PartOperation"));
+                                matches!(c.as_str(), "UnionOperation" | "IntersectOperation" | "NegateOperation" | "PartOperation"));
                             let meshpart_projection = d.custom_mesh.is_some() && self.doc.class_of(sp.r).is_some_and(|c| c == "MeshPart");
                             // Studio only regenerates CSG UVs when Size
                             // differs from InitialSize; unchanged unions retain authored UVs.

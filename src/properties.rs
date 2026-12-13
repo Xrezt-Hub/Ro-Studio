@@ -113,6 +113,10 @@ pub struct PropertiesState {
     pub(crate) ref_picker: Option<RefPicker>,
     /// Instances whose target property was originally unset when opening a modal editor.
     color_dialog_was_unset: HashSet<Ref>,
+    /// `PartOperation`s whose `UsePartColor` was not `true` when `color_dialog`
+    /// opened for `"Color"`, paired with their previous value so live preview
+    /// paints the union and Cancel/Undo restores `UsePartColor`.
+    color_dialog_part_color_prev: Vec<(Ref, Option<Variant>)>,
     color_seq_was_unset: HashSet<Ref>,
     number_seq_was_unset: HashSet<Ref>,
     /// Freezes `CanCollide`-dependent layout (`CanQuery` visibility) while a control is
@@ -662,6 +666,7 @@ enum Edit {
     RemoveTag(String),
     SetAttr(String, Variant),
     RemoveAttr(String),
+    CreateMaterialVariant(u32),
 }
 
 struct Painter<'a> {
@@ -2434,15 +2439,21 @@ impl Editor {
                     }
                 }
             }
-            Variant::String(cur_s) if !ro && (name == "CollisionGroup" || name == "MaterialVariant") => {
+            Variant::String(cur_s)
+                if !ro
+                    && (name == "CollisionGroup"
+                        || name == "MaterialVariant"
+                        || is_material_override_prop(class, name).is_some()) =>
+            {
+                let is_mat_variant = name != "CollisionGroup";
                 let shown = if mixed { MIXED_LABEL.to_string() } else { cur_s.clone() };
                 let col = if mixed { current_pal().text_muted } else { current_pal().text };
                 Self::value_label(p, v, &shown, col);
-                let popup_id = egui::Id::new(("str_combo_popup", name));
+                let popup_id = egui::Id::new(("str_combo_popup", class, name));
                 if clicked_value {
                     egui::Popup::open_id(p.ui.ctx(), popup_id);
                 }
-                let mut choices: Vec<String> = if name == "CollisionGroup" {
+                let mut choices: Vec<String> = if !is_mat_variant {
                     let mut list = rostudio_core::collision_groups::CollisionGroups::load_from_doc(&self.game.doc)
                         .names()
                         .to_vec();
@@ -2451,26 +2462,18 @@ impl Editor {
                     }
                     list
                 } else {
-                    let mut list = vec![String::new()];
-                    if let Some(&ms) = self.game.doc.dom.root().children().iter().find(|&&r| {
-                        self.game.doc.dom.get_by_ref(r).is_some_and(|i| i.class == "MaterialService")
-                    }) {
-                        if let Some(ms_inst) = self.game.doc.dom.get_by_ref(ms) {
-                            for &ch in ms_inst.children() {
-                                if let Some(inst) = self.game.doc.dom.get_by_ref(ch) {
-                                    if inst.class == "MaterialVariant" && !inst.name.is_empty() && !list.contains(&inst.name) {
-                                        list.push(inst.name.clone());
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    list
+                    material_variant_choices(&self.game.doc, sel, class, name)
                 };
+                let no_matching_variants = is_mat_variant && choices.len() <= 1;
                 if !cur_s.is_empty() && !choices.contains(cur_s) {
                     choices.push(cur_s.clone());
                 }
-                let pop_w = v.width().max(110.0);
+                let default_base = if is_mat_variant {
+                    material_variant_default_base(&self.game.doc, sel, class, name)
+                } else {
+                    256
+                };
+                let pop_w = v.width().max(150.0);
                 let pop_scroll = self.props_scroll_source();
                 egui::Popup::new(popup_id, p.ui.ctx().clone(), egui::PopupAnchor::Position(v.left_bottom()), p.ui.layer_id())
                     .kind(egui::PopupKind::Popup)
@@ -2499,6 +2502,40 @@ impl Editor {
                                 );
                                 if iresp.clicked() {
                                     edits.push(Edit::Prop(name.to_string(), Variant::String(opt.clone())));
+                                    egui::Popup::close_id(ui.ctx(), popup_id);
+                                }
+                            }
+                            if is_mat_variant {
+                                if no_matching_variants {
+                                    let mat_label = doc::enum_item_name("Material", default_base).unwrap_or_else(|| "Plastic".to_string());
+                                    let (hr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 18.0), Sense::hover());
+                                    ui.painter().text(
+                                        Pos2::new(hr.min.x + 6.0, hr.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        format!("No {mat_label} variants yet"),
+                                        FontId::proportional(FONT - 1.0),
+                                        current_pal().text_dim,
+                                    );
+                                }
+                                let (sr, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 4.0), Sense::hover());
+                                ui.painter().hline(
+                                    sr.min.x + 4.0..=sr.max.x - 4.0,
+                                    sr.center().y,
+                                    Stroke::new(1.0, current_pal().border),
+                                );
+                                let (cr, cresp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 20.0), Sense::click());
+                                if cresp.hovered() {
+                                    ui.painter().rect_filled(cr, 0.0, current_pal().hover);
+                                }
+                                ui.painter().text(
+                                    Pos2::new(cr.min.x + 6.0, cr.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    "+ New MaterialVariant",
+                                    FontId::proportional(FONT),
+                                    current_pal().accent,
+                                );
+                                if cresp.clicked() {
+                                    edits.push(Edit::CreateMaterialVariant(default_base));
                                     egui::Popup::close_id(ui.ctx(), popup_id);
                                 }
                             }
@@ -2808,7 +2845,7 @@ impl Editor {
         self.props.color_dialog_attr = None;
         let prop_u = ustr(prop);
         let mut was_unset = HashSet::new();
-        let originals = self
+        let originals: Vec<(Ref, Variant)> = self
             .game
             .doc
             .selection
@@ -2822,7 +2859,20 @@ impl Editor {
                 Some((r, v))
             })
             .collect();
+        let mut part_color_prev = Vec::new();
+        if prop == "Color" {
+            let upc_u = ustr("UsePartColor");
+            for (r, _) in &originals {
+                if self.game.doc.class_of(*r).is_some_and(|c| doc::is_a(c.as_str(), "PartOperation"))
+                    && !matches!(self.game.doc.prop(*r, "UsePartColor"), Some(Variant::Bool(true)))
+                {
+                    let prev = self.game.doc.dom.get_by_ref(*r).and_then(|i| i.properties.get(&upc_u).cloned());
+                    part_color_prev.push((*r, prev));
+                }
+            }
+        }
         self.props.color_dialog_was_unset = was_unset;
+        self.props.color_dialog_part_color_prev = part_color_prev;
         self.props.color_dialog = Some(crate::color_editors::ColorDialog::new(prop, originals, rgb, self.game.frame_no));
     }
 
@@ -2847,6 +2897,7 @@ impl Editor {
             })
             .collect();
         self.props.color_dialog_was_unset = was_unset;
+        self.props.color_dialog_part_color_prev.clear();
         self.props.color_dialog = Some(crate::color_editors::ColorDialog::new("Attributes", originals, rgb, self.game.frame_no));
     }
 
@@ -3001,6 +3052,9 @@ impl Editor {
                     for (r, old) in &d.originals {
                         self.game.doc.set_prop_live(*r, ustr(&d.prop), make_val(old, c));
                     }
+                    for (r, _) in &self.props.color_dialog_part_color_prev {
+                        self.game.doc.set_prop_live(*r, ustr("UsePartColor"), Variant::Bool(true));
+                    }
                     self.props.color_dialog = Some(d);
                 }
                 DialogOut::Ok => {
@@ -3022,6 +3076,9 @@ impl Editor {
                             }
                         }
                     }
+                    for (r, prev) in self.props.color_dialog_part_color_prev.drain(..) {
+                        changes.push((r, ustr("UsePartColor"), prev, Variant::Bool(true)));
+                    }
                     for (r, n, _, v) in &changes {
                         self.game.doc.set_prop_live(*r, *n, v.clone());
                     }
@@ -3039,6 +3096,18 @@ impl Editor {
                             }
                         } else {
                             self.game.doc.set_prop_live(*r, prop_u, old.clone());
+                        }
+                    }
+                    let upc_u = ustr("UsePartColor");
+                    for (r, prev) in self.props.color_dialog_part_color_prev.drain(..) {
+                        match prev {
+                            Some(v) => self.game.doc.set_prop_live(r, upc_u, v),
+                            None => {
+                                if let Some(inst) = self.game.doc.dom.get_by_ref_mut(r) {
+                                    inst.properties.remove(&upc_u);
+                                    self.game.doc.mark_prop(r, upc_u);
+                                }
+                            }
                         }
                     }
                     self.props.color_dialog_attr = None;
@@ -3891,6 +3960,13 @@ impl Editor {
     fn apply_prop_edits(&mut self, sel: &[Ref], first: Ref, edits: Vec<Edit>) {
         let mut cam_fov_edited: Option<f32> = None;
         for e in edits {
+            if let Edit::CreateMaterialVariant(base_mat) = e {
+                let mv = create_material_variant_doc(&mut self.game.doc, base_mat);
+                self.select(vec![mv]);
+                let mat_label = doc::enum_item_name("Material", base_mat).unwrap_or_else(|| "Plastic".to_string());
+                self.info(&format!("Created MaterialVariant for {mat_label} in MaterialService"));
+                continue;
+            }
             if let Edit::Prop(ref name, ref val) = e {
                 if name == "FieldOfView"
                     && sel.iter().any(|&r| {
@@ -4999,6 +5075,11 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
                 if doc::is_a(c.as_str(), "BasePart") {
                     changes.push((r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))));
                     changes.push((r, ustr("BrickColor"), Variant::BrickColor(b)));
+                    if doc::is_a(c.as_str(), "PartOperation")
+                        && !matches!(doc.prop(r, "UsePartColor"), Some(Variant::Bool(true)))
+                    {
+                        changes.push((r, ustr("UsePartColor"), Variant::Bool(true)));
+                    }
                 } else if has_prop(c.as_str(), "BrickColor") {
                     changes.push((r, ustr("BrickColor"), Variant::BrickColor(b)));
                 }
@@ -5028,6 +5109,11 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
                         changes.push((r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))));
                         if doc.dom.get_by_ref(r).is_some_and(|i| i.properties.contains_key(&ustr("BrickColor"))) {
                             changes.push((r, ustr("BrickColor"), Variant::BrickColor(nearest_brick(rgb))));
+                        }
+                        if doc::is_a(c.as_str(), "PartOperation")
+                            && !matches!(doc.prop(r, "UsePartColor"), Some(Variant::Bool(true)))
+                        {
+                            changes.push((r, ustr("UsePartColor"), Variant::Bool(true)));
                         }
                     }
                 } else if has_prop(c.as_str(), "Color") {
@@ -5241,7 +5327,127 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
             }
             *attrs = rebuilt;
         }),
+        Edit::CreateMaterialVariant(base_mat) => {
+            create_material_variant_doc(doc, base_mat);
+        }
     }
+}
+
+/// If `class == "MaterialService"` and `name` is a `<Material>Name` override
+/// property (e.g. `"BrickName"`, `"GrassName"`), returns that material's
+/// `Enum.Material` integer value.
+pub(crate) fn is_material_override_prop(class: &str, name: &str) -> Option<u32> {
+    if class != "MaterialService" {
+        return None;
+    }
+    let stem = name.strip_suffix("Name")?;
+    doc::enum_item_value("Material", stem)
+}
+
+fn prop_enum_u32(v: Option<Variant>) -> Option<u32> {
+    match v? {
+        Variant::Enum(e) => Some(e.to_u32()),
+        Variant::Int32(n) => Some(n as u32),
+        Variant::Int64(n) => Some(n as u32),
+        _ => None,
+    }
+}
+
+/// Returns the `BaseMaterial` enum value to use when creating a new
+/// `MaterialVariant` from the Properties dropdown for `sel` / `(class, prop_name)`.
+pub(crate) fn material_variant_default_base(
+    doc: &doc::Document,
+    sel: &[Ref],
+    class: &str,
+    prop_name: &str,
+) -> u32 {
+    if let Some(mat_id) = is_material_override_prop(class, prop_name) {
+        return mat_id;
+    }
+    for &r in sel {
+        if doc.class_of(r).is_some_and(|c| doc::is_a(&c, "BasePart")) {
+            return prop_enum_u32(doc.prop(r, "Material")).unwrap_or(256);
+        }
+    }
+    256
+}
+
+/// Lists available `MaterialVariant` names under `MaterialService` (including
+/// variants nested inside Folders/Models) filtered by `BaseMaterial` to match
+/// the selected `BasePart`(s)' `Material` or `MaterialService.<Material>Name`.
+/// Always begins with `""` (displayed as `"(None)"`).
+pub(crate) fn material_variant_choices(
+    doc: &doc::Document,
+    sel: &[Ref],
+    class: &str,
+    prop_name: &str,
+) -> Vec<String> {
+    let mut allowed_materials: Vec<u32> = Vec::new();
+    if let Some(mat_id) = is_material_override_prop(class, prop_name) {
+        allowed_materials.push(mat_id);
+    } else {
+        for &r in sel {
+            if doc.class_of(r).is_some_and(|c| doc::is_a(&c, "BasePart")) {
+                let m = prop_enum_u32(doc.prop(r, "Material")).unwrap_or(256);
+                if !allowed_materials.contains(&m) {
+                    allowed_materials.push(m);
+                }
+            }
+        }
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    if let Some(ms) = doc.find_child(doc.dom.root_ref(), "MaterialService") {
+        for inst in doc.dom.descendants_of(ms) {
+            if inst.class != "MaterialVariant" || inst.name.is_empty() {
+                continue;
+            }
+            let base = prop_enum_u32(doc.prop(inst.referent(), "BaseMaterial")).unwrap_or(256);
+            if !allowed_materials.is_empty() && !allowed_materials.contains(&base) {
+                continue;
+            }
+            if !names.contains(&inst.name) {
+                names.push(inst.name.clone());
+            }
+        }
+    }
+    names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    let mut list = Vec::with_capacity(names.len() + 1);
+    list.push(String::new());
+    list.extend(names);
+    list
+}
+
+/// Creates a new `MaterialVariant` under `MaterialService` with `BaseMaterial`
+/// initialized to `base_material` (and a unique name), recorded as an undoable
+/// document edit.
+pub(crate) fn create_material_variant_doc(doc: &mut doc::Document, base_material: u32) -> Ref {
+    let ms = doc.find_child(doc.dom.root_ref(), "MaterialService").unwrap_or_else(|| {
+        doc.insert(
+            doc.dom.root_ref(),
+            rbx_dom_weak::InstanceBuilder::new("MaterialService").with_name("MaterialService"),
+        )
+    });
+    let stem = doc::enum_item_name("Material", base_material)
+        .map(|m| format!("{m}Variant"))
+        .unwrap_or_else(|| "MaterialVariant".to_string());
+    let mut name = stem.clone();
+    let mut idx = 2usize;
+    while doc
+        .dom
+        .descendants_of(ms)
+        .any(|i| i.class == "MaterialVariant" && i.name == name)
+    {
+        name = format!("{stem}{idx}");
+        idx += 1;
+    }
+    doc.insert(
+        ms,
+        rbx_dom_weak::InstanceBuilder::new("MaterialVariant")
+            .with_name(name)
+            .with_property("BaseMaterial", Variant::Enum(Enum::from_u32(base_material)))
+            .with_property("StudsPerTile", Variant::Float32(10.0)),
+    )
 }
 
 /// A property with no stored value and no default in the reflection
@@ -6187,4 +6393,175 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn material_variant_choices_descendants_and_base_material_filtering() {
+        use super::*;
+        use rbx_dom_weak::InstanceBuilder;
+        let mut doc = doc::Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.workspace().unwrap();
+        let ms = doc.find_child(root, "MaterialService").unwrap_or_else(|| {
+            doc.insert(root, InstanceBuilder::new("MaterialService").with_name("MaterialService"))
+        });
+
+        // Direct child (default BaseMaterial = Plastic = 256)
+        doc.insert(ms, InstanceBuilder::new("MaterialVariant").with_name("MattePlastic"));
+        // Nested inside a Folder under MaterialService (Brick = 848)
+        let folder = doc.insert(ms, InstanceBuilder::new("Folder").with_name("CityPack"));
+        doc.insert(
+            folder,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("RedBrick")
+                .with_property("BaseMaterial", Variant::Enum(Enum::from_u32(848))),
+        );
+        // Nested inside a Model under MaterialService (Brick = 848)
+        let model = doc.insert(ms, InstanceBuilder::new("Model").with_name("ToolboxPack"));
+        doc.insert(
+            model,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("AgedBrick")
+                .with_property("BaseMaterial", Variant::Enum(Enum::from_u32(848))),
+        );
+        // Wood variant (512)
+        doc.insert(
+            folder,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("OakPlanks")
+                .with_property("BaseMaterial", Variant::Enum(Enum::from_u32(512))),
+        );
+
+        let plastic_part = doc.insert(ws, InstanceBuilder::new("Part").with_name("PlasticPart"));
+        let brick_part = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("BrickPart")
+                .with_property("Material", Variant::Enum(Enum::from_u32(848))),
+        );
+
+        // Plastic part sees only Plastic variants + "(None)"
+        assert_eq!(
+            material_variant_choices(&doc, &[plastic_part], "Part", "MaterialVariant"),
+            vec!["".to_string(), "MattePlastic".to_string()]
+        );
+
+        // Brick part sees both nested Brick variants, sorted alphabetically, plus "(None)"
+        assert_eq!(
+            material_variant_choices(&doc, &[brick_part], "Part", "MaterialVariant"),
+            vec!["".to_string(), "AgedBrick".to_string(), "RedBrick".to_string()]
+        );
+
+        // Mixed selection (Plastic + Brick) shows union of matching variants
+        assert_eq!(
+            material_variant_choices(&doc, &[plastic_part, brick_part], "Part", "MaterialVariant"),
+            vec![
+                "".to_string(),
+                "AgedBrick".to_string(),
+                "MattePlastic".to_string(),
+                "RedBrick".to_string(),
+            ]
+        );
+
+        // MaterialService.<Material>Name override dropdown filters to that material
+        assert_eq!(is_material_override_prop("MaterialService", "BrickName"), Some(848));
+        assert_eq!(is_material_override_prop("MaterialService", "Use2022Materials"), None);
+        assert_eq!(
+            material_variant_choices(&doc, &[ms], "MaterialService", "BrickName"),
+            vec!["".to_string(), "AgedBrick".to_string(), "RedBrick".to_string()]
+        );
+        assert_eq!(
+            material_variant_choices(&doc, &[ms], "MaterialService", "WoodName"),
+            vec!["".to_string(), "OakPlanks".to_string()]
+        );
+    }
+
+    #[test]
+    fn material_variant_assignment_undo_redo_and_creation() {
+        use super::*;
+        use rbx_dom_weak::InstanceBuilder;
+        let mut doc = doc::Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let part = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("Wall")
+                .with_property("Material", Variant::Enum(Enum::from_u32(848)))
+                .with_property("MaterialVariantSerialized", Variant::String("OldBrick".into())),
+        );
+
+        // Create a MaterialVariant for Brick (848)
+        let mv1 = create_material_variant_doc(&mut doc, 848);
+        let mv2 = create_material_variant_doc(&mut doc, 848);
+        assert_eq!(doc.dom.get_by_ref(mv1).unwrap().name, "BrickVariant");
+        assert_eq!(doc.dom.get_by_ref(mv2).unwrap().name, "BrickVariant2");
+        assert_eq!(
+            doc.prop(mv1, "BaseMaterial"),
+            Some(Variant::Enum(Enum::from_u32(848)))
+        );
+
+        // Assigning MaterialVariant writes both MaterialVariant and MaterialVariantSerialized
+        apply_prop_edit_doc(
+            &mut doc,
+            &[part],
+            part,
+            Edit::Prop("MaterialVariant".into(), Variant::String("BrickVariant".into())),
+        );
+        assert_eq!(doc.prop(part, "MaterialVariant"), Some(Variant::String("BrickVariant".into())));
+        assert_eq!(
+            doc.dom.get_by_ref(part).unwrap().properties.get(&ustr("MaterialVariantSerialized")),
+            Some(&Variant::String("BrickVariant".into()))
+        );
+
+        // Undo restores previous state; redo re-applies
+        doc.undo();
+        assert_eq!(doc.prop(part, "MaterialVariant"), Some(Variant::String("OldBrick".into())));
+        doc.redo();
+        assert_eq!(doc.prop(part, "MaterialVariant"), Some(Variant::String("BrickVariant".into())));
+
+        // Clearing back to "" (None) updates both properties cleanly
+        apply_prop_edit_doc(
+            &mut doc,
+            &[part],
+            part,
+            Edit::Prop("MaterialVariant".into(), Variant::String(String::new())),
+        );
+        assert_eq!(doc.prop(part, "MaterialVariant"), Some(Variant::String(String::new())));
+        assert_eq!(
+            doc.dom.get_by_ref(part).unwrap().properties.get(&ustr("MaterialVariantSerialized")),
+            Some(&Variant::String(String::new()))
+        );
+    }
+
+    #[test]
+    fn editing_color_or_brickcolor_on_union_enables_use_part_color() {
+        use super::{apply_prop_edit_doc, Edit};
+        use rbx_dom_weak::InstanceBuilder;
+        use rbx_dom_weak::types::{BrickColor, Color3uint8, Variant};
+        let (mut doc, ws) = test_doc();
+        let tri = ([glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y], [1.0, 0.0, 0.0]);
+        let blob = rostudio_engine::runtime::domains::geometry::csg::csgmdl(&[tri]).expect("csgmdl");
+        let u = doc.insert(
+            ws,
+            InstanceBuilder::new("UnionOperation")
+                .with_name("Union")
+                .with_property("UsePartColor", Variant::Bool(false))
+                .with_property("MeshData2", Variant::SharedString(rbx_dom_weak::types::SharedString::new(blob))),
+        );
+        // Editing Color enables UsePartColor so the union visibly repaints.
+        let green = Color3uint8::new(40, 200, 60);
+        apply_prop_edit_doc(&mut doc, &[u], u, Edit::Prop("Color".into(), Variant::Color3uint8(green)));
+        assert_eq!(doc.prop(u, "UsePartColor"), Some(Variant::Bool(true)));
+        assert!(rostudio_core::mesh::union_mesh(&doc, u).unwrap().id.ends_with("#partcolor"));
+
+        // Explicitly unchecking UsePartColor restores per-child CSG colors.
+        apply_prop_edit_doc(&mut doc, &[u], u, Edit::Prop("UsePartColor".into(), Variant::Bool(false)));
+        assert_eq!(doc.prop(u, "UsePartColor"), Some(Variant::Bool(false)));
+        assert!(!rostudio_core::mesh::union_mesh(&doc, u).unwrap().id.ends_with("#partcolor"));
+
+        // Editing BrickColor also enables UsePartColor.
+        apply_prop_edit_doc(&mut doc, &[u], u, Edit::Prop("BrickColor".into(), Variant::BrickColor(BrickColor::BrightBlue)));
+        assert_eq!(doc.prop(u, "UsePartColor"), Some(Variant::Bool(true)));
+        assert!(rostudio_core::mesh::union_mesh(&doc, u).unwrap().id.ends_with("#partcolor"));
+    }
+
 }

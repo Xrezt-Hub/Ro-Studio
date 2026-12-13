@@ -360,24 +360,37 @@ fn variant_studs(doc: &Document, v: Ref) -> f32 {
     f32_of(doc.prop(v, "StudsPerTile")).unwrap_or(10.0).max(0.01)
 }
 
-/// The part's MaterialVariant as a material pack (its four maps), registered
-/// with matpack like terrain variants, and its StudsPerTile.
+/// The part's MaterialVariant as a material pack (TexturePack or its four PBR
+/// maps), registered with matpack like terrain variants, and its StudsPerTile.
 fn material_variant_pack(doc: &Document, part: Ref, material: u32) -> Option<(u64, f32)> {
     let v = material_variant_ref(doc, part, material)?;
     let id = |key: &str| {
         let uri = content_string(doc.prop(v, key))
             .or_else(|| content_string(doc.prop(v, &format!("{key}Content"))))?;
-        uri.strip_prefix("rbxassetid://").unwrap_or(&uri).trim().parse::<u64>().ok()
+        rostudio_core::assets::asset_ref(&uri).map(|a| a.id)
     };
-    let pack = rostudio_core::texture_pack::Pack {
-        color: Some(id("ColorMap")?),
-        normal: id("NormalMap"),
-        roughness: id("RoughnessMap"),
-        metalness: id("MetalnessMap"),
-        tiling: 1.0,
-        ..Default::default()
+    let pack_id = match id("TexturePack") {
+        Some(pack) => pack,
+        None => {
+            let color = id("ColorMap");
+            let normal = id("NormalMap");
+            let roughness = id("RoughnessMap");
+            let metalness = id("MetalnessMap");
+            if color.is_none() && normal.is_none() && roughness.is_none() && metalness.is_none() {
+                return None;
+            }
+            let pack = rostudio_core::texture_pack::Pack {
+                color,
+                normal,
+                roughness,
+                metalness,
+                tiling: 1.0,
+                ..Default::default()
+            };
+            rostudio_core::texture_pack::register_terrain_variant(pack)
+        }
     };
-    Some((rostudio_core::texture_pack::register_terrain_variant(pack), variant_studs(doc, v)))
+    Some((pack_id, variant_studs(doc, v)))
 }
 
 fn material_variant_ref(doc: &Document, part: Ref, material: u32) -> Option<Ref> {
@@ -942,7 +955,7 @@ impl Scene {
                 let can_patch_mat = !mat_changed
                     || (material_id != 256
                         && p.draw.material_id != 256
-                        && material_variant(doc, r, material_id).is_none());
+                        && material_variant_ref(doc, r, material_id).is_none());
                 if !p.variant
                     && p.clothing.is_none()
                     && p.r15_look.is_none()
@@ -1258,7 +1271,12 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
     } else {
         material_variant(doc, r, material_id)
     };
-    let has_variant = variant.is_some();
+    let variant_pack = if has_active_sa || texture_id.is_some() {
+        None
+    } else {
+        material_variant_pack(doc, r, material_id)
+    };
+    let has_variant = variant.is_some() || variant_pack.is_some();
     if let Some((map, studs)) = variant {
         let tint = [
             srgb_to_linear(rgb[0]),
@@ -1607,7 +1625,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
     let surfaces = if part_class
         && mesh == MeshKind::Block
         && material_id == 256
-        && material_variant(doc, r, material_id).is_none()
+        && material_variant_ref(doc, r, material_id).is_none()
         && !placeholder
         && mesh_asset.is_none()
         && draw_size == size
@@ -1632,7 +1650,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
         r15_look,
         locked,
         variant: has_variant,
-        variant_pack: if has_variant { material_variant_pack(doc, r, material_id) } else { None },
+        variant_pack,
         decal_size: if head_mesh || legacy_shape { draw_size } else { size },
         decal_offset: if legacy_shape { draw_offset } else { Vec3::ZERO },
         // A skinned MeshPart redraws when a Bone or its FaceControls changes (skin.rs).
@@ -2170,5 +2188,106 @@ mod tests {
         assert_eq!(sp2.draw.material, 3.0);
         assert_eq!(sp2.draw.material_id, 1568);
         assert!((sp2.draw.alpha - 0.5).abs() < 1e-5);
+    }
+
+    #[test]
+    fn material_variant_lookup_and_render_resolution() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.workspace().unwrap();
+        let ms = doc.find_child(root, "MaterialService").unwrap_or_else(|| {
+            doc.insert(root, InstanceBuilder::new("MaterialService").with_name("MaterialService"))
+        });
+
+        // Direct child variant for Brick (848) with legacy URL ColorMap.
+        let _brick_var = doc.insert(
+            ms,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("MossyBrick")
+                .with_property("BaseMaterial", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(848)))
+                .with_property("ColorMap", rbx_dom_weak::types::ContentId::from("http://www.roblox.com/asset/?id=123456"))
+                .with_property("StudsPerTile", Variant::Float32(4.0)),
+        );
+
+        // Nested variant inside a Folder under MaterialService with NormalMap only (Plastic = 256).
+        let pack_folder = doc.insert(ms, InstanceBuilder::new("Folder").with_name("PackFolder"));
+        let _normal_only = doc.insert(
+            pack_folder,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("BumpyPlastic")
+                .with_property("BaseMaterial", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(256)))
+                .with_property("NormalMap", rbx_dom_weak::types::ContentId::from("rbxassetid://654321"))
+                .with_property("StudsPerTile", Variant::Float32(6.0)),
+        );
+
+        // TexturePack variant for Wood (512).
+        let _tp_var = doc.insert(
+            pack_folder,
+            InstanceBuilder::new("MaterialVariant")
+                .with_name("AgedWood")
+                .with_property("BaseMaterial", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(512)))
+                .with_property("TexturePack", rbx_dom_weak::types::ContentId::from("rbxassetid://999888"))
+                .with_property("StudsPerTile", Variant::Float32(8.0)),
+        );
+
+        // Part with Brick + MossyBrick resolves both decals and variant_pack.
+        let part = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("Wall")
+                .with_property("Material", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(848)))
+                .with_property("MaterialVariant", Variant::String("MossyBrick".into())),
+        );
+        let mut scene = Scene::default();
+        scene.sync(&mut doc);
+        let _ = scene.take_changes();
+
+        let sp = scene.get(part).unwrap();
+        assert!(sp.variant, "MossyBrick should activate variant rendering");
+        let (pack_id, studs) = sp.variant_pack.expect("legacy URL ColorMap should register variant_pack");
+        assert!(rostudio_core::texture_pack::is_variant_pack(pack_id));
+        assert!((studs - 4.0).abs() < 1e-5);
+        assert_eq!(sp.decals.len(), 6);
+
+        // BaseMaterial mismatch: Plastic part pointing to Brick variant must NOT resolve.
+        doc.set_props(
+            "Switch to Plastic",
+            vec![(part, rbx_dom_weak::ustr("Material"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(256)))],
+            None,
+        );
+        scene.sync(&mut doc);
+        let sp = scene.get(part).unwrap();
+        assert!(!sp.variant && sp.variant_pack.is_none());
+
+        // Switching to nested normal-only Plastic variant activates variant_pack & suppresses studs.
+        doc.set_props(
+            "Assign BumpyPlastic",
+            vec![(part, rbx_dom_weak::ustr("MaterialVariant"), Variant::String("BumpyPlastic".into()))],
+            None,
+        );
+        scene.sync(&mut doc);
+        let ch = scene.take_changes();
+        assert!(ch.changed.contains(&part));
+        let sp = scene.get(part).unwrap();
+        assert!(sp.variant);
+        let (norm_pack, norm_studs) = sp.variant_pack.expect("normal-only variant should produce variant_pack");
+        assert!(rostudio_core::texture_pack::is_variant_pack(norm_pack));
+        assert!((norm_studs - 6.0).abs() < 1e-5);
+        assert_eq!(sp.draw.surfaces, 0, "Plastic studs must be suppressed by MaterialVariant");
+
+        // MaterialService.<Material>Name override fallback with TexturePack.
+        doc.set_props(
+            "Set Wood override",
+            vec![
+                (ms, rbx_dom_weak::ustr("WoodName"), Variant::String("AgedWood".into())),
+                (part, rbx_dom_weak::ustr("Material"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(512))),
+                (part, rbx_dom_weak::ustr("MaterialVariant"), Variant::String(String::new())),
+            ],
+            None,
+        );
+        scene.sync(&mut doc);
+        let sp = scene.get(part).unwrap();
+        assert!(sp.variant);
+        assert_eq!(sp.variant_pack, Some((999888, 8.0)));
     }
 }

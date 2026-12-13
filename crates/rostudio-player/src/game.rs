@@ -20,6 +20,7 @@ pub struct Game {
     pub used_cached_drag_tex: bool,
     pub last_render_scale: f32,
     pub scene_synced_frame: u64,
+    pub scene_synced_rev: (u64, u64),
     pub doc: Document,
     pub cam: Camera,
     pub scene: Scene,
@@ -186,6 +187,7 @@ impl Game {
             used_cached_drag_tex: false,
             last_render_scale: 1.0,
             scene_synced_frame: 0,
+            scene_synced_rev: (0, 0),
             doc: Document::new_place(),
             cam: Camera::default(),
             scene: Scene::default(),
@@ -281,6 +283,21 @@ fn timestamp() -> String {
 }
 
 impl Game {
+    /// Sync `self.scene` whenever the frame number or document `(id, revision)`
+    /// has changed since the last sync, so newly inserted or moved parts are
+    /// immediately visible to viewport and plugin raycasts in the same frame.
+    pub fn sync_scene_if_needed(&mut self) -> bool {
+        let rev = (self.doc.id, self.doc.revision);
+        if self.scene_synced_frame != self.frame_no || self.scene_synced_rev != rev {
+            self.scene.sync(&mut self.doc);
+            self.scene_synced_frame = self.frame_no;
+            self.scene_synced_rev = rev;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn push_log(&mut self, level: Level, text: impl Into<String>) {
         let text = text.into();
         // Android: every Output line to logcat (`RustStdoutStderr`); the
