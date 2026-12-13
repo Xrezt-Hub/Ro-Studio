@@ -4348,6 +4348,8 @@ pub struct Renderer {
     line_cap: usize,
     target: Option<Target>,
     pub texture_id: Option<egui::TextureId>,
+    ui_blur_ids: Option<[egui::TextureId; 3]>,
+    pub ui_blur_active: bool,
     scratch: FrameScratch,
     /// Last uploaded byte slices for dynamic GPU buffers to skip redundant
     /// `queue.write_buffer` staging copies when contents are unchanged.
@@ -5117,6 +5119,8 @@ impl Renderer {
             line_cap,
             target: None,
             texture_id: None,
+            ui_blur_ids: None,
+            ui_blur_active: false,
             scratch: FrameScratch::default(),
             last_lights_bytes: Vec::new(),
             last_lines_bytes: Vec::new(),
@@ -6897,6 +6901,7 @@ impl Renderer {
             return false;
         }
         self.postfx.rebuild_targets(device, size, samples, &hdr_view, &depth_view);
+        self.postfx.rebuild_ui_blur_targets(device, size, &display_view);
         let mut egui_renderer = rs.renderer.write();
         match self.texture_id {
             Some(id) => egui_renderer.update_egui_texture_from_wgpu_texture(
@@ -6911,6 +6916,27 @@ impl Renderer {
                     &display_view,
                     wgpu::FilterMode::Linear,
                 ))
+            }
+        }
+        if let Some(views) = self.postfx.ui_blur_views() {
+            match self.ui_blur_ids {
+                Some(ids) => {
+                    for (id, view) in ids.iter().zip(views.iter()) {
+                        egui_renderer.update_egui_texture_from_wgpu_texture(
+                            device,
+                            view,
+                            wgpu::FilterMode::Linear,
+                            *id,
+                        );
+                    }
+                }
+                None => {
+                    self.ui_blur_ids = Some([
+                        egui_renderer.register_native_texture(device, views[0], wgpu::FilterMode::Linear),
+                        egui_renderer.register_native_texture(device, views[1], wgpu::FilterMode::Linear),
+                        egui_renderer.register_native_texture(device, views[2], wgpu::FilterMode::Linear),
+                    ]);
+                }
             }
         }
         self.target = Some(Target {
@@ -7052,6 +7078,9 @@ impl Renderer {
             &self.last_postfx,
             false,
         );
+        if self.ui_blur_active {
+            self.postfx.encode_ui_blur(&rs.device, &rs.queue, &mut encoder, target.size);
+        }
         let cmd = encoder.finish();
         if self.batch_frame_submit {
             self.pending_cmds.push(cmd);
@@ -9310,6 +9339,9 @@ impl Renderer {
                 &self.last_postfx,
                 true,
             );
+            if self.ui_blur_active {
+                self.postfx.encode_ui_blur(device, queue, &mut encoder, target.size);
+            }
         }
         self.probe.flush(queue);
         let r_scope = rostudio_core::bench::scope("r_finish");
@@ -10125,6 +10157,10 @@ impl Renderer {
 
     /// Whether any sun shadow cascade is still behind the latest dynamic-caster
     /// move (used by the 3D editor to request a catch-up repaint before going idle).
+    pub fn ui_blur_ids(&self) -> Option<[egui::TextureId; 3]> {
+        self.ui_blur_ids
+    }
+
     pub fn caps(&self) -> &crate::gpu_caps::GpuCaps {
         &self.caps
     }
@@ -10135,6 +10171,12 @@ impl Renderer {
         self.target = None;
         if let Some(id) = self.texture_id.take() {
             rs.renderer.write().free_texture(&id);
+        }
+        if let Some(ids) = self.ui_blur_ids.take() {
+            let mut eg = rs.renderer.write();
+            for id in ids {
+                eg.free_texture(&id);
+            }
         }
         self.postfx.release_targets();
         self.sun_cache.slots = [None, None, None, None];

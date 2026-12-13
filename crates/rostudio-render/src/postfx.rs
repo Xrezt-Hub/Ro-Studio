@@ -370,7 +370,20 @@ struct FullPostFxTargets {
     bg_image_process: [[[wgpu::BindGroup; 2]; 3]; 3],
 }
 
+struct UiBlurTargets {
+    q_size: [u32; 2],
+    tmp: wgpu::TextureView,
+    light: wgpu::TextureView,
+    medium: wgpu::TextureView,
+    heavy: wgpu::TextureView,
+    bg_from_display: wgpu::BindGroup,
+    bg_tmp: wgpu::BindGroup,
+    bg_light: wgpu::BindGroup,
+    bg_medium: wgpu::BindGroup,
+}
+
 pub struct PostFx {
+    display_format: wgpu::TextureFormat,
     hdr_format: wgpu::TextureFormat,
     dof_format: wgpu::TextureFormat,
     r16_format: wgpu::TextureFormat,
@@ -410,6 +423,10 @@ pub struct PostFx {
     is_gles_no_float_rt: bool,
     powervr_full_postfx: bool,
     targets: Option<PostFxTargets>,
+    ui_blur_pipe: Option<wgpu::RenderPipeline>,
+    ui_blur_ubo: wgpu::Buffer,
+    ui_blur_ubo_bg: wgpu::BindGroup,
+    ui_blur_targets: Option<UiBlurTargets>,
 }
 
 const INITIAL_UBO_SLOTS: usize = 64;
@@ -497,6 +514,20 @@ impl PostFx {
             device,
             &uniform_layout,
             &ubo,
+            &samp_lin,
+            &samp_near,
+            &samp_repeat_near,
+        );
+        let ui_blur_ubo = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("postfx ui_blur ubo"),
+            size: (ubo_stride as u64) * 6,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ui_blur_ubo_bg = Self::create_uniform_bg(
+            device,
+            &uniform_layout,
+            &ui_blur_ubo,
             &samp_lin,
             &samp_near,
             &samp_repeat_near,
@@ -687,6 +718,7 @@ impl PostFx {
         Self {
             hdr_format,
             dof_format,
+            display_format,
             r16_format: r16_fmt,
             ubo_stride,
             ubo_capacity_slots: INITIAL_UBO_SLOTS,
@@ -720,6 +752,10 @@ impl PostFx {
             is_gles_no_float_rt: device.adapter_info().backend == wgpu::Backend::Gl && !r16_float_rt,
             powervr_full_postfx: std::env::var("ROSTUDIO_POWERVR_POSTFX").ok().as_deref() == Some("1"),
             targets: None,
+            ui_blur_pipe: None,
+            ui_blur_ubo,
+            ui_blur_ubo_bg,
+            ui_blur_targets: None,
         }
     }
 
@@ -921,6 +957,132 @@ impl PostFx {
     /// Releases transient resolution-dependent PostFX textures (rebuilt lazily on next frame).
     pub fn release_targets(&mut self) {
         self.targets = None;
+        self.ui_blur_targets = None;
+    }
+
+    pub fn rebuild_ui_blur_targets(
+        &mut self,
+        device: &wgpu::Device,
+        size: [u32; 2],
+        display_view: &wgpu::TextureView,
+    ) {
+        let qw = (size[0] / 4).max(1);
+        let qh = (size[1] / 4).max(1);
+        let mk = |label: &str| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d { width: qw, height: qh, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: self.display_format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        };
+        let tmp = mk("ui_blur tmp");
+        let light = mk("ui_blur light");
+        let medium = mk("ui_blur medium");
+        let heavy = mk("ui_blur heavy");
+        let bg1 = |label: &str, v: &wgpu::TextureView| {
+            self.create_tex_bg4(device, label, v, &self.black_view, &self.black_view, &self.black_view)
+        };
+        let bg_from_display = bg1("ui_blur from display", display_view);
+        let bg_tmp = bg1("ui_blur tmp", &tmp);
+        let bg_light = bg1("ui_blur light", &light);
+        let bg_medium = bg1("ui_blur medium", &medium);
+        self.ui_blur_targets = Some(UiBlurTargets {
+            q_size: [qw, qh],
+            tmp,
+            light,
+            medium,
+            heavy,
+            bg_from_display,
+            bg_tmp,
+            bg_light,
+            bg_medium,
+        });
+    }
+
+    pub fn ui_blur_views(&self) -> Option<[&wgpu::TextureView; 3]> {
+        let t = self.ui_blur_targets.as_ref()?;
+        Some([&t.light, &t.medium, &t.heavy])
+    }
+
+    pub fn encode_ui_blur(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        display_size: [u32; 2],
+    ) {
+        if self.ui_blur_targets.is_none() {
+            return;
+        }
+        if self.ui_blur_pipe.is_none() {
+            self.ui_blur_pipe = Some(self.make_nod_pipe(
+                device,
+                "postfx ui blur 1d",
+                "fs_blur_1d",
+                self.display_format,
+                None,
+            ));
+        }
+        let Some(pipe) = self.ui_blur_pipe.as_ref() else { return };
+        let Some(t) = self.ui_blur_targets.as_ref() else { return };
+
+        let stride = self.ubo_stride as usize;
+        let mut buf = vec![0u8; stride * 6];
+        let dw = display_size[0].max(1) as f32;
+        let qw = t.q_size[0].max(1) as f32;
+        let qh = t.q_size[1].max(1) as f32;
+
+        // 6 separable Gaussian passes (3 cascading H+V pairs):
+        // Light  = H+V from display (soft haze)
+        // Medium = H+V from Light   (frosted glass)
+        // Heavy  = H+V from Medium  (deep silky Roblox Studio frost)
+        let passes: [([f32; 4], &wgpu::TextureView, &wgpu::BindGroup, &str); 6] = [
+            ([2.0 / dw, 0.0, 1.8, 2.0], &t.tmp, &t.bg_from_display, "ui_blur light h"),
+            ([0.0, 1.0 / qh, 1.8, 2.0], &t.light, &t.bg_tmp, "ui_blur light v"),
+            ([1.0 / qw, 0.0, 2.6, 3.0], &t.tmp, &t.bg_light, "ui_blur med h"),
+            ([0.0, 1.0 / qh, 2.6, 3.0], &t.medium, &t.bg_tmp, "ui_blur med v"),
+            ([1.0 / qw, 0.0, 4.0, 5.0], &t.tmp, &t.bg_medium, "ui_blur heavy h"),
+            ([0.0, 1.0 / qh, 4.0, 5.0], &t.heavy, &t.bg_tmp, "ui_blur heavy v"),
+        ];
+
+        for (i, (extra, _, _, _)) in passes.iter().enumerate() {
+            let mut u = PostFxUniform::zeroed();
+            u.extra = *extra;
+            let bytes = bytemuck::bytes_of(&u);
+            let off = i * stride;
+            buf[off..off + bytes.len()].copy_from_slice(bytes);
+        }
+        queue.write_buffer(&self.ui_blur_ubo, 0, &buf);
+
+        for (i, (_, target_view, tex_bg, label)) in passes.iter().enumerate() {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(label),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            rp.set_pipeline(pipe);
+            rp.set_bind_group(0, &self.ui_blur_ubo_bg, &[(i * stride) as u32]);
+            rp.set_bind_group(1, *tex_bg, &[]);
+            rp.draw(0..3, 0..1);
+        }
     }
 
     fn create_tex_bg4(

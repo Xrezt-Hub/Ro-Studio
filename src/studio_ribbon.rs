@@ -688,10 +688,10 @@ impl Editor {
                             }
                             RibbonTab::Ui => {
                                 top_act(ui, ed, "app-window", "Insert ScreenGui", "gui");
-                                top_act(ui, ed, "square", "Insert Frame", "ui_frame");
-                                top_act(ui, ed, "typography", "Insert Label", "ui_label");
-                                top_act(ui, ed, "click", "Insert Button", "ui_button");
-                                top_act(ui, ed, "forms", "Insert Input", "ui_input");
+                                top_act(ui, ed, "square", "Insert Frame", "class:Frame");
+                                top_act(ui, ed, "typography", "Insert Label", "class:TextLabel");
+                                top_act(ui, ed, "click", "Insert Button", "class:TextButton");
+                                top_act(ui, ed, "forms", "Insert Input", "class:TextBox");
                             }
                             RibbonTab::Script => {
                                 top_act(ui, ed, "file-code", "New Script", "script");

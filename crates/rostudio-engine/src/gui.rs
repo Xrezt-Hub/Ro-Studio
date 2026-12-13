@@ -133,6 +133,10 @@ pub struct GuiShare {
     pub drags: Vec<(Ref, u8, f32, f32)>,
     /// The 3D view's texture and where it was drawn this frame (UIBlur).
     pub scene: Option<(egui::TextureId, Rect)>,
+    /// Pre-blurred 3D view textures [Light, Medium, Heavy] for real Gaussian UIBlur.
+    pub scene_blur: Option<([egui::TextureId; 3], Rect)>,
+    /// True when any enabled UIBlur drew this frame (gates the GPU blur pass).
+    pub ui_blur_used: bool,
     /// ParticleEmitter2D:Emit(n) / Clear() from the scripts (n = 0: clear).
     pub p2d: Vec<(Ref, u32)>,
     /// GuiService's inspect menu (game_menu.rs draws it): None closed.
