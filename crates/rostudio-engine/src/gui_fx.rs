@@ -540,86 +540,89 @@ impl Walk<'_, '_> {
         if host_clip.width() <= 0.0 || host_clip.height() <= 0.0 {
             return;
         }
-        if cfg!(target_os = "android") {
-            let c = Color32::from_rgba_unmultiplied(
-                (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-                (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-                (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-                (keep * 0.45 * 255.0).round().clamp(0.0, 255.0) as u8,
-            );
-            let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
-                Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, None, egui::TextureId::default(), &|_| c, false),
-                None => quad_mesh(
-                    rect,
-                    Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV),
-                    egui::TextureId::default(),
-                    &|_| c,
-                    1,
-                ),
-            };
-            self.push_item(Shape::Mesh(m.into()), me);
-            return;
-        }
         let Some(origin) = self.screen else { return };
         self.gui.no_cache = Some("uiblur");
-        let radius = match enum_u32(d.prop(b, "Strength")).unwrap_or(0) {
+        // Official Roblox default for UIBlur.Strength is Enum.UIBlurStrength.Heavy (2).
+        let radius = match enum_u32(d.prop(b, "Strength")).unwrap_or(2) {
             0 => 4.0,
             1 => 8.0,
             _ => 16.0,
         } * me.scale;
+        let grad = child_of_class(d, b, "UIGradient")
+            .filter(|g| boolp(d, *g, "Enabled", true))
+            .map(|g| GradLut::new(d, g, rect));
         let scene = super::share().scene;
         // What was drawn behind it so far in this GUI.
+        let behind_cap = if cfg!(target_os = "android") { 24 } else { usize::MAX };
         let behind: Vec<(Shape, Rect, super::walk::Aff, i32)> = self
             .items
             .iter()
             .filter(|it| it.z <= me.z || !self.global_z)
             .filter(|it| it.shape.visual_bounding_rect().intersects(rect.expand(radius)))
+            .take(behind_cap)
             .map(|it| (it.shape.clone(), it.clip, it.aff, it.z))
             .collect();
-        const TAPS: usize = 12;
-        for k in 0..TAPS {
+        let taps: usize = if cfg!(target_os = "android") { 8 } else { 12 };
+        let grid_divs: usize = if grad.is_some() { 6 } else { 1 };
+        for k in 0..taps {
             // Golden-angle disc.
-            let f = (k as f32 + 0.5) / TAPS as f32;
+            let f = (k as f32 + 0.5) / taps as f32;
             let ang = k as f32 * 2.399_963;
             let off = egui::vec2(ang.cos(), ang.sin()) * radius * f.sqrt();
             let a = keep / (k + 1) as f32;
             if let Some((tex, srect)) = scene {
-                let s0 = rect.min + origin.to_vec2() + off;
-                let s1 = rect.max + origin.to_vec2() + off;
-                let uv = Rect::from_min_max(
-                    egui::pos2((s0.x - srect.min.x) / srect.width(), (s0.y - srect.min.y) / srect.height()),
-                    egui::pos2((s1.x - srect.min.x) / srect.width(), (s1.y - srect.min.y) / srect.height()),
-                );
-                let c = Color32::from_rgba_unmultiplied(
-                    (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
-                    (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
-                    (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
-                    (a * 255.0).round().clamp(0.0, 255.0) as u8,
-                );
-                let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
-                    Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, Some(uv), tex, &|_| c, false),
-                    None => quad_mesh(rect, uv, tex, &|_| c, 1),
-                };
-                self.push_item(Shape::Mesh(m.into()), me);
-            }
-            for (shape, clip, aff, z) in &behind {
-                let blur_clip = clip.intersect(host_clip);
-                if blur_clip.width() <= 0.0 || blur_clip.height() <= 0.0 {
-                    continue;
+                if srect.width() > 0.0 && srect.height() > 0.0 {
+                    let s0 = rect.min + origin.to_vec2() + off;
+                    let s1 = rect.max + origin.to_vec2() + off;
+                    let uv = Rect::from_min_max(
+                        egui::pos2(
+                            ((s0.x - srect.min.x) / srect.width()).clamp(0.0, 1.0),
+                            ((s0.y - srect.min.y) / srect.height()).clamp(0.0, 1.0),
+                        ),
+                        egui::pos2(
+                            ((s1.x - srect.min.x) / srect.width()).clamp(0.0, 1.0),
+                            ((s1.y - srect.min.y) / srect.height()).clamp(0.0, 1.0),
+                        ),
+                    );
+                    let base_c = Color32::from_rgba_unmultiplied(
+                        (tint[0] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (tint[1] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (tint[2] * 255.0).round().clamp(0.0, 255.0) as u8,
+                        (a * 255.0).round().clamp(0.0, 255.0) as u8,
+                    );
+                    let color_at = |p: Pos2| -> Color32 {
+                        match &grad {
+                            Some(gl) => gl.tint(p, base_c),
+                            None => base_c,
+                        }
+                    };
+                    let m = match corner.filter(|r| r.iter().any(|v| *v >= 0.5)) {
+                        Some(r) => fill_rounded_aa_mesh(rect, r, 1.0, Some(uv), tex, &color_at, false),
+                        None => quad_mesh(rect, uv, tex, &color_at, grid_divs),
+                    };
+                    self.push_item(Shape::Mesh(m.into()), me);
                 }
-                let mut s = shape.clone();
-                s.translate(off);
-                fade(&mut s, a, tint);
-                self.seq += 1;
-                self.items.push(Item {
-                    shape: s,
-                    clip: blur_clip,
-                    aff: *aff,
-                    z: (*z).max(me.z),
-                    seq: self.seq,
-                    by: self.cur,
-                    tess: Default::default(),
-                });
+            }
+            if !cfg!(target_os = "android") || k < 6 {
+                for (shape, clip, aff, z) in &behind {
+                    let blur_clip = clip.intersect(host_clip);
+                    if blur_clip.width() <= 0.0 || blur_clip.height() <= 0.0 {
+                        continue;
+                    }
+                    let mut s = shape.clone();
+                    s.translate(off);
+                    fade(&mut s, a, tint);
+                    self.seq += 1;
+                    self.items.push(Item {
+                        shape: s,
+                        clip: blur_clip,
+                        aff: *aff,
+                        z: (*z).max(me.z),
+                        seq: self.seq,
+                        by: self.cur,
+                        tess: Default::default(),
+                    });
+                }
             }
         }
     }

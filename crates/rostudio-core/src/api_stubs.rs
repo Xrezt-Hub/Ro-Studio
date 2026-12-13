@@ -4219,7 +4219,7 @@ pub static STUBS: [Stub; 4642] = [
     Stub { class: "TweenService", member: "SmoothDamp", kind: Kind::Function, read_only: false, default: "nil" },
     Stub { class: "UIBlur", member: "Color", kind: Kind::Property, read_only: false, default: "Color3.new(1, 1, 1)" },
     Stub { class: "UIBlur", member: "Enabled", kind: Kind::Property, read_only: false, default: "true" },
-    Stub { class: "UIBlur", member: "Strength", kind: Kind::Property, read_only: false, default: "Enum.UIBlurStrength.Light" },
+    Stub { class: "UIBlur", member: "Strength", kind: Kind::Property, read_only: false, default: "Enum.UIBlurStrength.Heavy" },
     Stub { class: "UIBlur", member: "Transparency", kind: Kind::Property, read_only: false, default: "0" },
     Stub { class: "UIAspectRatioConstraint", member: "AspectRatio", kind: Kind::Property, read_only: false, default: "0" },
     Stub { class: "UIAspectRatioConstraint", member: "AspectType", kind: Kind::Property, read_only: false, default: "Enum.AspectType.FitWithinMaxSize" },

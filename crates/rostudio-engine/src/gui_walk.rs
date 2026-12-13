@@ -2699,7 +2699,7 @@ impl Walk<'_, '_> {
                             true,
                         )
                     } else {
-                        let steps = if cfg!(target_os = "android") { 2 } else { 8 };
+                        let steps = if cfg!(target_os = "android") { 6 } else { 8 };
                         quad_mesh(
                             rect,
                             Rect::from_min_max(egui::epaint::WHITE_UV, egui::epaint::WHITE_UV),

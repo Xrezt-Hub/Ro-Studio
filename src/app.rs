@@ -3874,7 +3874,12 @@ impl Editor {
                 b = b.with_property("CornerRadius", rbx_dom_weak::types::UDim::new(0.0, 8));
             }
             "UIBlur" => {
-                b = b.with_property("Enabled", true);
+                use rbx_dom_weak::types::{Color3, Enum};
+                b = b
+                    .with_property("Enabled", true)
+                    .with_property("Strength", Enum::from_u32(2))
+                    .with_property("Color", Color3::new(1.0, 1.0, 1.0))
+                    .with_property("Transparency", 0.0f32);
             }
             "UIDragDetector" => {
                 b = b.with_property("Enabled", true);
