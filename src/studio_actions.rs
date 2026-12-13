@@ -483,6 +483,7 @@ impl Editor {
             "ui_appearance" | "ui_layout" | "ui_constraint" => {
                 (edit && self.gui_target().is_some(), None)
             }
+            a if a.starts_with("class:") => (edit, None),
             _ => (false, None),
         }
     }
