@@ -113,9 +113,16 @@ fn shape_of(doc: &Document, r: Ref) -> mlua::Result<Shape> {
         return Ok(Shape::Block);
     };
     let off = rostudio_core::mesh_bvh::union_offset(&id);
-    match rostudio_core::assets::mesh_triangles(&id) {
-        Some(t) => Ok(Shape::Mesh(t, off)),
-        None => Err(rt_err("CSG: Improperly formed or stored Union. Missing child data. (error -6)")),
+    if doc::is_a(class, "PartOperation") {
+        match rostudio_core::assets::mesh_colored_triangles(&id) {
+            Some(t) => Ok(Shape::ColoredMesh(t, off)),
+            None => Err(rt_err("CSG: Improperly formed or stored Union. Missing child data. (error -6)")),
+        }
+    } else {
+        match rostudio_core::assets::mesh_triangles(&id) {
+            Some(t) => Ok(Shape::Mesh(t, off)),
+            None => Err(rt_err("CSG: Improperly formed or stored Union. Missing child data. (error -6)")),
+        }
     }
 }
 
@@ -865,7 +872,7 @@ fn constraints_to_preserve(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiVa
 
 // ------------------------------------------------------------ dispatch
 
-const MESH_PROPS: &[&str] = &["MeshData", "MeshData2", "SolidMeshHolder", "PhysicalConfigData", "PhysicsData", "AssetId", "ChildData", "ChildData2", "InitialSize", "MeshSize", "TriangleCount", "FormFactor"];
+const MESH_PROPS: &[&str] = &["MeshData", "MeshData2", "SolidMeshHolder", "PhysicalConfigData", "PhysicsData", "AssetId", "Content", "SolidModelContent", "ChildData", "ChildData2", "InitialSize", "MeshSize", "TriangleCount", "FormFactor"];
 
 pub fn call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<mlua::Result<MultiValue>> {
     if !METHODS.iter().any(|(m, _)| *m == name) {
@@ -908,6 +915,16 @@ pub fn call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> Option<mlua:
                     (Vec::new(), Some(piece(&csg::triangles(&polys), xf.rot)?))
                 }
             };
+            // Clear stale geometry properties so an old SolidMeshHolder/MeshData/AssetId
+            // cannot mask the substituted mesh.
+            {
+                let mut w = world(lua)?;
+                if let Some(inst) = w.dm().dom.get_by_ref_mut(this) {
+                    for k in MESH_PROPS {
+                        inst.properties.remove(&ustr(k));
+                    }
+                }
+            }
             for (k, v) in props {
                 store_prop(lua, this, &k, v)?;
             }

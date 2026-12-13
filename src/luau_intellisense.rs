@@ -1993,9 +1993,14 @@ pub enum ScriptDiagSeverity {
     Warning,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScriptDiagnostic {
     pub line: usize,
+    /// 0-based inclusive start character column within `line`.
+    pub col_start: usize,
+    /// 0-based exclusive end character column within `line`.
+    /// When `col_end <= col_start`, UI falls back to the trimmed line content.
+    pub col_end: usize,
     pub code: &'static str,
     pub severity: ScriptDiagSeverity,
     pub message: String,
@@ -2423,6 +2428,238 @@ pub fn analyze_script(src: &str, path: &str, include_warnings: bool) -> Vec<Scri
     analyze_script_with_options(src, path, opts)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DiagTokKind {
+    Ident,
+    Op,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ScopeKind {
+    File,
+    Block,
+    If,
+    Repeat,
+    Function,
+}
+
+struct ScopeFrame {
+    kind: ScopeKind,
+    locals: HashSet<String>,
+    var_types: HashMap<String, String>,
+    expected_ret: Option<String>,
+}
+
+impl ScopeFrame {
+    fn new(kind: ScopeKind) -> Self {
+        Self {
+            kind,
+            locals: HashSet::new(),
+            var_types: HashMap::new(),
+            expected_ret: None,
+        }
+    }
+}
+
+fn byte_span_to_char_cols(raw_line: &str, byte_start: usize, byte_end: usize) -> (usize, usize) {
+    let bs = byte_start.min(raw_line.len());
+    let be = byte_end.clamp(bs, raw_line.len());
+    let col_start = raw_line[..bs].chars().count();
+    let col_end = col_start + raw_line[bs..be].chars().count();
+    (col_start, col_end)
+}
+
+fn trimmed_line_char_cols(raw_line: &str) -> (usize, usize) {
+    let line = raw_line.trim_end_matches('\r');
+    let lead = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let end = line.trim_end_matches([' ', '\t']).chars().count();
+    if end > lead {
+        (lead, end)
+    } else {
+        (lead, lead)
+    }
+}
+
+/// Checks if `bytes[at..]` begins a Lua/Luau long bracket `[=*[` and returns
+/// `(equals_level, byte_index_after_opening_bracket)`.
+fn parse_long_bracket_open(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
+    if bytes.get(at) != Some(&b'[') {
+        return None;
+    }
+    let mut j = at + 1;
+    let mut level = 0usize;
+    while bytes.get(j) == Some(&b'=') {
+        level += 1;
+        j += 1;
+    }
+    if bytes.get(j) == Some(&b'[') {
+        Some((level, j + 1))
+    } else {
+        None
+    }
+}
+
+/// Finds the byte index right after `]=*]` with `level` equals signs in `bytes[from..]`.
+fn find_long_bracket_close(bytes: &[u8], from: usize, level: usize) -> Option<usize> {
+    let mut i = from;
+    while i < bytes.len() {
+        if bytes[i] == b']' {
+            let mut j = i + 1;
+            let mut eq = 0usize;
+            while eq < level && bytes.get(j) == Some(&b'=') {
+                eq += 1;
+                j += 1;
+            }
+            if eq == level && bytes.get(j) == Some(&b']') {
+                return Some(j + 1);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Scans non-comment, non-string code tokens on a single line while tracking
+/// multi-line `--[=*[ ... ]=*]` comments and `[=*[ ... ]=*]` long strings.
+fn scan_code_tokens_on_line(
+    raw_line: &str,
+    in_long_bracket: &mut Option<usize>,
+) -> Vec<(usize, usize, DiagTokKind)> {
+    let bytes = raw_line.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0usize;
+
+    if let Some(level) = *in_long_bracket {
+        if let Some(after) = find_long_bracket_close(bytes, 0, level) {
+            *in_long_bracket = None;
+            i = after;
+        } else {
+            return tokens;
+        }
+    }
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            i += 1;
+            continue;
+        }
+        // Single-line or multi-line comment.
+        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
+            if let Some((level, after_open)) = parse_long_bracket_open(bytes, i + 2) {
+                if let Some(after_close) = find_long_bracket_close(bytes, after_open, level) {
+                    i = after_close;
+                    continue;
+                } else {
+                    *in_long_bracket = Some(level);
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+        // Quoted string literal (`"..."`, `'...'`, `` `...` ``).
+        if b == b'"' || b == b'\'' || b == b'`' {
+            let q = b;
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == q {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        // Long bracket string literal (`[[...]]` / `[==[...]==]`).
+        if b == b'[' {
+            if let Some((level, after_open)) = parse_long_bracket_open(bytes, i) {
+                if let Some(after_close) = find_long_bracket_close(bytes, after_open, level) {
+                    i = after_close;
+                    continue;
+                } else {
+                    *in_long_bracket = Some(level);
+                    break;
+                }
+            }
+        }
+        // Identifier or keyword.
+        if b.is_ascii_alphabetic() || b == b'_' {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push((start, i, DiagTokKind::Ident));
+            continue;
+        }
+        // Number literal.
+        if b.is_ascii_digit() {
+            let start = i;
+            i += 1;
+            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                i += 1;
+            }
+            tokens.push((start, i, DiagTokKind::Other));
+            continue;
+        }
+        // Two-char operators.
+        if i + 1 < bytes.len() {
+            let pair = &bytes[i..i + 2];
+            if matches!(pair, b"==" | b"~=" | b"<=" | b">=" | b".." | b"->" | b"::") {
+                tokens.push((i, i + 2, DiagTokKind::Op));
+                i += 2;
+                continue;
+            }
+        }
+        if b.is_ascii_punctuation() {
+            tokens.push((i, i + 1, DiagTokKind::Op));
+            i += 1;
+            continue;
+        }
+        // Skip non-ASCII bytes cleanly to next char boundary.
+        let start = i;
+        i += 1;
+        while i < bytes.len() && !raw_line.is_char_boundary(i) {
+            i += 1;
+        }
+        tokens.push((start, i, DiagTokKind::Other));
+    }
+    tokens
+}
+
+fn scope_has_local(scopes: &[ScopeFrame], name: &str) -> bool {
+    scopes.iter().any(|f| f.locals.contains(name))
+}
+
+fn scope_lookup_var_type(scopes: &[ScopeFrame], name: &str) -> Option<String> {
+    scopes.iter().rev().find_map(|f| f.var_types.get(name).cloned())
+}
+
+fn scope_current_fn_ret(scopes: &[ScopeFrame]) -> Option<&str> {
+    for frame in scopes.iter().rev() {
+        if frame.kind == ScopeKind::Function {
+            return frame.expected_ret.as_deref();
+        }
+    }
+    None
+}
+
+fn scope_flattened_var_types(scopes: &[ScopeFrame]) -> HashMap<String, String> {
+    let mut flat = HashMap::new();
+    for frame in scopes {
+        for (k, v) in &frame.var_types {
+            flat.insert(k.clone(), v.clone());
+        }
+    }
+    flat
+}
+
 pub fn analyze_script_with_options(
     src: &str,
     path: &str,
@@ -2430,8 +2667,16 @@ pub fn analyze_script_with_options(
 ) -> Vec<ScriptDiagnostic> {
     let mut out = Vec::new();
     if let Some((line, msg)) = rostudio_engine::runtime::check_syntax(src, path) {
+        let line_1based = line.max(1);
+        let (col_start, col_end) = src
+            .split('\n')
+            .nth(line_1based - 1)
+            .map(trimmed_line_char_cols)
+            .unwrap_or((0, 0));
         out.push(ScriptDiagnostic {
-            line: line.max(1),
+            line: line_1based,
+            col_start,
+            col_end,
             code: "E001",
             severity: ScriptDiagSeverity::Error,
             message: msg,
@@ -2454,23 +2699,24 @@ pub fn analyze_script_with_options(
         LuauTypeMode::Nonstrict | LuauTypeMode::Nocheck => ScriptDiagSeverity::Warning,
     };
 
-    let mut declared_locals: Vec<(String, usize)> = Vec::new();
-    let mut seen_names: HashSet<String> = HashSet::new();
+    // `(name, line_1based, col_start, col_end)` for non-exported local variables.
+    let mut declared_locals: Vec<(String, usize, usize, usize)> = Vec::new();
+    let mut scopes: Vec<ScopeFrame> = vec![ScopeFrame::new(ScopeKind::File)];
     let mut deprecated_funcs: HashSet<String> = HashSet::new();
-    let mut var_types: HashMap<String, String> = HashMap::new();
     let mut fn_params: HashMap<String, Vec<(String, Option<String>)>> = HashMap::new();
     let mut fn_returns: HashMap<String, String> = HashMap::new();
     let mut pending_deprecated = false;
-    let mut current_fn_ret: Option<String> = None;
-    let mut fn_block_depth: i32 = 0;
+    let mut in_long_bracket: Option<usize> = None;
 
     for (idx, raw_line) in src.lines().enumerate() {
         let line_no = idx + 1;
-        let code = strip_inline_comment(raw_line);
-        let trimmed = code.trim();
-        if trimmed.is_empty() {
+        let tokens = scan_code_tokens_on_line(raw_line, &mut in_long_bracket);
+        if tokens.is_empty() {
             continue;
         }
+        let code = strip_inline_comment(raw_line);
+        let trimmed = code.trim();
+        let trimmed_byte_offset = code.len() - code.trim_start().len();
 
         if trimmed.starts_with('@') {
             let attr_word: String = trimmed[1..]
@@ -2483,55 +2729,84 @@ pub fn analyze_script_with_options(
             continue;
         }
 
+        // 1. Deprecated globals & API members (token-aware so string literals/comments never match).
         if check_deprecated {
-            for (legacy, modern) in [
-                ("wait(", "task.wait("),
-                ("spawn(", "task.spawn("),
-                ("delay(", "task.delay("),
-                ("ypcall(", "pcall("),
-                ("LoadLibrary(", "require("),
-            ] {
-                if let Some(pos) = trimmed.find(legacy) {
-                    let prev = pos.checked_sub(1).and_then(|p| trimmed.as_bytes().get(p)).copied();
-                    let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'.' && b != b':');
-                    if boundary {
-                        out.push(ScriptDiagnostic {
-                            line: line_no,
-                            code: "W001",
-                            severity: ScriptDiagSeverity::Warning,
-                            message: format!("DeprecatedApi: `{legacy})` is deprecated — use `{modern})`"),
-                        });
-                        break;
+            for ti in 0..tokens.len() {
+                let (bs, be, kind) = tokens[ti];
+                let text = &raw_line[bs..be];
+                if kind == DiagTokKind::Ident {
+                    let prev_is_member = ti > 0 && matches!(&raw_line[tokens[ti - 1].0..tokens[ti - 1].1], "." | ":");
+                    let next_is_call = ti + 1 < tokens.len() && &raw_line[tokens[ti + 1].0..tokens[ti + 1].1] == "(";
+                    if !prev_is_member && next_is_call {
+                        let legacy_modern = match text {
+                            "wait" => Some(("wait(", "task.wait(")),
+                            "spawn" => Some(("spawn(", "task.spawn(")),
+                            "delay" => Some(("delay(", "task.delay(")),
+                            "ypcall" => Some(("ypcall(", "pcall(")),
+                            "LoadLibrary" => Some(("LoadLibrary(", "require(")),
+                            _ => None,
+                        };
+                        if let Some((legacy, modern)) = legacy_modern {
+                            let (col_start, col_end) = byte_span_to_char_cols(raw_line, bs, be);
+                            out.push(ScriptDiagnostic {
+                                line: line_no,
+                                col_start,
+                                col_end,
+                                code: "W001",
+                                severity: ScriptDiagSeverity::Warning,
+                                message: format!("DeprecatedApi: `{legacy})` is deprecated — use `{modern})`"),
+                            });
+                            break;
+                        }
                     }
-                }
-            }
-
-            for (legacy, modern) in [
-                (":remove(", ":Destroy("),
-                (":Remove(", ":Destroy("),
-                (":children(", ":GetChildren("),
-                (":findFirstChild(", ":FindFirstChild("),
-                (".className", ".ClassName"),
-                (":connect(", ":Connect("),
-            ] {
-                if trimmed.contains(legacy) {
-                    out.push(ScriptDiagnostic {
-                        line: line_no,
-                        code: "W002",
-                        severity: ScriptDiagSeverity::Warning,
-                        message: format!("DeprecatedApi: `{legacy}` is deprecated — use `{modern}`"),
-                    });
-                    break;
+                } else if kind == DiagTokKind::Op && (text == ":" || text == ".") && ti + 1 < tokens.len() {
+                    let (mbs, mbe, mkind) = tokens[ti + 1];
+                    if mkind == DiagTokKind::Ident {
+                        let member = &raw_line[mbs..mbe];
+                        let next_is_call = ti + 2 < tokens.len() && &raw_line[tokens[ti + 2].0..tokens[ti + 2].1] == "(";
+                        let deprecated_member = match (text, member, next_is_call) {
+                            (":", "remove", true) => Some((":remove(", ":Destroy(")),
+                            (":", "Remove", true) => Some((":Remove(", ":Destroy(")),
+                            (":", "children", true) => Some((":children(", ":GetChildren(")),
+                            (":", "findFirstChild", true) => Some((":findFirstChild(", ":FindFirstChild(")),
+                            (":", "connect", true) => Some((":connect(", ":Connect(")),
+                            (".", "className", _) => Some((".className", ".ClassName")),
+                            _ => None,
+                        };
+                        if let Some((legacy, modern)) = deprecated_member {
+                            let (col_start, col_end) = byte_span_to_char_cols(raw_line, bs, mbe);
+                            out.push(ScriptDiagnostic {
+                                line: line_no,
+                                col_start,
+                                col_end,
+                                code: "W002",
+                                severity: ScriptDiagSeverity::Warning,
+                                message: format!("DeprecatedApi: `{legacy}` is deprecated — use `{modern}`"),
+                            });
+                            break;
+                        }
+                    }
                 }
             }
         }
 
-        let fn_decl_rest = trimmed
-            .strip_prefix("export function ")
-            .or_else(|| trimmed.strip_prefix("local function "))
-            .or_else(|| trimmed.strip_prefix("function "));
+        // 2. Named function declarations (`export function`, `local function`, `function`).
+        let fn_decl_info: Option<(&str, bool)> = if let Some(rest) = trimmed.strip_prefix("export function ") {
+            Some((rest, true))
+        } else if let Some(rest) = trimmed.strip_prefix("local function ") {
+            Some((rest, true))
+        } else if let Some(rest) = trimmed.strip_prefix("function ") {
+            Some((rest, false))
+        } else {
+            None
+        };
 
-        if let Some(rest) = fn_decl_rest {
+        let mut header_fn_ret: Option<String> = None;
+        let mut header_fn_params: Vec<(String, Option<String>)> = Vec::new();
+        let mut is_fn_decl_line = false;
+
+        if let Some((rest, is_local_fn)) = fn_decl_info {
+            is_fn_decl_line = true;
             let name_end = rest.find('(').unwrap_or(rest.len());
             let fn_name = rest[..name_end].trim().to_string();
             if pending_deprecated && !fn_name.is_empty() {
@@ -2539,24 +2814,26 @@ pub fn analyze_script_with_options(
             }
             pending_deprecated = false;
 
+            if is_local_fn && !fn_name.is_empty() && !fn_name.contains('.') && !fn_name.contains(':') {
+                if let Some(frame) = scopes.last_mut() {
+                    frame.locals.insert(fn_name.clone());
+                }
+            }
+
             if let (Some(open), Some(close)) = (rest.find('('), rest.rfind(')')) {
                 if close > open {
                     let params_str = &rest[open + 1..close];
-                    let mut parsed_params = Vec::new();
                     for p in split_top_level_args(params_str) {
                         if let Some((pname, pty)) = p.split_once(':') {
                             let pn = pname.trim().to_string();
                             let norm = normalize_luau_type(pty);
-                            if let Some(ref nt) = norm {
-                                var_types.insert(pn.clone(), nt.clone());
-                            }
-                            parsed_params.push((pn, norm));
+                            header_fn_params.push((pn, norm));
                         } else if !p.is_empty() {
-                            parsed_params.push((p.trim().to_string(), None));
+                            header_fn_params.push((p.trim().to_string(), None));
                         }
                     }
                     if !fn_name.is_empty() {
-                        fn_params.insert(fn_name.clone(), parsed_params);
+                        fn_params.insert(fn_name.clone(), header_fn_params.clone());
                     }
                     let after_close = rest[close + 1..].trim();
                     if let Some(ret_raw) = after_close.strip_prefix(':') {
@@ -2565,175 +2842,265 @@ pub fn analyze_script_with_options(
                             if !fn_name.is_empty() {
                                 fn_returns.insert(fn_name.clone(), norm_ret.clone());
                             }
-                            current_fn_ret = Some(norm_ret);
-                            fn_block_depth = 1;
+                            header_fn_ret = Some(norm_ret);
                         }
                     }
                 }
             }
-            if trimmed.ends_with(" end") || trimmed == "end" {
-                current_fn_ret = None;
-                fn_block_depth = 0;
-            }
-            continue;
+        } else {
+            pending_deprecated = false;
         }
-        pending_deprecated = false;
 
-        if current_fn_ret.is_some() {
-            if trimmed.starts_with("if ")
-                || trimmed.starts_with("for ")
-                || trimmed.starts_with("while ")
-                || trimmed.starts_with("do")
-                || trimmed.contains(" function(")
-            {
-                if !trimmed.ends_with(" end") {
-                    fn_block_depth += 1;
-                }
-            }
-            if check_types {
-                if let Some(ret_expr) = trimmed.strip_prefix("return ") {
-                    if let Some(ref expected_ret) = current_fn_ret {
-                        if let Some(actual_ret) = infer_static_expr_type(ret_expr, &var_types, &fn_returns) {
-                            if !is_type_compatible(expected_ret, &actual_ret) {
-                                out.push(ScriptDiagnostic {
-                                    line: line_no,
-                                    code: "T003",
-                                    severity: type_severity,
-                                    message: format!(
-                                        "Type mismatch in return: expected `{expected_ret}`, got `{actual_ret}`"
-                                    ),
-                                });
-                            }
+        // 3. Check return type against nearest enclosing Function scope.
+        if !is_fn_decl_line && check_types {
+            if let Some(ret_expr) = trimmed.strip_prefix("return ") {
+                if let Some(expected_ret) = scope_current_fn_ret(&scopes).map(str::to_string) {
+                    let flat_types = scope_flattened_var_types(&scopes);
+                    if let Some(actual_ret) = infer_static_expr_type(ret_expr, &flat_types, &fn_returns) {
+                        if !is_type_compatible(&expected_ret, &actual_ret) {
+                            let expr_byte_start = trimmed_byte_offset + "return ".len();
+                            let expr_trimmed = ret_expr.trim();
+                            let lead = ret_expr.len() - ret_expr.trim_start().len();
+                            let bs = expr_byte_start + lead;
+                            let be = bs + expr_trimmed.len();
+                            let (col_start, col_end) = byte_span_to_char_cols(raw_line, bs, be);
+                            out.push(ScriptDiagnostic {
+                                line: line_no,
+                                col_start,
+                                col_end,
+                                code: "T003",
+                                severity: type_severity,
+                                message: format!(
+                                    "Type mismatch in return: expected `{expected_ret}`, got `{actual_ret}`"
+                                ),
+                            });
                         }
                     }
                 }
             }
-            if trimmed == "end" || trimmed.starts_with("end ") || trimmed.starts_with("end)") {
-                fn_block_depth -= 1;
-                if fn_block_depth <= 0 {
-                    current_fn_ret = None;
-                    fn_block_depth = 0;
-                }
-            }
         }
 
-        if check_deprecated && !deprecated_funcs.is_empty() {
-            for dep_name in &deprecated_funcs {
-                let call_pat = format!("{dep_name}(");
-                if let Some(pos) = trimmed.find(&call_pat) {
-                    let prev = pos.checked_sub(1).and_then(|p| trimmed.as_bytes().get(p)).copied();
-                    let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_');
-                    if boundary {
+        // 4. Calls to @deprecated user functions (token-aware).
+        if !is_fn_decl_line && check_deprecated && !deprecated_funcs.is_empty() {
+            for ti in 0..tokens.len() {
+                let (bs, be, kind) = tokens[ti];
+                if kind == DiagTokKind::Ident {
+                    let text = &raw_line[bs..be];
+                    let prev_is_member = ti > 0 && matches!(&raw_line[tokens[ti - 1].0..tokens[ti - 1].1], "." | ":");
+                    let next_is_call = ti + 1 < tokens.len() && &raw_line[tokens[ti + 1].0..tokens[ti + 1].1] == "(";
+                    if !prev_is_member && next_is_call && deprecated_funcs.contains(text) {
+                        let (col_start, col_end) = byte_span_to_char_cols(raw_line, bs, be);
                         out.push(ScriptDiagnostic {
                             line: line_no,
+                            col_start,
+                            col_end,
                             code: "W001",
                             severity: ScriptDiagSeverity::Warning,
-                            message: format!("DeprecatedApi: `{dep_name}` is marked @deprecated"),
+                            message: format!("DeprecatedApi: `{text}` is marked @deprecated"),
                         });
                     }
                 }
             }
         }
 
-        if let Some(rest) = trimmed
-            .strip_prefix("local ")
-            .or_else(|| trimmed.strip_prefix("const "))
-        {
-            let rest = rest.trim_start();
-            if !rest.starts_with("function ") {
-                let name: String = rest
-                    .chars()
-                    .take_while(|c| is_ident_char(*c))
-                    .collect();
-                if !name.is_empty() && !name.starts_with('_') {
-                    if seen_names.contains(&name) {
-                        if check_shadow {
-                            out.push(ScriptDiagnostic {
-                                line: line_no,
-                                code: "W003",
-                                severity: ScriptDiagSeverity::Warning,
-                                message: format!("LocalShadow: local `{name}` shadows an earlier declaration"),
-                            });
+        // 5. Local / const variable declarations (`local x = ...`, `const x = ...`, `export local x = ...`).
+        //    Evaluated in the CURRENT scope before any trailing `function(` on the RHS opens a child scope.
+        let local_decl_info: Option<(&str, usize, bool)> = if let Some(rest) = trimmed.strip_prefix("export local ") {
+            Some((rest, trimmed_byte_offset + "export local ".len(), true))
+        } else if let Some(rest) = trimmed.strip_prefix("export const ") {
+            Some((rest, trimmed_byte_offset + "export const ".len(), true))
+        } else if let Some(rest) = trimmed.strip_prefix("local ") {
+            Some((rest, trimmed_byte_offset + "local ".len(), false))
+        } else if let Some(rest) = trimmed.strip_prefix("const ") {
+            Some((rest, trimmed_byte_offset + "const ".len(), false))
+        } else {
+            None
+        };
+
+        if !is_fn_decl_line {
+            if let Some((rest, rest_byte_base, is_exported)) = local_decl_info {
+                let lead_ws = rest.len() - rest.trim_start().len();
+                let rest = rest.trim_start();
+                let name_byte_start = rest_byte_base + lead_ws;
+                if !rest.starts_with("function ") && !rest.starts_with("function(") {
+                    let name: String = rest
+                        .chars()
+                        .take_while(|c| is_ident_char(*c))
+                        .collect();
+                    let name_byte_end = name_byte_start + name.len();
+                    let (name_col_start, name_col_end) =
+                        byte_span_to_char_cols(raw_line, name_byte_start, name_byte_end);
+
+                    if !name.is_empty() && !name.starts_with('_') {
+                        if scope_has_local(&scopes, &name) {
+                            if check_shadow {
+                                out.push(ScriptDiagnostic {
+                                    line: line_no,
+                                    col_start: name_col_start,
+                                    col_end: name_col_end,
+                                    code: "W003",
+                                    severity: ScriptDiagSeverity::Warning,
+                                    message: format!(
+                                        "LocalShadow: local `{name}` shadows an earlier declaration"
+                                    ),
+                                });
+                            }
+                        } else {
+                            if let Some(frame) = scopes.last_mut() {
+                                frame.locals.insert(name.clone());
+                            }
+                            if !is_exported {
+                                declared_locals.push((name.clone(), line_no, name_col_start, name_col_end));
+                            }
                         }
-                    } else {
-                        seen_names.insert(name.clone());
-                        declared_locals.push((name.clone(), line_no));
+                    }
+
+                    if check_types && !name.is_empty() {
+                        let after_name_raw = &rest[name.len()..];
+                        let after_name = after_name_raw.trim_start();
+                        let flat_types = scope_flattened_var_types(&scopes);
+                        if let Some(after_colon) = after_name.strip_prefix(':') {
+                            let (ty_part, rhs_opt) = match after_colon.split_once('=') {
+                                Some((t, r)) => (t.trim(), Some(r.trim())),
+                                None => (after_colon.trim(), None),
+                            };
+                            if let Some(expected) = normalize_luau_type(ty_part) {
+                                if let Some(frame) = scopes.last_mut() {
+                                    frame.var_types.insert(name.clone(), expected.clone());
+                                }
+                                if let Some(rhs) = rhs_opt {
+                                    if let Some(actual) =
+                                        infer_static_expr_type(rhs, &flat_types, &fn_returns)
+                                    {
+                                        if !is_type_compatible(&expected, &actual) {
+                                            let (col_start, col_end) = raw_line[name_byte_end..]
+                                                .find(rhs)
+                                                .map(|rel| {
+                                                    let bs = name_byte_end + rel;
+                                                    byte_span_to_char_cols(raw_line, bs, bs + rhs.len())
+                                                })
+                                                .unwrap_or((name_col_start, name_col_end));
+                                            out.push(ScriptDiagnostic {
+                                                line: line_no,
+                                                col_start,
+                                                col_end,
+                                                code: "T001",
+                                                severity: type_severity,
+                                                message: format!(
+                                                    "Type mismatch for `{name}`: expected `{expected}`, got `{actual}`"
+                                                ),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        } else if let Some(rhs) = after_name.strip_prefix('=') {
+                            if let Some(inferred) =
+                                infer_static_expr_type(rhs, &flat_types, &fn_returns)
+                            {
+                                if let Some(frame) = scopes.last_mut() {
+                                    frame.var_types.entry(name).or_insert(inferred);
+                                }
+                            }
+                        }
                     }
                 }
-                if check_types && !name.is_empty() {
-                    let after_name = rest[name.len()..].trim_start();
-                    if let Some(after_colon) = after_name.strip_prefix(':') {
-                        let (ty_part, rhs_opt) = match after_colon.split_once('=') {
-                            Some((t, r)) => (t.trim(), Some(r.trim())),
-                            None => (after_colon.trim(), None),
-                        };
-                        if let Some(expected) = normalize_luau_type(ty_part) {
-                            var_types.insert(name.clone(), expected.clone());
-                            if let Some(rhs) = rhs_opt {
-                                if let Some(actual) = infer_static_expr_type(rhs, &var_types, &fn_returns) {
+            } else if check_types {
+                let flat_types = scope_flattened_var_types(&scopes);
+                if let Some((lhs_raw, rhs_raw)) = trimmed.split_once('=') {
+                    if !rhs_raw.starts_with('=') && !lhs_raw.ends_with(['~', '<', '>', '!']) {
+                        let lhs = lhs_raw.trim();
+                        if lhs.chars().all(is_ident_char)
+                            && lhs.chars().next().is_some_and(is_ident_start)
+                        {
+                            if let Some(expected) = scope_lookup_var_type(&scopes, lhs) {
+                                if let Some(actual) =
+                                    infer_static_expr_type(rhs_raw, &flat_types, &fn_returns)
+                                {
                                     if !is_type_compatible(&expected, &actual) {
+                                        let rhs_trimmed = rhs_raw.trim();
+                                        let eq_byte = trimmed_byte_offset + lhs_raw.len() + 1;
+                                        let (col_start, col_end) = raw_line[eq_byte..]
+                                            .find(rhs_trimmed)
+                                            .map(|rel| {
+                                                let bs = eq_byte + rel;
+                                                byte_span_to_char_cols(
+                                                    raw_line,
+                                                    bs,
+                                                    bs + rhs_trimmed.len(),
+                                                )
+                                            })
+                                            .unwrap_or_else(|| trimmed_line_char_cols(raw_line));
                                         out.push(ScriptDiagnostic {
                                             line: line_no,
-                                            code: "T001",
+                                            col_start,
+                                            col_end,
+                                            code: "T002",
                                             severity: type_severity,
                                             message: format!(
-                                                "Type mismatch for `{name}`: expected `{expected}`, got `{actual}`"
+                                                "Type mismatch assigning `{lhs}`: expected `{expected}`, got `{actual}`"
                                             ),
                                         });
                                     }
                                 }
                             }
                         }
-                    } else if let Some(rhs) = after_name.strip_prefix('=') {
-                        if let Some(inferred) = infer_static_expr_type(rhs, &var_types, &fn_returns) {
-                            var_types.entry(name).or_insert(inferred);
-                        }
                     }
                 }
-            }
-        } else if check_types {
-            if let Some((lhs_raw, rhs_raw)) = trimmed.split_once('=') {
-                if !rhs_raw.starts_with('=') && !lhs_raw.ends_with(['~', '<', '>', '!']) {
-                    let lhs = lhs_raw.trim();
-                    if lhs.chars().all(is_ident_char) && lhs.chars().next().is_some_and(is_ident_start) {
-                        if let Some(expected) = var_types.get(lhs).cloned() {
-                            if let Some(actual) = infer_static_expr_type(rhs_raw, &var_types, &fn_returns) {
-                                if !is_type_compatible(&expected, &actual) {
-                                    out.push(ScriptDiagnostic {
-                                        line: line_no,
-                                        code: "T002",
-                                        severity: type_severity,
-                                        message: format!(
-                                            "Type mismatch assigning `{lhs}`: expected `{expected}`, got `{actual}`"
-                                        ),
-                                    });
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            for (callee, params) in &fn_params {
-                let pat = format!("{callee}(");
-                if let Some(pos) = trimmed.find(&pat) {
-                    let prev = pos.checked_sub(1).and_then(|p| trimmed.as_bytes().get(p)).copied();
-                    let boundary = prev.is_none_or(|b| !b.is_ascii_alphanumeric() && b != b'_' && b != b'.' && b != b':');
-                    if boundary {
-                        let args_start = pos + pat.len();
-                        if let Some(rel_end) = trimmed[args_start..].rfind(')') {
-                            let args = split_top_level_args(&trimmed[args_start..args_start + rel_end]);
-                            for (arg_idx, (param_name, expected_opt)) in params.iter().enumerate() {
-                                if let (Some(expected), Some(arg_expr)) = (expected_opt, args.get(arg_idx)) {
-                                    if let Some(actual) = infer_static_expr_type(arg_expr, &var_types, &fn_returns) {
-                                        if !is_type_compatible(expected, &actual) {
-                                            out.push(ScriptDiagnostic {
-                                                line: line_no,
-                                                code: "T004",
-                                                severity: type_severity,
-                                                message: format!(
-                                                    "Type mismatch for parameter `{param_name}` of `{callee}`: expected `{expected}`, got `{actual}`"
-                                                ),
-                                            });
+                for (callee, params) in &fn_params {
+                    let pat = format!("{callee}(");
+                    if let Some(pos) = trimmed.find(&pat) {
+                        let prev = pos
+                            .checked_sub(1)
+                            .and_then(|p| trimmed.as_bytes().get(p))
+                            .copied();
+                        let boundary = prev.is_none_or(|b| {
+                            !b.is_ascii_alphanumeric() && b != b'_' && b != b'.' && b != b':'
+                        });
+                        if boundary {
+                            let args_start = pos + pat.len();
+                            if let Some(rel_end) = trimmed[args_start..].rfind(')') {
+                                let args_slice = &trimmed[args_start..args_start + rel_end];
+                                let args = split_top_level_args(args_slice);
+                                let mut search_from = trimmed_byte_offset + args_start;
+                                for (arg_idx, (param_name, expected_opt)) in
+                                    params.iter().enumerate()
+                                {
+                                    if let (Some(expected), Some(arg_expr)) =
+                                        (expected_opt, args.get(arg_idx))
+                                    {
+                                        if let Some(actual) = infer_static_expr_type(
+                                            arg_expr,
+                                            &flat_types,
+                                            &fn_returns,
+                                        ) {
+                                            if !is_type_compatible(expected, &actual) {
+                                                let (col_start, col_end) = raw_line
+                                                    .get(search_from..)
+                                                    .and_then(|s| s.find(arg_expr))
+                                                    .map(|rel| {
+                                                        let bs = search_from + rel;
+                                                        search_from = bs + arg_expr.len();
+                                                        byte_span_to_char_cols(
+                                                            raw_line,
+                                                            bs,
+                                                            bs + arg_expr.len(),
+                                                        )
+                                                    })
+                                                    .unwrap_or_else(|| {
+                                                        trimmed_line_char_cols(raw_line)
+                                                    });
+                                                out.push(ScriptDiagnostic {
+                                                    line: line_no,
+                                                    col_start,
+                                                    col_end,
+                                                    code: "T004",
+                                                    severity: type_severity,
+                                                    message: format!(
+                                                        "Type mismatch for parameter `{param_name}` of `{callee}`: expected `{expected}`, got `{actual}`"
+                                                    ),
+                                                });
+                                            }
                                         }
                                     }
                                 }
@@ -2743,13 +3110,100 @@ pub fn analyze_script_with_options(
                 }
             }
         }
+
+        // 6. Apply lexical scope transitions for all block/branch keywords on this line.
+        let mut inline_if_expr_depth: usize = 0;
+        let mut used_header_fn = false;
+        let mut prev_tok: Option<(DiagTokKind, &str)> = None;
+        for &(bs, be, kind) in &tokens {
+            let text = &raw_line[bs..be];
+            if kind == DiagTokKind::Ident {
+                match text {
+                    "if" => {
+                        let is_if_expr = matches!(
+                            prev_tok,
+                            Some((
+                                DiagTokKind::Op,
+                                "=" | "(" | "," | "{" | "[" | "+" | "-" | "*" | "/" | "%" | "^"
+                                    | ".." | "==" | "~=" | "<" | ">" | "<=" | ">="
+                            )) | Some((
+                                DiagTokKind::Ident,
+                                "return" | "and" | "or" | "not" | "then" | "else"
+                            ))
+                        );
+                        if is_if_expr {
+                            inline_if_expr_depth += 1;
+                        } else {
+                            scopes.push(ScopeFrame::new(ScopeKind::If));
+                        }
+                    }
+                    "elseif" => {
+                        if inline_if_expr_depth == 0 {
+                            if scopes.last().is_some_and(|f| f.kind == ScopeKind::If) {
+                                scopes.pop();
+                            }
+                            scopes.push(ScopeFrame::new(ScopeKind::If));
+                        }
+                    }
+                    "else" => {
+                        if inline_if_expr_depth > 0 {
+                            inline_if_expr_depth -= 1;
+                        } else {
+                            if scopes.last().is_some_and(|f| f.kind == ScopeKind::If) {
+                                scopes.pop();
+                            }
+                            scopes.push(ScopeFrame::new(ScopeKind::If));
+                        }
+                    }
+                    "do" => {
+                        scopes.push(ScopeFrame::new(ScopeKind::Block));
+                    }
+                    "repeat" => {
+                        scopes.push(ScopeFrame::new(ScopeKind::Repeat));
+                    }
+                    "until" => {
+                        while scopes.len() > 1 {
+                            let popped = scopes.pop();
+                            if popped.is_some_and(|f| f.kind == ScopeKind::Repeat) {
+                                break;
+                            }
+                        }
+                    }
+                    "function" => {
+                        let mut frame = ScopeFrame::new(ScopeKind::Function);
+                        if is_fn_decl_line && !used_header_fn {
+                            used_header_fn = true;
+                            frame.expected_ret = header_fn_ret.clone();
+                            for (pn, pty) in &header_fn_params {
+                                if !pn.is_empty() && !pn.starts_with('_') {
+                                    frame.locals.insert(pn.clone());
+                                }
+                                if let Some(nt) = pty {
+                                    frame.var_types.insert(pn.clone(), nt.clone());
+                                }
+                            }
+                        }
+                        scopes.push(frame);
+                    }
+                    "end" => {
+                        if scopes.len() > 1 {
+                            scopes.pop();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            prev_tok = Some((kind, text));
+        }
     }
 
     if check_unused {
-        for (name, decl_line) in declared_locals {
+        for (name, decl_line, col_start, col_end) in declared_locals {
             if count_ident_occurrences(src, &name) <= 1 {
                 out.push(ScriptDiagnostic {
                     line: decl_line,
+                    col_start,
+                    col_end,
                     code: "W004",
                     severity: ScriptDiagSeverity::Warning,
                     message: format!("LocalUnused: unused local variable `{name}`"),
@@ -2758,7 +3212,7 @@ pub fn analyze_script_with_options(
         }
     }
 
-    out.sort_by_key(|d| (d.severity != ScriptDiagSeverity::Error, d.line));
+    out.sort_by_key(|d| (d.severity != ScriptDiagSeverity::Error, d.line, d.col_start));
     out
 }
 
@@ -2948,4 +3402,139 @@ B.";
         let (_, dm_items) = build_completions("game.Server", 11, None, None, &[], &[]).unwrap();
         assert!(dm_items.iter().any(|i| i.label == "ServerRegion" && i.kind == AcKind::Property && i.detail == "string"));
     }
+
+    #[test]
+    fn monetization_script_has_zero_false_positive_warnings() {
+        let src = r#"local Services = {
+    RunService = game:GetService("RunService"),
+    MarketplaceService = game:GetService("MarketplaceService"),
+    Players = game:GetService("Players"),
 }
+local Monetization = {
+    Callbacks = {
+        GamePass = {},
+        Product = {},
+    },
+}
+local Player = Services.Players.LocalPlayer
+
+Services.MarketplaceService.PromptGamePassPurchaseFinished:Connect(function(Requester, GamePassId, WasPurchased)
+    if not WasPurchased then return end
+    local Callbacks = Monetization.Callbacks.GamePass[GamePassId]
+    if Callbacks then
+        local Ok = pcall(function()
+            for _, Callback in ipairs(Callbacks) do
+                task.spawn(Callback, Requester)
+            end
+        end)
+        if not Ok then
+            warn("GamePass callback failed")
+        end
+    end
+end)
+
+if Services.RunService:IsServer() then
+    Services.MarketplaceService.ProcessReceipt = function(ReceiptInfo)
+        local Requester = Services.Players:GetPlayerByUserId(ReceiptInfo.PlayerId)
+        if not Requester then
+            return Enum.ProductPurchaseDecision.NotProcessedYet
+        end
+
+        local Callbacks = Monetization.Callbacks.Product[ReceiptInfo.ProductId]
+        if Callbacks then
+            local Ok = pcall(function()
+                for _, Callback in ipairs(Callbacks) do
+                    Callback(Requester, ReceiptInfo)
+                end
+            end)
+            if not Ok then
+                return Enum.ProductPurchaseDecision.NotProcessedYet
+            end
+        end
+        return Enum.ProductPurchaseDecision.PurchaseGranted
+    end
+else
+    Services.MarketplaceService.PromptProductPurchaseFinished:Connect(function(UserID, ProductID, Bought)
+        if not Bought or UserID ~= Player.UserId then return end
+
+        local Callbacks = Monetization.Callbacks.Product[ProductID]
+        if Callbacks then
+            for _, Callback in ipairs(Callbacks) do
+                task.spawn(Callback, Player)
+            end
+        end
+    end)
+end
+"#;
+        let diags = analyze_script(src, "ReplicatedStorage.Utilities.Monetization", true);
+        assert!(
+            diags.is_empty(),
+            "Expected zero false-positive diagnostics on valid Monetization script, got: {diags:#?}"
+        );
+    }
+
+    #[test]
+    fn lexical_scope_shadowing_unused_deprecated_and_exact_spans() {
+        // 1. Sibling branches & if-expressions must not shadow each other.
+        let sibling_src = r#"local cond = true
+local chosen = if cond then 1 else 2
+if cond then
+    local val = chosen + 1
+    print(val)
+elseif not cond then
+    local val = chosen + 2
+    print(val)
+else
+    local val = chosen + 3
+    print(val)
+end
+"#;
+        let sibling_diags = analyze_script(sibling_src, "Workspace.Sibling", true);
+        assert!(
+            sibling_diags.is_empty(),
+            "Sibling if/elseif/else scopes must not trigger shadow warnings: {sibling_diags:#?}"
+        );
+
+        // 2. Genuine nested shadow, unused local, deprecated call, and string/comment immunity.
+        let diag_src = concat!(
+            "local outer = 1\n",
+            "if outer > 0 then\n",
+            "\t\tlocal outer = 2\n",
+            "\t\tprint(outer)\n",
+            "\t\tlocal unusedLocal = 99\n",
+            "\t\twait(1)\n",
+            "\t\tprint(\"wait(1)\", \"part:remove()\")\n",
+            "\t\t--[[ local outer = 3\n",
+            "\t\twait(2) ]]\n",
+            "\t\ttask.wait(1)\n",
+            "end\n",
+            "print(outer)\n",
+        );
+        let diags = analyze_script(diag_src, "Workspace.RealDiags", true);
+
+        let shadow = diags.iter().find(|d| d.code == "W003").expect("expected W003 shadow");
+        assert_eq!(shadow.line, 3);
+        // Line 3 is "\t\tlocal outer = 2": "\t\tlocal " is 8 chars, "outer" is cols 8..13
+        assert_eq!((shadow.col_start, shadow.col_end), (8, 13));
+
+        let unused = diags.iter().find(|d| d.code == "W004").expect("expected W004 unused");
+        assert_eq!(unused.line, 5);
+        // Line 5 is "\t\tlocal unusedLocal = 99": cols 8..19
+        assert_eq!((unused.col_start, unused.col_end), (8, 19));
+
+        let dep: Vec<_> = diags.iter().filter(|d| d.code == "W001").collect();
+        assert_eq!(dep.len(), 1, "Only real wait(1) should warn, not string/comment/task.wait: {dep:#?}");
+        assert_eq!(dep[0].line, 6);
+        // Line 6 is "\t\twait(1)": cols 2..6
+        assert_eq!((dep[0].col_start, dep[0].col_end), (2, 6));
+
+        // 3. Syntax error span trims leading/trailing whitespace.
+        let syn_src = "local a = 1\n\t\tlocal = 2\n";
+        let syn_diags = analyze_script(syn_src, "Workspace.BadSyntax", true);
+        assert_eq!(syn_diags.len(), 1);
+        assert_eq!(syn_diags[0].code, "E001");
+        assert_eq!(syn_diags[0].line, 2);
+        assert_eq!((syn_diags[0].col_start, syn_diags[0].col_end), (2, 11));
+    }
+}
+

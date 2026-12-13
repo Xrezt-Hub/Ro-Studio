@@ -339,6 +339,9 @@ pub enum Shape {
     /// Triangles in the unit box (-0.5..0.5 per axis), stretched to Size,
     /// then shifted by the offset × Size (an off-centre union).
     Mesh(std::sync::Arc<Vec<[Vec3; 3]>>, Vec3),
+    /// Triangles in the unit box (-0.5..0.5 per axis) with optional per-triangle
+    /// child colors (preserving multi-color UnionOperations when re-unioned).
+    ColoredMesh(std::sync::Arc<Vec<([Vec3; 3], Option<[f32; 3]>)>>, Vec3),
 }
 
 fn faces_from_hull(pts: &[DVec3], faces: &[&[usize]], color: [f32; 3]) -> Vec<Poly> {
@@ -459,6 +462,13 @@ pub fn part_polys(shape: &Shape, xf: &Xform, size: Vec3, color: [f32; 3]) -> Vec
             .filter_map(|t| {
                 let v = t.iter().map(|p| w((*p + *off).as_dvec3() * size.as_dvec3())).collect();
                 Poly::new(v, color)
+            })
+            .collect(),
+        Shape::ColoredMesh(tris, off) => tris
+            .iter()
+            .filter_map(|(t, tc)| {
+                let v = t.iter().map(|p| w((*p + *off).as_dvec3() * size.as_dvec3())).collect();
+                Poly::new(v, tc.unwrap_or(color))
             })
             .collect(),
     }
@@ -615,6 +625,8 @@ fn csgmdl_key() -> [u8; 31] {
     k
 }
 
+/// Returns CSGMDL projection plane ID in `1..=6` (`0` means "preserve authored UVs"
+/// in `shader.wgsl`, while `1..=6` map to `+X, +Y, +Z, -X, -Y, -Z`).
 fn projection_plane(a: Vec3, b: Vec3, c: Vec3) -> u8 {
     let cross = (b - a).cross(c - a);
     let n = cross / (cross.length() + f32::MIN_POSITIVE);
@@ -626,12 +638,15 @@ fn projection_plane(a: Vec3, b: Vec3, c: Vec3) -> u8 {
     } else {
         2
     };
-    (axis + if n[axis] < 0.0 { 3 } else { 0 }) as u8
+    (axis + if n[axis] < 0.0 { 3 } else { 0 }) as u8 + 1
+}
+
+fn quantize_unit(v: Vec3) -> [u16; 3] {
+    [v.x, v.y, v.z].map(|c| ((c.clamp(-1.0, 1.0) * 32767.0).round() as i32 + 0x7fff).clamp(0, 0xffff) as u16)
 }
 
 fn pack_unit(out: &mut Vec<u8>, v: Vec3) {
-    for c in [v.x, v.y, v.z] {
-        let q = ((c.clamp(-1.0, 1.0) * 32767.0).round() as i32 + 0x7fff).clamp(0, 0xffff) as u16;
+    for q in quantize_unit(v) {
         out.extend_from_slice(&q.to_le_bytes());
     }
 }
@@ -657,9 +672,10 @@ pub fn csgmdl(tris: &[([Vec3; 3], [f32; 3])]) -> Result<Vec<u8>, String> {
     let mut col: Vec<[u8; 4]> = Vec::new();
     let mut tag: Vec<u8> = Vec::new();
     let mut idx: Vec<u32> = Vec::new();
-    let mut map: std::collections::HashMap<([u32; 3], [u8; 4], u8), u32> = std::collections::HashMap::new();
+    let mut map: std::collections::HashMap<([u32; 3], [u16; 3], [u8; 4], u8), u32> = std::collections::HashMap::new();
     for (t, c) in tris {
         let n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+        let nq = quantize_unit(n);
         let plane = projection_plane(t[0], t[1], t[2]);
         let c8 = [
             (c[0].clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -668,7 +684,7 @@ pub fn csgmdl(tris: &[([Vec3; 3], [f32; 3])]) -> Result<Vec<u8>, String> {
             255,
         ];
         for p in t {
-            let k = (p.to_array().map(f32::to_bits), c8, plane);
+            let k = (p.to_array().map(f32::to_bits), nq, c8, plane);
             let i = *map.entry(k).or_insert_with(|| {
                 pos.push(*p);
                 nrm.push(n);
@@ -711,7 +727,7 @@ pub fn csgmdl(tris: &[([Vec3; 3], [f32; 3])]) -> Result<Vec<u8>, String> {
     // UVs: the planar projection the renderer derives from the tags.
     out.extend_from_slice(&n.to_le_bytes());
     for (p, t) in pos.iter().zip(&tag) {
-        let uv = match t % 3 {
+        let uv = match t.saturating_sub(1) % 3 {
             0 => [p.z, p.y],
             1 => [p.x, p.z],
             _ => [p.x, p.y],
@@ -822,5 +838,57 @@ mod tests {
         let m = rostudio_core::mesh::parse(&blob).unwrap();
         assert!(!m.colors.is_empty());
         assert!(m.colors.iter().all(|c| c.z > 0.85 && c.x < 0.2));
+    }
+
+    #[test]
+    fn csgmdl_projection_tags_are_one_based_and_distinct_normals_do_not_alias() {
+        // Two triangles sharing vertex (0,0,0), same color, same dominant +Y plane,
+        // but tilted with distinct normals (~30 deg apart).
+        let t1 = (
+            [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0), Vec3::new(1.0, 0.2, 0.0)],
+            [0.8, 0.2, 0.2],
+        );
+        let t2 = (
+            [Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, -0.2, 0.0), Vec3::new(0.0, 0.0, -1.0)],
+            [0.8, 0.2, 0.2],
+        );
+        // Also include a +X face to verify its projection tag is 1 (not 0!).
+        let t_px = (
+            [Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0), Vec3::new(1.0, 0.0, 1.0)],
+            [0.2, 0.8, 0.2],
+        );
+        let blob = csgmdl(&[t1, t2, t_px]).expect("csgmdl encode");
+        let parsed = rostudio_core::mesh::parse(&blob).expect("csgmdl decode");
+        assert_eq!(parsed.positions.len(), 9);
+        // Every tag must be in 1..=6 (never 0, which shader.wgsl treats as "preserve authored UVs").
+        assert!(parsed.projection_tags.iter().all(|&t| (1..=6).contains(&t)), "tags={:?}", parsed.projection_tags);
+        // t1 and t2 share (0,0,0) at indices 0 and 3, but must keep distinct normals.
+        assert!((parsed.normals[0] - parsed.normals[3]).length() > 0.1, "normals aliased: {:?} vs {:?}", parsed.normals[0], parsed.normals[3]);
+    }
+
+    #[test]
+    fn colored_mesh_preserves_per_triangle_colors_on_reunion() {
+        let red = part_polys(&Shape::Block, &Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), [1.0, 0.0, 0.0]);
+        let blue = part_polys(&Shape::Block, &Xform { pos: Vec3::new(1.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), [0.0, 0.0, 1.0]);
+        let u1 = union(red, blue);
+        let tris1 = triangles(&u1);
+        let local1: Vec<([Vec3; 3], [f32; 3])> = tris1.iter().map(|(t, c)| (t.map(|p| p.as_vec3()), *c)).collect();
+        let blob = csgmdl(&local1).expect("encode u1");
+        let id = "rbxtemp://rostudio/union/test_reunion_multicolor";
+        rostudio_core::assets::register_generated(id, blob);
+        let colored = rostudio_core::assets::mesh_colored_triangles(id).expect("mesh_colored_triangles");
+        let ext = rostudio_core::assets::mesh_extent(id).expect("mesh_extent");
+        let u1_polys = part_polys(
+            &Shape::ColoredMesh(colored, Vec3::ZERO),
+            &Xform { pos: Vec3::new(0.5, 0.0, 0.0), rot: glam::Mat3::IDENTITY },
+            ext,
+            [0.5, 0.5, 0.5],
+        );
+        let green = part_polys(&Shape::Block, &Xform { pos: Vec3::new(2.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }, Vec3::splat(2.0), [0.0, 1.0, 0.0]);
+        let u2 = union(u1_polys, green);
+        let has_red = u2.iter().any(|p| p.color[0] > 0.9 && p.color[1] < 0.1 && p.color[2] < 0.1);
+        let has_blue = u2.iter().any(|p| p.color[2] > 0.9 && p.color[0] < 0.1 && p.color[1] < 0.1);
+        let has_green = u2.iter().any(|p| p.color[1] > 0.9 && p.color[0] < 0.1 && p.color[2] < 0.1);
+        assert!(has_red && has_blue && has_green, "re-union must preserve all 3 child colors");
     }
 }
