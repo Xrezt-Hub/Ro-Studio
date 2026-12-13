@@ -1,4 +1,12 @@
+use core::sync::atomic::{AtomicU64, Ordering};
+
 use ecolor::Color32;
+
+static NEXT_ATLAS_EPOCH: AtomicU64 = AtomicU64::new(1);
+
+fn next_atlas_epoch() -> u64 {
+    NEXT_ATLAS_EPOCH.fetch_add(1, Ordering::Relaxed)
+}
 use emath::{Rect, remap_clamp};
 
 use crate::{ColorImage, ImageDelta, TextOptions};
@@ -85,6 +93,11 @@ pub struct TextureAtlas {
     /// since (`take_delta` then sends a full image marked
     /// [`crate::ImageDelta::grown`], with `dirty` the texels that changed).
     grown_from: Option<usize>,
+
+    /// rostudio: monotonic identifier bumped whenever the atlas is recreated,
+    /// shrunk, or overflows in place (so cached meshes/galleys never mistake a
+    /// new atlas of the same dimensions for the old one).
+    epoch: u64,
 }
 
 impl TextureAtlas {
@@ -98,6 +111,7 @@ impl TextureAtlas {
             overflowed: false,
             measure_only: false,
             grown_from: None,
+            epoch: next_atlas_epoch(),
             discs: vec![], // will be filled in below
             options,
         };
@@ -158,6 +172,13 @@ impl TextureAtlas {
         self.image.size
     }
 
+    /// Monotonic identifier that changes whenever the atlas is recreated,
+    /// shrunk, or overflows in place.
+    #[inline]
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     /// Returns the locations and sizes of pre-rasterized discs (filled circles) in this atlas.
     pub fn prepared_discs(&self) -> Vec<PreparedDisc> {
         let size = self.size();
@@ -201,6 +222,7 @@ impl TextureAtlas {
             self.image.pixels.truncate(self.image.width() * height);
             self.image.pixels.shrink_to_fit();
             self.dirty = Rectu::EVERYTHING;
+            self.epoch = next_atlas_epoch();
         }
     }
 
@@ -284,6 +306,7 @@ impl TextureAtlas {
 
             self.cursor = (0, self.image.height() / 3); // Restart a bit down - the top of the atlas has too many important things in it
             self.overflowed = true; // this will signal the user that we need to recreate the texture atlas next frame.
+            self.epoch = next_atlas_epoch();
         } else {
             let old_height = self.image.height();
             if resize_to_min_height(&mut self.image, required_height) {

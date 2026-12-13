@@ -7453,6 +7453,7 @@ impl RoStudioApp {
         drop(_dock_scope);
         self.reset_document_tabs();
         self.panel_windows(&ctx, &windows, dock_rect);
+        self.ed.validate_panel_cache(&ctx);
         // Render touch-friendly in-viewport floating windows (draggable, resizable, click-to-collapse).
         self.mobile_windows.set_touch_mode(
             cfg!(target_os = "android") || rostudio_core::rostudio_settings::mobile_floating_windows(),

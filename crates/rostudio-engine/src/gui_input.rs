@@ -91,6 +91,7 @@ pub(super) struct CacheWith {
     selected: Option<Ref>,
     selected_core: Option<Ref>,
     selection_visible: bool,
+    atlas_epoch: u64,
     atlas: [usize; 2],
     fill: f32,
     /// Font files and families egui knows: a font added rebuilds egui's
@@ -885,9 +886,9 @@ impl Gui {
     /// touches (hover / press / focus / selection), or all (font atlas).
     fn cache_check(&mut self, ctx: &egui::Context, d: &Document, render_state: Option<&egui_wgpu::RenderState>) {
         let ppp = ctx.pixels_per_point();
-        let (atlas, fill, fonts) = ctx.fonts(|f| {
+        let (atlas_epoch, atlas, fill, fonts) = ctx.fonts(|f| {
             let defs = f.definitions();
-            (f.font_image_size(), f.font_atlas_fill_ratio(), (defs.font_data.len(), defs.families.len()))
+            (f.font_atlas_epoch(), f.font_image_size(), f.font_atlas_fill_ratio(), (defs.font_data.len(), defs.families.len()))
         });
         let gs = d.find_child(d.dom.root_ref(), "GuiService");
         let selected = gs.and_then(|gs| match d.prop(gs, "SelectedObject") {
@@ -906,6 +907,7 @@ impl Gui {
             selected,
             selected_core,
             selection_visible,
+            atlas_epoch,
             atlas,
             fill,
             fonts,
@@ -949,6 +951,7 @@ impl Gui {
             && atlas[1] > was.atlas[1]
             && (atlas[1] / was.atlas[1].max(1)).is_power_of_two()
             && atlas[1] % was.atlas[1].max(1) == 0
+            && atlas_epoch == was.atlas_epoch
             && fill >= was.fill
             && fonts == was.fonts
             && ppp == was.ppp;
@@ -967,14 +970,14 @@ impl Gui {
             egui_wgpu::prewarm::drop_except(&[font_atlas_key(w, h), mip_copy_key(w, h), font_atlas_key(w, h * 2), mip_copy_key(w, h * 2)]);
         }
         // (egui's atlas grew wider, or started over: glyph UVs moved)
-        if !grew && (atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp) {
+        if !grew && (atlas_epoch != was.atlas_epoch || atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp) {
             rostudio_core::bench::add("gui_atlas_reset", 0.0, 1);
             if std::env::var_os("ROSTUDIO_ATLAS_TRACE").is_some() {
                 eprintln!("[atlas] {:?} -> {:?} fill {} -> {} fonts {:?} -> {:?}", was.atlas, atlas, was.fill, fill, was.fonts, fonts);
             }
             if fonts != was.fonts || ppp != was.ppp {
                 self.text_fit = Default::default();
-            } else if atlas[0] != was.atlas[0] || fill < was.fill {
+            } else if atlas_epoch != was.atlas_epoch || atlas[0] != was.atlas[0] || fill < was.fill {
                 // Height growth changes normalized mesh UVs below, but not
                 // the pixel coordinates stored by the galleys.
                 self.text_fit.clear_galleys();

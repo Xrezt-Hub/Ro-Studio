@@ -3362,19 +3362,8 @@ impl Editor {
                             buf.text.chars().take(idx).filter(|&c| c == '\n').count() + 1
                         });
                     let lines = buf.text.split('\n').count().max(1);
-                    let (atlas_size, atlas_fill, font_count) = ui.ctx().fonts(|f| {
-                        (f.font_image_size(), f.font_atlas_fill_ratio(), f.definitions().font_data.len())
-                    });
-                    let atlas_gen: u64 = ui.ctx().data_mut(|d| {
-                        let id = egui::Id::new("script_editor_atlas_gen");
-                        let (mut gen, prev_size, prev_fill, prev_fonts) = d
-                            .get_temp::<(u64, [usize; 2], f32, usize)>(id)
-                            .unwrap_or((0, atlas_size, atlas_fill, font_count));
-                        if atlas_size != prev_size || atlas_fill < prev_fill || font_count != prev_fonts {
-                            gen = gen.wrapping_add(1);
-                        }
-                        d.insert_temp(id, (gen, atlas_size, atlas_fill, font_count));
-                        gen
+                    let (atlas_gen, atlas_size) = ui.ctx().fonts(|f| {
+                        (f.font_atlas_epoch(), f.font_image_size())
                     });
                     let atlas_sig = AtlasStamp {
                         generation: atlas_gen,

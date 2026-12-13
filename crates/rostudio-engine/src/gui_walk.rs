@@ -763,6 +763,101 @@ pub(super) struct Down {
     pub scroll_ancestor: Option<Ref>,
 }
 
+/// Compensates for glyph atlas AA bloom on thin 1px strokes without noticeably shrinking thick strokes.
+pub(super) fn effective_text_stroke_radius(th: f32, pixels_per_point: f32) -> f32 {
+    let ppp = pixels_per_point.max(1.0);
+    let bloom_comp = (0.30 / ppp).min(th * 0.25);
+    (th - bloom_comp).max(0.25 / ppp)
+}
+
+/// Computes multi-ring dilation offsets and ring count for a text `UIStroke` of effective pixel
+/// radius `th` and `LineJoinMode` (`0 = Round`, `1 = Bevel`, `2 = Miter`).
+/// Uses thickness-adaptive concentric rings on all platforms so outlines stay smooth and isotropic
+/// with no cardinal-axis notches or hollow interior gaps.
+pub(super) fn text_stroke_offsets(th: f32, line_join: u32) -> (Vec<egui::Vec2>, usize) {
+    if th <= 0.0 || !th.is_finite() {
+        return (Vec::new(), 0);
+    }
+    let rings = (th / 1.25).ceil().clamp(1.0, 5.0) as usize;
+    let mut offsets = Vec::with_capacity(rings * 16);
+    for ring in 1..=rings {
+        let r = th * (ring as f32 / rings as f32);
+        match line_join {
+            // Bevel: 8-vertex chamfered octagon perimeter.
+            1 => {
+                let k = std::f32::consts::SQRT_2 - 1.0;
+                let verts = [
+                    egui::vec2(r, k * r),
+                    egui::vec2(k * r, r),
+                    egui::vec2(-k * r, r),
+                    egui::vec2(-r, k * r),
+                    egui::vec2(-r, -k * r),
+                    egui::vec2(-k * r, -r),
+                    egui::vec2(k * r, -r),
+                    egui::vec2(r, -k * r),
+                ];
+                let edge_len = 2.0 * k * r;
+                let sub = ((edge_len / 1.35).ceil() as usize).clamp(1, 3);
+                for i in 0..8 {
+                    let a = verts[i];
+                    let b = verts[(i + 1) % 8];
+                    for s in 0..sub {
+                        let t = s as f32 / sub as f32;
+                        offsets.push(a + (b - a) * t);
+                    }
+                }
+            }
+            // Miter: sharp square perimeter (L_inf norm).
+            2 => {
+                let verts = [
+                    egui::vec2(r, -r),
+                    egui::vec2(r, r),
+                    egui::vec2(-r, r),
+                    egui::vec2(-r, -r),
+                ];
+                let sub = ((2.0 * r / 1.35).ceil() as usize).clamp(2, 6);
+                for i in 0..4 {
+                    let a = verts[i];
+                    let b = verts[(i + 1) % 4];
+                    for s in 0..sub {
+                        let t = s as f32 / sub as f32;
+                        offsets.push(a + (b - a) * t);
+                    }
+                }
+            }
+            // Round (default): isotropic circular ring with >= 8 taps (multiple of 4 so
+            // both cardinal and 45° diagonal directions are always symmetrically sampled).
+            _ => {
+                let raw_taps = (std::f32::consts::TAU * r / 1.15).ceil() as usize;
+                let taps = ((raw_taps + 3) / 4 * 4).clamp(8, 24);
+                for k in 0..taps {
+                    let a = std::f32::consts::TAU * k as f32 / taps as f32;
+                    offsets.push(egui::vec2(a.cos() * r, a.sin() * r));
+                }
+            }
+        }
+    }
+    (offsets, rings)
+}
+
+/// Scales per-tap premultiplied alpha for translucent text strokes so overlapping taps across
+/// rings approximate the target stroke transparency without dark opaque seams.
+pub(super) fn text_stroke_tap_color(c: Color32, ring_count: usize) -> Color32 {
+    if c.a() == 255 || c.a() == 0 {
+        return c;
+    }
+    let a_norm = c.a() as f32 / 255.0;
+    let eff_overlap = (3.0 + 1.5 * ring_count.saturating_sub(1) as f32).min(6.5);
+    let per_tap = 1.0 - (1.0 - a_norm).powf(1.0 / eff_overlap);
+    let scale = per_tap / a_norm;
+    Color32::from_rgba_premultiplied(
+        ((c.r() as f32 * scale).round() as u32).min(255) as u8,
+        ((c.g() as f32 * scale).round() as u32).min(255) as u8,
+        ((c.b() as f32 * scale).round() as u32).min(255) as u8,
+        (per_tap * 255.0).round().clamp(1.0, 255.0) as u8,
+    )
+}
+
 impl Walk<'_, '_> {
     /// rostudio extension (not Studio): Roblox's chat input bar only takes
     /// clicks on its one-line TextBox, a thin strip inside the pill's
@@ -2661,11 +2756,20 @@ impl Walk<'_, '_> {
         if me.alpha > 1e-4 && bg_t < 1.0 && rect.width() > 0.0 && rect.height() > 0.0 {
             let a = (1.0 - bg_t) * me.alpha;
             let tint = me.tint;
-            // When an opaque outer UIStroke borders the fill, extend the fill under the stroke's
+            // When an opaque flush Outer UIStroke borders the fill, extend the fill under the stroke's
             // inner AA edge by half a pixel so the backdrop never bleeds through the seam.
             let seam_overlap = match border_stroke {
-                Some((_, th, st)) if st <= 0.01 && (has_corner || !me.aff.is_id()) => {
-                    (0.5 * feather).min(th * 0.5)
+                Some((s, th, st)) if st <= 0.01 && (has_corner || !me.aff.is_id()) => {
+                    let bsp = enum_u32(d.prop(s, "BorderStrokePosition")).unwrap_or(0);
+                    let bo = udim(d, s, "BorderOffset");
+                    let bo_px = bo[0] * rect.width().min(rect.height()) + bo[1] * me.scale;
+                    let has_stroke_grad = child_of_class(d, s, "UIGradient")
+                        .is_some_and(|g| boolp(d, g, "Enabled", true));
+                    if bsp == 0 && bo_px.abs() <= 0.01 && !has_stroke_grad {
+                        (0.5 * feather).min(th * 0.5)
+                    } else {
+                        0.0
+                    }
                 }
                 _ => 0.0,
             };
@@ -2790,7 +2894,8 @@ impl Walk<'_, '_> {
                 let stroke_feather = if has_corner || !me.aff.is_id() || th < 1.0 || line_join != 2 { feather } else { 0.0 };
                 let mesh = match child_of_class(d, s, "UIGradient").filter(|g| boolp(d, *g, "Enabled", true)) {
                     Some(g) => {
-                        let gl = GradLut::new(d, g, rect);
+                        let grad_rect = rect.expand((pos_offset + th * 0.5).max(0.0));
+                        let gl = GradLut::new(d, g, grad_rect);
                         stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, true, &|p| gl.tint(p, c))
                     }
                     None => stroke_rounded_aa_mesh_at(rect, corner, th, pos_offset, line_join, stroke_feather, false, &|_| c),
@@ -4132,6 +4237,7 @@ impl Walk<'_, '_> {
         let mut base_stroke_rgb = [0.0f32, 0.0, 0.0];
         let mut base_stroke_st = 1.0f32;
         let mut outline_grad: Option<GradLut> = None;
+        let mut outline_line_join: u32 = 0;
         let stroke_t = num(d, r, "TextStrokeTransparency", 1.0);
         if stroke_t < 1.0 {
             let raw_ts = color(d, r, "TextStrokeColor3", [0.0, 0.0, 0.0]);
@@ -4146,14 +4252,19 @@ impl Walk<'_, '_> {
             ));
         }
         if let Some(s) = ui_stroke {
+            // In Roblox Studio, an enabled Contextual UIStroke completely replaces legacy
+            // TextStrokeTransparency even when Thickness == 0 or Transparency == 1.
+            outline = None;
+            outline_grad = None;
+            outline_line_join = enum_u32(d.prop(s, "LineJoinMode")).unwrap_or(0);
             let sizing = enum_u32(d.prop(s, "StrokeSizingMode")).unwrap_or(0);
             let raw_th = num(d, s, "Thickness", 1.0);
             let th = if sizing == 1 { raw_th * size } else { raw_th * me.scale };
             let st = num(d, s, "Transparency", 0.0);
+            let raw_sc = color(d, s, "Color", [0.0, 0.0, 0.0]);
+            base_stroke_rgb = [raw_sc[0] * me.tint[0], raw_sc[1] * me.tint[1], raw_sc[2] * me.tint[2]];
+            base_stroke_st = st;
             if th > 0.0 && st < 1.0 {
-                let raw_sc = color(d, s, "Color", [0.0, 0.0, 0.0]);
-                base_stroke_rgb = [raw_sc[0] * me.tint[0], raw_sc[1] * me.tint[1], raw_sc[2] * me.tint[2]];
-                base_stroke_st = st;
                 // Per Roblox docs, UIStroke.Transparency is independent of TextTransparency.
                 outline = Some((
                     th,
@@ -4276,78 +4387,46 @@ impl Walk<'_, '_> {
                     }
                 }
                 let g = Arc::new(g);
-                for k in 0..8 {
-                    let a = std::f32::consts::TAU * k as f32 / 8.0;
-                    let at = pos + egui::vec2(a.cos(), a.sin()) * th;
+                let ppp = self.ctx.pixels_per_point().max(1.0);
+                let eff_th = effective_text_stroke_radius(th, ppp);
+                let (offsets, _) = text_stroke_offsets(eff_th, outline_line_join);
+                for off in offsets {
+                    let at = pos + off;
                     self.push(Shape::Text(TextShape::new(at, g.clone(), Color32::WHITE)), &text_down);
                 }
             }
         } else if let Some((th, c)) = outline {
-            let skip_transparent = rich
-                && runs
-                    .iter()
-                    .any(|r| r.transparency.is_some_and(|t| t >= 1.0) || r.stroke_transparency.is_some_and(|t| t >= 1.0));
-            let has_color_glyphs = galley
-                .rows
-                .iter()
-                .any(|pr| !pr.row.visuals.color_glyph_vertex_starts.is_empty());
-            let tinted = if outline_grad.is_some() || skip_transparent || has_color_glyphs {
-                Some(recolor_galley(&galley, pos, Some(Color32::TRANSPARENT), |p, orig| {
-                    if skip_transparent && orig.a() == 0 {
-                        Color32::TRANSPARENT
-                    } else if let Some(gl) = &outline_grad {
-                        gl.tint(p, c)
-                    } else {
-                        c
-                    }
-                }))
-            } else {
-                None
-            };
             // When text fill is completely transparent (TextTransparency >= 1.0, non-rich),
             // do not draw solid multi-tap copies of the hidden text over the viewport.
             let text_hidden = tt >= 1.0 - 1e-4 && !rich;
-            if text_hidden {
-                // Skip solid stroke taps for fully hidden text labels.
-            } else {
-            // Compensate for glyph atlas AA bloom so thin text strokes (e.g. Thickness=1 on 14pt Android text)
-            // stay crisp instead of fusing letters into a solid blob.
-            let ppp = self.ctx.pixels_per_point().max(1.0);
-            let eff_th = (th - 0.35 / ppp).max(0.25 / ppp);
-            let tap_count: usize = if cfg!(target_os = "android") {
-                4
-            } else if th <= 0.85 {
-                4
-            } else if th <= 1.75 {
-                8
-            } else {
-                12
-            };
-            let tap_c = if c.a() < 255 && c.a() > 0 {
-                let a_norm = c.a() as f32 / 255.0;
-                let per_tap = 1.0 - (1.0 - a_norm).powf(1.0 / 3.0);
-                let scale = per_tap / a_norm;
-                Color32::from_rgba_premultiplied(
-                    ((c.r() as f32 * scale).round() as u32).min(255) as u8,
-                    ((c.g() as f32 * scale).round() as u32).min(255) as u8,
-                    ((c.b() as f32 * scale).round() as u32).min(255) as u8,
-                    (per_tap * 255.0).round().clamp(1.0, 255.0) as u8,
-                )
-            } else {
-                c
-            };
-            let rings: usize = if cfg!(target_os = "android") {
-                1
-            } else if th > 1.75 {
-                2
-            } else {
-                1
-            };
-            for ring in 1..=rings {
-                let r_rad = eff_th * (ring as f32 / rings as f32);
-                for k in 0..tap_count {
-                    let a = std::f32::consts::TAU * k as f32 / tap_count as f32;
-                    let at = pos + egui::vec2(a.cos(), a.sin()) * r_rad;
+            if !text_hidden {
+                let ppp = self.ctx.pixels_per_point().max(1.0);
+                let eff_th = effective_text_stroke_radius(th, ppp);
+                let (offsets, ring_count) = text_stroke_offsets(eff_th, outline_line_join);
+                let tap_c = text_stroke_tap_color(c, ring_count);
+                let skip_transparent = rich
+                    && runs
+                        .iter()
+                        .any(|r| r.transparency.is_some_and(|t| t >= 1.0) || r.stroke_transparency.is_some_and(|t| t >= 1.0));
+                let has_color_glyphs = galley
+                    .rows
+                    .iter()
+                    .any(|pr| !pr.row.visuals.color_glyph_vertex_starts.is_empty());
+                let tinted = if outline_grad.is_some() || skip_transparent || has_color_glyphs {
+                    Some(recolor_galley(&galley, pos, Some(Color32::TRANSPARENT), |p, orig| {
+                        if skip_transparent && orig.a() == 0 {
+                            Color32::TRANSPARENT
+                        } else if let Some(gl) = &outline_grad {
+                            gl.tint(p, tap_c)
+                        } else {
+                            tap_c
+                        }
+                    }))
+                } else {
+                    None
+                };
+                for off in offsets {
+                    let at = pos + off;
                     let ts = match &tinted {
                         Some(g) => TextShape::new(at, g.clone(), tap_c),
                         None => {
@@ -4358,7 +4437,6 @@ impl Walk<'_, '_> {
                     };
                     self.push(Shape::Text(ts), &text_down);
                 }
-            }
             }
         }
         // UIShadow with Mode = Text (enum 1): sorted by ZIndex, with Offset + BlurRadius.
@@ -6306,6 +6384,301 @@ mod layout_tests {
                 // or frosted quad with keep * 0.45 on android. Either way blue < green and alpha <= 128.
                 assert!(c.a() <= 128 && c.a() > 0, "expected attenuated alpha, got {:?}", c);
                 assert!(c.b() < c.g(), "expected CanvasGroup * UIBlur tint attenuation on blue channel, got {:?}", c);
+            }
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn uistroke_text_sampling_smoothness_joins_and_alpha() {
+        // 1. Even thin 1px Round strokes must have >= 8 taps including 45° diagonals (never cardinal-only 4 taps).
+        let (offs_1, rings_1) = text_stroke_offsets(1.0, 0);
+        assert_eq!(rings_1, 1);
+        assert!(offs_1.len() >= 8, "expected >= 8 taps for 1px stroke, got {}", offs_1.len());
+        assert!(
+            offs_1.iter().any(|v| v.x.abs() > 0.5 && v.y.abs() > 0.5),
+            "1px Round stroke must sample diagonals, not only cardinal axes"
+        );
+
+        // 2. Thick strokes (e.g. 3px, 5px) must use multi-ring fill with tight outer chord spacing.
+        let (offs_3, rings_3) = text_stroke_offsets(3.0, 0);
+        assert!(rings_3 >= 3, "3px stroke should use >= 3 concentric rings, got {rings_3}");
+        let outer_3: Vec<egui::Vec2> = offs_3
+            .iter()
+            .copied()
+            .filter(|v| (v.length() - 3.0).abs() < 0.05)
+            .collect();
+        assert!(outer_3.len() >= 16, "3px outer ring should have >= 16 taps, got {}", outer_3.len());
+        let max_chord_3 = outer_3
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length())
+            .fold(0.0f32, f32::max);
+        assert!(max_chord_3 <= 1.25, "outer chord spacing too coarse: {max_chord_3}");
+
+        // 3. LineJoinMode: Bevel (1) stays within octagon, Miter (2) reaches exact (±r, ±r) corners.
+        let (offs_bevel, _) = text_stroke_offsets(3.0, 1);
+        let (offs_miter, _) = text_stroke_offsets(3.0, 2);
+        let corner = egui::vec2(3.0, 3.0);
+        assert!(
+            offs_miter.iter().any(|v| (*v - corner).length() < 1e-3),
+            "Miter text stroke must reach exact square corner (+r, +r)"
+        );
+        assert!(
+            offs_bevel.iter().all(|v| (*v - corner).length() > 1.0),
+            "Bevel text stroke must chamfer corners away from (+r, +r)"
+        );
+
+        // 4. Translucent tap alpha attenuation scales cleanly with ring count and preserves 0/255.
+        assert_eq!(text_stroke_tap_color(Color32::WHITE, 3), Color32::WHITE);
+        assert_eq!(text_stroke_tap_color(Color32::TRANSPARENT, 3), Color32::TRANSPARENT);
+        let half = rgba([1.0, 0.5, 0.25], 0.5);
+        let tap_1 = text_stroke_tap_color(half, 1);
+        let tap_3 = text_stroke_tap_color(half, 3);
+        assert!(tap_1.a() < half.a() && tap_1.a() > 0);
+        assert!(tap_3.a() < tap_1.a() && tap_3.a() > 0);
+    }
+
+    #[test]
+    fn uistroke_text_precedence_apply_mode_and_gradient() {
+        use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint, NumberSequence, NumberSequenceKeypoint};
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let parent = doc.dom.insert(root, InstanceBuilder::new("Frame"));
+
+        // Label 1: Contextual UIStroke (Enabled=true, Thickness=3) + UIGradient + Transparency=0.5.
+        let lbl_ctx = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Size", UDim2::new(UDim::new(0.0, 160), UDim::new(0.0, 40)))
+                .with_property("BackgroundTransparency", 1.0f32)
+                .with_property("Text", "aometext".to_string())
+                .with_property("TextSize", 24.0f32)
+                .with_property("TextColor3", Color3::new(1.0, 1.0, 1.0)),
+        );
+        let s_ctx = doc.dom.insert(
+            lbl_ctx,
+            InstanceBuilder::new("UIStroke")
+                .with_property("Enabled", true)
+                .with_property("ApplyStrokeMode", Enum::from_u32(0))
+                .with_property("Thickness", 3.0f32)
+                .with_property("Transparency", 0.5f32)
+                .with_property("Color", Color3::new(1.0, 1.0, 1.0)),
+        );
+        doc.dom.insert(
+            s_ctx,
+            InstanceBuilder::new("UIGradient")
+                .with_property("Enabled", true)
+                .with_property(
+                    "Color",
+                    ColorSequence {
+                        keypoints: vec![
+                            ColorSequenceKeypoint::new(0.0, Color3::new(1.0, 0.0, 0.0)),
+                            ColorSequenceKeypoint::new(1.0, Color3::new(0.0, 0.0, 1.0)),
+                        ],
+                    },
+                )
+                .with_property(
+                    "Transparency",
+                    NumberSequence {
+                        keypoints: vec![
+                            NumberSequenceKeypoint::new(0.0, 0.0, 0.0),
+                            NumberSequenceKeypoint::new(1.0, 0.0, 0.0),
+                        ],
+                    },
+                ),
+        );
+
+        // Label 2: Contextual UIStroke with Transparency=1.0 MUST override legacy TextStrokeTransparency=0.0.
+        let lbl_override = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 50)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 160), UDim::new(0.0, 40)))
+                .with_property("BackgroundTransparency", 1.0f32)
+                .with_property("Text", "override".to_string())
+                .with_property("TextSize", 20.0f32)
+                .with_property("TextStrokeTransparency", 0.0f32),
+        );
+        doc.dom.insert(
+            lbl_override,
+            InstanceBuilder::new("UIStroke")
+                .with_property("Enabled", true)
+                .with_property("ApplyStrokeMode", Enum::from_u32(0))
+                .with_property("Thickness", 2.0f32)
+                .with_property("Transparency", 1.0f32),
+        );
+
+        // Label 3: ApplyStrokeMode::Border (1) on TextLabel strokes the box, NOT the text.
+        let lbl_border = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("TextLabel")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 100)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 160), UDim::new(0.0, 40)))
+                .with_property("BackgroundTransparency", 1.0f32)
+                .with_property("Text", "bordered".to_string())
+                .with_property("TextSize", 20.0f32),
+        );
+        doc.dom.insert(
+            lbl_border,
+            InstanceBuilder::new("UIStroke")
+                .with_property("Enabled", true)
+                .with_property("ApplyStrokeMode", Enum::from_u32(1))
+                .with_property("Thickness", 3.0f32)
+                .with_property("Color", Color3::new(0.0, 0.0, 0.0)),
+        );
+
+        // Frame with UICorner + UIStroke + UIGradient + ClipsDescendants=true: own outward stroke is NOT clipped.
+        let frm = doc.dom.insert(
+            parent,
+            InstanceBuilder::new("Frame")
+                .with_property("Position", UDim2::new(UDim::new(0.0, 20), UDim::new(0.0, 160)))
+                .with_property("Size", UDim2::new(UDim::new(0.0, 120), UDim::new(0.0, 32)))
+                .with_property("BackgroundColor3", Color3::new(0.2, 0.2, 0.2))
+                .with_property("ClipsDescendants", true),
+        );
+        doc.dom.insert(
+            frm,
+            InstanceBuilder::new("UICorner").with_property("CornerRadius", UDim::new(0.0, 8)),
+        );
+        let s_frm = doc.dom.insert(
+            frm,
+            InstanceBuilder::new("UIStroke")
+                .with_property("Enabled", true)
+                .with_property("Thickness", 4.0f32)
+                .with_property("Color", Color3::new(1.0, 1.0, 1.0)),
+        );
+        doc.dom.insert(
+            s_frm,
+            InstanceBuilder::new("UIGradient")
+                .with_property("Enabled", true)
+                .with_property(
+                    "Color",
+                    ColorSequence {
+                        keypoints: vec![
+                            ColorSequenceKeypoint::new(0.0, Color3::new(1.0, 0.0, 0.0)),
+                            ColorSequenceKeypoint::new(1.0, Color3::new(0.0, 1.0, 0.0)),
+                        ],
+                    },
+                ),
+        );
+
+        let ctx = egui::Context::default();
+        let mut gui = Gui::default();
+        let cam = Camera::default();
+        let mut store = AssetStore::default();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 240.0));
+        let mut input = DrawIn {
+            render_state: None,
+            doc: &doc,
+            cam: &cam,
+            rect,
+            store: &mut store,
+            doc_dir: None,
+            playing: false,
+            fixed_step: true,
+            roots: Default::default(),
+        };
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let mut walk = Walk {
+                gui: &mut gui,
+                ctx,
+                input: &mut input,
+                items: Vec::new(),
+                hits: Vec::new(),
+                seq: 0,
+                boxes: Vec::new(),
+                global_z: false,
+                abs_offset: [0.0; 2],
+                screen: Some(Pos2::ZERO),
+                cur: Ref::none(),
+                rec: Vec::new(),
+                replaying: 0,
+                table_cells: HashMap::new(),
+            };
+            walk.children(
+                parent,
+                rect,
+                Down {
+                    clip: rect,
+                    aff: Aff::ID,
+                    alpha: 1.0,
+                    tint: [1.0; 3],
+                    scale: 1.0,
+                    z: 0,
+                    turn: 0.0,
+                    interactable: true,
+                    scroll_ancestor: None,
+                },
+            );
+
+            // Label 1: Contextual stroke emits multi-ring taps (> 10 TextShapes) + 1 fill, 0 meshes,
+            // and the translucent gradient stroke taps have attenuated alpha (< 128, not full 128).
+            let ctx_texts: Vec<&TextShape> = walk
+                .items
+                .iter()
+                .filter(|it| it.by == lbl_ctx)
+                .filter_map(|it| match &it.shape {
+                    Shape::Text(ts) => Some(ts),
+                    _ => None,
+                })
+                .collect();
+            let ctx_meshes = walk
+                .items
+                .iter()
+                .filter(|it| it.by == lbl_ctx && matches!(it.shape, Shape::Mesh(_)))
+                .count();
+            assert_eq!(ctx_meshes, 0, "Contextual TextLabel UIStroke must not draw a border mesh");
+            assert!(ctx_texts.len() > 20, "3px Contextual text UIStroke should emit multi-ring taps, got {}", ctx_texts.len());
+            // First stroke tap's galley vertices should have attenuated alpha (much less than 128 for 0.5 transparency).
+            let tap_max_a = ctx_texts[0]
+                .galley
+                .rows
+                .iter()
+                .flat_map(|r| r.row.visuals.mesh.vertices.iter().map(|v| v.color.a()))
+                .max()
+                .unwrap_or(0);
+            assert!(
+                tap_max_a > 0 && tap_max_a < 90,
+                "translucent gradient text stroke tap must attenuate vertex alpha, got max_a={tap_max_a}"
+            );
+
+            // Label 2: Contextual UIStroke (Transparency=1.0) suppresses legacy TextStrokeTransparency=0.0 -> only 1 fill text.
+            let ov_texts = walk
+                .items
+                .iter()
+                .filter(|it| it.by == lbl_override && matches!(it.shape, Shape::Text(_)))
+                .count();
+            assert_eq!(ov_texts, 1, "enabled Contextual UIStroke with Transparency=1 must suppress TextStrokeTransparency");
+
+            // Label 3: ApplyStrokeMode::Border on TextLabel -> 1 border mesh + 1 text fill (no text outline taps).
+            let bd_meshes = walk
+                .items
+                .iter()
+                .filter(|it| it.by == lbl_border && matches!(it.shape, Shape::Mesh(_)))
+                .count();
+            let bd_texts = walk
+                .items
+                .iter()
+                .filter(|it| it.by == lbl_border && matches!(it.shape, Shape::Text(_)))
+                .count();
+            assert_eq!(bd_meshes, 1, "Border-mode UIStroke on TextLabel must draw 1 border mesh");
+            assert_eq!(bd_texts, 1, "Border-mode UIStroke on TextLabel must not outline the text");
+
+            // Frame: fill mesh + outward border UIStroke mesh, NOT clipped to Frame's own rect despite ClipsDescendants=true.
+            let frm_items: Vec<&Item> = walk.items.iter().filter(|it| it.by == frm).collect();
+            assert_eq!(frm_items.len(), 2, "Frame should emit fill mesh + UIStroke mesh");
+            assert_eq!(frm_items[1].clip, rect, "Frame's own outward UIStroke must not be clipped by its own ClipsDescendants");
+            if let Shape::Mesh(stroke_mesh) = &frm_items[1].shape {
+                assert!(stroke_mesh.is_valid());
+                let min_x = stroke_mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+                assert!(min_x < 17.0, "Outer 4px UIStroke on Frame at x=20 must expand outward past x=16, got min_x={min_x}");
+                // Gradient on UIStroke should vary from red-ish on left to green-ish on right.
+                let has_red = stroke_mesh.vertices.iter().any(|v| v.color.r() > 180 && v.color.g() < 80);
+                let has_green = stroke_mesh.vertices.iter().any(|v| v.color.g() > 180 && v.color.r() < 80);
+                assert!(has_red && has_green, "UIStroke child UIGradient should tint border mesh across its span");
+            } else {
+                panic!("expected Shape::Mesh for Frame UIStroke");
             }
         });
         out.textures_delta.clear();

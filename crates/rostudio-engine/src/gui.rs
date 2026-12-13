@@ -1088,17 +1088,7 @@ fn quarter_arc(n: usize) -> &'static [(f32, f32)] {
 
 /// Number of arc segments per quadrant for corner radius `r` (keeps chord sagitta < ~0.12 px).
 fn corner_segments(r: f32) -> usize {
-    if cfg!(target_os = "android") {
-        if r <= 4.0 {
-            3
-        } else if r <= 12.0 {
-            5
-        } else if r <= 32.0 {
-            8
-        } else {
-            12
-        }
-    } else if r <= 2.0 {
+    if r <= 2.0 {
         4
     } else if r <= 6.0 {
         8
@@ -1342,7 +1332,13 @@ fn stroke_rounded_aa_mesh(
 }
 
 /// Anti-aliased closed stroke supporting per-corner radii, `LineJoinMode` (0 = Round, 1 = Bevel, 2 = Miter),
+/// `BorderStrokePosition` (`pos_offset` = +th/2 Outer, 0 Center, -th/2 Inner, plus BorderOffset),
 /// and optional edge subdivision for smooth `UIGradient` evaluation on straight segments.
+///
+/// Uses independent inner and outer boundaries so concentric `UICorner` radii stay exact
+/// (`outer_r = c + outer_expand`, `inner_r = (c + inner_expand).max(0)`), sharp inner corners
+/// never fold or invert AA fringes, `Round`/`Bevel` joins work identically in `Outer` and `Center`
+/// modes, and thick `Inner` strokes collapse cleanly to a filled rounded rect.
 fn stroke_rounded_aa_mesh_at(
     rect: Rect,
     corner: Option<[f32; 4]>,
@@ -1357,81 +1353,258 @@ fn stroke_rounded_aa_mesh_at(
     if thickness <= 0.0 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return m;
     }
-    let clamped = corner.map(|c| clamp_radii(rect, c)).unwrap_or([0.0; 4]);
-    let mid_rect = rect.expand(pos_offset);
-    if mid_rect.width() <= 0.0 || mid_rect.height() <= 0.0 {
+    let half_th = thickness * 0.5;
+    let outer_expand = pos_offset + half_th;
+    let inner_expand = pos_offset - half_th;
+    let outer_rect = rect.expand(outer_expand);
+    let inner_rect = rect.expand(inner_expand);
+    if outer_rect.width() <= 0.0 || outer_rect.height() <= 0.0 {
         return m;
     }
-    let mid_r = clamped.map(|c| {
-        if c >= 0.5 {
-            (c + pos_offset).max(0.0)
-        } else if line_join == 0 && pos_offset > 0.5 {
-            // Round join on sharp corners curves outward by pos_offset.
-            pos_offset
+
+    let base_r = corner.map(|c| clamp_radii(rect, c)).unwrap_or([0.0; 4]);
+    let mut outer_r = [0.0f32; 4];
+    let mut inner_r = [0.0f32; 4];
+    for i in 0..4 {
+        if base_r[i] >= 0.5 {
+            outer_r[i] = (base_r[i] + outer_expand).max(0.0);
+            inner_r[i] = (base_r[i] + inner_expand).max(0.0);
+        } else if line_join == 0 && outer_expand > 0.5 {
+            // Round join on sharp frame corners curves outward by outer_expand while keeping inner corner sharp.
+            outer_r[i] = outer_expand;
+            inner_r[i] = 0.0;
         } else {
-            0.0
+            outer_r[i] = 0.0;
+            inner_r[i] = 0.0;
         }
-    });
-    let mut path = if line_join == 1 && mid_r.iter().all(|v| *v < 0.5) && pos_offset > 0.5 {
-        // Bevel join on sharp outer corners: 8-point chamfered octagon.
-        let bev = pos_offset.min(mid_rect.width() * 0.5).min(mid_rect.height() * 0.5);
-        let (l, t, ri, b) = (mid_rect.left(), mid_rect.top(), mid_rect.right(), mid_rect.bottom());
-        let d = std::f32::consts::FRAC_1_SQRT_2;
-        vec![
-            (Pos2::new(l, t + bev), egui::vec2(-1.0, 0.0)),
-            (Pos2::new(l + bev, t), egui::vec2(0.0, -1.0)),
-            (Pos2::new(ri - bev, t), egui::vec2(0.0, -1.0)),
-            (Pos2::new(ri, t + bev), egui::vec2(1.0, 0.0)),
-            (Pos2::new(ri, b - bev), egui::vec2(1.0, 0.0)),
-            (Pos2::new(ri - bev, b), egui::vec2(0.0, 1.0)),
-            (Pos2::new(l + bev, b), egui::vec2(0.0, 1.0)),
-            (Pos2::new(l, b - bev), egui::vec2(-1.0, 0.0)),
-        ]
-    } else {
-        rounded_path_4(mid_rect, mid_r)
+    }
+    outer_r = clamp_radii(outer_rect, outer_r);
+
+    // If the inner hole collapsed (e.g. thick Inner stroke), fill the outer rounded rect cleanly.
+    if inner_rect.width() <= 0.0 || inner_rect.height() <= 0.0 {
+        return fill_rounded_aa_mesh(
+            outer_rect,
+            outer_r,
+            feather,
+            None,
+            egui::TextureId::default(),
+            col,
+            subdivide_edges,
+        );
+    }
+    inner_r = clamp_radii(inner_rect, inner_r);
+
+    #[derive(Clone, Copy)]
+    struct StrokeSample {
+        p_in: Pos2,
+        n_in: egui::Vec2,
+        p_out: Pos2,
+        n_out: egui::Vec2,
+        in_max_shrink: f32,
+    }
+
+    let (ol, ot, ori, ob) = (outer_rect.left(), outer_rect.top(), outer_rect.right(), outer_rect.bottom());
+    let (il, it, iri, ib) = (inner_rect.left(), inner_rect.top(), inner_rect.right(), inner_rect.bottom());
+    let out_corners = [
+        Pos2::new(ol, ot),
+        Pos2::new(ori, ot),
+        Pos2::new(ori, ob),
+        Pos2::new(ol, ob),
+    ];
+    let in_corners = [
+        Pos2::new(il, it),
+        Pos2::new(iri, it),
+        Pos2::new(iri, ib),
+        Pos2::new(il, ib),
+    ];
+    let miter_dirs = [
+        egui::vec2(-1.0, -1.0),
+        egui::vec2(1.0, -1.0),
+        egui::vec2(1.0, 1.0),
+        egui::vec2(-1.0, 1.0),
+    ];
+    let in_limit = inner_rect.width().min(inner_rect.height()) * 0.5;
+    let mut samples: Vec<StrokeSample> = Vec::with_capacity(64);
+    let push_sample = |buf: &mut Vec<StrokeSample>, s: StrokeSample| {
+        if let Some(last) = buf.last() {
+            if (last.p_out - s.p_out).length_sq() < 1e-4 && (last.p_in - s.p_in).length_sq() < 1e-4 {
+                return;
+            }
+        }
+        buf.push(s);
     };
-    if subdivide_edges && path.len() >= 4 {
-        let mut sub = Vec::with_capacity(path.len() * 4);
-        let len = path.len();
+
+    for q in 0..4 {
+        let or = outer_r[q];
+        let ir = inner_r[q];
+        if or >= 0.5 {
+            let n_seg = corner_segments(or);
+            let c_out = match q {
+                0 => Pos2::new(ol + or, ot + or),
+                1 => Pos2::new(ori - or, ot + or),
+                2 => Pos2::new(ori - or, ob - or),
+                _ => Pos2::new(ol + or, ob - or),
+            };
+            let c_in = match q {
+                0 => Pos2::new(il + ir, it + ir),
+                1 => Pos2::new(iri - ir, it + ir),
+                2 => Pos2::new(iri - ir, ib - ir),
+                _ => Pos2::new(il + ir, ib - ir),
+            };
+            for &(co, si) in quarter_arc(n_seg) {
+                let norm = match q {
+                    0 => egui::vec2(-co, -si),
+                    1 => egui::vec2(si, -co),
+                    2 => egui::vec2(co, si),
+                    _ => egui::vec2(-si, co),
+                };
+                let p_out = c_out + norm * or;
+                let (p_in, n_in, in_max_shrink) = if ir >= 0.5 {
+                    (c_in + norm * ir, norm, ir.min(in_limit))
+                } else {
+                    (in_corners[q], miter_dirs[q], in_limit)
+                };
+                push_sample(
+                    &mut samples,
+                    StrokeSample {
+                        p_in,
+                        n_in,
+                        p_out,
+                        n_out: norm,
+                        in_max_shrink,
+                    },
+                );
+            }
+        } else if line_join == 1 && outer_expand > 0.5 {
+            // Bevel join on sharp corners: 45° chamfer on outer corner, sharp inner corner.
+            let bev = outer_expand
+                .min(outer_rect.width() * 0.5)
+                .min(outer_rect.height() * 0.5);
+            let (p_a, n_a, p_b, n_b) = match q {
+                0 => (
+                    Pos2::new(ol, ot + bev),
+                    egui::vec2(-1.0, 0.0),
+                    Pos2::new(ol + bev, ot),
+                    egui::vec2(0.0, -1.0),
+                ),
+                1 => (
+                    Pos2::new(ori - bev, ot),
+                    egui::vec2(0.0, -1.0),
+                    Pos2::new(ori, ot + bev),
+                    egui::vec2(1.0, 0.0),
+                ),
+                2 => (
+                    Pos2::new(ori, ob - bev),
+                    egui::vec2(1.0, 0.0),
+                    Pos2::new(ori - bev, ob),
+                    egui::vec2(0.0, 1.0),
+                ),
+                _ => (
+                    Pos2::new(ol + bev, ob),
+                    egui::vec2(0.0, 1.0),
+                    Pos2::new(ol, ob - bev),
+                    egui::vec2(-1.0, 0.0),
+                ),
+            };
+            push_sample(
+                &mut samples,
+                StrokeSample {
+                    p_in: in_corners[q],
+                    n_in: miter_dirs[q],
+                    p_out: p_a,
+                    n_out: n_a,
+                    in_max_shrink: in_limit,
+                },
+            );
+            push_sample(
+                &mut samples,
+                StrokeSample {
+                    p_in: in_corners[q],
+                    n_in: miter_dirs[q],
+                    p_out: p_b,
+                    n_out: n_b,
+                    in_max_shrink: in_limit,
+                },
+            );
+        } else {
+            // Miter join (or Inner stroke on sharp corner).
+            push_sample(
+                &mut samples,
+                StrokeSample {
+                    p_in: in_corners[q],
+                    n_in: miter_dirs[q],
+                    p_out: out_corners[q],
+                    n_out: miter_dirs[q],
+                    in_max_shrink: in_limit,
+                },
+            );
+        }
+    }
+
+    if samples.len() > 2 {
+        let first = samples[0];
+        let last = *samples.last().unwrap();
+        if (first.p_out - last.p_out).length_sq() < 1e-4 && (first.p_in - last.p_in).length_sq() < 1e-4 {
+            samples.pop();
+        }
+    }
+
+    if subdivide_edges && samples.len() >= 4 {
+        let mut sub = Vec::with_capacity(samples.len() * 4);
+        let len = samples.len();
         for i in 0..len {
-            let (p0, n0) = path[i];
-            let (p1, n1) = path[(i + 1) % len];
-            sub.push((p0, n0));
-            let seg = (p1 - p0).length();
+            let s0 = samples[i];
+            let s1 = samples[(i + 1) % len];
+            sub.push(s0);
+            let seg = (s1.p_out - s0.p_out).length();
             if seg > 24.0 {
                 let steps = ((seg / 24.0).ceil() as usize).clamp(2, 12);
-                let edge_n = {
-                    let e = (p1 - p0) / seg;
-                    egui::vec2(e.y, -e.x)
-                };
+                let e = (s1.p_out - s0.p_out) / seg;
+                let edge_n = egui::vec2(e.y, -e.x);
                 for k in 1..steps {
                     let t = k as f32 / steps as f32;
-                    let p = Pos2::new(p0.x + (p1.x - p0.x) * t, p0.y + (p1.y - p0.y) * t);
-                    sub.push((p, edge_n));
+                    let p_in = Pos2::new(
+                        s0.p_in.x + (s1.p_in.x - s0.p_in.x) * t,
+                        s0.p_in.y + (s1.p_in.y - s0.p_in.y) * t,
+                    );
+                    let p_out = Pos2::new(
+                        s0.p_out.x + (s1.p_out.x - s0.p_out.x) * t,
+                        s0.p_out.y + (s1.p_out.y - s0.p_out.y) * t,
+                    );
+                    sub.push(StrokeSample {
+                        p_in,
+                        n_in: edge_n,
+                        p_out,
+                        n_out: edge_n,
+                        in_max_shrink: in_limit,
+                    });
                 }
             }
         }
-        path = sub;
+        samples = sub;
     }
-    let n = path.len();
+
+    let n = samples.len();
     if n < 3 {
         return m;
     }
     let nu = n as u32;
-    let half_th = thickness * 0.5;
-    let half_f = 0.5 * feather.max(0.0);
+    let f = feather.max(0.0);
+    let half_f = 0.5 * f;
 
-    if feather > 0.0 && thickness <= feather {
-        // Sub-pixel thin stroke: fade opacity linearly instead of collapsing geometry.
-        let opacity = (thickness / feather).clamp(0.0, 1.0);
+    if f > 0.0 && thickness < f {
+        // Sub-pixel thin stroke: fade opacity linearly with a 1-feather AA band.
+        let opacity = (thickness / f).clamp(0.0, 1.0);
         m.vertices.reserve(3 * n);
         m.indices.reserve(12 * n);
-        for &(p, normal) in &path {
-            let p_in = p - normal * feather;
-            let p_out = p + normal * feather;
-            let c = col(p).gamma_multiply(opacity);
+        for s in &samples {
+            let p_mid = Pos2::new((s.p_in.x + s.p_out.x) * 0.5, (s.p_in.y + s.p_out.y) * 0.5);
+            let in_d = f.min(s.in_max_shrink + half_th);
+            let p_in = p_mid - s.n_in * in_d;
+            let p_out = p_mid + s.n_out * f;
+            let c = col(p_mid).gamma_multiply(opacity);
             m.vertices.push(Vertex { pos: p_in, uv: egui::epaint::WHITE_UV, color: Color32::TRANSPARENT });
-            m.vertices.push(Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: c });
+            m.vertices.push(Vertex { pos: p_mid, uv: egui::epaint::WHITE_UV, color: c });
             m.vertices.push(Vertex { pos: p_out, uv: egui::epaint::WHITE_UV, color: Color32::TRANSPARENT });
         }
         for i in 0..nu {
@@ -1443,15 +1616,17 @@ fn stroke_rounded_aa_mesh_at(
                 a + 1, a + 2, b + 2, a + 1, b + 2, b + 1,
             ]);
         }
-    } else if feather > 0.0 {
+    } else if f > 0.0 {
         // 4 concentric rings: inner AA -> inner solid -> outer solid -> outer AA.
+        let solid_inset = half_f.min(half_th);
         m.vertices.reserve(4 * n);
         m.indices.reserve(18 * n);
-        for &(p, normal) in &path {
-            let p0 = p - normal * (half_th + half_f);
-            let p1 = p - normal * (half_th - half_f);
-            let p2 = p + normal * (half_th - half_f);
-            let p3 = p + normal * (half_th + half_f);
+        for s in &samples {
+            let in_aa_d = half_f.min(s.in_max_shrink);
+            let p0 = s.p_in - s.n_in * in_aa_d;
+            let p1 = s.p_in + s.n_in * solid_inset;
+            let p2 = s.p_out - s.n_out * solid_inset;
+            let p3 = s.p_out + s.n_out * half_f;
             m.vertices.push(Vertex { pos: p0, uv: egui::epaint::WHITE_UV, color: Color32::TRANSPARENT });
             m.vertices.push(Vertex { pos: p1, uv: egui::epaint::WHITE_UV, color: col(p1) });
             m.vertices.push(Vertex { pos: p2, uv: egui::epaint::WHITE_UV, color: col(p2) });
@@ -1470,11 +1645,9 @@ fn stroke_rounded_aa_mesh_at(
     } else {
         m.vertices.reserve(2 * n);
         m.indices.reserve(6 * n);
-        for &(p, normal) in &path {
-            let p_in = p - normal * half_th;
-            let p_out = p + normal * half_th;
-            m.vertices.push(Vertex { pos: p_in, uv: egui::epaint::WHITE_UV, color: col(p_in) });
-            m.vertices.push(Vertex { pos: p_out, uv: egui::epaint::WHITE_UV, color: col(p_out) });
+        for s in &samples {
+            m.vertices.push(Vertex { pos: s.p_in, uv: egui::epaint::WHITE_UV, color: col(s.p_in) });
+            m.vertices.push(Vertex { pos: s.p_out, uv: egui::epaint::WHITE_UV, color: col(s.p_out) });
         }
         for i in 0..nu {
             let next = (i + 1) % nu;
@@ -3600,6 +3773,114 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn uistroke_border_outer_concentric_uicorner_and_line_joins() {
+        let rect = Rect::from_min_size(Pos2::new(50.0, 40.0), egui::vec2(120.0, 40.0));
+        let th = 4.0;
+        let corner_r = 10.0;
+
+        // 1. Outer stroke with UICorner: concentric outer radius = c + th = 14, inner = c = 10.
+        let outer_mesh = stroke_rounded_aa_mesh_at(
+            rect,
+            Some([corner_r; 4]),
+            th,
+            th * 0.5,
+            0,
+            0.0,
+            false,
+            &|_| Color32::WHITE,
+        );
+        assert!(outer_mesh.is_valid());
+        // Outer vertices must expand outward by exactly th and stay outside inner rect.
+        let min_x = outer_mesh.vertices.iter().map(|v| v.pos.x).fold(f32::INFINITY, f32::min);
+        let max_x = outer_mesh.vertices.iter().map(|v| v.pos.x).fold(f32::NEG_INFINITY, f32::max);
+        let min_y = outer_mesh.vertices.iter().map(|v| v.pos.y).fold(f32::INFINITY, f32::min);
+        let max_y = outer_mesh.vertices.iter().map(|v| v.pos.y).fold(f32::NEG_INFINITY, f32::max);
+        assert!((min_x - (rect.left() - th)).abs() < 1e-3);
+        assert!((max_x - (rect.right() + th)).abs() < 1e-3);
+        assert!((min_y - (rect.top() - th)).abs() < 1e-3);
+        assert!((max_y - (rect.bottom() + th)).abs() < 1e-3);
+
+        // Verify top-left arc vertices lie concentrically at radius 10 (inner) and 14 (outer)
+        // from arc center (rect.left + 10, rect.top + 10).
+        let tl_center = Pos2::new(rect.left() + corner_r, rect.top() + corner_r);
+        let mut saw_inner_arc = false;
+        let mut saw_outer_arc = false;
+        for v in &outer_mesh.vertices {
+            if v.pos.x < tl_center.x - 0.5 && v.pos.y < tl_center.y - 0.5 {
+                let d = (v.pos - tl_center).length();
+                if (d - corner_r).abs() < 0.05 {
+                    saw_inner_arc = true;
+                } else if (d - (corner_r + th)).abs() < 0.05 {
+                    saw_outer_arc = true;
+                } else {
+                    panic!("non-concentric top-left arc vertex at dist {d} (expected {corner_r} or {})", corner_r + th);
+                }
+            }
+        }
+        assert!(saw_inner_arc && saw_outer_arc, "expected concentric inner and outer arc rings");
+
+        // 2. Inner stroke thicker than UICorner (c = 3, th = 6): outer boundary must still
+        // respect UICorner (no square miter ears sticking out past the rounded frame corner).
+        let inner_mesh = stroke_rounded_aa_mesh_at(
+            rect,
+            Some([3.0; 4]),
+            6.0,
+            -3.0,
+            0,
+            1.0,
+            false,
+            &|_| Color32::WHITE,
+        );
+        assert!(inner_mesh.is_valid());
+        let tl_corner = rect.left_top();
+        assert!(
+            inner_mesh.vertices.iter().all(|v| (v.pos - tl_corner).length() > 0.35),
+            "inner stroke outer corner must stay rounded, not stick out to sharp rect corner"
+        );
+
+        // 3. Sharp rect LineJoinMode: Miter (2) vs Bevel (1) vs Round (0) in both Outer and Center modes.
+        for pos_off in [th * 0.5, 0.0] {
+            let outer_exp = pos_off + th * 0.5;
+            let miter = stroke_rounded_aa_mesh_at(rect, None, th, pos_off, 2, 0.0, false, &|_| Color32::WHITE);
+            let bevel = stroke_rounded_aa_mesh_at(rect, None, th, pos_off, 1, 0.0, false, &|_| Color32::WHITE);
+            let round = stroke_rounded_aa_mesh_at(rect, None, th, pos_off, 0, 0.0, false, &|_| Color32::WHITE);
+            assert!(miter.is_valid() && bevel.is_valid() && round.is_valid());
+            let sharp_tl = Pos2::new(rect.left() - outer_exp, rect.top() - outer_exp);
+            // Miter reaches exact outer corner; Bevel and Round stay inside it.
+            assert!(miter.vertices.iter().any(|v| (v.pos - sharp_tl).length() < 1e-3));
+            assert!(bevel.vertices.iter().all(|v| (v.pos - sharp_tl).length() > outer_exp * 0.5));
+            assert!(round.vertices.iter().all(|v| (v.pos - sharp_tl).length() > outer_exp * 0.3));
+            // Round has more arc vertices than Bevel's 8-vertex chamfered octagon.
+            assert!(round.vertices.len() > bevel.vertices.len());
+            assert!(bevel.vertices.len() > miter.vertices.len());
+        }
+
+        // 4. 1px stroke at feather=1.0 uses 4-ring solid+AA mesh (not blurry 2px sub-pixel halo).
+        let thin_1px = stroke_rounded_aa_mesh_at(rect, Some([6.0; 4]), 1.0, 0.5, 0, 1.0, false, &|_| Color32::WHITE);
+        assert!(thin_1px.is_valid());
+        assert!(thin_1px.vertices.iter().any(|v| v.color == Color32::WHITE));
+        assert!(thin_1px.vertices.iter().any(|v| v.color == Color32::TRANSPARENT));
+
+        // 5. Edge subdivision for UIGradient produces multiple distinct interpolated colors along straight edges.
+        let grad_mesh = stroke_rounded_aa_mesh_at(
+            rect,
+            Some([6.0; 4]),
+            3.0,
+            1.5,
+            0,
+            0.0,
+            true,
+            &|p| {
+                let t = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+                Color32::from_rgb((t * 255.0).round() as u8, 0, 255)
+            },
+        );
+        assert!(grad_mesh.is_valid());
+        let unique_r: std::collections::HashSet<u8> = grad_mesh.vertices.iter().map(|v| v.color.r()).collect();
+        assert!(unique_r.len() >= 5, "gradient stroke should subdivide straight edges (got {} distinct colors)", unique_r.len());
     }
 }
 
