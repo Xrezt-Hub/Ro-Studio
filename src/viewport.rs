@@ -1854,12 +1854,14 @@ impl Editor {
                     } else {
                         1.0
                     };
-                    self.game.cam.rotate(
-                        look_delta.x * touch_scale,
-                        look_delta.y * touch_scale,
-                        &cam_prefs,
-                    );
-                    look_grab_rotated = true;
+                    if look_delta.length_sq() > 0.0 {
+                        self.game.cam.rotate(
+                            look_delta.x * touch_scale,
+                            look_delta.y * touch_scale,
+                            &cam_prefs,
+                        );
+                        look_grab_rotated = true;
+                    }
                 }
             }
             if resp.dragged_by(PointerButton::Middle) && !self.game.cam.locked {
@@ -1954,7 +1956,6 @@ impl Editor {
                 let owns_look = self.touch_look.owns_touch(tid);
                 if !owns_look {
                     if phase != egui::TouchPhase::Start
-                        || !self.editor_joystick.is_active()
                         || self.touch_look.is_tracking()
                         || self.touch_look_start_blocked(
                             &ctx,
@@ -1997,7 +1998,7 @@ impl Editor {
                     || touch_mode == Some(rostudio_engine::touch_input::Mode::Pending));
             if touch_look_delta != glam::Vec2::ZERO
                 && !look_grab_rotated
-                && self.game.look_grab.is_none()
+                && !self.game.touch.rotation_locked()
                 && !other_drag_active
                 && !waiting_single_finger_gizmo
             {
