@@ -103,7 +103,7 @@ impl SmartBoneConfig {
                 stiffness: 0.35,
                 damping: 0.22,
                 gravity: 12.0,
-                wind: 1.5,
+                wind: 0.0,
                 inertia: 0.45,
                 max_angle_deg: 45.0,
                 collision_radius: 0.35,
@@ -116,7 +116,7 @@ impl SmartBoneConfig {
                 stiffness: 0.25,
                 damping: 0.18,
                 gravity: 16.0,
-                wind: 3.5,
+                wind: 0.0,
                 inertia: 0.65,
                 max_angle_deg: 65.0,
                 collision_radius: 0.45,
@@ -129,7 +129,7 @@ impl SmartBoneConfig {
                 stiffness: 0.42,
                 damping: 0.20,
                 gravity: 6.0,
-                wind: 1.0,
+                wind: 0.0,
                 inertia: 0.55,
                 max_angle_deg: 55.0,
                 collision_radius: 0.30,
@@ -142,7 +142,7 @@ impl SmartBoneConfig {
                 stiffness: 0.32,
                 damping: 0.25,
                 gravity: 14.0,
-                wind: 2.0,
+                wind: 0.0,
                 inertia: 0.40,
                 max_angle_deg: 50.0,
                 collision_radius: 0.40,
@@ -155,7 +155,7 @@ impl SmartBoneConfig {
                 stiffness: 0.18,
                 damping: 0.12,
                 gravity: 8.0,
-                wind: 5.0,
+                wind: 0.0,
                 inertia: 0.75,
                 max_angle_deg: 75.0,
                 collision_radius: 0.20,
@@ -475,7 +475,7 @@ RunService.RenderStepped:Connect(function(dt)
 	local stiffness = math.clamp(getAttr("SmartBone_Stiffness", 0.35), 0.02, 0.95)
 	local damping = math.clamp(getAttr("SmartBone_Damping", 0.22), 0.02, 0.95)
 	local gravity = getAttr("SmartBone_Gravity", 12.0)
-	local windAmp = getAttr("SmartBone_Wind", 1.5)
+	local windAmp = getAttr("SmartBone_Wind", 0.0)
 	local inertia = math.clamp(getAttr("SmartBone_Inertia", 0.45), 0.0, 2.0)
 	local maxAngle = math.rad(math.clamp(getAttr("SmartBone_MaxAngle", 45.0), 5.0, 110.0))
 	local collisionRadius = math.clamp(getAttr("SmartBone_CollisionRadius", 0.45), 0.0, 4.0)
@@ -526,15 +526,18 @@ RunService.RenderStepped:Connect(function(dt)
 			local localPos = node.bone.CFrame.Position
 			local restLen = math.max(0.05, localPos.Magnitude)
 
-			local depthWeight = (i - 1) / jointCount
-			local wavePhase = tClock * 2.4 - (i - 1) * 0.55 + strandPhase
-			local gust = 0.7 + 0.3 * math.sin(tClock * 1.05 + strandPhase * 0.5)
-			local windForce = windAmp * 16.0 * gust * (0.45 + 0.55 * depthWeight)
-			local windVec = Vector3.new(
-				math.sin(wavePhase) * windForce * 0.55,
-				math.cos(wavePhase * 0.7) * windForce * 0.12,
-				math.cos(wavePhase * 0.85) * windForce
-			)
+			local windVec = Vector3.zero
+			if windAmp > 0.001 then
+				local depthWeight = (i - 1) / jointCount
+				local wavePhase = tClock * 2.0 - (i - 1) * 0.55 + strandPhase
+				local gust = 0.7 + 0.3 * math.sin(tClock * 0.9 + strandPhase * 0.5)
+				local windForce = windAmp * 8.0 * gust * (0.45 + 0.55 * depthWeight)
+				windVec = Vector3.new(
+					math.sin(wavePhase) * windForce * 0.55,
+					math.cos(wavePhase * 0.7) * windForce * 0.10,
+					math.cos(wavePhase * 0.85) * windForce
+				)
+			end
 			local accel = Vector3.new(0, -gravity, 0) + windVec
 
 			local restPos = parentNode.pos + rootRestDir * restLen
@@ -1143,8 +1146,8 @@ mod tests {
             max_rot
         }
 
-        // 1. Wind-only test (no player nearby): cloth must sway visibly and keep animating over time.
-        let wind_rot = {
+        // 1. Default rest test (wind = 0, no player nearby): curtain must stay completely still.
+        {
             let mut doc = Document::new_place();
             let root = doc.dom.root_ref();
             let ws = doc.find_child(root, "Workspace").unwrap();
@@ -1161,6 +1164,47 @@ mod tests {
                     .with_property("CFrame", Variant::CFrame(cframe_from_pos_rot(Vec3::new(0.0, 4.0, 0.0), Quat::IDENTITY))),
             );
             let cfg = SmartBoneConfig::preset(SmartBonePreset::Cape);
+            assert_eq!(cfg.wind, 0.0, "Default preset wind must be 0 so idle parts stay still");
+            let bones = generate_smart_bones(&mut doc, part, &cfg).expect("generate cape smart bones");
+            let script_ref = doc.dom.get_by_ref(part).unwrap().children().iter().copied()
+                .find(|&c| doc.dom.get_by_ref(c).is_some_and(|i| i.name == "SmartBoneRuntime"))
+                .expect("SmartBoneRuntime missing");
+
+            let rt = Runtime::new().unwrap();
+            rt.enter(World::new(doc, RunMode::Run));
+            rt.bind_globals().unwrap();
+            rt.run_script(script_ref);
+            for _ in 0..45 {
+                rt.fire(rs, "RenderStepped", vec![mlua::Value::Number(1.0 / 60.0)]);
+                rt.step(1.0 / 60.0);
+            }
+            let world = rt.leave();
+            let errors: Vec<_> = world.output.iter().filter(|(l, _)| *l == Level::Error).collect();
+            assert!(errors.is_empty(), "SmartBoneRuntime idle errors: {errors:?}");
+            let r = measure_max_rot(world.doc.as_ref().unwrap(), &bones);
+            eprintln!("SMARTBONE IDLE (WIND=0): max_rot = {:.4} rad ({:.2} deg)", r, r.to_degrees());
+            assert!(r < 0.005, "Idle curtain moved on its own ({:.2} deg)", r.to_degrees());
+        }
+
+        // 2. Opt-in wind test: when creator explicitly sets wind > 0, cloth sways gently.
+        let wind_rot = {
+            let mut doc = Document::new_place();
+            let root = doc.dom.root_ref();
+            let ws = doc.find_child(root, "Workspace").unwrap();
+            let rs = doc.find_child(root, "RunService").unwrap_or_else(|| {
+                doc.insert(root, InstanceBuilder::new("RunService").with_name("RunService"))
+            });
+            let part = doc.insert(
+                ws,
+                InstanceBuilder::new("Part")
+                    .with_name("Curtain")
+                    .with_property("Anchored", Variant::Bool(true))
+                    .with_property("CanCollide", Variant::Bool(false))
+                    .with_property("Size", rbx_dom_weak::types::Vector3::new(6.0, 6.0, 0.3))
+                    .with_property("CFrame", Variant::CFrame(cframe_from_pos_rot(Vec3::new(0.0, 4.0, 0.0), Quat::IDENTITY))),
+            );
+            let mut cfg = SmartBoneConfig::preset(SmartBonePreset::Cape);
+            cfg.wind = 3.5;
             let bones = generate_smart_bones(&mut doc, part, &cfg).expect("generate cape smart bones");
             let script_ref = doc.dom.get_by_ref(part).unwrap().children().iter().copied()
                 .find(|&c| doc.dom.get_by_ref(c).is_some_and(|i| i.name == "SmartBoneRuntime"))
@@ -1178,9 +1222,9 @@ mod tests {
             let errors: Vec<_> = world.output.iter().filter(|(l, _)| *l == Level::Error).collect();
             assert!(errors.is_empty(), "SmartBoneRuntime wind errors: {errors:?}");
             let r = measure_max_rot(world.doc.as_ref().unwrap(), &bones);
-            eprintln!("SMARTBONE WIND-ONLY: max_rot = {:.4} rad ({:.2} deg)", r, r.to_degrees());
-            assert!(r > 0.08, "Wind-only cloth looks stuck ({:.2} deg)", r.to_degrees());
-            assert!(r < 0.70, "Wind-only cloth over-bent ({:.2} deg)", r.to_degrees());
+            eprintln!("SMARTBONE OPT-IN WIND: max_rot = {:.4} rad ({:.2} deg)", r, r.to_degrees());
+            assert!(r > 0.04, "Opt-in wind cloth looks stuck ({:.2} deg)", r.to_degrees());
+            assert!(r < 0.60, "Opt-in wind cloth over-bent ({:.2} deg)", r.to_degrees());
             r
         };
 
