@@ -27,6 +27,18 @@
 
 ---
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/viewport-ui-editor.jpg" alt="Ro-Studio 3D Viewport, Minimized UI Toolbar, Explorer, Output, and Properties on Android" width="100%" />
+</p>
+
+<p align="center">
+  <img src="docs/screenshots/script-editor.jpg" alt="Ro-Studio Built-In Luau Script Editor, Explorer, and Properties on Android" width="100%" />
+</p>
+
+---
+
 ## Features
 
 | Category | What You Get |
@@ -81,16 +93,17 @@ See [`docs/ANDROID.md`](docs/ANDROID.md) for the complete DEX compilation, resou
 ## Community & Contributing
 
 - **Discord:** Join our official community server at [`discord.gg/WpWHUzXDsR`](https://discord.gg/WpWHUzXDsR) for dev updates, test builds, and support.
-- **GitHub:** Bug reports, performance profiles, and Pull Requests are welcome at [`github.com/ro-stud/Ro-Studio`](https://github.com/ro-stud/Ro-Studio). Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
+- **GitHub:** Bug reports, performance profiles, and Pull Requests are welcome at [`github.com/ro-stud/Ro-Studio`](https://github.com/ro-stud/Ro-Studio). Every accepted contributor is credited in the repository / release notes and receives the **Contributor** role in our Discord server. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
 
 ---
 
 ## License & Legal
 
-Ro-Studio is licensed under the **[Ro-Studio Source-Available License (v1.0)](LICENSE)**.
+Ro-Studio is owned by **Ro-Studio / LogosForge Studios** (`https://github.com/ro-stud/Ro-Studio`) and licensed under the **[Ro-Studio Source-Available License (v1.1)](LICENSE)**.
 
-- **Allowed:** Studying the source code, building for personal non-commercial use, and submitting Pull Requests.
-- **Not Allowed:** Re-hosting or mirroring APKs, publishing renamed/rebranded forks, commercial redistribution, or placing Ro-Studio links behind ad-gated shorteners / paywalls (direct links to `https://github.com/ro-stud/Ro-Studio` are required).
+- **Allowed:** Studying the source code, building for personal non-commercial use, and submitting Pull Requests back to the official repository.
+- **Not Allowed:** Closing source and releasing forks, re-hosting or mirroring APKs, publishing renamed/rebranded forks, claiming ownership of Ro-Studio or any fork, removing primary credit to `https://github.com/ro-stud/Ro-Studio`, commercial redistribution, or placing Ro-Studio links behind ad-gated shorteners / paywalls.
+- **Governance:** By contributing, contributors grant the project owner broad rights under Section 5 of [`LICENSE`](LICENSE), and the owner retains sole unilateral authority over all legal, licensing, and repository decisions.
 
 Third-party open-source libraries, fonts (`Plus Jakarta Sans`, `Great Vibes`), and icons (`Tabler Icons`) retain their respective permissive licenses as listed in [`CREDITS.md`](CREDITS.md).
 

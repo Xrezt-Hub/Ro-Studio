@@ -757,7 +757,7 @@ pub fn run() -> eframe::Result<()> {
     restore_parent_fds();
     rostudio_core::diagnostics::init();
     log::info!(
-        "RusTudio {} ({}) on {}/{}",
+        "Ro-Studio {} ({}) on {}/{}",
         env!("CARGO_PKG_VERSION"),
         option_env!("ROSTUDIO_GIT").unwrap_or("unknown commit"),
         std::env::consts::OS,
