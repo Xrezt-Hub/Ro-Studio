@@ -152,6 +152,17 @@ fn native_matches_rig(native: &Base, rig: &AutoRigDesc) -> bool {
         .any(|rb| native.skin.bones.iter().any(|nb| nb.name == rb.name))
 }
 
+fn raw_from_base(b: &Base) -> RawMesh {
+    RawMesh {
+        positions: b.positions.clone(),
+        normals: b.normals.clone(),
+        uvs: b.uvs.clone(),
+        colors: b.colors.clone(),
+        extent: b.extent,
+        center: b.center,
+    }
+}
+
 #[inline]
 fn hash_f32_q(h: &mut u64, v: f32) {
     let q = if v.is_finite() { (v * 1000.0).round() as i64 } else { 0 };
@@ -509,9 +520,10 @@ fn get_or_build_auto_base(id: &str, raw: &RawMesh, rig: &AutoRigDesc) -> Arc<Bas
 fn resolve_base_for_part(doc: &Document, part: Ref, id: &str) -> Option<Arc<Base>> {
     if has_bones(doc, part) {
         if let Some(rig) = extract_auto_rig(doc, part) {
-            if let Some(native) = cached_native_base(id) {
-                if native_matches_rig(&native, &rig) {
-                    return Some(native);
+            let native = cached_native_base(id);
+            if let Some(ref n) = native {
+                if native_matches_rig(n, &rig) {
+                    return Some(n.clone());
                 }
             }
             if let Ok(g) = AUTO_BASES.lock() {
@@ -519,8 +531,14 @@ fn resolve_base_for_part(doc: &Document, part: Ref, id: &str) -> Option<Arc<Base
                     return Some(b.clone());
                 }
             }
-            let raw = RAW_MESHES.lock().ok()?.get(id).cloned().flatten()?;
-            return Some(get_or_build_auto_base(id, &raw, &rig));
+            if let Some(raw) = RAW_MESHES.lock().ok().and_then(|g| g.get(id).cloned().flatten()) {
+                return Some(get_or_build_auto_base(id, &raw, &rig));
+            }
+            if let Some(ref n) = native {
+                let raw = raw_from_base(n);
+                return Some(get_or_build_auto_base(id, &raw, &rig));
+            }
+            return None;
         }
     }
     cached_native_base(id)
@@ -541,6 +559,10 @@ pub fn base(id: &str, bytes: &[u8]) -> Option<Arc<Base>> {
         if let Some(rig) = active_auto_rig_for(id) {
             if native.as_ref().is_none_or(|n| !native_matches_rig(n, &rig)) {
                 if let Some(raw) = RAW_MESHES.lock().ok().and_then(|g| g.get(id).cloned().flatten()) {
+                    return Some(get_or_build_auto_base(id, &raw, &rig));
+                }
+                if let Some(ref n) = native {
+                    let raw = raw_from_base(n);
                     return Some(get_or_build_auto_base(id, &raw, &rig));
                 }
             }
@@ -603,6 +625,10 @@ pub fn base(id: &str, bytes: &[u8]) -> Option<Arc<Base>> {
             if let Some(raw) = parsed_raw.as_ref() {
                 return Some(get_or_build_auto_base(id, raw, &rig));
             }
+            if let Some(ref n) = b {
+                let raw = raw_from_base(n);
+                return Some(get_or_build_auto_base(id, &raw, &rig));
+            }
         }
     }
     b
@@ -657,9 +683,10 @@ pub fn patch_base(id: &str, colors: &[(u32, [f32; 4])], uvs: &[(u32, [f32; 2])])
 
 pub fn cached_base(id: &str) -> Option<Arc<Base>> {
     if let Some(rig) = active_auto_rig_for(id) {
-        if let Some(native) = cached_native_base(id) {
-            if native_matches_rig(&native, &rig) {
-                return Some(native);
+        let native = cached_native_base(id);
+        if let Some(ref n) = native {
+            if native_matches_rig(n, &rig) {
+                return Some(n.clone());
             }
         }
         if let Ok(g) = AUTO_BASES.lock() {
@@ -668,6 +695,10 @@ pub fn cached_base(id: &str) -> Option<Arc<Base>> {
             }
         }
         if let Some(raw) = RAW_MESHES.lock().ok().and_then(|g| g.get(id).cloned().flatten()) {
+            return Some(get_or_build_auto_base(id, &raw, &rig));
+        }
+        if let Some(ref n) = native {
+            let raw = raw_from_base(n);
             return Some(get_or_build_auto_base(id, &raw, &rig));
         }
         return None;
@@ -1670,7 +1701,9 @@ pub fn primitive_base(doc: &Document, part: Ref, kind: crate::render::MeshKind) 
         return None;
     }
     let rig = extract_auto_rig(doc, part)?;
-    static PRIM_BOX: std::sync::OnceLock<Arc<RawMesh>> = std::sync::OnceLock::new();
+    static PRIM_BOX_XY: std::sync::OnceLock<Arc<RawMesh>> = std::sync::OnceLock::new();
+    static PRIM_BOX_ZY: std::sync::OnceLock<Arc<RawMesh>> = std::sync::OnceLock::new();
+    static PRIM_BOX_XZ: std::sync::OnceLock<Arc<RawMesh>> = std::sync::OnceLock::new();
     let key = match kind {
         crate::render::MeshKind::Wedge => "__prim_wedge",
         crate::render::MeshKind::CornerWedge => "__prim_corner_wedge",
@@ -1678,7 +1711,13 @@ pub fn primitive_base(doc: &Document, part: Ref, kind: crate::render::MeshKind) 
         crate::render::MeshKind::Ball => "__prim_ball",
         _ => "__prim_block",
     };
-    let raw = PRIM_BOX.get_or_init(|| build_subdivided_box_raw(6, 12, 2));
+    let raw = if rig.size.x < rig.size.z * 0.5 && rig.size.x < rig.size.y * 0.5 {
+        PRIM_BOX_ZY.get_or_init(|| build_subdivided_box_raw(2, 12, 8))
+    } else if rig.size.y < rig.size.x * 0.5 && rig.size.y < rig.size.z * 0.5 {
+        PRIM_BOX_XZ.get_or_init(|| build_subdivided_box_raw(8, 2, 8))
+    } else {
+        PRIM_BOX_XY.get_or_init(|| build_subdivided_box_raw(8, 12, 2))
+    };
     Some((key, get_or_build_auto_base(key, raw, &rig)))
 }
 
