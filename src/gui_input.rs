@@ -73,6 +73,7 @@ pub(super) struct CacheWith {
     pressed: Option<Ref>,
     focus: Option<Ref>,
     selected: Option<Ref>,
+    atlas_epoch: u64,
     atlas: [usize; 2],
     fill: f32,
     /// Font files and families egui knows: a font added rebuilds egui's
@@ -421,9 +422,9 @@ impl Gui {
     /// touches (hover / press / focus / selection), or all (font atlas).
     fn cache_check(&mut self, ctx: &egui::Context, d: &Document) {
         let ppp = ctx.pixels_per_point();
-        let (atlas, fill, fonts) = ctx.fonts(|f| {
+        let (atlas_epoch, atlas, fill, fonts) = ctx.fonts(|f| {
             let defs = f.definitions();
-            (f.font_image_size(), f.font_atlas_fill_ratio(), (defs.font_data.len(), defs.families.len()))
+            (f.font_atlas_epoch(), f.font_image_size(), f.font_atlas_fill_ratio(), (defs.font_data.len(), defs.families.len()))
         });
         let selected = d
             .find_child(d.dom.root_ref(), "GuiService")
@@ -436,6 +437,7 @@ impl Gui {
             pressed: self.pressed.map(|p| p.0),
             focus: self.focus,
             selected,
+            atlas_epoch,
             atlas,
             fill,
             fonts,
@@ -448,7 +450,7 @@ impl Gui {
             self.memo.retain(|r, _| d.exists(*r));
         }
         // (egui's atlas grew, or started over: glyph UVs moved)
-        if atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp {
+        if atlas_epoch != was.atlas_epoch || atlas != was.atlas || fill < was.fill || fonts != was.fonts || ppp != was.ppp {
             self.memo.clear();
             self.cache.clear();
             return;

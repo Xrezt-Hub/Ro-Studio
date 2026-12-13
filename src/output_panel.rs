@@ -362,7 +362,7 @@ pub struct OutputState {
 
 #[derive(Default)]
 struct OutputGalleyCache {
-    key: (u64, u32, u8, [u8; 4]),
+    key: (u64, u32, u8, [u8; 4], u64, u32),
     entries: std::collections::HashMap<usize, (std::sync::Arc<egui::Galley>, Vec<ScriptLink>)>,
 }
 
@@ -924,7 +924,9 @@ pub fn log_view(ui: &mut egui::Ui, st: &mut OutputState, log: &[LogLine]) -> usi
             let flags_mask = u8::from(st.show_timestamp)
                 | (u8::from(st.show_context) << 1)
                 | (u8::from(st.show_source) << 2);
-            let cache_key = (st.log_generation, px.to_bits(), flags_mask, pal.output_print.to_array());
+            let atlas_epoch = ui.ctx().fonts(|f| f.font_atlas_epoch());
+            let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+            let cache_key = (st.log_generation, px.to_bits(), flags_mask, pal.output_print.to_array(), atlas_epoch, ppp_bits);
             if st.galley_cache.key != cache_key {
                 st.galley_cache.key = cache_key;
                 st.galley_cache.entries.clear();

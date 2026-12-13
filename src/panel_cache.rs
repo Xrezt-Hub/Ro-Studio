@@ -16,6 +16,40 @@ pub(crate) struct Panels {
     explorer: Option<Panel>,
     properties: Option<Panel>,
     output: Option<Panel>,
+    /// Font-atlas fingerprint at the time any panel snapshot was replayed
+    /// during the current pass. If a later widget (e.g. a Viewport TextLabel
+    /// changing FontSize) grows or recreates the font atlas before the pass
+    /// ends, `validate_panel_cache` invalidates all cached snapshots and
+    /// discards the stale pass so pre-tessellated UVs are never rendered
+    /// against a resized/replaced atlas.
+    replayed_fonts: Option<Fonts>,
+}
+
+impl Panels {
+    pub(crate) fn invalidate(&mut self) {
+        self.explorer = None;
+        self.properties = None;
+        self.output = None;
+        self.replayed_fonts = None;
+    }
+
+    fn note_replay(&mut self, fonts: Fonts) {
+        self.replayed_fonts.get_or_insert(fonts);
+    }
+
+    fn validate_after_frame(&mut self, ctx: &Context) -> bool {
+        let Some(replayed) = self.replayed_fonts.take() else {
+            return false;
+        };
+        let now = Fonts::current(ctx);
+        if !replayed.reusable(&now) {
+            self.invalidate();
+            ctx.request_discard("panel_cache invalidated by font atlas change");
+            ctx.request_repaint();
+            return true;
+        }
+        false
+    }
 }
 
 struct Panel {
@@ -64,24 +98,41 @@ struct Geometry {
     focus: Option<Id>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Fonts {
+    epoch: u64,
     scale: f32,
     size: [usize; 2],
     fill: f32,
+    defs: (usize, usize),
 }
 
 impl Fonts {
     fn current(ctx: &Context) -> Self {
-        let (size, fill) = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
+        let (epoch, size, fill, defs) = ctx.fonts(|f| {
+            let d = f.definitions();
+            (
+                f.font_atlas_epoch(),
+                f.font_image_size(),
+                f.font_atlas_fill_ratio(),
+                (d.font_data.len(), d.families.len()),
+            )
+        });
         Self {
+            epoch,
             scale: ctx.pixels_per_point(),
             size,
             fill,
+            defs,
         }
     }
 
     fn reusable(&self, now: &Self) -> bool {
-        self.scale == now.scale && self.size == now.size && self.fill <= now.fill
+        self.epoch == now.epoch
+            && self.scale == now.scale
+            && self.size == now.size
+            && self.defs == now.defs
+            && self.fill <= now.fill
     }
 }
 
@@ -114,6 +165,7 @@ impl Editor {
                 {
                     let _p = rostudio_core::bench::scope("panel_replay");
                     ctx.replay_ui_snapshot(&panel.paint);
+                    self.panel_cache.note_replay(fonts);
                     ui.expand_to_include_rect(panel.content);
                     *self.panel_rows(tab) = panel.rows;
                     *self.panel_slot(tab) = saved;
@@ -293,6 +345,10 @@ impl Editor {
         }
     }
 
+    pub(crate) fn validate_panel_cache(&mut self, ctx: &Context) {
+        self.panel_cache.validate_after_frame(ctx);
+    }
+
     fn panel_rows(&mut self, tab: Tab) -> &mut usize {
         match tab {
             Tab::Explorer => &mut self.hud.explorer_rows,
@@ -355,5 +411,168 @@ mod tests {
         .textures_delta
         .clear();
         assert!(clicked);
+    }
+
+    #[test]
+    fn fonts_reusable_rejects_add_font_recreation_even_with_same_size_and_higher_fill() {
+        let ctx = Context::default();
+        let mut before = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Explorer");
+            before = Some(Fonts::current(&ctx));
+        })
+        .textures_delta
+        .clear();
+        let before = before.expect("fonts captured on frame 1");
+
+        // Simulate changing Font / FontStyle on a TextLabel: add a new font
+        // family to egui, which recreates the font atlas on the next frame with
+        // the same initial dimensions.
+        let existing_bytes = ctx.fonts(|f| {
+            f.definitions()
+                .font_data
+                .values()
+                .next()
+                .expect("default font data")
+                .font
+                .to_vec()
+        });
+        ctx.add_font(egui::epaint::text::FontInsert::new(
+            "rbx:TestFace",
+            egui::FontData::from_owned(existing_bytes),
+            vec![egui::epaint::text::InsertFontFamily {
+                family: egui::FontFamily::Name("rbx:TestFace".into()),
+                priority: egui::epaint::text::FontPriority::Highest,
+            }],
+        ));
+
+        let mut after = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            // Draw more glyphs (including larger text) before checking
+            // panel_cache so the recreated atlas reaches at least the previous
+            // fill ratio with the exact same dimensions.
+            ui.label("Explorer Properties Output Ribbon Viewport Baseplate");
+            ui.label(
+                egui::RichText::new("LEAVE QUEUE 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+                    .font(egui::FontId::new(48.0, egui::FontFamily::Name("rbx:TestFace".into()))),
+            );
+            after = Some(Fonts::current(&ctx));
+        })
+        .textures_delta
+        .clear();
+        let after = after.expect("fonts captured on frame 2");
+
+        assert_eq!(before.size, after.size, "recreated atlas keeps initial dimensions");
+        assert!(
+            before.fill <= after.fill,
+            "recreated atlas reached >= previous fill ({} <= {})",
+            before.fill,
+            after.fill
+        );
+        assert_ne!(before.epoch, after.epoch, "atlas epoch must advance on add_font");
+        assert!(
+            !before.reusable(&after),
+            "cached panel snapshot must be invalidated after add_font atlas recreation"
+        );
+    }
+
+    #[test]
+    fn fonts_reusable_rejects_set_fonts_replacement() {
+        let ctx = Context::default();
+        let mut before = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Properties");
+            before = Some(Fonts::current(&ctx));
+        })
+        .textures_delta
+        .clear();
+        let before = before.unwrap();
+
+        let mut defs = ctx.fonts(|f| f.definitions().clone());
+        let first_key = defs.font_data.keys().next().unwrap().clone();
+        let first_data = defs.font_data[&first_key].clone();
+        defs.font_data.insert("custom_replacement".into(), first_data);
+        ctx.set_fonts(defs);
+
+        let mut after = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.label("Properties");
+            after = Some(Fonts::current(&ctx));
+        })
+        .textures_delta
+        .clear();
+        let after = after.unwrap();
+
+        assert_ne!(before.epoch, after.epoch);
+        assert!(!before.reusable(&after));
+    }
+
+    #[test]
+    fn fonts_reusable_rejects_atlas_height_growth_and_discards_stale_same_frame_replay() {
+        let ctx = Context::default();
+        // Use a 16384-wide atlas so initial_height = 512, allowing vertical
+        // doubling when large FontSize glyphs are rasterized mid-frame.
+        let raw = || egui::RawInput {
+            max_texture_side: Some(16384),
+            ..Default::default()
+        };
+
+        let mut snapshot = None;
+        let mut before = None;
+        ctx.run_ui(raw(), |ui| {
+            let start = ctx.begin_ui_snapshot(ui.layer_id());
+            ui.label("Explorer");
+            snapshot = ctx.end_ui_snapshot(start);
+            before = Some(Fonts::current(&ctx));
+        })
+        .textures_delta
+        .clear();
+        let snapshot = snapshot.expect("snapshot captured");
+        let before = before.unwrap();
+        assert_eq!(before.size, [16384, 512]);
+
+        // Simulate Explorer replaying its cached snapshot BEFORE Viewport draws
+        // a TextLabel whose large FontSize doubles the font atlas in the same
+        // pass. `validate_after_frame` must invalidate the cache and request a
+        // discard so the stale pre-tessellated UVs are never presented.
+        let mut panels = Panels::default();
+        let mut invalidated = false;
+        let mut after = None;
+        let mut pass_count = 0usize;
+        ctx.run_ui(raw(), |ui| {
+            pass_count += 1;
+            if pass_count == 1 {
+                let replay_fonts = Fonts::current(&ctx);
+                assert!(before.reusable(&replay_fonts));
+                ctx.replay_ui_snapshot(&snapshot);
+                panels.note_replay(replay_fonts);
+
+                // Rasterize large glyphs later in the same pass to double atlas height.
+                ui.label(egui::RichText::new("LEAVE QUEUE").size(720.0));
+                after = Some(Fonts::current(&ctx));
+                invalidated = panels.validate_after_frame(&ctx);
+            } else {
+                // Second pass after request_discard: panel re-renders fresh.
+                ui.label("Explorer");
+                ui.label(egui::RichText::new("LEAVE QUEUE").size(720.0));
+                assert!(!panels.validate_after_frame(&ctx));
+            }
+        })
+        .textures_delta
+        .clear();
+        let after = after.unwrap();
+
+        assert!(
+            after.size[1] > before.size[1],
+            "expected atlas height to grow ({:?} -> {:?})",
+            before.size,
+            after.size
+        );
+        assert!(!before.reusable(&after));
+        assert!(invalidated, "same-frame atlas growth after replay must invalidate");
+        assert!(
+            pass_count >= 2,
+            "egui should immediately re-run pass after request_discard (passes={pass_count})"
+        );
     }
 }

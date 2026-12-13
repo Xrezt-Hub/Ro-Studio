@@ -817,6 +817,13 @@ impl Fonts {
         self.fonts.atlas.size()
     }
 
+    /// Monotonic identifier that changes whenever the font atlas is recreated,
+    /// shrunk, or overflows in place.
+    #[inline]
+    pub fn font_atlas_epoch(&self) -> u64 {
+        self.fonts.atlas.epoch()
+    }
+
     /// Can we display this glyph?
     pub fn has_glyph(&mut self, font_id: &FontId, c: char) -> bool {
         self.fonts.font(&font_id.family).has_glyph(c)
@@ -879,6 +886,13 @@ impl FontsView<'_> {
     /// Pass this to [`crate::Tessellator`].
     pub fn font_image_size(&self) -> [usize; 2] {
         self.fonts.atlas.size()
+    }
+
+    /// Monotonic identifier that changes whenever the font atlas is recreated,
+    /// shrunk, or overflows in place.
+    #[inline]
+    pub fn font_atlas_epoch(&self) -> u64 {
+        self.fonts.atlas.epoch()
     }
 
     /// Width of this character in points.
