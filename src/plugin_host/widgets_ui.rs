@@ -1612,6 +1612,7 @@ impl Editor {
                 match &self.plugin_ui.cached_plugin_pick {
                     Some((cr, cc, cxy, cf, ch)) if *cr == doc_rev && *cc == cam_sig && *cxy == xy_rel && *cf == filter => *ch,
                     _ => {
+                        self.game.sync_scene_if_needed();
                         let computed = self.plugin_pick(&ray).map(|(t, d)| (t, ray.at(d)));
                         self.plugin_ui.cached_plugin_pick = Some((doc_rev, cam_sig, xy_rel, filter, computed));
                         computed
