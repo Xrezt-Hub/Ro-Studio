@@ -1086,7 +1086,7 @@ fn fetch_plugin_from_github(input: &str) -> Result<(String, Vec<u8>), String> {
             .timeout_global(Some(std::time::Duration::from_secs(20)))
             .build(),
     );
-    let ua = "RuStudio-PluginImporter/1.1";
+    let ua = "RoStudio-PluginImporter/1.1";
 
     let (download_url, file_name) = if url.starts_with("https://api.github.com/repos/") {
         let mut resp = agent.get(&url).header("User-Agent", ua).header("Accept", "application/vnd.github+json").call()

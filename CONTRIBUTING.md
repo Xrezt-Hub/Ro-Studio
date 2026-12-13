@@ -1,8 +1,14 @@
 # Contributing to Ro-Studio
 
-This guide covers the workspace layout, Android build requirements, engineering rules, and verification checklist for working on **Ro-Studio** (`com.logosforge.studios.rostudio`) — an **Android-only** Roblox Studio engine built in Rust.
+This guide covers the workspace layout, Android build requirements, engineering rules, contributor agreement, and verification checklist for working on **Ro-Studio** (`com.logosforge.studios.rostudio`) — an **Android-only** Roblox Studio engine built in Rust.
 
 Have questions or want to coordinate on a feature? Join our official [Discord server](https://discord.gg/WpWHUzXDsR).
+
+## Contributor Agreement, Ownership & Recognition
+
+- **Credit & Discord Role:** Every contributor whose Pull Request is accepted and merged into `https://github.com/ro-stud/Ro-Studio` is credited in the repository / release notes and receives the **Contributor** role in our official [Discord server](https://discord.gg/WpWHUzXDsR).
+- **Contribution License & Sole Owner Decisions:** By submitting a Pull Request or any other contribution, you agree to Section 5 of [`LICENSE`](LICENSE): you grant **Ro-Studio / LogosForge Studios** a perpetual, irrevocable, royalty-free, transferable, sublicensable license to use, modify, relicense, dual-license, close-source, or enforce legal rights over your contribution. The project owner retains sole unilateral authority over all repository, legal, licensing, and governance decisions without requiring contributor permission.
+- **No Fork Ownership Claims:** Forking is permitted solely to develop fixes or features for Pull Requests back to `https://github.com/ro-stud/Ro-Studio`. No contributor or third party may claim ownership of Ro-Studio or any fork, publish closed-source or rebranded builds, or remove primary attribution to `https://github.com/ro-stud/Ro-Studio`.
 
 ## Android Development Setup
 

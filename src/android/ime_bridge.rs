@@ -1,5 +1,5 @@
 //! Native Android `InputConnection` bridge from `RoStudioActivity.java` directly
-//! into RusTudio's real egui text fields (Script Editor, Properties, etc.) with
+//! into Ro-Studio's real egui text fields (Script Editor, Properties, etc.) with
 //! zero fake EditText overlay.
 
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};

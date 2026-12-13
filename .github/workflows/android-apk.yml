@@ -689,7 +689,7 @@ jobs:
           path: dist/out/rostudio-v${{ steps.pack.outputs.version }}-arm64-v8a-release.apk
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload Signed APK (armeabi-v7a)
         uses: actions/upload-artifact@v4
@@ -698,7 +698,7 @@ jobs:
           path: dist/out/rostudio-v${{ steps.pack.outputs.version }}-armeabi-v7a-release.apk
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload Signed APK (x86_64)
         uses: actions/upload-artifact@v4
@@ -707,7 +707,7 @@ jobs:
           path: dist/out/rostudio-v${{ steps.pack.outputs.version }}-x86_64-release.apk
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload Signed APK (x86)
         uses: actions/upload-artifact@v4
@@ -716,7 +716,7 @@ jobs:
           path: dist/out/rostudio-v${{ steps.pack.outputs.version }}-x86-release.apk
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload Signed APK (universal)
         uses: actions/upload-artifact@v4
@@ -725,7 +725,7 @@ jobs:
           path: dist/out/rostudio-v${{ steps.pack.outputs.version }}-universal-release.apk
           compression-level: 0
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Upload Android SHA256SUMS
         uses: actions/upload-artifact@v4
@@ -733,7 +733,7 @@ jobs:
           name: rostudio-v${{ steps.pack.outputs.version }}-android-sha256sums
           path: dist/out/SHA256SUMS-android.txt
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
   release-android:
     name: Publish Android APKs to GitHub Release

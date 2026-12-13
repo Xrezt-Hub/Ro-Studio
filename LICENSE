@@ -1,19 +1,24 @@
-Ro-Studio Source-Available License (Version 1.0)
+Ro-Studio Source-Available License (Version 1.1)
 Copyright (c) 2026 Ro-Studio / LogosForge Studios. All rights reserved.
 
 ================================================================================
 1. DEFINITIONS
 ================================================================================
 
-"Licensor" means Ro-Studio / LogosForge Studios, the copyright holder of this
-Software.
+"Licensor" means Ro-Studio / LogosForge Studios, the sole copyright holder and
+project owner of this Software.
 
 "Software" means the Ro-Studio source code, compiled binaries, Android APK
 packages, assets, icons, shaders, documentation, and accompanying files
 distributed in this repository or through official Licensor releases.
 
-"Official Distribution Channel" means the official GitHub repository and
-official GitHub Releases page published directly by the Licensor.
+"Official Distribution Channel" means the official GitHub repository
+(https://github.com/ro-stud/Ro-Studio) and official GitHub Releases page
+published directly by the Licensor.
+
+"Contribution" means any source code, patch, Pull Request, asset, shader,
+plugin, documentation, or other material intentionally submitted to the
+Licensor for inclusion in the Software or repository.
 
 "Monetized Redirect" means any link shortener, ad-wall, paywall, survey locker,
 install-offer wall, or click-monetization intermediary (including, without
@@ -59,17 +64,26 @@ You may NOT, without prior express written permission from the Licensor:
       on third-party websites, app stores, Telegram channels, Discord servers,
       or file-hosting services.
 
-  (c) No Rebranded Forks or Derivative Releases:
-      You may not publish, distribute, or market modified versions, forks,
-      clones, or derivative works of the Software — whether under the name
-      "Ro-Studio" or under any renamed, reskinned, or rebranded title — nor
-      strip, obscure, or replace copyright notices, attribution files, or
-      license terms.
+  (c) No Closed-Source Releases, Rebranded Forks, or Derivative Distributions:
+      You may not close-source, obfuscate, publish, distribute, or market
+      modified versions, forks, clones, or derivative works of the Software —
+      whether under the name "Ro-Studio" or under any renamed, reskinned, or
+      rebranded title — nor strip, obscure, or replace copyright notices,
+      attribution files, or license terms.
 
   (d) No Commercial Exploitation:
       You may not sell, rent, lease, sublicense, monetize, or offer the
       Software (or access to it) as a paid product, paid service, subscription,
       or ad-supported bundle.
+
+  (e) No False Ownership Claims & Mandatory Primary Attribution:
+      No person or entity (including forkers or contributors) may claim
+      ownership, authorship, or origination of Ro-Studio or any fork of the
+      Software, or misrepresent themselves as the creator or owner of the
+      project. Any permitted fork (under Section 2(c)) or public reference must
+      keep the Official Distribution Channel
+      (https://github.com/ro-stud/Ro-Studio) and Ro-Studio / LogosForge Studios
+      prominently credited as the sole original creator and primary repository.
 
 ================================================================================
 4. TRADEMARKS & BRANDING
@@ -77,18 +91,38 @@ You may NOT, without prior express written permission from the Licensor:
 
 This License does not grant any rights to use the trademarks, service marks,
 trade names, logos, Gothic "Ro" icon, or trade dress of Ro-Studio or LogosForge
-Studios, except as strictly necessary to provide truthful, direct links to the
-Official Distribution Channel.
+Studios, except as strictly necessary to provide truthful, direct links and
+primary attribution to the Official Distribution Channel.
 
 ================================================================================
-5. LICENSOR RIGHTS & THIRD-PARTY PROPRIETARY SDKS
+5. CONTRIBUTIONS, SOLE OWNER GOVERNANCE & RECOGNITION
 ================================================================================
 
-The Licensor retains 100% ownership of its original and clean-room code and
-reserves the unrestricted right to modify, relicense, dual-license, distribute,
-and link or package the Software with proprietary third-party libraries and
-SDKs (including, without limitation, the Discord Social SDK / Game SDK,
-platform-native Android SDKs, and closed-source components).
+  (a) Broad License Grant for Contributions (CLA):
+      By submitting any Contribution to the Official Distribution Channel
+      (including via Pull Request, commit, or patch), you represent that you
+      have the right to submit it and you grant the Licensor a perpetual,
+      worldwide, non-exclusive, irrevocable, royalty-free, fully paid-up,
+      transferable, and sublicensable license to use, reproduce, modify,
+      distribute, relicense, dual-license, close-source, commercialize, and
+      enforce legal rights over your Contribution as part of the Software.
+
+  (b) Sole Unilateral Owner Authority:
+      The Licensor retains 100% ownership and sole unilateral decision-making
+      authority over the repository, project direction, governance, legal
+      enforcement, licensing, relicensing, dual-licensing, closing source, and
+      integration with proprietary third-party SDKs (including, without
+      limitation, the Discord Social SDK / Game SDK, platform-native Android
+      SDKs, and closed-source components). All such decisions may be made solely
+      by the Licensor without requiring permission, vote, or approval from any
+      contributor or third party. Submitting a Contribution does not grant any
+      ownership stake or control over the repository or any fork.
+
+  (c) Contributor Recognition:
+      Every contributor whose Contribution is accepted and merged into the
+      Official Distribution Channel will be credited in the repository / release
+      notes and granted the official Contributor role in the Ro-Studio Discord
+      server (https://discord.gg/WpWHUzXDsR).
 
 ================================================================================
 6. THIRD-PARTY OPEN-SOURCE COMPONENTS
@@ -119,5 +153,5 @@ IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 LICENSOR OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING FROM,
-OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
