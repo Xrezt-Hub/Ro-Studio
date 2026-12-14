@@ -564,15 +564,12 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             | "WorldToCellPreferSolid"
             | "WorldToCellPreferEmpty"
     );
-    let (mut voxels, pending) = acquire_terrain_grid(lua, this, read_only)?;
-    let keep_read = |lua: &Lua, grid: TerrainGrid| -> mlua::Result<()> {
-        if pending {
-            if let TerrainGrid::Own(v) = grid {
-                world(lua)?.terrain_edit = Some((this, v));
-            }
-        }
-        Ok(())
+    let access = if read_only {
+        TerrainAccess::ReadOnly
+    } else {
+        TerrainAccess::ReadWrite
     };
+    let mut voxels = ensure_terrain_voxels(lua, this, access)?;
     let corners = |xf: &Xform, h: Vec3| {
         let e = xf.rot.x_axis.abs() * h.x + xf.rot.y_axis.abs() * h.y + xf.rot.z_axis.abs() * h.z;
         ((xf.pos - e).to_array(), (xf.pos + e).to_array())
@@ -593,7 +590,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let mat = terrain_material(args, 3, name)?;
             let (lo, hi) = corners(&xf, h);
             let wedge = name == "FillWedge";
-            voxels.fill(lo, hi, mat, |c| {
+            voxels.try_mut()?.fill(lo, hi, mat, |c| {
                 let p = xf.rot.transpose() * (Vec3::from(c) - xf.pos);
                 let d = box_distance(p, h);
                 if wedge {
@@ -609,7 +606,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let c0 = vec3_arg(args, 1, name)?;
             let r = num_arg(args, 2).unwrap_or(0.0).abs();
             let mat = terrain_material(args, 3, name)?;
-            voxels.fill((c0 - r).to_array(), (c0 + r).to_array(), mat, |c| {
+            voxels.try_mut()?.fill((c0 - r).to_array(), (c0 + r).to_array(), mat, |c| {
                 (Vec3::from(c) - c0).length() - r
             });
         }
@@ -619,7 +616,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let r = num_arg(args, 3).unwrap_or(0.0).abs();
             let mat = terrain_material(args, 4, name)?;
             let (lo, hi) = corners(&xf, Vec3::new(r, height * 0.5, r));
-            voxels.fill(lo, hi, mat, |c| {
+            voxels.try_mut()?.fill(lo, hi, mat, |c| {
                 let p = xf.rot.transpose() * (Vec3::from(c) - xf.pos);
                 let q = glam::Vec2::new(glam::Vec2::new(p.x, p.z).length() - r, p.y.abs() - height * 0.5);
                 q.max(glam::Vec2::ZERO).length() + q.max_element().min(0.0)
@@ -630,7 +627,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let mat = terrain_material(args, 3, name)?;
             let (lo, hi) = (rg.min, rg.max);
             // Whole voxels whose centres are inside the region.
-            voxels.fill(lo.to_array(), hi.to_array(), mat, |c| {
+            voxels.try_mut()?.fill(lo.to_array(), hi.to_array(), mat, |c| {
                 let c = Vec3::from(c);
                 if c.cmpge(lo).all() && c.cmple(hi).all() {
                     -terrain::VOXEL
@@ -645,9 +642,9 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let to = terrain_material(args, 4, name)?;
             let a = (rg.min / terrain::VOXEL).round().as_ivec3().to_array();
             let b = (rg.max / terrain::VOXEL).round().as_ivec3().to_array();
-            voxels.replace(a, b, from, to);
+            voxels.try_mut()?.replace(a, b, from, to);
         }
-        "Clear" => voxels.clear(),
+        "Clear" => voxels.try_mut()?.clear(),
         // CopyRegion(Region3int16 of cells, Max inclusive) → a TerrainRegion
         // (ExtentsMin / ExtentsMax, saved only, its cells in SmoothGrid at
         // their world cells); PasteRegion(region, corner cell,
@@ -660,7 +657,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
             let (lo, hi) = (rg.min.0.map(i32::from), rg.max.0.map(i32::from));
             let size = [0, 1, 2].map(|k| (hi[k] - lo[k] + 1).max(0));
             let region = rostudio_core::terrain_region::Region::copy(&voxels, lo, size);
-            keep_read(lua, voxels)?;
+            voxels.finish_read(lua, this)?;
             let r = create_any(lua, "TerrainRegion")?;
             let v3 = |c: [i32; 3]| Variant::Vector3int16(rbx_dom_weak::types::Vector3int16::new(c[0] as i16, c[1] as i16, c[2] as i16));
             if let Some(i) = world(lua)?.dm().dom.get_by_ref_mut(r) {
@@ -694,9 +691,9 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
                 rostudio_core::terrain_region::Region::from_smooth_grid(&grid, min, max)
             };
             match region {
-                Ok(region) => region.paste(&mut voxels, corner, paste_empty),
+                Ok(region) => region.paste(voxels.try_mut()?, corner, paste_empty),
                 Err(e) => {
-                    keep_read(lua, voxels)?;
+                    voxels.finish_read(lua, this)?;
                     return Err(rt_err(format!("Terrain:PasteRegion: {e}")));
                 }
             }
@@ -758,7 +755,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
                     out.raw_set(*ch, t)?;
                 }
                 out.raw_set("Size", vec3_value(lua, n.as_vec3())?)?;
-                keep_read(lua, voxels)?;
+                voxels.finish_read(lua, this)?;
                 return one(Value::Table(out));
             }
             let Value::Table(chans) = arg(args, 3) else {
@@ -808,7 +805,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
                     }
                 }
             }
-            voxels.set_raw_many(out);
+            voxels.try_mut()?.set_raw_many(out);
         }
         // WriteVoxels(region, 4, materials[x][y][z], occupancies[x][y][z]) and
         // ReadVoxels(region, 4) → (materials, occupancies), each with a Size:
@@ -850,7 +847,7 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
                 let size = LVector3(n.as_vec3()).into_value();
                 mats.raw_set("Size", size.clone())?;
                 occs.raw_set("Size", size)?;
-                keep_read(lua, voxels)?;
+                voxels.finish_read(lua, this)?;
                 return Ok(MultiValue::from_iter([Value::Table(mats), Value::Table(occs)]));
             }
             let (Value::Table(mats), Value::Table(occs)) = (arg(args, 3), arg(args, 4)) else {
@@ -876,70 +873,126 @@ fn terrain_call(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Re
                     }
                 }
             }
-            voxels.set_many(out);
+            voxels.try_mut()?.set_many(out);
         }
         _ => {}
     }
-    if let TerrainGrid::Own(v) = voxels {
-        world(lua)?.terrain_edit = Some((this, v));
-    }
+    voxels.commit_write(lua, this)?;
     none()
 }
 
-/// Grid handle for Terrain calls: owned copy for edits, or shared cached decoded
-/// grid from `terrain_state` for read-only calls (upstream 653d24f).
-fn acquire_terrain_grid(
-    lua: &Lua,
-    terrain_ref: Ref,
-    read_only: bool,
-) -> mlua::Result<(TerrainGrid, bool)> {
-    use rostudio_core::terrain::Voxels;
-    {
-        let mut w = world(lua)?;
-        if let Some((r, v)) = w.terrain_edit.take() {
-            if r == terrain_ref {
-                return Ok((TerrainGrid::Own(v), true));
-            }
-            w.terrain_edit = Some((r, v));
-        }
-        if !read_only {
-            let decoded = match Voxels::from_dom(&w.d().dom) {
-                Some(Ok(v)) => v,
-                _ => Voxels::empty(),
-            };
-            return Ok((TerrainGrid::Own(decoded), false));
-        }
-    }
-    query_parts(lua)?;
-    let cached = terrain_state(lua)?.map(|(_, grid, _)| grid);
-    Ok((
-        cached.map_or_else(|| TerrainGrid::Own(Voxels::empty()), TerrainGrid::Shared),
-        false,
-    ))
+/// Access intent for a Terrain voxel operation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TerrainAccess {
+    ReadOnly,
+    ReadWrite,
 }
 
-enum TerrainGrid {
-    Own(rostudio_core::terrain::Voxels),
+enum TerrainVoxelsBacking {
+    Owned(rostudio_core::terrain::Voxels),
     Shared(std::sync::Arc<rostudio_core::terrain::Voxels>),
 }
 
-impl std::ops::Deref for TerrainGrid {
+/// Voxel storage handle for a single Terrain API call.
+///
+/// Tracks whether the buffer came from an uncommitted `World::terrain_edit`
+/// entry so read-only queries return dirty edits without flagging clean
+/// `SmoothGrid` data as modified.
+struct TerrainVoxels {
+    backing: TerrainVoxelsBacking,
+    from_pending_edit: bool,
+}
+
+impl TerrainVoxels {
+    fn try_mut(&mut self) -> mlua::Result<&mut rostudio_core::terrain::Voxels> {
+        match &mut self.backing {
+            TerrainVoxelsBacking::Owned(v) => Ok(v),
+            TerrainVoxelsBacking::Shared(_) => {
+                Err(rt_err("Terrain: cannot mutate a read-only voxel view"))
+            }
+        }
+    }
+
+    fn finish_read(self, lua: &Lua, terrain_ref: Ref) -> mlua::Result<()> {
+        if self.from_pending_edit {
+            if let TerrainVoxelsBacking::Owned(v) = self.backing {
+                world(lua)?.terrain_edit = Some((terrain_ref, v));
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_write(self, lua: &Lua, terrain_ref: Ref) -> mlua::Result<()> {
+        if let TerrainVoxelsBacking::Owned(v) = self.backing {
+            world(lua)?.terrain_edit = Some((terrain_ref, v));
+        }
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for TerrainVoxels {
     type Target = rostudio_core::terrain::Voxels;
     fn deref(&self) -> &Self::Target {
-        match self {
-            TerrainGrid::Own(v) => v,
-            TerrainGrid::Shared(v) => v,
+        match &self.backing {
+            TerrainVoxelsBacking::Owned(v) => v,
+            TerrainVoxelsBacking::Shared(v) => v,
         }
     }
 }
 
-impl std::ops::DerefMut for TerrainGrid {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        match self {
-            TerrainGrid::Own(v) => v,
-            TerrainGrid::Shared(_) => unreachable!("terrain edit on read-only shared grid"),
+/// Resolves voxel storage for `terrain_ref` without panicking when terrain
+/// data is absent or uninitialized:
+/// - Reuses an in-flight `World::terrain_edit` buffer for `terrain_ref` first.
+/// - For writes, decodes `SmoothGrid` from the DOM or falls back to an empty grid.
+/// - For reads, borrows the cached shared grid from `terrain_state` when it
+///   matches `terrain_ref`, or falls back to an empty grid.
+fn ensure_terrain_voxels(
+    lua: &Lua,
+    terrain_ref: Ref,
+    access: TerrainAccess,
+) -> mlua::Result<TerrainVoxels> {
+    use rostudio_core::terrain::Voxels;
+
+    {
+        let mut w = world(lua)?;
+        if w.terrain_edit.as_ref().is_some_and(|(r, _)| *r == terrain_ref) {
+            if let Some((_, pending_voxels)) = w.terrain_edit.take() {
+                return Ok(TerrainVoxels {
+                    backing: TerrainVoxelsBacking::Owned(pending_voxels),
+                    from_pending_edit: true,
+                });
+            }
+        }
+
+        if access == TerrainAccess::ReadWrite {
+            let decoded = if w.d().dom.get_by_ref(terrain_ref).is_some() {
+                Voxels::from_dom(&w.d().dom)
+                    .and_then(Result::ok)
+                    .unwrap_or_else(Voxels::empty)
+            } else {
+                Voxels::empty()
+            };
+            return Ok(TerrainVoxels {
+                backing: TerrainVoxelsBacking::Owned(decoded),
+                from_pending_edit: false,
+            });
         }
     }
+
+    query_parts(lua)?;
+    let shared = terrain_state(lua)?
+        .filter(|(cached_ref, _, _)| *cached_ref == terrain_ref)
+        .map(|(_, grid, _)| grid);
+
+    let backing = match shared {
+        Some(grid) => TerrainVoxelsBacking::Shared(grid),
+        None => TerrainVoxelsBacking::Owned(Voxels::empty()),
+    };
+
+    Ok(TerrainVoxels {
+        backing,
+        from_pending_edit: false,
+    })
 }
 
 /// Writes scripts' terrain edits back to Terrain.SmoothGrid (and
@@ -8937,6 +8990,64 @@ end
             assert!(w.abs_dirty.is_empty(), "SortOrder=LayoutOrder rename must not mark abs_dirty");
             assert!(w.layout_dirty.is_empty(), "SortOrder=LayoutOrder rename must not mark layout_dirty");
         }
+    }
+
+    #[test]
+    fn ensure_terrain_voxels_handles_uninitialized_and_pending_storage() {
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(Document::new_place(), RunMode::Play));
+        rt.bind_globals().unwrap();
+        let lua = &rt.lua;
+
+        let terrain_ref = {
+            let w = world(lua).unwrap();
+            let d = w.d();
+            d.workspace()
+                .and_then(|ws| d.find_child(ws, "Terrain"))
+                .expect("Workspace.Terrain exists")
+        };
+
+        // Uninitialized terrain read returns an empty grid without dirtying terrain_edit.
+        let initial_read = ensure_terrain_voxels(lua, terrain_ref, TerrainAccess::ReadOnly).unwrap();
+        assert_eq!(initial_read.count(), 0);
+        assert!(!initial_read.from_pending_edit);
+        initial_read.finish_read(lua, terrain_ref).unwrap();
+        assert!(world(lua).unwrap().terrain_edit.is_none());
+
+        // Missing/invalid terrain ref never panics in either mode.
+        let missing_ro = ensure_terrain_voxels(lua, Ref::none(), TerrainAccess::ReadOnly).unwrap();
+        assert_eq!(missing_ro.count(), 0);
+        missing_ro.finish_read(lua, Ref::none()).unwrap();
+        let missing_rw = ensure_terrain_voxels(lua, Ref::none(), TerrainAccess::ReadWrite).unwrap();
+        assert_eq!(missing_rw.count(), 0);
+
+        // Mutating and committing stores pending edits; subsequent ReadOnly sees and preserves them.
+        let grass = rostudio_core::terrain::material_index("Grass").expect("Grass material exists");
+        let mut edit_handle = ensure_terrain_voxels(lua, terrain_ref, TerrainAccess::ReadWrite).unwrap();
+        edit_handle.try_mut().unwrap().set_many(vec![([1, 2, 3], grass, 1.0)]);
+        edit_handle.commit_write(lua, terrain_ref).unwrap();
+
+        let pending_read = ensure_terrain_voxels(lua, terrain_ref, TerrainAccess::ReadOnly).unwrap();
+        assert!(pending_read.from_pending_edit);
+        let (mat, occ) = pending_read.get(1, 2, 3);
+        assert_eq!(mat, grass);
+        assert!(occ > 0.9);
+        pending_read.finish_read(lua, terrain_ref).unwrap();
+        assert!(
+            world(lua).unwrap().terrain_edit.as_ref().is_some_and(|(r, _)| *r == terrain_ref),
+            "finish_read must preserve pending edits"
+        );
+
+        // Flushing encodes SmoothGrid; a subsequent ReadOnly borrows the shared cached grid
+        // and safely rejects mutation instead of panicking.
+        flush_terrain(lua);
+        assert!(world(lua).unwrap().terrain_edit.is_none());
+        let mut cached_read = ensure_terrain_voxels(lua, terrain_ref, TerrainAccess::ReadOnly).unwrap();
+        assert!(!cached_read.from_pending_edit);
+        assert_eq!(cached_read.get(1, 2, 3).0, grass);
+        assert!(cached_read.try_mut().is_err(), "read-only shared view must reject mutation");
+        cached_read.finish_read(lua, terrain_ref).unwrap();
+        assert!(world(lua).unwrap().terrain_edit.is_none());
     }
 }
 

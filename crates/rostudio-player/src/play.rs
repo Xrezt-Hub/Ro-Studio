@@ -1682,7 +1682,7 @@ impl Game {
         });
         rostudio_core::load_trace::mark("play: server scripts started");
         if two {
-            self.server_head_start();
+            self.run_initial_server_warmup();
             let mut joined_players: Vec<(usize, Ref, Vec<Ref>)> = Vec::with_capacity(n_clients);
             for idx in 0..n_clients {
                 if let Some(s) = self.play.as_mut() {
@@ -2016,28 +2016,44 @@ impl Game {
         self.account.names().map_or_else(|| mech::PLAYER_NAME.to_string(), |n| n.1)
     }
 
-    /// Creates Players.Player1 on the server with Backpack and PlayerGui
-    /// filled from StarterPack / StarterGui (both replicate to the client).
-    /// Steps the server for 6 Heartbeat/PostSimulation ticks before client join
-    /// (matching upstream TouseefX/rostudio 5daf91f) so instances created by
-    /// server scripts in task.spawn / task.wait exist before LocalScripts run.
-    fn server_head_start(&mut self) {
-        const FRAMES: u32 = 6;
-        let dt = 1.0 / 60.0;
+    /// Number of fixed-step server simulation ticks run before players join
+    /// so deferred server startup work (`task.spawn`, `task.wait`, `Heartbeat`)
+    /// can materialize initial instances prior to client script startup.
+    const SERVER_WARMUP_TICKS: u32 = 6;
+    /// Fixed frame step (60 Hz) used during pre-join server warmup.
+    const SERVER_WARMUP_DT: f64 = 1.0 / 60.0;
+
+    /// Advances the server simulation for its initial pre-join warmup window.
+    fn run_initial_server_warmup(&mut self) {
+        self.advance_server_warmup(Self::SERVER_WARMUP_TICKS, Self::SERVER_WARMUP_DT);
+    }
+
+    /// Steps the server runtime by `ticks` fixed increments of `dt` seconds,
+    /// firing `PostSimulation` and `Heartbeat` on `RunService` when present.
+    /// Returns the number of ticks executed (0 when not playing or inputs are invalid).
+    fn advance_server_warmup(&mut self, ticks: u32, dt: f64) -> u32 {
+        if ticks == 0 || !dt.is_finite() || dt <= 0.0 || !self.is_playing() {
+            return 0;
+        }
         let root = self.doc.dom.root_ref();
         let run_service = self.doc.find_child(root, "RunService");
+        let mut executed = 0u32;
         self.with_side(Side::Server, |rt, _, _| {
-            for _ in 0..FRAMES {
+            for _ in 0..ticks {
                 if let Some(rs) = run_service {
                     rt.fire(rs, "PostSimulation", vec![Value::Number(dt)]);
                     rt.fire(rs, "Heartbeat", vec![Value::Number(dt)]);
                 }
                 rt.step(dt);
+                executed += 1;
             }
         });
-        rostudio_core::load_trace::mark("play: server head start");
+        rostudio_core::load_trace::mark("play: server warmup");
+        executed
     }
 
+    /// Creates Players.Player1 on the server with Backpack and PlayerGui
+    /// filled from StarterPack / StarterGui (both replicate to the client).
     fn create_player_for(&mut self, idx: usize, total: usize) {
         let root = self.doc.dom.root_ref();
         let players = match self.doc.find_child(root, "Players") {
@@ -9097,4 +9113,117 @@ mod multi_client_and_authority_tests {
         game.stop_play(&mut ());
     }
 
+}
+
+#[cfg(test)]
+mod server_warmup_tests {
+    use crate::game::Game;
+    use rbx_dom_weak::InstanceBuilder;
+    use rostudio_engine::runtime::{RunMode, Side};
+
+    #[test]
+    fn initial_server_warmup_guards_and_advances_before_client_join() {
+        let mut game = Game::new(None);
+        // Guard: warmup is a no-op before Play starts.
+        assert_eq!(game.advance_server_warmup(Game::SERVER_WARMUP_TICKS, Game::SERVER_WARMUP_DT), 0);
+
+        let root = game.doc.dom.root_ref();
+        let sss = game
+            .doc
+            .find_child(root, "ServerScriptService")
+            .unwrap_or_else(|| {
+                game.doc
+                    .dom
+                    .insert(root, InstanceBuilder::new("ServerScriptService").with_name("ServerScriptService"))
+            });
+        let sp = game
+            .doc
+            .find_child(root, "StarterPlayer")
+            .unwrap_or_else(|| {
+                game.doc
+                    .dom
+                    .insert(root, InstanceBuilder::new("StarterPlayer").with_name("StarterPlayer"))
+            });
+        let sps = game
+            .doc
+            .find_child(sp, "StarterPlayerScripts")
+            .unwrap_or_else(|| {
+                game.doc
+                    .dom
+                    .insert(sp, InstanceBuilder::new("StarterPlayerScripts").with_name("StarterPlayerScripts"))
+            });
+
+        // Server script tracks Heartbeat ticks and creates a marker Folder via task.spawn + task.wait().
+        game.doc.dom.insert(
+            sss,
+            InstanceBuilder::new("Script")
+                .with_name("WarmupServer")
+                .with_property(
+                    "Source",
+                    r#"
+                    local RunService = game:GetService("RunService")
+                    _G.warmup_heartbeats = 0
+                    RunService.Heartbeat:Connect(function()
+                        _G.warmup_heartbeats += 1
+                    end)
+                    task.spawn(function()
+                        task.wait()
+                        local f = Instance.new("Folder")
+                        f.Name = "WarmupReady"
+                        f.Parent = game:GetService("ReplicatedStorage")
+                    end)
+                    "#
+                    .to_string(),
+                ),
+        );
+
+        // Client LocalScript checks immediately on startup for the server-created Folder.
+        game.doc.dom.insert(
+            sps,
+            InstanceBuilder::new("LocalScript")
+                .with_name("WarmupClient")
+                .with_property(
+                    "Source",
+                    r#"
+                    local rs = game:GetService("ReplicatedStorage")
+                    _G.saw_warmup_ready = rs:FindFirstChild("WarmupReady") ~= nil
+                    "#
+                    .to_string(),
+                ),
+        );
+
+        game.start_play(RunMode::Play, &mut (), false, None);
+        assert!(game.is_playing());
+
+        // Guards: invalid tick counts or non-positive/non-finite dt return 0.
+        assert_eq!(game.advance_server_warmup(0, Game::SERVER_WARMUP_DT), 0);
+        assert_eq!(game.advance_server_warmup(3, 0.0), 0);
+        assert_eq!(game.advance_server_warmup(3, -1.0 / 60.0), 0);
+        assert_eq!(game.advance_server_warmup(3, f64::NAN), 0);
+
+        let ctx = egui::Context::default();
+        for _ in 0..10 {
+            game.play_tick(&ctx, Game::SERVER_WARMUP_DT as f32, &mut (), true, false);
+        }
+
+        assert_eq!(
+            game.run_luau(
+                Side::Client,
+                r#"assert(_G.saw_warmup_ready == true, "client did not see server warmup folder")"#,
+            ),
+            None
+        );
+
+        // Direct warmup advancement executes the requested number of ticks.
+        assert_eq!(game.advance_server_warmup(2, Game::SERVER_WARMUP_DT), 2);
+        assert_eq!(
+            game.run_luau(
+                Side::Server,
+                r#"assert((_G.warmup_heartbeats or 0) >= 8, "expected warmup + direct ticks")"#,
+            ),
+            None
+        );
+
+        game.stop_play(&mut ());
+    }
 }

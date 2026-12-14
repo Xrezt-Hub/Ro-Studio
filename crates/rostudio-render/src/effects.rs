@@ -1608,91 +1608,80 @@ fn particle_texture_id(
 }
 
 #[derive(Clone, Copy)]
-struct ParticleCand {
+struct FillRateSprite {
     depth: f32,
-    idx: u32,
-    center: Vec3,
-    area: f32,
-    t: f32,
-    half: f32,
+    particle_index: u32,
+    world_center: Vec3,
+    fill_cost: f32,
+    importance: f32,
+    seed: u32,
+    age_t: f32,
+    half_size: f32,
     alpha: f32,
-    sa: f32,
-    sb: f32,
-    sin: f32,
-    cos: f32,
+    scale_x: f32,
+    scale_y: f32,
+    sin_rot: f32,
+    cos_rot: f32,
+    keep: bool,
 }
 
-struct PreparedEmitter {
+struct StagedEmitter {
     range: std::ops::Range<usize>,
     bounds_min: Vec3,
     bounds_max: Vec3,
-    screen_area: f32,
 }
 
-/// Maps a particle's stable random seed onto `[0.0, 1.0)` so overdraw thinning
-/// drops the same subset of particles deterministically across frames.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug)]
+struct FillRateSummary {
+    total_cost: f32,
+    kept_cost: f32,
+    kept_count: usize,
+}
+
+/// Deterministic 32-bit hash of a particle seed used for flicker-free
+/// tie-breaking and stride selection across frames.
 #[inline]
-fn particle_priority(seed: u32) -> f32 {
-    let mut h = seed ^ 0xA5A5_5A5A;
-    h = h.wrapping_mul(0x85EB_CA6B);
-    h ^= h >> 13;
-    h = h.wrapping_mul(0xC2B2_AE35);
-    h ^= h >> 16;
-    (h as f32) * (1.0 / 4_294_967_296.0)
+fn stable_seed_rank(seed: u32) -> u32 {
+    let mut x = seed.wrapping_mul(0x9E37_79B9);
+    x ^= x >> 16;
+    x = x.wrapping_mul(0x7FEB_352D);
+    x ^= x >> 15;
+    x
 }
 
-/// Smoothly fades particles whose deterministic priority falls near `keep_ratio`
-/// to prevent popping as screen-space overdraw changes.
+/// Fragment fill-rate weight for a blended sprite. Tile-based mobile GPUs
+/// (e.g. Mali-G52) pay a baseline fragment/blend cost even for faint sprites,
+/// scaling up with opacity and additive emission.
 #[inline]
-fn overdraw_alpha_weight(priority: f32, keep_ratio: f32) -> f32 {
-    if keep_ratio >= 1.0 {
-        return 1.0;
-    }
-    if keep_ratio <= 0.0 || priority >= keep_ratio {
-        return 0.0;
-    }
-    let ramp = (1.0 - keep_ratio).min(0.15 * keep_ratio);
-    let knee = keep_ratio - ramp;
-    if priority <= knee || ramp <= 1e-6 {
-        1.0
-    } else {
-        ((keep_ratio - priority) / ramp).clamp(0.0, 1.0)
-    }
+fn blend_fill_weight(alpha: f32, light_emission: f32) -> f32 {
+    let opacity = alpha.clamp(0.0, 1.0);
+    let additive = light_emission.clamp(0.0, 1.0);
+    (0.35 + 0.65 * opacity) * (1.0 + 0.15 * additive)
 }
 
-/// Binary-searches the per-particle screen-area cap `cap` in `[0, 1]` such that
-/// `sum(min(cand.area, cap)) <= budget`.
-fn compute_overdraw_cap(cands: &[ParticleCand], budget: f32) -> f32 {
-    if budget <= 0.0 {
-        return 0.0;
-    }
-    let mut low = 0.0f32;
-    let mut high = 1.0f32;
-    for _ in 0..16 {
-        let mid = 0.5 * (low + high);
-        let capped_sum: f32 = cands.iter().map(|cand| cand.area.min(mid)).sum();
-        if capped_sum > budget {
-            high = mid;
-        } else {
-            low = mid;
-        }
-    }
-    low
-}
-
-/// Projects a particle into NDC, culls it if its projected footprint misses
-/// `[-1, 1]^2`, and returns its clamped screen-coverage fraction in `[0, 1]`.
+/// Scores a sprite's visual importance so fill-rate thinning preserves closer,
+/// higher-opacity, and hero / emitter-locked particles first.
 #[inline]
-fn project_particle_coverage(
-    center: Vec3,
+fn score_sprite_importance(depth: f32, alpha: f32, locked: bool, light_emission: f32) -> f32 {
+    let proximity = 1.0 / (1.0 + depth.max(0.0) * 0.08);
+    let opacity_term = 0.25 + 0.75 * alpha.clamp(0.0, 1.0);
+    let hero_boost = if locked { 1.45 } else { 1.0 };
+    let emission_boost = 1.0 + 0.15 * light_emission.clamp(0.0, 1.0);
+    proximity * opacity_term * hero_boost * emission_boost
+}
+
+/// Estimates a sprite's clamped screen-space area fraction in `[0.0, 1.0]`
+/// from `(world_radius / depth) * proj_scale`, returning `None` when the
+/// sprite lies completely outside the viewport or behind the camera.
+#[inline]
+fn estimate_screen_area_fraction(
+    world_center: Vec3,
     half_x: f32,
     half_y: f32,
-    sin_rot: f32,
-    cos_rot: f32,
-    is_billboard: bool,
     view: &View,
 ) -> Option<f32> {
-    let clip = view.vp * center.extend(1.0);
+    let clip = view.vp * world_center.extend(1.0);
     if clip.w <= 1e-4 {
         return None;
     }
@@ -1700,61 +1689,45 @@ fn project_particle_coverage(
     let ndc_x = clip.x * inv_w;
     let ndc_y = clip.y * inv_w;
 
-    if is_billboard {
-        let half_ndc_x = (cos_rot.abs() * half_x + sin_rot.abs() * half_y) * view.ndc_x_per_stud * inv_w;
-        let half_ndc_y = (sin_rot.abs() * half_x + cos_rot.abs() * half_y) * view.ndc_y_per_stud * inv_w;
-        let min_x = (ndc_x - half_ndc_x).max(-1.0);
-        let max_x = (ndc_x + half_ndc_x).min(1.0);
-        let min_y = (ndc_y - half_ndc_y).max(-1.0);
-        let max_y = (ndc_y + half_ndc_y).min(1.0);
-        if max_x <= min_x || max_y <= min_y {
-            return None;
-        }
-        let clipped_box_area = (max_x - min_x) * (max_y - min_y) * 0.25;
-        let quad_x = (half_x * view.ndc_x_per_stud * inv_w).min(std::f32::consts::SQRT_2);
-        let quad_y = (half_y * view.ndc_y_per_stud * inv_w).min(std::f32::consts::SQRT_2);
-        return Some(clipped_box_area.min(quad_x * quad_y).clamp(0.0, 1.0));
-    }
-
-    let bound_radius = half_x.hypot(half_y);
-    let safe_inv_w = if view.ortho {
-        inv_w
+    let world_radius = half_x.hypot(half_y);
+    let safe_inv_depth = if view.ortho {
+        1.0
     } else {
         1.0 / clip.w.max(mech::NEAR)
     };
-    let quad_x = (half_x * view.ndc_x_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
-    let quad_y = (half_y * view.ndc_y_per_stud * safe_inv_w).min(std::f32::consts::SQRT_2);
-    let quad_area = quad_x * quad_y;
+    let rx = (world_radius * safe_inv_depth) * view.ndc_x_per_stud;
+    let ry = (world_radius * safe_inv_depth) * view.ndc_y_per_stud;
 
-    if view.ortho || clip.w > bound_radius {
-        let rad_ndc_x = bound_radius * view.ndc_x_per_stud * inv_w;
-        let rad_ndc_y = bound_radius * view.ndc_y_per_stud * inv_w;
-        let min_x = (ndc_x - rad_ndc_x).max(-1.0);
-        let max_x = (ndc_x + rad_ndc_x).min(1.0);
-        let min_y = (ndc_y - rad_ndc_y).max(-1.0);
-        let max_y = (ndc_y + rad_ndc_y).min(1.0);
-        if max_x <= min_x || max_y <= min_y {
+    let quad_x = (half_x * safe_inv_depth * view.ndc_x_per_stud).min(1.0);
+    let quad_y = (half_y * safe_inv_depth * view.ndc_y_per_stud).min(1.0);
+    let quad_fraction = (quad_x * quad_y).clamp(0.0, 1.0);
+
+    if view.ortho || clip.w > world_radius {
+        let x0 = (ndc_x - rx).max(-1.0);
+        let x1 = (ndc_x + rx).min(1.0);
+        let y0 = (ndc_y - ry).max(-1.0);
+        let y1 = (ndc_y + ry).min(1.0);
+        if x1 <= x0 || y1 <= y0 {
             return None;
         }
-        let clipped_box_area = (max_x - min_x) * (max_y - min_y) * 0.25;
-        Some(clipped_box_area.min(quad_area).clamp(0.0, 1.0))
+        let clipped_fraction = ((x1 - x0) * 0.5) * ((y1 - y0) * 0.5);
+        Some(clipped_fraction.min(quad_fraction).clamp(0.0, 1.0))
     } else {
-        // Particle straddles the near plane; keep conservatively.
-        Some(quad_area.clamp(0.0, 1.0))
+        // Near-plane straddling sprite: retain conservatively up to full viewport.
+        Some(quad_fraction)
     }
 }
 
-fn particles_prepare(
+fn stage_emitter_sprites(
     c: &EmitterCfg,
     st: &EmitterState,
     xf: &Xform,
     view: &View,
-    out_cands: &mut Vec<ParticleCand>,
-) -> Option<PreparedEmitter> {
-    let start = out_cands.len();
+    out_sprites: &mut Vec<FillRateSprite>,
+) -> Option<StagedEmitter> {
+    let start = out_sprites.len();
     let mut bounds_min = Vec3::splat(f32::MAX);
     let mut bounds_max = Vec3::splat(f32::MIN);
-    let mut screen_area = 0.0f32;
     let is_billboard = c.orientation == 0;
     let min_depth = if !view.ortho && is_billboard && c.zoffset == 0.0 {
         mech::NEAR
@@ -1763,124 +1736,194 @@ fn particles_prepare(
     };
 
     for (idx, p) in st.particles.iter().enumerate() {
-        let center = if c.locked { xf.pos + xf.rot * p.pos } else { p.pos };
-        let depth = (center - view.pos).dot(view.forward);
+        let world_center = if c.locked { xf.pos + xf.rot * p.pos } else { p.pos };
+        let depth = (world_center - view.pos).dot(view.forward);
         if depth < min_depth {
             continue;
         }
-        let t = (p.age / p.life.max(1e-6)).clamp(0.0, 1.0);
-        let size = c.size.at(t, p.env[0]);
+        let age_t = (p.age / p.life.max(1e-6)).clamp(0.0, 1.0);
+        let size = c.size.at(age_t, p.env[0]);
         if size <= 0.0 {
             continue;
         }
-        let half = size * mech::FX_PARTICLE_HALF_SIZE;
-        if half * 2.0 * view.px_per_stud / depth < mech::FX_MIN_PIXELS {
+        let half_size = size * mech::FX_PARTICLE_HALF_SIZE;
+        if half_size * 2.0 * view.px_per_stud / depth < mech::FX_MIN_PIXELS {
             continue;
         }
-        let alpha = (1.0 - c.transparency.at(t, p.env[1])).clamp(0.0, 1.0) * c.look.alpha;
+        let alpha = (1.0 - c.transparency.at(age_t, p.env[1])).clamp(0.0, 1.0) * c.look.alpha;
         if alpha <= 0.0 {
             continue;
         }
-        let squash = c.squash.at(t, p.env[2]);
-        let (sa, sb) = if squash <= 0.0 {
+        let squash = c.squash.at(age_t, p.env[2]);
+        let (scale_x, scale_y) = if squash <= 0.0 {
             (1.0 - squash, 1.0 / (1.0 - squash))
         } else {
             (1.0 / (1.0 + squash), 1.0 + squash)
         };
-        let (sin, cos) = p.rot.to_radians().sin_cos();
-        let Some(area) = project_particle_coverage(
-            center,
-            (half * sa).abs(),
-            (half * sb).abs(),
-            sin,
-            cos,
-            is_billboard,
+        let Some(area_frac) = estimate_screen_area_fraction(
+            world_center,
+            (half_size * scale_x).abs(),
+            (half_size * scale_y).abs(),
             view,
         ) else {
             continue;
         };
 
-        bounds_min = bounds_min.min(center);
-        bounds_max = bounds_max.max(center);
-        screen_area += area;
-        out_cands.push(ParticleCand {
+        let fill_cost = area_frac * blend_fill_weight(alpha, c.look.emission);
+        let importance = score_sprite_importance(depth, alpha, c.locked, c.look.emission);
+        let (sin_rot, cos_rot) = p.rot.to_radians().sin_cos();
+
+        bounds_min = bounds_min.min(world_center);
+        bounds_max = bounds_max.max(world_center);
+        out_sprites.push(FillRateSprite {
             depth,
-            idx: idx as u32,
-            center,
-            area,
-            t,
-            half,
+            particle_index: idx as u32,
+            world_center,
+            fill_cost,
+            importance,
+            seed: p.seed,
+            age_t,
+            half_size,
             alpha,
-            sa,
-            sb,
-            sin,
-            cos,
+            scale_x,
+            scale_y,
+            sin_rot,
+            cos_rot,
+            keep: true,
         });
     }
 
-    let end = out_cands.len();
+    let end = out_sprites.len();
     if end == start {
         return None;
     }
-    Some(PreparedEmitter {
+    Some(StagedEmitter {
         range: start..end,
         bounds_min,
         bounds_max,
-        screen_area,
     })
 }
 
-fn thin_candidates_for_overdraw(
-    cands: &mut [ParticleCand],
-    st: &EmitterState,
-    area_cap: f32,
-) -> usize {
-    if !area_cap.is_finite() || cands.len() <= 4 {
-        return cands.len();
+/// Enforces the frame's screen-space fill-rate budget across all staged sprites.
+///
+/// - Under budget: every sprite passes through untouched with zero sorting.
+/// - Over budget: reserves 60% of the budget for the highest-importance sprites
+///   (closest, highest opacity, hero/emitter-locked), then fills the remaining
+///   budget via deterministic seed-ordered stride thinning so bursts stay
+///   smooth and flicker-free on Mali-G52 and other mobile GPUs.
+fn apply_fill_rate_budget(sprites: &mut [FillRateSprite], fill_rate_budget: f32) -> FillRateSummary {
+    let total_cost: f32 = sprites.iter().map(|s| s.fill_cost).sum();
+    if !fill_rate_budget.is_finite() || total_cost <= fill_rate_budget {
+        for s in sprites.iter_mut() {
+            s.keep = true;
+        }
+        return FillRateSummary {
+            total_cost,
+            kept_cost: total_cost,
+            kept_count: sprites.len(),
+        };
     }
-    let mut write_idx = 0usize;
-    for read_idx in 0..cands.len() {
-        let mut cand = cands[read_idx];
-        if cand.area > area_cap {
-            let keep_ratio = (area_cap / cand.area).clamp(0.0, 1.0);
-            let priority = particle_priority(st.particles[cand.idx as usize].seed);
-            let weight = overdraw_alpha_weight(priority, keep_ratio);
-            if weight <= 0.0 {
-                continue;
-            }
-            let opacity_boost = (1.0 / keep_ratio).min(2.0);
-            cand.alpha = (1.0 - (1.0 - cand.alpha).powf(opacity_boost)) * weight;
-            if cand.alpha <= 0.0 {
-                continue;
+
+    for s in sprites.iter_mut() {
+        s.keep = false;
+    }
+    if fill_rate_budget <= 0.0 || sprites.is_empty() {
+        return FillRateSummary {
+            total_cost,
+            kept_cost: 0.0,
+            kept_count: 0,
+        };
+    }
+
+    let mut by_priority: Vec<usize> = (0..sprites.len()).collect();
+    by_priority.sort_unstable_by(|&a, &b| {
+        sprites[b]
+            .importance
+            .total_cmp(&sprites[a].importance)
+            .then_with(|| stable_seed_rank(sprites[b].seed).cmp(&stable_seed_rank(sprites[a].seed)))
+            .then_with(|| sprites[a].particle_index.cmp(&sprites[b].particle_index))
+    });
+
+    let priority_quota = fill_rate_budget * 0.60;
+    let mut kept_cost = 0.0f32;
+    let mut kept_count = 0usize;
+    let mut remaining: Vec<usize> = Vec::with_capacity(sprites.len());
+
+    // Stage 1: preserve highest-importance (hero / close / opaque) sprites up to quota.
+    for idx in by_priority {
+        let cost = sprites[idx].fill_cost;
+        if kept_cost + cost <= priority_quota {
+            sprites[idx].keep = true;
+            kept_cost += cost;
+            kept_count += 1;
+        } else {
+            remaining.push(idx);
+        }
+    }
+
+    // Stage 2: deterministic stride thinning across remaining sprites to fill
+    // the rest of the frame budget evenly without spatial clumping or flicker.
+    let remaining_budget = (fill_rate_budget - kept_cost).max(0.0);
+    if remaining_budget > 0.0 && !remaining.is_empty() {
+        let remaining_cost: f32 = remaining.iter().map(|&i| sprites[i].fill_cost).sum();
+        let stride = if remaining_cost > remaining_budget {
+            (remaining_cost / remaining_budget).ceil().max(1.0) as usize
+        } else {
+            1
+        };
+
+        let mut by_seed = remaining.clone();
+        by_seed.sort_unstable_by(|&a, &b| {
+            stable_seed_rank(sprites[a].seed)
+                .cmp(&stable_seed_rank(sprites[b].seed))
+                .then_with(|| sprites[a].particle_index.cmp(&sprites[b].particle_index))
+        });
+
+        for &idx in by_seed.iter().step_by(stride) {
+            let cost = sprites[idx].fill_cost;
+            if kept_cost + cost <= fill_rate_budget {
+                sprites[idx].keep = true;
+                kept_cost += cost;
+                kept_count += 1;
             }
         }
-        cands[write_idx] = cand;
-        write_idx += 1;
+
+        // Stage 3: top up any leftover headroom in priority order.
+        for idx in remaining {
+            if sprites[idx].keep {
+                continue;
+            }
+            let cost = sprites[idx].fill_cost;
+            if kept_cost + cost <= fill_rate_budget {
+                sprites[idx].keep = true;
+                kept_cost += cost;
+                kept_count += 1;
+            }
+        }
     }
-    write_idx
+
+    FillRateSummary {
+        total_cost,
+        kept_cost,
+        kept_count,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn particles_collect(
+fn emit_budgeted_particles(
     c: &EmitterCfg,
     st: &EmitterState,
     xf: &Xform,
     view: &View,
     tex: (TextureId, bool),
     emitter_seq: u32,
-    cands: &mut [ParticleCand],
+    sprites: &[FillRateSprite],
     lo: Vec3,
     hi: Vec3,
-    lambda: f32,
     budget: &mut usize,
     out: &mut Vec<SortedParticle>,
 ) {
-    if cands.is_empty() || *budget == 0 {
-        return;
-    }
-    let keep_len = thin_candidates_for_overdraw(cands, st, lambda);
-    let slice = &cands[..keep_len];
-    if slice.is_empty() {
+    if sprites.is_empty() || *budget == 0 || !sprites.iter().any(|s| s.keep) {
         return;
     }
     let white = egui::epaint::WHITE_UV;
@@ -1901,16 +1944,19 @@ fn particles_collect(
     };
     let glass = view.glass_ids(centre, radius, host);
     let kind = if c.sparkles { FxKind::Sparkles } else { FxKind::Particles };
-    for cand in slice {
+    for sprite in sprites {
+        if !sprite.keep {
+            continue;
+        }
         if *budget == 0 {
             break;
         }
-        let depth = cand.depth;
-        let center = cand.center;
-        let p = &st.particles[cand.idx as usize];
-        let t = cand.t;
-        let half = cand.half;
-        let alpha = cand.alpha;
+        let depth = sprite.depth;
+        let center = sprite.world_center;
+        let p = &st.particles[sprite.particle_index as usize];
+        let t = sprite.age_t;
+        let half = sprite.half_size;
+        let alpha = sprite.alpha;
         let (color, p_look) = if c.sparkles {
             let f1 = c.color.at(t) * c.modulate;
             ([255, 255, 255, (alpha.clamp(0.0, 1.0) * 255.0).round() as u8], [f1.x, f1.y, f1.z, 1.0 - c.look.emission])
@@ -1923,7 +1969,7 @@ fn particles_collect(
         } else {
             [0.0; 3]
         };
-        let (sa, sb, sin, cos) = (cand.sa, cand.sb, cand.sin, cand.cos);
+        let (sa, sb, sin, cos) = (sprite.scale_x, sprite.scale_y, sprite.sin_rot, sprite.cos_rot);
         let m = [cos * half * sa, -sin * half * sb, sin * half * sa, cos * half * sb];
         // ParticleOrientation: FacingCamera, FacingCameraWorldUp,
         // VelocityParallel, VelocityPerpendicular (ParticleCustomVS's axes).
@@ -2317,7 +2363,7 @@ pub struct Effects {
     /// Reverse index of `pose_deps`: effect → instances that reference it.
     pose_deps_rev: FxHashMap<Ref, Vec<Ref>>,
     kept: FxHashMap<Ref, Kept>,
-    cands: Vec<ParticleCand>,
+    fill_sprites: Vec<FillRateSprite>,
 }
 
 fn is_effect(d: &Document, r: Ref) -> bool {
@@ -2329,11 +2375,6 @@ fn is_effect(d: &Document, r: Ref) -> bool {
 fn light_check() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FX_LIGHT_CHECK").is_some())
-}
-
-fn fx_trace() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FX_TRACE").is_some())
 }
 
 /// What a frame needs from the viewport.
@@ -2881,12 +2922,12 @@ impl Effects {
         let _pd = rostudio_core::bench::scope("fx_pdraw");
         emitters.sort_by(|a, b| a.0.total_cmp(&b.0));
         let particle_budget = f.quality.map_or(mech::FX_PARTICLES_MAX, |profile| profile.particle_budget());
-        let overdraw_budget = if view.check {
+        let fill_rate_budget = if view.check {
             f32::INFINITY
         } else {
             f.quality.map_or_else(
-                crate::quality::default_particle_overdraw_budget,
-                |q| q.particle_overdraw_budget(),
+                crate::quality::default_fill_rate_budget,
+                |q| q.fill_rate_budget(),
             )
         };
         enum EmitterSource {
@@ -2898,12 +2939,11 @@ impl Effects {
             seq: u32,
             xf: Xform,
             tex: (TextureId, bool),
-            prepared: PreparedEmitter,
+            staged: StagedEmitter,
         }
 
-        self.cands.clear();
-        let mut prepared_batches: Vec<EmitterBatch> = Vec::with_capacity(emitters.len());
-        let mut total_area = 0.0f32;
+        self.fill_sprites.clear();
+        let mut staged_batches: Vec<EmitterBatch> = Vec::with_capacity(emitters.len());
         for (_, emitter_idx, r, xf, _) in emitters {
             match self.cfg.get(&r) {
                 Some(Cfg::Emitter(cfg)) => {
@@ -2915,14 +2955,13 @@ impl Effects {
                     let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
                         continue;
                     };
-                    if let Some(prepared) = particles_prepare(cfg, state, &xf, &view, &mut self.cands) {
-                        total_area += prepared.screen_area;
-                        prepared_batches.push(EmitterBatch {
+                    if let Some(staged) = stage_emitter_sprites(cfg, state, &xf, &view, &mut self.fill_sprites) {
+                        staged_batches.push(EmitterBatch {
                             source: EmitterSource::Standard(r),
                             seq: emitter_idx * 2,
                             xf,
                             tex,
-                            prepared,
+                            staged,
                         });
                     }
                 }
@@ -2937,14 +2976,13 @@ impl Effects {
                         let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
                             continue;
                         };
-                        if let Some(prepared) = particles_prepare(cfg, state, &xf, &view, &mut self.cands) {
-                            total_area += prepared.screen_area;
-                            prepared_batches.push(EmitterBatch {
+                        if let Some(staged) = stage_emitter_sprites(cfg, state, &xf, &view, &mut self.fill_sprites) {
+                            staged_batches.push(EmitterBatch {
                                 source: EmitterSource::SparklesLayer(r, layer_idx),
                                 seq: emitter_idx * 2 + layer_idx as u32,
                                 xf,
                                 tex,
-                                prepared,
+                                staged,
                             });
                         }
                     }
@@ -2953,14 +2991,10 @@ impl Effects {
             }
         }
 
-        let area_cap = if total_area > overdraw_budget {
-            compute_overdraw_cap(&self.cands, overdraw_budget)
-        } else {
-            f32::INFINITY
-        };
+        let _ = apply_fill_rate_budget(&mut self.fill_sprites, fill_rate_budget);
         let mut budget = particle_budget;
         let mut sorted_particles: Vec<SortedParticle> = Vec::new();
-        for batch in prepared_batches {
+        for batch in staged_batches {
             let (cfg, state) = match batch.source {
                 EmitterSource::Standard(r) => {
                     let Some(Cfg::Emitter(cfg)) = self.cfg.get(&r) else { continue };
@@ -2978,8 +3012,8 @@ impl Effects {
                     (&layers[layer_idx], state)
                 }
             };
-            let slice = &mut self.cands[batch.prepared.range];
-            particles_collect(
+            let slice = &self.fill_sprites[batch.staged.range];
+            emit_budgeted_particles(
                 cfg,
                 state,
                 &batch.xf,
@@ -2987,21 +3021,13 @@ impl Effects {
                 batch.tex,
                 batch.seq,
                 slice,
-                batch.prepared.bounds_min,
-                batch.prepared.bounds_max,
-                area_cap,
+                batch.staged.bounds_min,
+                batch.staged.bounds_max,
                 &mut budget,
                 &mut sorted_particles,
             );
         }
         rostudio_core::bench::add("fx_particles", 0.0, n_particles as u64);
-        if fx_trace() && (now / 5.0).floor() != ((now - dt as f64) / 5.0).floor() {
-            eprintln!(
-                "[fx] sim_seconds={now:.2} live={n_particles} submitted={} overdraw={total_area:.1}/{overdraw_budget:.1} sim={:.3}",
-                particle_budget - budget,
-                t_sim
-            );
-        }
 
         drop(_pd);
         let _push = rostudio_core::bench::scope("fx_push");
@@ -3653,5 +3679,96 @@ mod texture_tests {
         }
         assert!(!fst.particles.is_empty());
         assert!(!sst.particles.is_empty());
+    }
+
+    fn make_test_sprite(
+        idx: u32,
+        seed: u32,
+        depth: f32,
+        fill_cost: f32,
+        alpha: f32,
+        locked: bool,
+        emission: f32,
+    ) -> FillRateSprite {
+        FillRateSprite {
+            depth,
+            particle_index: idx,
+            world_center: Vec3::new(0.0, 0.0, -depth),
+            fill_cost,
+            importance: score_sprite_importance(depth, alpha, locked, emission),
+            seed,
+            age_t: 0.5,
+            half_size: 1.0,
+            alpha,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            sin_rot: 0.0,
+            cos_rot: 1.0,
+            keep: true,
+        }
+    }
+
+    #[test]
+    fn fill_rate_under_budget_passes_through_untouched() {
+        let mut sprites: Vec<FillRateSprite> = (0..16)
+            .map(|i| make_test_sprite(i, 1000 + i, 8.0 + i as f32, 0.25, 0.8, i < 4, 0.2))
+            .collect();
+        let original_alphas: Vec<f32> = sprites.iter().map(|s| s.alpha).collect();
+        let budget = 10.0;
+
+        let summary = apply_fill_rate_budget(&mut sprites, budget);
+        assert_eq!(summary.kept_count, sprites.len());
+        assert!((summary.kept_cost - summary.total_cost).abs() < 1e-5);
+        assert!(sprites.iter().all(|s| s.keep));
+        let after_alphas: Vec<f32> = sprites.iter().map(|s| s.alpha).collect();
+        assert_eq!(original_alphas, after_alphas);
+    }
+
+    #[test]
+    fn fill_rate_over_budget_deterministically_thins_and_keeps_priority_sprites() {
+        let mut burst_a: Vec<FillRateSprite> = Vec::new();
+        // 10 close, high-opacity, locked hero sprites (total cost = 3.0).
+        for i in 0..10u32 {
+            burst_a.push(make_test_sprite(i, 500 + i, 3.0, 0.30, 1.0, true, 0.8));
+        }
+        // 200 distant, faint, unlocked background sprites (total cost = 60.0).
+        for i in 10..210u32 {
+            burst_a.push(make_test_sprite(i, 500 + i, 45.0, 0.30, 0.25, false, 0.0));
+        }
+        let mut burst_b = burst_a.clone();
+        let mobile_budget = 8.0;
+
+        let summary_a = apply_fill_rate_budget(&mut burst_a, mobile_budget);
+        let summary_b = apply_fill_rate_budget(&mut burst_b, mobile_budget);
+
+        assert!(summary_a.total_cost > mobile_budget);
+        assert!(summary_a.kept_cost <= mobile_budget + 1e-5);
+        assert!(summary_a.kept_count < burst_a.len());
+        assert!(summary_a.kept_count >= 10);
+
+        // Every hero/locked foreground sprite must survive thinning.
+        for hero in &burst_a[..10] {
+            assert!(hero.keep, "high-priority hero sprite {} should be retained", hero.particle_index);
+        }
+
+        // Deterministic across identical frames (zero flicker).
+        assert_eq!(summary_a.kept_count, summary_b.kept_count);
+        let mask_a: Vec<bool> = burst_a.iter().map(|s| s.keep).collect();
+        let mask_b: Vec<bool> = burst_b.iter().map(|s| s.keep).collect();
+        assert_eq!(mask_a, mask_b);
+    }
+
+    #[test]
+    fn blend_fill_weight_and_importance_rank_closer_opaque_hero_higher() {
+        let faint = blend_fill_weight(0.1, 0.0);
+        let opaque = blend_fill_weight(1.0, 0.0);
+        let additive = blend_fill_weight(1.0, 1.0);
+        assert!(faint > 0.0 && faint < opaque && opaque < additive);
+
+        let hero_near = score_sprite_importance(4.0, 0.9, true, 0.5);
+        let unlocked_near = score_sprite_importance(4.0, 0.9, false, 0.5);
+        let far_faint = score_sprite_importance(40.0, 0.2, false, 0.0);
+        assert!(hero_near > unlocked_near);
+        assert!(unlocked_near > far_faint);
     }
 }
