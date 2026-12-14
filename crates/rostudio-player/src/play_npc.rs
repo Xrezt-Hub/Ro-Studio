@@ -119,9 +119,8 @@ impl Npcs {
     }
 }
 
-/// Refreshes attached parts on a player character's rig and synchronizes the
-/// physics skip-set so newly welded/equipped parts move with the rig and detached
-/// parts return to general physics.
+/// Rebuilds live rig attachments for a player character and keeps the physics
+/// skip set synchronized with connected/disconnected parts (preserving equipped tools).
 fn refresh_player_character_attachments(
     doc: &Document,
     character: &mut Character,
@@ -134,42 +133,45 @@ fn refresh_player_character_attachments(
     if character.dead {
         return;
     }
-    let connected = character.rig.connected_parts();
-    let mut dirty_parts: Vec<Ref> = Vec::new();
 
-    for &part in &connected {
-        if physics.skip.insert(part) {
-            character.carried.insert(part);
-            dirty_parts.push(part);
+    let bound_parts = character.rig.connected_parts();
+    let mut modified_parts = Vec::new();
+
+    for &part_ref in &bound_parts {
+        if physics.skip.insert(part_ref) {
+            character.carried.insert(part_ref);
+            modified_parts.push(part_ref);
         }
     }
 
-    let in_tool = |r: Ref| {
-        let mut cur = doc.dom.get_by_ref(r).map(|i| i.parent());
-        while let Some(p) = cur.filter(|p| *p != character.model && p.is_some()) {
-            if doc.class_of(p).is_some_and(|k| doc::is_a(&k, "BackpackItem")) {
+    let is_inside_tool = |candidate: Ref| -> bool {
+        let mut parent = doc.dom.get_by_ref(candidate).map(|inst| inst.parent());
+        while let Some(node) = parent.filter(|p| *p != character.model && p.is_some()) {
+            if doc.class_of(node).is_some_and(|cls| doc::is_a(&cls, "BackpackItem")) {
                 return true;
             }
-            cur = doc.dom.get_by_ref(p).map(|i| i.parent());
+            parent = doc.dom.get_by_ref(node).map(|inst| inst.parent());
         }
         false
     };
-    let detached: Vec<Ref> = character
-        .carried
-        .iter()
-        .copied()
-        .filter(|part| !connected.contains(part) && !in_tool(*part))
-        .collect();
-    for part in detached {
-        character.carried.remove(&part);
-        physics.skip.remove(&part);
-        if doc.exists(part) {
-            dirty_parts.push(part);
+
+    let mut released = Vec::new();
+    character.carried.retain(|&part_ref| {
+        let keep = bound_parts.contains(&part_ref) || is_inside_tool(part_ref);
+        if !keep {
+            released.push(part_ref);
+        }
+        keep
+    });
+    for part_ref in released {
+        physics.skip.remove(&part_ref);
+        if doc.exists(part_ref) {
+            modified_parts.push(part_ref);
         }
     }
 
-    if !dirty_parts.is_empty() {
-        physics.refresh(dirty_parts);
+    if !modified_parts.is_empty() {
+        physics.refresh(modified_parts);
     }
 }
 
@@ -469,14 +471,19 @@ impl Game {
         {
             let kept = rostudio_engine::runtime::domains::world::part::server_owned_roots(self.doc.id);
             let s = self.play.as_mut().expect("playing");
-            let mut server: Vec<Ref> = s.npcs.by_model.iter().filter(|(_, n)| kept.contains(&n.root)).map(|(m, _)| *m).collect();
-            if s.server_authority {
-                server.extend(s.live_character_models());
-                s.physics.set_ownership_split(None, &server);
+            let mut server_models: Vec<Ref> = s
+                .npcs
+                .by_model
+                .iter()
+                .filter_map(|(&model, npc)| kept.contains(&npc.root).then_some(model))
+                .collect();
+            let client_model = if s.server_authority {
+                server_models.extend(s.live_character_models());
+                None
             } else {
-                let local_client_model = s.character.as_ref().filter(|c| !c.dead).map(|c| c.model);
-                s.physics.set_ownership_split(local_client_model, &server);
-            }
+                s.character.as_ref().filter(|ch| !ch.dead).map(|ch| ch.model)
+            };
+            s.physics.set_ownership_split(client_model, &server_models);
         }
         let workspace = self.doc.workspace();
         // Build bodies and apply script teleports before taking the frame's
@@ -748,22 +755,22 @@ impl Game {
             }
         }
         if !jump_spent.is_empty() {
-            let set = self
-                .with_side(Side::Server, |rt, _, _| {
-                    for &humanoid in &jump_spent {
-                        rt.apply_prop(humanoid, "Jump", Variant::Bool(false));
+            let applied_via_server = self
+                .with_side(Side::Server, |runtime, _, _| {
+                    for &hum_ref in &jump_spent {
+                        runtime.apply_prop(hum_ref, "Jump", Variant::Bool(false));
                     }
-                    rt.dispatch();
+                    runtime.dispatch();
                 })
                 .is_some();
-            for humanoid in jump_spent {
-                if !set {
-                    if let Some(inst) = self.doc.dom.get_by_ref_mut(humanoid) {
-                        inst.properties.insert(ustr("Jump"), Variant::Bool(false));
+            for hum_ref in jump_spent {
+                if !applied_via_server {
+                    if let Some(instance) = self.doc.dom.get_by_ref_mut(hum_ref) {
+                        instance.properties.insert(ustr("Jump"), Variant::Bool(false));
                     }
-                    self.doc.mark_prop(humanoid, ustr("Jump"));
+                    self.doc.mark_prop(hum_ref, ustr("Jump"));
                 }
-                self.record(RepOp::Prop(humanoid, "Jump".into()));
+                self.record(RepOp::Prop(hum_ref, "Jump".into()));
             }
         }
     }
@@ -941,17 +948,17 @@ impl Game {
             });
             s.write_pose_all_clients(&pose);
             rig::write_pose(&mut self.doc, &pose, None);
-            if let Some(m) = floor_changed {
-                let v = Variant::Enum(rbx_dom_weak::types::Enum::from_u32(m));
-                let set = self
-                    .with_side(Side::Server, |rt, _, _| {
-                        rt.apply_prop(humanoid, "FloorMaterial", v.clone());
-                        rt.dispatch();
+            if let Some(material_id) = floor_changed {
+                let mat_val = Variant::Enum(rbx_dom_weak::types::Enum::from_u32(material_id));
+                let applied_via_server = self
+                    .with_side(Side::Server, |runtime, _, _| {
+                        runtime.apply_prop(humanoid, "FloorMaterial", mat_val.clone());
+                        runtime.dispatch();
                     })
                     .is_some();
-                if !set {
-                    if let Some(inst) = self.doc.dom.get_by_ref_mut(humanoid) {
-                        inst.properties.insert(ustr("FloorMaterial"), v);
+                if !applied_via_server {
+                    if let Some(instance) = self.doc.dom.get_by_ref_mut(humanoid) {
+                        instance.properties.insert(ustr("FloorMaterial"), mat_val);
                     }
                     self.doc.mark_prop(humanoid, ustr("FloorMaterial"));
                 }

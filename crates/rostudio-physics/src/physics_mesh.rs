@@ -140,14 +140,20 @@ fn hull_of(points: Vec<Vec3>) -> Option<Hull> {
     let points: Vec<Vec3> = points
         .into_iter()
         .filter(|p| p.is_finite())
-        .map(|p| Vec3::new(if p.x == 0.0 { 0.0 } else { p.x }, if p.y == 0.0 { 0.0 } else { p.y }, if p.z == 0.0 { 0.0 } else { p.z }))
+        .map(|p| {
+            let z = |c: f32| if c == 0.0 { 0.0 } else { c };
+            Vec3::new(z(p.x), z(p.y), z(p.z))
+        })
         .collect();
     if points.len() < 4 {
         return None;
     }
-    let pts: Vec<_> = points.iter().map(|p| rapier3d::prelude::Vector::new(p.x, p.y, p.z)).collect();
+    let rp_pts: Vec<_> = points
+        .iter()
+        .map(|p| rapier3d::prelude::Vector::new(p.x, p.y, p.z))
+        .collect();
     let Ok(Ok((verts, faces))) = rostudio_core::crash::recoverable(|| {
-        rapier3d::parry::transformation::try_convex_hull(&pts)
+        rapier3d::parry::transformation::try_convex_hull(&rp_pts)
     }) else {
         return None;
     };
@@ -527,22 +533,50 @@ const MAX_SHAPES_CACHE: usize = 256;
 #[cfg(not(target_os = "android"))]
 const MAX_SHAPES_CACHE: usize = 1024;
 
-type ColliderShapeKey = (u32, [u32; 3], bool, bool);
+type ShapeCacheKey = (u32, [u32; 3], bool, bool);
 
 #[derive(Default)]
 struct ShapeCache {
-    entries: HashMap<ColliderShapeKey, (u64, Option<rapier3d::prelude::SharedShape>)>,
-    tick: u64,
+    map: HashMap<ShapeCacheKey, (u64, Option<rapier3d::prelude::SharedShape>)>,
+    clock: u64,
+}
+
+impl ShapeCache {
+    fn lookup(&mut self, key: &ShapeCacheKey) -> Option<Option<rapier3d::prelude::SharedShape>> {
+        let stamp = self.clock.wrapping_add(1);
+        let entry = self.map.get_mut(key)?;
+        entry.0 = stamp;
+        self.clock = stamp;
+        Some(entry.1.clone())
+    }
+
+    fn store(&mut self, key: ShapeCacheKey, value: Option<rapier3d::prelude::SharedShape>) {
+        if self.map.len() >= MAX_SHAPES_CACHE {
+            let drop_n = MAX_SHAPES_CACHE / 2;
+            let mut ages: Vec<(ShapeCacheKey, u64)> =
+                self.map.iter().map(|(&k, (stamp, _))| (k, *stamp)).collect();
+            ages.sort_unstable_by_key(|&(_, stamp)| stamp);
+            for (old_key, _) in ages.into_iter().take(drop_n) {
+                self.map.remove(&old_key);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.map.insert(key, (self.clock, value));
+    }
+
+    fn clear_all(&mut self) {
+        self.map.clear();
+        self.map.shrink_to_fit();
+        self.clock = 0;
+    }
 }
 
 static SHAPES: OnceLock<Mutex<ShapeCache>> = OnceLock::new();
 
 pub fn clear_shape_cache() {
-    if let Some(cache) = SHAPES.get() {
-        if let Ok(mut c) = cache.lock() {
-            c.entries.clear();
-            c.entries.shrink_to_fit();
-            c.tick = 0;
+    if let Some(lock) = SHAPES.get() {
+        if let Ok(mut cache) = lock.lock() {
+            cache.clear_all();
         }
     }
     if let Ok(mut reg) = registry().lock() {
@@ -559,67 +593,48 @@ pub fn clear_shape_cache() {
 pub fn collider_shape(id: u32, scale: Vec3, touch_only: bool, fixed: bool) -> Option<rapier3d::prelude::SharedShape> {
     use rapier3d::prelude::{Pose, SharedShape, Vector};
     let scale = crate::collision::sanitize_size(scale);
-    let key = (id, scale.to_array().map(f32::to_bits), touch_only, fixed);
+    let key: ShapeCacheKey = (id, scale.to_array().map(f32::to_bits), touch_only, fixed);
     let cache = SHAPES.get_or_init(Default::default);
-    if let Ok(mut c) = cache.lock() {
-        let next_tick = c.tick.wrapping_add(1);
-        let hit = if let Some((used, s)) = c.entries.get_mut(&key) {
-            *used = next_tick;
-            Some(s.clone())
-        } else {
-            None
-        };
-        if let Some(out) = hit {
-            c.tick = next_tick;
-            return out;
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(hit) = guard.lookup(&key) {
+            return hit;
         }
     }
     let p = pieces(id)?;
-    let v = |q: &Vec3| Vector::new(q.x * scale.x, q.y * scale.y, q.z * scale.z);
-    let solid: Vec<&Hull> = p.hulls.iter().filter(|h| !h.flat && h.points.len() >= 4).collect();
-    let hull_src: Vec<&Hull> = if !solid.is_empty() {
-        solid
+    let scaled = |q: &Vec3| Vector::new(q.x * scale.x, q.y * scale.y, q.z * scale.z);
+    let solid_hulls: Vec<&Hull> = p.hulls.iter().filter(|h| !h.flat && h.points.len() >= 4).collect();
+    let active_hulls: Vec<&Hull> = if !solid_hulls.is_empty() {
+        solid_hulls
     } else {
         p.hulls.iter().filter(|h| h.points.len() >= 3).collect()
     };
     let shape = if touch_only {
-        let all: Vec<Vector> = hull_src.iter().flat_map(|h| h.points.iter().map(v)).collect();
-        crate::collision::safe_convex_hull(&all)
+        let cloud: Vec<Vector> = active_hulls.iter().flat_map(|h| h.points.iter().map(scaled)).collect();
+        crate::collision::safe_convex_hull(&cloud)
     } else {
-        let mut parts: Vec<(Pose, SharedShape)> = hull_src
+        let mut compounds: Vec<(Pose, SharedShape)> = active_hulls
             .iter()
-            .filter_map(|h| crate::collision::safe_convex_hull(&h.points.iter().map(v).collect::<Vec<_>>()))
-            .map(|s| (Pose::IDENTITY, s))
+            .filter_map(|h| {
+                let pts: Vec<Vector> = h.points.iter().map(scaled).collect();
+                crate::collision::safe_convex_hull(&pts).map(|s| (Pose::IDENTITY, s))
+            })
             .collect();
         if fixed {
-            parts.extend(p.tris.iter().filter_map(|t| {
-                let (a, b, c) = (v(&t[0]), v(&t[1]), v(&t[2]));
-                crate::collision::is_nondegenerate_tri(a, b, c)
-                    .then(|| (Pose::IDENTITY, SharedShape::triangle(a, b, c)))
-            }));
-        }
-        match parts.len() {
-            0 => None,
-            1 => parts.pop().map(|(_, s)| s),
-            _ => Some(SharedShape::compound(parts)),
-        }
-    };
-    if let Ok(mut c) = cache.lock() {
-        if c.entries.len() >= MAX_SHAPES_CACHE {
-            let evict_count = MAX_SHAPES_CACHE / 2;
-            let mut order: Vec<(ColliderShapeKey, u64)> = c
-                .entries
-                .iter()
-                .map(|(k, (used, _))| (*k, *used))
-                .collect();
-            order.sort_by_key(|(_, used)| *used);
-            for (k, _) in order.into_iter().take(evict_count) {
-                c.entries.remove(&k);
+            for tri in &p.tris {
+                let (a, b, c) = (scaled(&tri[0]), scaled(&tri[1]), scaled(&tri[2]));
+                if crate::collision::is_nondegenerate_tri(a, b, c) {
+                    compounds.push((Pose::IDENTITY, SharedShape::triangle(a, b, c)));
+                }
             }
         }
-        c.tick = c.tick.wrapping_add(1);
-        let tick = c.tick;
-        c.entries.insert(key, (tick, shape.clone()));
+        match compounds.len() {
+            0 => None,
+            1 => compounds.pop().map(|(_, s)| s),
+            _ => Some(SharedShape::compound(compounds)),
+        }
+    };
+    if let Ok(mut guard) = cache.lock() {
+        guard.store(key, shape.clone());
     }
     shape
 }
@@ -636,14 +651,14 @@ pub fn fidelity(d: &Document, r: Ref) -> Option<u32> {
 
 /// InitialSize → Size scale for the pieces (a flat axis keeps 1).
 pub fn scale(initial: Vec3, size: Vec3) -> Vec3 {
-    let s = |i: f32, z: f32| {
-        if i.is_finite() && z.is_finite() && i.abs() > 1e-5 && z > 0.0 {
-            (z / i).abs()
+    let ratio = |base: f32, target: f32| {
+        if base.is_finite() && target.is_finite() && base.abs() > 1.0e-5 && target > 0.0 {
+            (target / base).abs()
         } else {
             1.0
         }
     };
-    Vec3::new(s(initial.x, size.x), s(initial.y, size.y), s(initial.z, size.z))
+    Vec3::new(ratio(initial.x, size.x), ratio(initial.y, size.y), ratio(initial.z, size.z))
 }
 
 /// A one-hull blob: a 2×2×2 cube encoded as Studio does (8 vertices,

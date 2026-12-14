@@ -195,17 +195,19 @@ fn align_error(wa: Vec3, wb: Vec3, s1: Vec3, cx: &Ctx) -> Vec3 {
 
 pub fn align2axes(rows: &mut [DualRow], cx: &Ctx, c: &mut Align2Axes) {
     let wa = cx.pa.rot(c.axis_a);
+    let default_target = || (cx.pb.rot(c.axis_b), cx.pb.rot(c.s1_b), cx.pb.rot(c.s2_b));
     let (wb, s1_fb, s2_fb) = if c.look_at {
-        let chord = cx.pb.point(c.p_b) - cx.pa.point(c.p_a);
-        if chord.length_squared() > 1.0e-12 {
-            let dir = chord.normalize();
-            let (s1, s2) = perp_pair_b(dir);
-            (dir, s1, s2)
+        let delta = cx.pb.point(c.p_b) - cx.pa.point(c.p_a);
+        let len_sq = delta.length_squared();
+        if len_sq > 1.0e-12 {
+            let unit_dir = delta / len_sq.sqrt();
+            let (basis_u, basis_v) = perp_pair_b(unit_dir);
+            (unit_dir, basis_u, basis_v)
         } else {
-            (cx.pb.rot(c.axis_b), cx.pb.rot(c.s1_b), cx.pb.rot(c.s2_b))
+            default_target()
         }
     } else {
-        (cx.pb.rot(c.axis_b), cx.pb.rot(c.s1_b), cx.pb.rot(c.s2_b))
+        default_target()
     };
     let dw = cx.rb.w - cx.ra.w;
     if !c.servo {
@@ -249,7 +251,7 @@ pub fn align2axes(rows: &mut [DualRow], cx: &Ctx, c: &mut Align2Axes) {
     let h = cx.h;
     let wr = (cx.ra.w_ref - cx.rb.w_ref).dot(s1);
     let mut t = if cx.cfg.adaptive && active > 0.0 {
-        // level-1 identity: −(K·(−θ) + D·ωr)h = (Kθ − Dωr)h; positive K keeps adaptive levels > 1 stable
+        // Keep stiffness positive for adaptive substep stability by negating the angular error.
         substep(h, c.k, c.d, -theta, wr, 1) + wr
     } else {
         (c.k * theta - c.d * wr) * h + wr
@@ -378,7 +380,7 @@ pub fn servo(rows: &mut [DualRow], cx: &Ctx, s: &Servo) {
     // 4. ωref = (ω_ref,B − ω_ref,A)·w; t = h·(K·err − D·ωref) + ωref (cfg: substep with −K)
     let wref = (cx.rb.w_ref - cx.ra.w_ref).dot(w);
     let t = if cx.cfg.adaptive {
-        // level-1 identity: −(K·(−err) + D·ωref)h = (K·err − D·ωref)h; positive K keeps adaptive levels > 1 stable
+        // Keep stiffness positive for adaptive substep stability by negating the error term.
         substep(h, s.k, s.d, -err, wref, 1) + wref
     } else {
         (err * s.k - wref * s.d) * h + wref
@@ -1009,7 +1011,7 @@ pub fn orientation(rows: &mut [DualRow], cx: &Ctx, o: &mut Orient) {
         rows[2].set_j(Vec3::ZERO, t2, Vec3::ZERO, -t2);
         let wr = (cx.ra.w_ref - cx.rb.w_ref).dot(u);
         let t = if cx.cfg.adaptive {
-            // level-1 identity: −(K·(−θ) + D·ωr)h = (Kθ − Dωr)h; positive K keeps adaptive levels > 1 stable
+            // Keep stiffness positive for adaptive substep stability by negating the angle error.
             substep(h, o.k, o.d, -theta, wr, 1) + wr
         } else {
             wr + (o.k * theta - o.d * wr) * h

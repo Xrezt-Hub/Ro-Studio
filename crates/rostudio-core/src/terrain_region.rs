@@ -286,34 +286,37 @@ impl Region {
         if out.cells.is_empty() {
             return out;
         }
-        let (ox_n, oy_n, oz_n) = (out.size[0], out.size[1], out.size[2]);
-        let (sx_n, sy_n, sz_n) = (self.size[0], self.size[1], self.size[2]);
-        let (at_x, at_y, at_z) = (self.at[0], self.at[1], self.at[2]);
-        let (n_x, n_y, n_z) = (self.n[0], self.n[1], self.n[2]);
-        let mut out_idx = 0usize;
-        for pz in 0..oz_n {
-            let sz = ((2 * pz + 1) * sz_n / (2 * oz_n)).min(sz_n - 1) - at_z;
-            if sz < 0 || sz >= n_z {
-                out_idx += (ox_n * oy_n) as usize;
+        let map_axis = |pos: i32, src_len: i32, dst_len: i32, origin: i32| -> i32 {
+            ((2 * pos + 1) * src_len / (2 * dst_len)).min(src_len - 1) - origin
+        };
+        let [dx, dy, dz] = out.size;
+        let [sx_len, sy_len, sz_len] = self.size;
+        let [nx, ny, nz] = self.n;
+        let plane_stride = (dx * dy) as usize;
+        let mut cursor = 0usize;
+        for z in 0..dz {
+            let lz = map_axis(z, sz_len, dz, self.at[2]);
+            if !(0..nz).contains(&lz) {
+                cursor += plane_stride;
                 continue;
             }
-            let src_z = (sz * n_y) as usize;
-            for py in 0..oy_n {
-                let sy = ((2 * py + 1) * sy_n / (2 * oy_n)).min(sy_n - 1) - at_y;
-                if sy < 0 || sy >= n_y {
-                    out_idx += ox_n as usize;
+            let z_offset = (lz * ny) as usize;
+            for y in 0..dy {
+                let ly = map_axis(y, sy_len, dy, self.at[1]);
+                if !(0..ny).contains(&ly) {
+                    cursor += dx as usize;
                     continue;
                 }
-                let src_zy = (src_z + sy as usize) * (n_x as usize);
-                for px in 0..ox_n {
-                    let sx = ((2 * px + 1) * sx_n / (2 * ox_n)).min(sx_n - 1) - at_x;
-                    if sx >= 0 && sx < n_x {
-                        let c = self.cells[src_zy + sx as usize];
-                        if c.0 != 0 {
-                            out.cells[out_idx] = c;
+                let row_offset = (z_offset + ly as usize) * nx as usize;
+                for x in 0..dx {
+                    let lx = map_axis(x, sx_len, dx, self.at[0]);
+                    if (0..nx).contains(&lx) {
+                        let cell = self.cells[row_offset + lx as usize];
+                        if cell.0 != 0 {
+                            out.cells[cursor] = cell;
                         }
                     }
-                    out_idx += 1;
+                    cursor += 1;
                 }
             }
         }
@@ -354,44 +357,41 @@ impl Region {
         let inv_rot = rot.transpose();
         let full_half = glam::Vec3::new(full_size[0] as f32, full_size[1] as f32, full_size[2] as f32) * 0.5;
         let src_size = glam::Vec3::new(self.size[0] as f32, self.size[1] as f32, self.size[2] as f32);
-        let inv_size_studs = glam::Vec3::ONE / size_studs;
-        let scale_to_src = inv_size_studs * src_size;
-        let half_lim = half + glam::Vec3::splat(1e-3);
-        let max_sx = self.size[0] - 1;
-        let max_sy = self.size[1] - 1;
-        let max_sz = self.size[2] - 1;
-        let (at_x, at_y, at_z) = (self.at[0], self.at[1], self.at[2]);
-        let (n_x, n_y, n_z) = (self.n[0], self.n[1], self.n[2]);
+        let to_src_cell = src_size / size_studs;
+        let bounds_eps = half + glam::Vec3::splat(1e-3);
+        let max_src = [self.size[0] - 1, self.size[1] - 1, self.size[2] - 1];
+        let [nx, ny, nz] = self.n;
         let mut out = Region::stored(sub_size, [0; 3], sub_size);
         if out.cells.is_empty() {
             return out;
         }
-        let mut out_idx = 0usize;
-        for oz in 0..sub_size[2] {
-            let pz = ((sub_lo[2] + oz) as f32 + 0.5 - full_half.z) * voxel;
-            let local_z = inv_rot.z_axis * pz;
-            for oy in 0..sub_size[1] {
-                let py = ((sub_lo[1] + oy) as f32 + 0.5 - full_half.y) * voxel;
-                let local_yz = local_z + inv_rot.y_axis * py;
-                for ox in 0..sub_size[0] {
-                    let px = ((sub_lo[0] + ox) as f32 + 0.5 - full_half.x) * voxel;
-                    let local = local_yz + inv_rot.x_axis * px;
-                    if local.x.abs() <= half_lim.x
-                        && local.y.abs() <= half_lim.y
-                        && local.z.abs() <= half_lim.z
+        let step_x = inv_rot.x_axis * voxel;
+        let mut dst_i = 0usize;
+        for z in 0..sub_size[2] {
+            let wz = ((sub_lo[2] + z) as f32 + 0.5 - full_half.z) * voxel;
+            let base_z = inv_rot.z_axis * wz;
+            for y in 0..sub_size[1] {
+                let wy = ((sub_lo[1] + y) as f32 + 0.5 - full_half.y) * voxel;
+                let wx0 = ((sub_lo[0]) as f32 + 0.5 - full_half.x) * voxel;
+                let mut local = base_z + inv_rot.y_axis * wy + inv_rot.x_axis * wx0;
+                for _x in 0..sub_size[0] {
+                    if local.x.abs() <= bounds_eps.x
+                        && local.y.abs() <= bounds_eps.y
+                        && local.z.abs() <= bounds_eps.z
                     {
-                        let sf = (local + half) * scale_to_src;
-                        let sx = (sf.x.floor() as i32).clamp(0, max_sx) - at_x;
-                        let sy = (sf.y.floor() as i32).clamp(0, max_sy) - at_y;
-                        let sz = (sf.z.floor() as i32).clamp(0, max_sz) - at_z;
-                        if sx >= 0 && sx < n_x && sy >= 0 && sy < n_y && sz >= 0 && sz < n_z {
-                            let c = self.cells[(sx + n_x * (sy + n_y * sz)) as usize];
-                            if c.0 != 0 {
-                                out.cells[out_idx] = c;
+                        let mapped = (local + half) * to_src_cell;
+                        let lx = (mapped.x.floor() as i32).clamp(0, max_src[0]) - self.at[0];
+                        let ly = (mapped.y.floor() as i32).clamp(0, max_src[1]) - self.at[1];
+                        let lz = (mapped.z.floor() as i32).clamp(0, max_src[2]) - self.at[2];
+                        if (0..nx).contains(&lx) && (0..ny).contains(&ly) && (0..nz).contains(&lz) {
+                            let cell = self.cells[(lx + nx * (ly + ny * lz)) as usize];
+                            if cell.0 != 0 {
+                                out.cells[dst_i] = cell;
                             }
                         }
                     }
-                    out_idx += 1;
+                    local += step_x;
+                    dst_i += 1;
                 }
             }
         }

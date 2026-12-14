@@ -61,9 +61,8 @@ impl PlayerApp {
                 Ok(doc) => {
                     let n = doc.dom.descendants().count();
                     game.doc = doc;
-                    rostudio_engine::bytecode_cache::prewarm(
-                        rostudio_engine::bytecode_cache::collect_script_sources(&game.doc),
-                    );
+                    let script_sources = rostudio_engine::bytecode_cache::collect_script_sources(&game.doc);
+                    rostudio_engine::bytecode_cache::prewarm(script_sources);
                     if !game.use_saved_camera() {
                         game.frame_all();
                     }
@@ -358,17 +357,24 @@ pub fn run() -> eframe::Result<()> {
                 }
             }
             "--luau" => {
-                // --luau server|client|core FILE@S
-                let side = args.next().unwrap_or_default();
-                let v = args.next().unwrap_or_default();
-                match v.rsplit_once('@').and_then(|(f, at)| {
-                    Some((std::fs::read_to_string(f).ok()?, at.parse::<f32>().ok()?))
-                }) {
-                    Some((code, at)) if side == "core" => actions.push((at, HarnessAction::LuauCore(code))),
-                    Some((code, at)) => {
-                        actions.push((at, HarnessAction::Luau(side != "client", code)))
+                // Format: --luau <server|client|core> <path>@<seconds>
+                let target_side = args.next().unwrap_or_default();
+                let spec = args.next().unwrap_or_default();
+                let parsed = spec.rsplit_once('@').and_then(|(script_path, time_str)| {
+                    let source = std::fs::read_to_string(script_path).ok()?;
+                    let trigger_at = time_str.parse::<f32>().ok()?;
+                    Some((source, trigger_at))
+                });
+                match parsed {
+                    Some((source, trigger_at)) => {
+                        let action = match target_side.as_str() {
+                            "core" => HarnessAction::LuauCore(source),
+                            "client" => HarnessAction::Luau(false, source),
+                            _ => HarnessAction::Luau(true, source),
+                        };
+                        actions.push((trigger_at, action));
                     }
-                    None => eprintln!("--luau: can't read {v:?} (FILE@SECONDS)"),
+                    None => eprintln!("--luau: can't read {spec:?} (FILE@SECONDS)"),
                 }
             }
             "--window" => {
@@ -487,10 +493,9 @@ pub fn run() -> eframe::Result<()> {
         );
         std::process::exit(code.max(EXIT_CODE.load(std::sync::atomic::Ordering::Relaxed)));
     }
-    // Uncap FPS via AutoNoVsync by default while still honoring explicit
-    // Presentation settings and ROSTUDIO_PRESENT_MODE overrides.
     let mut wgpu_options = wgpu_options;
     if !bench_mode {
+        // Default interactive player runs to uncapped presentation while respecting user/env overrides.
         wgpu_options.surface.present_mode = crate::offscreen::present_mode(true);
     }
     let options = eframe::NativeOptions {

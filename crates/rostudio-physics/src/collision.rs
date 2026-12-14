@@ -136,236 +136,245 @@ fn cache_file(id: &str, fidelity: u32) -> PathBuf {
         .join(format!("{:016x}.bin", h.finish()))
 }
 
+#[inline]
+fn is_ephemeral_asset(id: &str) -> bool {
+    id.starts_with("rbxtemp://")
+}
+
+struct BinReader<'a> {
+    buf: &'a [u8],
+    pos: usize,
+}
+
+impl<'a> BinReader<'a> {
+    fn remaining(&self) -> usize {
+        self.buf.len().saturating_sub(self.pos)
+    }
+
+    fn next_u32(&mut self) -> Option<u32> {
+        let next = self.pos.checked_add(4)?;
+        let chunk: [u8; 4] = self.buf.get(self.pos..next)?.try_into().ok()?;
+        self.pos = next;
+        Some(u32::from_le_bytes(chunk))
+    }
+
+    fn next_finite_vec3(&mut self) -> Option<Vec3> {
+        let x = f32::from_bits(self.next_u32()?);
+        let y = f32::from_bits(self.next_u32()?);
+        let z = f32::from_bits(self.next_u32()?);
+        let v = Vec3::new(x, y, z);
+        v.is_finite().then_some(v)
+    }
+}
+
 fn load_cached(id: &str, fidelity: u32) -> Option<Vec<Vec<Vec3>>> {
-    if id.starts_with("rbxtemp://") {
+    if is_ephemeral_asset(id) {
         return None;
     }
-    const MAX_HULLS: usize = 10_000;
-    const MAX_POINTS_PER_HULL: usize = 100_000;
-    let b = std::fs::read(cache_file(id, fidelity)).ok()?;
-    let mut at = 0usize;
-    let read_u32 = |at: &mut usize| -> Option<u32> {
-        let end = at.checked_add(4)?;
-        let v = u32::from_le_bytes(b.get(*at..end)?.try_into().ok()?);
-        *at = end;
-        Some(v)
-    };
-    let n = read_u32(&mut at)? as usize;
-    let rem = b.len().saturating_sub(at);
-    if n > MAX_HULLS || n.checked_mul(4).map_or(true, |need| need > rem) {
+    const HULL_CAP: usize = 10_000;
+    const VERTS_PER_HULL_CAP: usize = 100_000;
+    let raw = std::fs::read(cache_file(id, fidelity)).ok()?;
+    let mut rd = BinReader { buf: &raw, pos: 0 };
+    let hull_count = rd.next_u32()? as usize;
+    if hull_count > HULL_CAP || hull_count.checked_mul(4).is_none_or(|need| need > rd.remaining()) {
         return None;
     }
-    let mut out = Vec::with_capacity(n);
-    for _ in 0..n {
-        let m = read_u32(&mut at)? as usize;
-        let rem = b.len().saturating_sub(at);
-        if m > MAX_POINTS_PER_HULL || m.checked_mul(12).map_or(true, |need| need > rem) {
+    let mut hulls = Vec::with_capacity(hull_count);
+    for _ in 0..hull_count {
+        let vert_count = rd.next_u32()? as usize;
+        if vert_count > VERTS_PER_HULL_CAP
+            || vert_count.checked_mul(12).is_none_or(|need| need > rd.remaining())
+        {
             return None;
         }
-        let mut pts = Vec::with_capacity(m);
-        for _ in 0..m {
-            let x = f32::from_bits(read_u32(&mut at)?);
-            let y = f32::from_bits(read_u32(&mut at)?);
-            let z = f32::from_bits(read_u32(&mut at)?);
-            if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-                return None;
-            }
-            pts.push(Vec3::new(x, y, z));
+        let mut verts = Vec::with_capacity(vert_count);
+        for _ in 0..vert_count {
+            verts.push(rd.next_finite_vec3()?);
         }
-        out.push(pts);
+        hulls.push(verts);
     }
-    Some(out)
+    Some(hulls)
 }
 
 fn save_cached(id: &str, fidelity: u32, hulls: &[Vec<Vec3>]) {
-    if id.starts_with("rbxtemp://") {
+    if is_ephemeral_asset(id) {
         return;
     }
-    let mut b = Vec::new();
-    b.extend_from_slice(&(hulls.len() as u32).to_le_bytes());
-    for h in hulls {
-        b.extend_from_slice(&(h.len() as u32).to_le_bytes());
-        for p in h {
-            for c in [p.x, p.y, p.z] {
-                b.extend_from_slice(&c.to_bits().to_le_bytes());
+    let mut payload = Vec::new();
+    payload.extend_from_slice(&(hulls.len() as u32).to_le_bytes());
+    for hull in hulls {
+        payload.extend_from_slice(&(hull.len() as u32).to_le_bytes());
+        for pt in hull {
+            for c in [pt.x, pt.y, pt.z] {
+                payload.extend_from_slice(&c.to_bits().to_le_bytes());
             }
         }
     }
-    let path = cache_file(id, fidelity);
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    let dest = cache_file(id, fidelity);
+    if let Some(parent) = dest.parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = path.with_extension(format!("bin.{}.{seq}.tmp", std::process::id()));
-    if std::fs::write(&tmp, b).is_ok() && std::fs::rename(&tmp, &path).is_err() {
-        let _ = std::fs::remove_file(&tmp);
+    static WRITE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let tag = WRITE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let staging = dest.with_extension(format!("bin.{}.{tag}.tmp", std::process::id()));
+    if std::fs::write(&staging, payload).is_ok() && std::fs::rename(&staging, &dest).is_err() {
+        let _ = std::fs::remove_file(&staging);
     }
 }
 
 #[inline]
-fn norm_f32(v: f32) -> f32 {
+fn canonical_zero(v: f32) -> f32 {
     if v == 0.0 { 0.0 } else { v }
 }
 
 #[inline]
 fn clean_vec3(v: Vec3) -> Option<Vec3> {
-    if v.is_finite() {
-        Some(Vec3::new(norm_f32(v.x), norm_f32(v.y), norm_f32(v.z)))
-    } else {
-        None
-    }
+    v.is_finite()
+        .then(|| Vec3::new(canonical_zero(v.x), canonical_zero(v.y), canonical_zero(v.z)))
 }
 
 #[inline]
 pub(crate) fn sanitize_size(size: Vec3) -> Vec3 {
-    let fix = |v: f32| if v.is_finite() && v > 0.0 { v.max(1e-4) } else { 0.05 };
-    Vec3::new(fix(size.x), fix(size.y), fix(size.z))
+    let clamp_axis = |v: f32| if v.is_finite() && v > 0.0 { v.max(1.0e-4) } else { 0.05 };
+    Vec3::new(clamp_axis(size.x), clamp_axis(size.y), clamp_axis(size.z))
 }
 
-/// Filters non-finite vertices, normalizes `-0.0`, and deduplicates identical points.
+/// Drops non-finite coordinates, folds `-0.0` into `+0.0`, and removes exact duplicates.
 pub(crate) fn sanitize_points(pts: &[rp::Vector]) -> Vec<rp::Vector> {
-    let mut seen: HashMap<[u32; 3], ()> = HashMap::with_capacity(pts.len());
-    let mut out = Vec::with_capacity(pts.len());
+    let mut unique: HashMap<[u32; 3], ()> = HashMap::with_capacity(pts.len());
+    let mut filtered = Vec::with_capacity(pts.len());
     for p in pts {
-        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
             continue;
         }
-        let x = norm_f32(p.x);
-        let y = norm_f32(p.y);
-        let z = norm_f32(p.z);
-        let key = [x.to_bits(), y.to_bits(), z.to_bits()];
-        if seen.insert(key, ()).is_none() {
-            out.push(rp::Vector::new(x, y, z));
+        let (x, y, z) = (canonical_zero(p.x), canonical_zero(p.y), canonical_zero(p.z));
+        if unique.insert([x.to_bits(), y.to_bits(), z.to_bits()], ()).is_none() {
+            filtered.push(rp::Vector::new(x, y, z));
         }
     }
-    out
+    filtered
 }
 
-/// Builds a Rapier convex hull safely from arbitrary points:
-/// - strips NaN/Inf and duplicate vertices,
-/// - catches parry panics on degenerate inputs,
-/// - for thin/coplanar point sets (or single triangles), thickens slightly along
-///   the plane normal so the exact 2D outline is preserved as a thin 3D hull,
-/// - only falls back to a tight AABB cuboid when genuinely 1D-collinear.
-/// Returns `None` only when fewer than 3 finite distinct vertices exist.
+/// Constructs a Rapier convex hull from arbitrary points without panicking on
+/// degenerate, coplanar, or collinear inputs. Coplanar point sets are extruded
+/// slightly along their plane normal to retain their 2D footprint; 1D sets fall
+/// back to a minimal bounding cuboid.
 pub(crate) fn safe_convex_hull(pts: &[rp::Vector]) -> Option<rp::SharedShape> {
     let clean = sanitize_points(pts);
     if clean.len() < 3 {
         return None;
     }
-    let mut lo = rp::Vector::splat(f32::INFINITY);
-    let mut hi = rp::Vector::splat(f32::NEG_INFINITY);
-    for p in &clean {
-        lo = rp::Vector::new(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
-        hi = rp::Vector::new(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
-    }
-    let ext = hi - lo;
-    let max_ext = ext.x.max(ext.y).max(ext.z);
-    if !max_ext.is_finite() || max_ext <= 1e-7 {
+    let (lo, hi) = clean.iter().fold(
+        (rp::Vector::splat(f32::INFINITY), rp::Vector::splat(f32::NEG_INFINITY)),
+        |(mn, mx), p| {
+            (
+                rp::Vector::new(mn.x.min(p.x), mn.y.min(p.y), mn.z.min(p.z)),
+                rp::Vector::new(mx.x.max(p.x), mx.y.max(p.y), mx.z.max(p.z)),
+            )
+        },
+    );
+    let span = hi - lo;
+    let dominant_span = span.x.max(span.y).max(span.z);
+    if !dominant_span.is_finite() || dominant_span <= 1.0e-7 {
         return None;
     }
 
     if clean.len() >= 4 {
-        if let Ok(Some(shape)) = rostudio_core::crash::recoverable(|| rp::SharedShape::convex_hull(&clean)) {
-            return Some(shape);
+        if let Ok(Some(hull)) = rostudio_core::crash::recoverable(|| rp::SharedShape::convex_hull(&clean)) {
+            return Some(hull);
         }
     }
 
-    // Coplanar / thin / 3-point triangle fallback: find plane normal and extrude by a small epsilon.
-    let p0 = clean[0];
-    let p1 = clean
+    // Coplanar / thin polygon fallback: locate the plane normal and thicken symmetrically.
+    let anchor = clean[0];
+    let farthest = clean
         .iter()
         .copied()
-        .max_by(|a, b| (*a - p0).length_squared().total_cmp(&(*b - p0).length_squared()))?;
-    let e1 = p1 - p0;
-    if e1.length_squared() > 1e-12 {
-        let mut best_n = rp::Vector::ZERO;
-        let mut best_len2 = 0.0f32;
-        for &p in &clean {
-            let n = e1.cross(p - p0);
-            let l2 = n.length_squared();
-            if l2 > best_len2 {
-                best_len2 = l2;
-                best_n = n;
+        .max_by(|a, b| (*a - anchor).length_squared().total_cmp(&(*b - anchor).length_squared()))?;
+    let base_edge = farthest - anchor;
+    if base_edge.length_squared() > 1.0e-12 {
+        let mut best_normal = rp::Vector::ZERO;
+        let mut best_mag_sq = 0.0f32;
+        for &pt in &clean {
+            let cross = base_edge.cross(pt - anchor);
+            let mag_sq = cross.length_squared();
+            if mag_sq > best_mag_sq {
+                best_mag_sq = mag_sq;
+                best_normal = cross;
             }
         }
-        if best_len2 > 1e-24 {
-            let n = best_n / best_len2.sqrt();
-            let eps = (max_ext * 1e-3).clamp(1e-4, 0.01);
-            let mut thickened = Vec::with_capacity(clean.len() * 2);
-            for &p in &clean {
-                thickened.push(p + n * eps);
-                thickened.push(p - n * eps);
+        if best_mag_sq > 1.0e-24 {
+            let unit_n = best_normal / best_mag_sq.sqrt();
+            let half_thick = (dominant_span * 1.0e-3).clamp(1.0e-4, 0.01);
+            let mut extruded = Vec::with_capacity(clean.len() * 2);
+            for &pt in &clean {
+                extruded.push(pt + unit_n * half_thick);
+                extruded.push(pt - unit_n * half_thick);
             }
-            if let Ok(Some(shape)) = rostudio_core::crash::recoverable(|| rp::SharedShape::convex_hull(&thickened)) {
-                return Some(shape);
+            if let Ok(Some(hull)) = rostudio_core::crash::recoverable(|| rp::SharedShape::convex_hull(&extruded)) {
+                return Some(hull);
             }
         }
     }
 
-    // Genuinely 1D-collinear fallback: tight AABB cuboid around the sanitized points.
-    let he = rp::Vector::new(
-        (ext.x * 0.5).max(1e-3),
-        (ext.y * 0.5).max(1e-3),
-        (ext.z * 0.5).max(1e-3),
+    // Collinear fallback: build a thin bounding box centered on the point cloud.
+    let half_extents = rp::Vector::new(
+        (span.x * 0.5).max(1.0e-3),
+        (span.y * 0.5).max(1.0e-3),
+        (span.z * 0.5).max(1.0e-3),
     );
-    let center = (lo + hi) * 0.5;
-    let cuboid = rp::SharedShape::cuboid(he.x, he.y, he.z);
-    if center.length_squared() < 1e-10 {
-        Some(cuboid)
+    let mid = (lo + hi) * 0.5;
+    let box_shape = rp::SharedShape::cuboid(half_extents.x, half_extents.y, half_extents.z);
+    if mid.length_squared() < 1.0e-10 {
+        Some(box_shape)
     } else {
-        Some(rp::SharedShape::compound(vec![(rp::Pose::from_translation(center), cuboid)]))
+        Some(rp::SharedShape::compound(vec![(rp::Pose::from_translation(mid), box_shape)]))
     }
 }
 
-/// Returns true when triangle `(a, b, c)` has finite vertices, non-zero area,
-/// and is not numerically collinear (scale-invariant so tiny-scale or high-detail
-/// meshes are never over-stripped).
+/// Checks that triangle `(a, b, c)` is finite, has non-zero area, and passes a
+/// scale-invariant non-collinearity threshold.
 #[inline]
 pub(crate) fn is_nondegenerate_tri(a: rp::Vector, b: rp::Vector, c: rp::Vector) -> bool {
-    let e1 = b - a;
-    let e2 = c - a;
-    let l1_sq = e1.length_squared();
-    let l2_sq = e2.length_squared();
-    let area2 = e1.cross(e2).length_squared();
-    area2.is_finite()
-        && l1_sq.is_finite()
-        && l2_sq.is_finite()
-        && area2 > 1e-28
-        && area2 > l1_sq * l2_sq * 1e-12
+    let ab = b - a;
+    let ac = c - a;
+    let ab_sq = ab.length_squared();
+    let ac_sq = ac.length_squared();
+    let cross_sq = ab.cross(ac).length_squared();
+    cross_sq.is_finite()
+        && ab_sq.is_finite()
+        && ac_sq.is_finite()
+        && cross_sq > 1.0e-28
+        && cross_sq > ab_sq * ac_sq * 1.0e-12
 }
 
-/// Sanitizes a slice of triangles (unit box): strips NaN/Inf vertices, normalizes `-0.0`,
-/// welds vertices, and removes zero-area / collinear degenerate triangles.
+/// Welds finite vertices in unit-box space and discards degenerate or collinear triangles.
 pub(crate) fn sanitize_triangles(tris: &[[Vec3; 3]]) -> Option<(Vec<rp::Vector>, Vec<[u32; 3]>)> {
-    let mut index: HashMap<[u32; 3], u32> = HashMap::new();
+    let mut lut: HashMap<[u32; 3], u32> = HashMap::new();
     let mut verts = Vec::new();
-    let mut faces = Vec::with_capacity(tris.len());
-    for t in tris.iter() {
-        let (Some(a), Some(b), Some(c)) = (clean_vec3(t[0]), clean_vec3(t[1]), clean_vec3(t[2])) else {
+    let mut indices = Vec::with_capacity(tris.len());
+    for tri in tris {
+        let (Some(v0), Some(v1), Some(v2)) = (clean_vec3(tri[0]), clean_vec3(tri[1]), clean_vec3(tri[2])) else {
             continue;
         };
-        if !is_nondegenerate_tri(
-            rp::Vector::new(a.x, a.y, a.z),
-            rp::Vector::new(b.x, b.y, b.z),
-            rp::Vector::new(c.x, c.y, c.z),
-        ) {
+        let to_rp = |v: Vec3| rp::Vector::new(v.x, v.y, v.z);
+        if !is_nondegenerate_tri(to_rp(v0), to_rp(v1), to_rp(v2)) {
             continue;
         }
-        let mut f = [0u32; 3];
-        for (k, p) in [a, b, c].iter().enumerate() {
-            let key = [p.x.to_bits(), p.y.to_bits(), p.z.to_bits()];
-            f[k] = *index.entry(key).or_insert_with(|| {
-                verts.push(rp::Vector::new(p.x, p.y, p.z));
-                (verts.len() - 1) as u32
+        let mut idx = [0u32; 3];
+        for (slot, v) in [v0, v1, v2].into_iter().enumerate() {
+            let bits = [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()];
+            idx[slot] = *lut.entry(bits).or_insert_with(|| {
+                let next_id = verts.len() as u32;
+                verts.push(to_rp(v));
+                next_id
             });
         }
-        if f[0] != f[1] && f[1] != f[2] && f[0] != f[2] {
-            faces.push(f);
+        if idx[0] != idx[1] && idx[1] != idx[2] && idx[2] != idx[0] {
+            indices.push(idx);
         }
     }
-    (!faces.is_empty()).then_some((verts, faces))
+    (!indices.is_empty()).then_some((verts, indices))
 }
 
 /// The mesh's sanitized vertices (welded) and non-degenerate triangles in its unit box.

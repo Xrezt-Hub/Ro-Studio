@@ -84,17 +84,17 @@ pub fn content_dir() -> PathBuf {
     link
 }
 
-/// User-managed local `content/` overlay folders checked ahead of the built-in
-/// Studio `content/` folder for `rbxasset://` URIs.
+/// Local user `content/` overlay directories searched before built-in Studio
+/// content when resolving `rbxasset://` URIs.
 pub fn user_content_dirs() -> Vec<PathBuf> {
     #[cfg(target_os = "android")]
     {
-        let mut dirs = vec![crate::paths::data().join("content")];
-        let downloads = PathBuf::from("/storage/emulated/0/Download/RoStudio/content");
-        if downloads.is_dir() {
-            dirs.push(downloads);
+        let mut out = vec![crate::paths::data().join("content")];
+        let shared = PathBuf::from("/storage/emulated/0/Download/RoStudio/content");
+        if shared.is_dir() {
+            out.push(shared);
         }
-        dirs
+        out
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -102,21 +102,22 @@ pub fn user_content_dirs() -> Vec<PathBuf> {
     }
 }
 
+/// Resolves a normalized relative `rbxasset://` path inside `dirs`, rejecting
+/// empty paths or parent/root traversal components.
 fn find_in_user_content_dirs(rest_norm: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
-    if rest_norm.is_empty()
-        || !Path::new(rest_norm)
-            .components()
-            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+    if rest_norm.is_empty() {
+        return None;
+    }
+    let rel = Path::new(rest_norm);
+    if !rel
+        .components()
+        .all(|comp| matches!(comp, Component::Normal(_) | Component::CurDir))
     {
         return None;
     }
-    for dir in dirs {
-        let p = dir.join(rest_norm);
-        if p.is_file() {
-            return Some(p);
-        }
-    }
-    None
+    dirs.iter()
+        .map(|root| root.join(rel))
+        .find(|candidate| candidate.is_file())
 }
 
 /// The asset cache folder: ROSTUDIO_CACHE_DIR, else ~/.cache/rostudio.
@@ -250,125 +251,120 @@ fn import_generated_cache_dir() -> PathBuf {
     crate::paths::cache().join("import_generated")
 }
 
-/// Deterministic, filesystem-safe disk cache path for imported 3D/media assets
-/// (`rbxtemp://rostudio/import/...`) so saved places reload imported textures
-/// and meshes seamlessly across cache resets and app restarts.
+/// Maps an imported `rbxtemp://rostudio/import/...` URI to a deterministic,
+/// filesystem-safe file path under `import_generated/` for persistence across restarts.
 fn import_generated_disk_path(id: &str) -> Option<PathBuf> {
-    let rest = id.strip_prefix(IMPORT_GENERATED_PREFIX)?;
-    if rest.is_empty() {
+    let tail = id.strip_prefix(IMPORT_GENERATED_PREFIX)?;
+    if tail.is_empty() {
         return None;
     }
-    let mut h1: u64 = 0xcbf29ce484222325;
-    let mut h2: u64 = 0x84222325cbf29ce4;
-    for &b in id.as_bytes() {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x100000001b3);
-        h2 = h2.wrapping_mul(0x100000001b3);
-        h2 ^= b as u64;
+    let (mut lo, mut hi): (u64, u64) = (0xcbf29ce484222325, 0x84222325cbf29ce4);
+    for &byte in id.as_bytes() {
+        lo = (lo ^ byte as u64).wrapping_mul(0x100000001b3);
+        hi = hi.wrapping_mul(0x100000001b3) ^ byte as u64;
     }
-    let mut safe = String::with_capacity(rest.len().min(48));
-    for ch in rest.chars().take(48) {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '.') {
-            safe.push(ch);
-        } else {
-            safe.push('_');
-        }
-    }
-    let safe = safe.trim_matches('.');
-    let file_name = if safe.is_empty() {
-        format!("{h1:016x}{h2:016x}.bin")
+    let slug: String = tail
+        .chars()
+        .take(48)
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
+        .collect();
+    let slug = slug.trim_matches('.');
+    let filename = if slug.is_empty() {
+        format!("{lo:016x}{hi:016x}.bin")
     } else {
-        format!("{safe}_{h1:016x}{h2:016x}.bin")
+        format!("{slug}_{lo:016x}{hi:016x}.bin")
     };
-    Some(import_generated_cache_dir().join(file_name))
+    Some(import_generated_cache_dir().join(filename))
 }
 
-fn persist_import_generated(id: &str, bytes: &[u8]) {
-    let Some(path) = import_generated_disk_path(id) else {
+fn persist_import_generated(id: &str, payload: &[u8]) {
+    let Some(dst) = import_generated_disk_path(id) else {
         return;
     };
-    if let Some(parent) = path.parent() {
-        if std::fs::create_dir_all(parent).is_err() {
+    if let Some(dir) = dst.parent() {
+        if std::fs::create_dir_all(dir).is_err() {
             return;
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    if std::fs::write(&tmp, bytes).is_ok() {
-        if std::fs::rename(&tmp, &path).is_err() {
-            let _ = std::fs::remove_file(&tmp);
-            let _ = std::fs::write(&path, bytes);
+    let staging = dst.with_extension(format!("tmp.{}", std::process::id()));
+    if std::fs::write(&staging, payload).is_ok() {
+        if std::fs::rename(&staging, &dst).is_err() {
+            let _ = std::fs::remove_file(&staging);
+            let _ = std::fs::write(&dst, payload);
         }
     }
 }
 
-/// Returns `true` if a missing-asset warning should be emitted for `id`.
-/// For `rbxtemp://rostudio/import/...` assets (e.g., places shared from another
-/// device), each unique ID warns at most once per process so cache resets or
-/// repeated lookups cannot flood the Output panel.
+/// Deduplicates missing-asset warnings for `rbxtemp://rostudio/import/...` URIs
+/// so each missing ID logs at most once per process.
 fn should_warn_missing_import_asset(id: &str) -> bool {
     if !id.starts_with(IMPORT_GENERATED_PREFIX) {
         return true;
     }
-    let mut g = WARNED_MISSING_IMPORT_ASSETS
+    let mut guard = WARNED_MISSING_IMPORT_ASSETS
         .lock()
         .unwrap_or_else(|e| e.into_inner());
-    g.get_or_insert_with(std::collections::HashSet::new)
-        .insert(id.to_string())
+    guard
+        .get_or_insert_with(std::collections::HashSet::new)
+        .insert(id.to_owned())
 }
 
 fn evict_generated_for(
-    map: &mut HashMap<String, Arc<Vec<u8>>>,
-    keep_id: &str,
-    incoming_bytes: usize,
+    entries: &mut HashMap<String, Arc<Vec<u8>>>,
+    pinned_id: &str,
+    needed_bytes: usize,
 ) {
-    let mut total: usize = map.values().map(|v| v.len()).sum();
-    if total.saturating_add(incoming_bytes) <= GENERATED_MAX_BYTES {
+    let mut used: usize = entries.values().map(|v| v.len()).sum();
+    if used.saturating_add(needed_bytes) <= GENERATED_MAX_BYTES {
         return;
     }
-    let mut evictable: Vec<(String, usize)> = map
+    let mut candidates: Vec<(String, usize)> = entries
         .iter()
-        .filter(|(k, v)| k.as_str() != keep_id && Arc::strong_count(v) == 1)
+        .filter(|(k, v)| k.as_str() != pinned_id && Arc::strong_count(v) == 1)
         .map(|(k, v)| (k.clone(), v.len()))
         .collect();
-    evictable.sort_by(|a, b| b.1.cmp(&a.1));
-    for (k, sz) in evictable {
-        if total.saturating_add(incoming_bytes) <= GENERATED_MAX_BYTES {
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    for (key, size) in candidates {
+        if used.saturating_add(needed_bytes) <= GENERATED_MAX_BYTES {
             break;
         }
-        if map.remove(&k).is_some() {
-            total = total.saturating_sub(sz);
+        if entries.remove(&key).is_some() {
+            used = used.saturating_sub(size);
         }
     }
 }
 
 pub fn register_generated(id: &str, bytes: Vec<u8>) {
-    let arc = Arc::new(bytes);
+    let shared = Arc::new(bytes);
     if id.starts_with(IMPORT_GENERATED_PREFIX) {
-        if let Ok(mut w) = WARNED_MISSING_IMPORT_ASSETS.lock() {
-            if let Some(set) = w.as_mut() {
+        if let Ok(mut warned) = WARNED_MISSING_IMPORT_ASSETS.lock() {
+            if let Some(set) = warned.as_mut() {
                 set.remove(id);
             }
         }
-        persist_import_generated(id, &arc);
+        persist_import_generated(id, &shared);
     }
-    let mut g = GENERATED.lock().unwrap_or_else(|e| e.into_inner());
-    let map = g.get_or_insert_with(HashMap::new);
-    evict_generated_for(map, id, arc.len());
-    map.insert(id.to_string(), arc);
+    let mut guard = GENERATED.lock().unwrap_or_else(|e| e.into_inner());
+    let entries = guard.get_or_insert_with(HashMap::new);
+    evict_generated_for(entries, id, shared.len());
+    entries.insert(id.to_owned(), shared);
 }
 
 /// Release content whose owning Play DataModel has ended.
-pub fn unregister_generated(id:&str){
-    if let Ok(mut generated)=GENERATED.lock(){if let Some(generated)=generated.as_mut(){generated.remove(id);}}
+pub fn unregister_generated(id: &str) {
+    if let Ok(mut guard) = GENERATED.lock() {
+        if let Some(entries) = guard.as_mut() {
+            entries.remove(id);
+        }
+    }
 }
 
-/// Unconditionally evicts all unreferenced (`Arc::strong_count == 1`) generated
-/// content entries when switching or resetting a place.
+/// Drops all unreferenced generated entries (`Arc::strong_count == 1`) on place reset.
 pub fn clear_place_generated() {
-    let mut g = GENERATED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = g.as_mut() {
-        m.retain(|_, v| Arc::strong_count(v) > 1);
-        m.shrink_to_fit();
+    let mut guard = GENERATED.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entries) = guard.as_mut() {
+        entries.retain(|_, buf| Arc::strong_count(buf) > 1);
+        entries.shrink_to_fit();
     }
 }
 
@@ -992,42 +988,33 @@ impl DownloadHold {
     }
 }
 
-/// Whether `id`'s bytes are already available locally (generated content,
-/// disk cache, upload ledger, `rbxasset://` file, or opted-in local file)
-/// without needing a network download.
+/// Returns true if `id` can be served locally from generated memory/disk cache,
+/// the cloud disk cache, upload ledger, `rbxasset://`, or an opted-in local path.
 pub fn is_content_cached(id: &str) -> bool {
-    let id = id.trim();
-    if id.is_empty() {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
         return false;
     }
-    if generated(id).is_some() {
+    if generated(trimmed).is_some() {
         return true;
     }
-    if let Some(a) = asset_ref(id) {
-        return cache_path(AssetRef { id: a.id, version: None }).is_file()
-            || ledger_path(a.id).is_some();
+    if let Some(aref) = asset_ref(trimmed) {
+        return cache_path(AssetRef { id: aref.id, version: None }).is_file()
+            || ledger_path(aref.id).is_some();
     }
-    if id.starts_with("rbxasset://") {
-        return resolve(id, None).is_some_and(|p| p.is_file());
+    if trimmed.starts_with("rbxasset://") {
+        return resolve(trimmed, None).is_some_and(|p| p.is_file());
     }
-    if is_local_path(id) {
-        return opted_in_file(id).is_some();
-    }
-    false
+    is_local_path(trimmed) && opted_in_file(trimmed).is_some()
 }
 
-/// ContentProvider:PreloadAsync's fetch of one content id, after what the
-/// scene and the scripts need now; `done` gets true once the bytes are
-/// cached (false: can't be had). One queued download serves every asker
-/// of the same id (the server's preload, then the client's).
+/// Queues a `ContentProvider:PreloadAsync` fetch for `id`, signaling `done` on completion.
 pub fn preload_content(id: &str, done: Arc<Mutex<Option<bool>>>) {
     preload_content_with_hook(id, done, None);
 }
 
-/// Like [`preload_content`], with an optional callback invoked on the worker
-/// thread with the fetched bytes once ready (e.g. background animation decode).
-/// Already-cached assets fast-path immediately without resetting status to
-/// `Loading` or pushing onto `SCHEDULER`.
+/// Preloads `id` and invokes `on_ready` with the fetched bytes on completion.
+/// Fast-paths already-cached assets immediately without enqueuing background work.
 pub fn preload_content_with_hook(
     id: &str,
     done: Arc<Mutex<Option<bool>>>,
@@ -1035,49 +1022,51 @@ pub fn preload_content_with_hook(
 ) {
     if is_content_cached(id) {
         content_track(id, 2);
-        if let Some(hook) = on_ready {
-            if let Ok(bytes) = script_content_blocking(id) {
-                hook(bytes);
+        if let Some(cb) = on_ready {
+            if let Ok(data) = script_content_blocking(id) {
+                cb(data);
             }
         }
         *done.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
         return;
     }
-    type Waiter = (
+    type PendingCb = (
         Arc<Mutex<Option<bool>>>,
         Option<Box<dyn FnOnce(Arc<Vec<u8>>) + Send + 'static>>,
     );
-    static WAITERS: Mutex<Option<HashMap<String, Vec<Waiter>>>> = Mutex::new(None);
+    static IN_FLIGHT_PRELOADS: Mutex<Option<HashMap<String, Vec<PendingCb>>>> = Mutex::new(None);
     let key = content_key(id);
     {
-        let mut g = WAITERS.lock().unwrap_or_else(|e| e.into_inner());
-        let map = g.get_or_insert_with(HashMap::new);
-        if let Some(list) = map.get_mut(&key) {
-            list.push((done, on_ready));
+        let mut guard = IN_FLIGHT_PRELOADS.lock().unwrap_or_else(|e| e.into_inner());
+        let table = guard.get_or_insert_with(HashMap::new);
+        if let Some(waiters) = table.get_mut(&key) {
+            waiters.push((done, on_ready));
             return;
         }
-        map.insert(key.clone(), vec![(done, on_ready)]);
+        table.insert(key.clone(), vec![(done, on_ready)]);
     }
-    let id = id.to_string();
+    let uri = id.to_owned();
     schedule(Priority::Preload, move || {
-        let res = script_content_blocking(&id);
-        let ok = res.is_ok();
-        let waiters = WAITERS
+        let fetched = script_content_blocking(&uri);
+        let waiters = IN_FLIGHT_PRELOADS
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .as_mut()
-            .and_then(|m| m.remove(&key))
+            .and_then(|table| table.remove(&key))
             .unwrap_or_default();
-        if let Ok(bytes) = &res {
-            for (w, hook) in waiters {
-                if let Some(hook) = hook {
-                    hook(bytes.clone());
+        match fetched {
+            Ok(bytes) => {
+                for (signal, cb) in waiters {
+                    if let Some(f) = cb {
+                        f(Arc::clone(&bytes));
+                    }
+                    *signal.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
                 }
-                *w.lock().unwrap_or_else(|e| e.into_inner()) = Some(true);
             }
-        } else {
-            for (w, _) in waiters {
-                *w.lock().unwrap_or_else(|e| e.into_inner()) = Some(ok);
+            Err(_) => {
+                for (signal, _) in waiters {
+                    *signal.lock().unwrap_or_else(|e| e.into_inner()) = Some(false);
+                }
             }
         }
     });
@@ -1638,21 +1627,14 @@ struct BgFetchGuard;
 
 impl BgFetchGuard {
     fn try_acquire() -> Option<Self> {
-        let mut cur = BG_FETCH_THREADS.load(std::sync::atomic::Ordering::Acquire);
-        loop {
-            if cur >= MAX_BG_FETCH_THREADS {
-                return None;
-            }
-            match BG_FETCH_THREADS.compare_exchange_weak(
-                cur,
-                cur + 1,
+        BG_FETCH_THREADS
+            .fetch_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
-            ) {
-                Ok(_) => return Some(BgFetchGuard),
-                Err(next) => cur = next,
-            }
-        }
+                |active| (active < MAX_BG_FETCH_THREADS).then_some(active + 1),
+            )
+            .ok()
+            .map(|_| BgFetchGuard)
     }
 }
 
@@ -1662,11 +1644,11 @@ impl Drop for BgFetchGuard {
     }
 }
 
-fn rbxthumb_insert(map: &mut HashMap<String, RbxThumbState>, key: String, state: RbxThumbState) {
-    if map.len() >= RBXTHUMB_MAX_ENTRIES && !map.contains_key(&key) {
-        map.retain(|_, v| matches!(v, RbxThumbState::Pending));
+fn rbxthumb_insert(cache: &mut HashMap<String, RbxThumbState>, key: String, value: RbxThumbState) {
+    if cache.len() >= RBXTHUMB_MAX_ENTRIES && !cache.contains_key(&key) {
+        cache.retain(|_, st| matches!(st, RbxThumbState::Pending));
     }
-    map.insert(key, state);
+    cache.insert(key, value);
 }
 
 /// Fetches a `rbxthumb://type=...&id=...&w=...&h=...` image via Roblox's
@@ -2524,65 +2506,59 @@ pub struct TextureCache {
     loose_bytes: usize,
 }
 
-/// Returns true when `bytes` look like a Roblox XML or binary asset payload
-/// (after stripping any UTF-8 BOM and leading ASCII whitespace).
+/// Checks whether `bytes` start with a Roblox binary or XML asset signature
+/// after skipping an optional UTF-8 BOM and leading ASCII whitespace.
 pub fn is_roblox_asset_bytes(bytes: &[u8]) -> bool {
-    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let trimmed = trimmed
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .map_or(&trimmed[trimmed.len()..], |i| &trimmed[i..]);
-    trimmed.starts_with(b"<roblox")
-        || trimmed.starts_with(b"<?xml")
-        || trimmed.starts_with(b"<!--")
+    let no_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let head = no_bom.trim_ascii_start();
+    head.starts_with(b"<roblox") || head.starts_with(b"<?xml") || head.starts_with(b"<!--")
 }
 
-/// Extracts the inner `Texture` or `TextureContent` URI from a Roblox Decal/Texture
-/// XML or binary asset payload (handling UTF-8 BOM and leading whitespace).
+/// Decodes a Roblox Decal/Texture asset wrapper and returns the first non-empty
+/// `Texture` or `TextureContent` URI found on any descendant instance.
 pub fn unwrap_decal_uri(bytes: &[u8]) -> Option<String> {
     if !is_roblox_asset_bytes(bytes) {
         return None;
     }
-    crate::doc::Document::decode(bytes).ok().and_then(|dom| {
-        dom.descendants().find_map(|i| {
-            for prop in ["Texture", "TextureContent"] {
-                match i.properties.get(&rbx_dom_weak::ustr(prop)) {
-                    Some(rbx_dom_weak::types::Variant::ContentId(c)) if !c.as_str().is_empty() => {
-                        return Some(c.as_str().to_string());
-                    }
-                    Some(rbx_dom_weak::types::Variant::Content(c)) => {
-                        if let Some(u) = c.as_uri() {
-                            if !u.is_empty() {
-                                return Some(u.to_string());
-                            }
-                        }
-                    }
-                    Some(rbx_dom_weak::types::Variant::String(s)) if !s.is_empty() => {
-                        return Some(s.clone());
-                    }
-                    _ => {}
+    let dom = crate::doc::Document::decode(bytes).ok()?;
+    for inst in dom.descendants() {
+        for key in ["Texture", "TextureContent"] {
+            let val = inst.properties.get(&rbx_dom_weak::ustr(key));
+            let uri = match val {
+                Some(rbx_dom_weak::types::Variant::ContentId(cid)) if !cid.as_str().is_empty() => {
+                    Some(cid.as_str().to_owned())
                 }
+                Some(rbx_dom_weak::types::Variant::Content(content)) => {
+                    content.as_uri().filter(|u| !u.is_empty()).map(str::to_owned)
+                }
+                Some(rbx_dom_weak::types::Variant::String(s)) if !s.is_empty() => Some(s.clone()),
+                _ => None,
+            };
+            if uri.is_some() {
+                return uri;
             }
-            None
-        })
-    })
+        }
+    }
+    None
 }
 
 impl TextureCache {
-    /// Releases non-pinned loose pixel buffers, stale pinned entries (>60 frames old),
-    /// and decoded staging buffers on trim/background.
+    /// Evicts unpinned CPU pixel buffers, pins untouched for >60 frames, and
+    /// staging decode buffers to reclaim memory.
     pub fn trim(&mut self) {
-        let frame = self.decode_frame;
-        self.pinned.retain(|id| {
-            self.last_wanted
-                .get(id)
-                .is_some_and(|f| frame.saturating_sub(*f) <= 60)
+        let now_frame = self.decode_frame;
+        let last_wanted = &self.last_wanted;
+        self.pinned.retain(|key| {
+            last_wanted
+                .get(key)
+                .is_some_and(|&seen| now_frame.saturating_sub(seen) <= 60)
         });
-        self.loose.retain(|id| self.pinned.contains(id));
-        self.loose_set.retain(|id| self.pinned.contains(id));
-        self.pixels.retain(|id, _| self.pinned.contains(id));
-        self.loose_bytes = self.pixels.values().map(|p| p.pixels.len()).sum();
-        self.last_wanted.retain(|id, _| self.pinned.contains(id));
+        let pinned = &self.pinned;
+        self.loose.retain(|k| pinned.contains(k));
+        self.loose_set.retain(|k| pinned.contains(k));
+        self.pixels.retain(|k, _| pinned.contains(k));
+        self.last_wanted.retain(|k, _| pinned.contains(k));
+        self.loose_bytes = self.pixels.values().map(|img| img.pixels.len()).sum();
         self.decoded.clear();
         self.pixels.shrink_to_fit();
         self.decoded.shrink_to_fit();

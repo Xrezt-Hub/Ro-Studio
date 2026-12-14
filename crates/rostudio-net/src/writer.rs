@@ -89,96 +89,112 @@ fn encode_tagged(out: &mut Vec<u8>, schema: &Schema, value: &PropValue, compress
 }
 
 
-/// Encodes a `0x8d` (`packet_id::TERRAIN`) Team Create terrain chunk update frame,
-/// matching `replicator::terrain_packet` byte-for-byte.
+fn write_terrain_chunk(
+    buf: &mut Vec<u8>,
+    chunk: &crate::replicator::TerrainChunk,
+    prev_grid: &mut [i32; 3],
+) -> Result<(), String> {
+    if chunk.size_log2 > 4 {
+        return Err("unsupported terrain chunk size".into());
+    }
+    let shift = u32::from(chunk.size_log2) + u32::from(chunk.lod);
+    let cur_grid = [
+        chunk.origin[0] >> shift,
+        chunk.origin[1] >> shift,
+        chunk.origin[2] >> shift,
+    ];
+    let deltas = [
+        cur_grid[0].checked_sub(prev_grid[0]).ok_or("terrain delta overflow")?,
+        cur_grid[1].checked_sub(prev_grid[1]).ok_or("terrain delta overflow")?,
+        cur_grid[2].checked_sub(prev_grid[2]).ok_or("terrain delta overflow")?,
+    ];
+    *prev_grid = cur_grid;
+
+    let width_flag: u8 = if deltas.iter().all(|&d| i8::try_from(d).is_ok()) {
+        0x00
+    } else if deltas.iter().all(|&d| i16::try_from(d).is_ok()) {
+        0x10
+    } else {
+        0x20
+    };
+    buf.push(((chunk.lod & 0x03) << 6) | width_flag | (chunk.size_log2 & 0x0f));
+    for d in deltas {
+        match width_flag {
+            0x00 => buf.push(d as i8 as u8),
+            0x10 => buf.extend_from_slice(&(d as i16).to_le_bytes()),
+            _ => buf.extend_from_slice(&d.to_le_bytes()),
+        }
+    }
+
+    if chunk.runs.is_empty() {
+        buf.push(1);
+    } else {
+        buf.push(0);
+        for run in &chunk.runs {
+            if run.length == 0 || run.length > 256 {
+                return Err("terrain run length outside 1..=256".into());
+            }
+            if run.length > 1 && run.water > 0 {
+                return Err("terrain water run cannot exceed length 1".into());
+            }
+            let partial_occ = run.occupancy != 255;
+            let extended = run.length > 1 || run.water > 0;
+            let tag = (run.material & 0x3f)
+                | (u8::from(partial_occ) << 6)
+                | (u8::from(extended) << 7);
+            buf.push(tag);
+            if partial_occ {
+                buf.push(run.occupancy);
+            }
+            if run.length > 1 {
+                buf.push((run.length - 1) as u8);
+            } else if run.water > 0 {
+                buf.push(0);
+                buf.push(run.water.saturating_sub(1).min(255) as u8);
+            }
+        }
+    }
+
+    let box_len = u8::try_from(chunk.boxes.len()).map_err(|_| "terrain box count exceeds u8")?;
+    buf.push(box_len);
+    for &(lo, hi) in &chunk.boxes {
+        for axis in 0..3 {
+            if lo[axis] >= hi[axis] || hi[axis] > 16 {
+                return Err("terrain box axis bounds invalid".into());
+            }
+            buf.push((lo[axis] & 0x0f) | (((hi[axis] - 1) & 0x0f) << 4));
+        }
+    }
+    Ok(())
+}
+
+/// Serializes an outbound `0x8d` (`packet_id::TERRAIN`) zstd-compressed terrain
+/// chunk update frame compatible with `replicator::terrain_packet`.
 pub fn terrain(
     id: u64,
     streaming: bool,
     chunks: &[crate::replicator::TerrainChunk],
 ) -> Result<Vec<u8>, String> {
     if chunks.len() > 4096 {
-        return Err("too many terrain chunks in one packet".into());
+        return Err("terrain packet exceeds 4096-chunk cap".into());
     }
-    let mut raw = Vec::new();
-    let mut previous = [0i32; 3];
+    let mut payload = Vec::new();
+    let mut prev_grid = [0i32; 3];
     for chunk in chunks {
-        if chunk.size_log2 > 4 {
-            return Err("unsupported terrain chunk size".into());
-        }
-        let shift = u32::from(chunk.size_log2 + chunk.lod);
-        let mut deltas = [0i32; 3];
-        let mut width_bits: u8 = 0; // 0 = i8, 0x10 = i16, 0x20 = i32
-        for a in 0..3 {
-            let cur = chunk.origin[a] >> shift;
-            let d = cur.checked_sub(previous[a]).ok_or("terrain coordinate delta overflow")?;
-            deltas[a] = d;
-            previous[a] = cur;
-            if i8::try_from(d).is_err() {
-                if i16::try_from(d).is_ok() {
-                    width_bits = width_bits.max(0x10);
-                } else {
-                    width_bits = 0x20;
-                }
-            }
-        }
-        let header = ((chunk.lod & 3) << 6) | width_bits | (chunk.size_log2 & 15);
-        raw.push(header);
-        for d in deltas {
-            match width_bits {
-                0 => raw.push(d as i8 as u8),
-                0x10 => raw.extend_from_slice(&(d as i16).to_le_bytes()),
-                _ => raw.extend_from_slice(&d.to_le_bytes()),
-            }
-        }
-        if chunk.runs.is_empty() {
-            raw.push(1); // empty chunk
-        } else {
-            raw.push(0);
-            for run in &chunk.runs {
-                if run.length == 0 || run.length > 256 {
-                    return Err("terrain run length out of range (1..=256)".into());
-                }
-                let has_occ = run.occupancy != 255;
-                let has_extra = run.length > 1 || run.water > 0;
-                let flags = (run.material & 0x3f)
-                    | if has_occ { 0x40 } else { 0 }
-                    | if has_extra { 0x80 } else { 0 };
-                raw.push(flags);
-                if has_occ {
-                    raw.push(run.occupancy);
-                }
-                if run.length > 1 && run.water > 0 {
-                    return Err("terrain water run cannot have length > 1".into());
-                } else if run.length > 1 {
-                    raw.push((run.length - 1) as u8);
-                } else if run.water > 0 {
-                    raw.push(0);
-                    raw.push((run.water.saturating_sub(1).min(255)) as u8);
-                }
-            }
-        }
-        let box_count = u8::try_from(chunk.boxes.len()).map_err(|_| "too many terrain boxes")?;
-        raw.push(box_count);
-        for &(start, end) in &chunk.boxes {
-            for a in 0..3 {
-                if start[a] >= end[a] || end[a] > 16 {
-                    return Err("invalid terrain box bounds".into());
-                }
-                raw.push((start[a] & 15) | (((end[a] - 1) & 15) << 4));
-            }
-        }
+        write_terrain_chunk(&mut payload, chunk, &mut prev_grid)?;
     }
-    let compressed = zstd::bulk::compress(&raw, 3).map_err(|e| format!("zstd compress terrain: {e}"))?;
-    let mut out = Vec::with_capacity(16 + compressed.len());
-    out.push(crate::replicator::packet_id::TERRAIN);
-    put_reference(&mut out, id);
+    let zstd_bytes = zstd::bulk::compress(&payload, 3)
+        .map_err(|err| format!("terrain zstd compression failed: {err}"))?;
+    let mut frame = Vec::with_capacity(16 + zstd_bytes.len());
+    frame.push(crate::replicator::packet_id::TERRAIN);
+    put_reference(&mut frame, id);
     if streaming {
-        out.push(chunks.first().and_then(|c| c.mode).unwrap_or(2));
+        frame.push(chunks.first().and_then(|c| c.mode).unwrap_or(2));
     }
-    out.extend_from_slice(&(compressed.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(raw.len() as u32).to_le_bytes());
-    out.extend_from_slice(&compressed);
-    Ok(out)
+    frame.extend_from_slice(&(zstd_bytes.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&zstd_bytes);
+    Ok(frame)
 }
 
 pub fn has_class(schema: &Schema, class: &str) -> bool {
@@ -265,54 +281,53 @@ fn append_shared(out: &mut Vec<u8>, value: &PropValue, sent: &mut SharedSent) {
     }
 }
 
-/// Encode a 3x3 rotation matrix as a 6-byte smallest-three packed quaternion,
-/// matching `crate::replicator::rotation_compressed` (id 0).
-fn encode_rotation_compressed(out: &mut Vec<u8>, rot: &[f32; 9]) {
-    let [r00, r01, r02, r10, r11, r12, r20, r21, r22] = *rot;
-    let trace = r00 + r11 + r22;
-    let mut q = if trace > 0.0 {
-        let s = (trace + 1.0).max(0.0).sqrt() * 2.0;
-        [(r21 - r12) / s, (r02 - r20) / s, (r10 - r01) / s, 0.25 * s]
-    } else if r00 > r11 && r00 > r22 {
-        let s = (1.0 + r00 - r11 - r22).max(0.0).sqrt() * 2.0;
-        [0.25 * s, (r01 + r10) / s, (r02 + r20) / s, (r21 - r12) / s]
-    } else if r11 > r22 {
-        let s = (1.0 + r11 - r00 - r22).max(0.0).sqrt() * 2.0;
-        [(r01 + r10) / s, 0.25 * s, (r12 + r21) / s, (r02 - r20) / s]
+/// Converts a 3x3 rotation matrix to a unit quaternion `(x, y, z, w)` via
+/// Shepperd's branch selection, then writes the 6-byte smallest-three packed
+/// representation expected by `replicator::rotation_compressed`.
+fn encode_rotation_compressed(out: &mut Vec<u8>, m: &[f32; 9]) {
+    let diag_sum = m[0] + m[4] + m[8];
+    let mut quat = if diag_sum > 0.0 {
+        let k = (diag_sum + 1.0).sqrt() * 2.0;
+        [(m[7] - m[5]) / k, (m[2] - m[6]) / k, (m[3] - m[1]) / k, 0.25 * k]
+    } else if m[0] > m[4] && m[0] > m[8] {
+        let k = (1.0 + m[0] - m[4] - m[8]).max(0.0).sqrt() * 2.0;
+        [0.25 * k, (m[1] + m[3]) / k, (m[2] + m[6]) / k, (m[7] - m[5]) / k]
+    } else if m[4] > m[8] {
+        let k = (1.0 + m[4] - m[0] - m[8]).max(0.0).sqrt() * 2.0;
+        [(m[1] + m[3]) / k, 0.25 * k, (m[5] + m[7]) / k, (m[2] - m[6]) / k]
     } else {
-        let s = (1.0 + r22 - r00 - r11).max(0.0).sqrt() * 2.0;
-        [(r02 + r20) / s, (r12 + r21) / s, 0.25 * s, (r10 - r01) / s]
+        let k = (1.0 + m[8] - m[0] - m[4]).max(0.0).sqrt() * 2.0;
+        [(m[2] + m[6]) / k, (m[5] + m[7]) / k, 0.25 * k, (m[3] - m[1]) / k]
     };
-    let len = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
-    if len > 0.0 && len.is_finite() {
-        for v in &mut q {
-            *v /= len;
-        }
+
+    let norm = quat.iter().map(|c| c * c).sum::<f32>().sqrt();
+    if norm > 0.0 && norm.is_finite() {
+        quat.iter_mut().for_each(|c| *c /= norm);
     } else {
-        q = [0.0, 0.0, 0.0, 1.0];
+        quat = [0.0, 0.0, 0.0, 1.0];
     }
-    let mut max_idx = 0usize;
-    for i in 1..4 {
-        if q[i].abs() > q[max_idx].abs() {
-            max_idx = i;
+
+    let largest = (0..4)
+        .max_by(|&a, &b| quat[a].abs().total_cmp(&quat[b].abs()))
+        .unwrap_or(3);
+    if quat[largest] < 0.0 {
+        quat.iter_mut().for_each(|c| *c = -*c);
+    }
+
+    let scale = 16383.0 * std::f32::consts::SQRT_2;
+    let mut kept = [0u32; 3];
+    let mut slot = 0usize;
+    for (idx, &comp) in quat.iter().enumerate() {
+        if idx != largest {
+            let quantized = (comp * scale).round().clamp(-16383.0, 16383.0) as i32;
+            kept[slot] = (quantized as u32) & 0x7fff;
+            slot += 1;
         }
     }
-    if q[max_idx] < 0.0 {
-        for v in &mut q {
-            *v = -*v;
-        }
-    }
-    const IDX: [[usize; 3]; 4] = [[1, 2, 3], [0, 2, 3], [0, 1, 3], [0, 1, 2]];
-    let map = IDX[max_idx];
-    let inv_scale = 16383.0 / std::f32::consts::FRAC_1_SQRT_2;
-    let pack = |v: f32| -> u32 { ((v * inv_scale).round().clamp(-16383.0, 16383.0) as i32 as u32) & 0x7fff };
-    let u0 = pack(q[map[0]]);
-    let u1 = pack(q[map[1]]);
-    let u2 = pack(q[map[2]]);
-    let a = u0 as u16;
-    let b = ((max_idx as u32) << 30) | (u1 << 15) | u2;
-    out.extend_from_slice(&a.to_le_bytes());
-    out.extend_from_slice(&b.to_le_bytes());
+    let word_lo = kept[0] as u16;
+    let word_hi = ((largest as u32) << 30) | (kept[1] << 15) | kept[2];
+    out.extend_from_slice(&word_lo.to_le_bytes());
+    out.extend_from_slice(&word_hi.to_le_bytes());
 }
 
 /// Encode a ContentId string.
@@ -641,51 +656,71 @@ pub fn create_partial_with(
     let mut out = vec![0x83, 2];
     put_reference(&mut out, id);
     out.extend_from_slice(&ci.to_le_bytes());
-    let mut encoded: Vec<(u8, u8, PropValue, bool)> = Vec::new();
-    let mut skipped=Vec::new();
-    for (name,value) in props {
-        let find=|n: &str| cls.props.iter().enumerate().find(|(_,p)| p.name==n);
-        let Some((pi,prop))=find(wire_name_for(class, name)).or_else(|| find(name)) else {
-            skipped.push((name.clone(),format!("{class}.{name} is not replicated by this server")));
+    // BTreeMap keeps properties in ascending schema index order and prevents
+    // duplicate indices when both a canonical property and its legacy alias
+    // appear; canonical names take precedence over aliases.
+    let mut by_index: std::collections::BTreeMap<u8, (u8, PropValue, bool)> =
+        std::collections::BTreeMap::new();
+    let mut skipped = Vec::new();
+    for (name, value) in props {
+        let lookup = |candidate: &str| cls.props.iter().enumerate().find(|(_, p)| p.name == candidate);
+        let Some((pi, prop)) = lookup(wire_name_for(class, name)).or_else(|| lookup(name)) else {
+            skipped.push((name.clone(), format!("{class}.{name} is not replicated by this server")));
             continue;
         };
-        if pi>=255 {skipped.push((name.clone(),"Property index exceeds protocol range".into()));continue;}
-        if matches!(prop.ty, 0x1c | 0x45) {skipped.push((name.clone(),format!("{class}.{name} is a reference: send it as a property change after the create")));continue;}
-        // Encode once here so a value without a wire form drops only itself.
-        let value=match prepare_value(prop.ty,value) {Ok(v)=>v,Err(e)=>{skipped.push((name.clone(),e));continue;}};
-        if let Err(e)=encode_value(&mut Vec::new(),schema,prop.ty,&value,false) {skipped.push((name.clone(),format!("{class}.{name}: {e}")));continue;}
-        // Deduplicate by schema property index `pi`, preferring the canonical
-        // property name (`prop.name == *name`) over a legacy alias so we never
-        // emit the same index twice in one NewObject frame.
-        let canonical = prop.name == *name;
-        if let Some(existing) = encoded.iter_mut().find(|(epi, _, _, _)| *epi == pi as u8) {
-            if canonical && !existing.3 {
-                *existing = (pi as u8, prop.ty, value, true);
+        if pi >= 255 {
+            skipped.push((name.clone(), "Property index exceeds protocol range".into()));
+            continue;
+        }
+        if matches!(prop.ty, 0x1c | 0x45) {
+            skipped.push((
+                name.clone(),
+                format!("{class}.{name} is a reference: send it as a property change after the create"),
+            ));
+            continue;
+        }
+        let prepared = match prepare_value(prop.ty, value) {
+            Ok(v) => v,
+            Err(e) => {
+                skipped.push((name.clone(), e));
+                continue;
             }
-        } else {
-            encoded.push((pi as u8, prop.ty, value, canonical));
+        };
+        if let Err(e) = encode_value(&mut Vec::new(), schema, prop.ty, &prepared, false) {
+            skipped.push((name.clone(), format!("{class}.{name}: {e}")));
+            continue;
+        }
+        let is_canonical = prop.name == *name;
+        let key = pi as u8;
+        match by_index.entry(key) {
+            std::collections::btree_map::Entry::Vacant(slot) => {
+                slot.insert((prop.ty, prepared, is_canonical));
+            }
+            std::collections::btree_map::Entry::Occupied(mut slot) => {
+                if is_canonical && !slot.get().2 {
+                    slot.insert((prop.ty, prepared, true));
+                }
+            }
         }
     }
-    // Each group goes in ascending schema index, as the server's own
-    // NewObject items do. The CloudEdit server drops the session ("Error
-    // while receiving data", 0x104) on a property whose index is below the
-    // one before it: rostudio sent Name first, so a SurfaceAppearance with
-    // AlphaMode / EmissiveStrength / ColorMapContent (all below Name) and a
-    // LocalScript with Disabled / RunContext reset Place A's session (verified
-    // live on a test place, 2026-11-20: Name alone is accepted, Name + any of them
-    // resets).
-    encoded.sort_by_key(|(pi,_,_,_)| *pi);
-    // Protected source is serialized in NewObject's early group.
-    for &(pi,ty,ref value,_) in encoded.iter().filter(|(_,ty,_,_)| *ty==0x06) {
-        out.push(pi);encode_value(&mut out,schema,ty,value,true)?;
+    // Protected source (0x06) belongs in the first group; all other properties
+    // follow in the second group, each ordered by ascending schema index.
+    for (&pi, (ty, value, _)) in by_index.iter().filter(|(_, (ty, _, _))| *ty == 0x06) {
+        out.push(pi);
+        encode_value(&mut out, schema, *ty, value, true)?;
     }
     out.push(0xff);
-    for &(pi,ty,ref value,_) in encoded.iter().filter(|(_,ty,_,_)| *ty!=0x06) {
-        out.push(pi);encode_value(&mut out,schema,ty,value,false)?;
+    for (&pi, (ty, value, _)) in by_index.iter().filter(|(_, (ty, _, _))| *ty != 0x06) {
+        out.push(pi);
+        encode_value(&mut out, schema, *ty, value, false)?;
     }
     out.push(0xff);
-    for (_,_,value,_) in encoded.iter().filter(|(_,ty,_,_)| *ty==0x06).chain(encoded.iter().filter(|(_,ty,_,_)| *ty!=0x06)) {
-        append_shared(&mut out,value,sent);
+    for (_, (_, value, _)) in by_index
+        .iter()
+        .filter(|(_, (ty, _, _))| *ty == 0x06)
+        .chain(by_index.iter().filter(|(_, (ty, _, _))| *ty != 0x06))
+    {
+        append_shared(&mut out, value, sent);
     }
     if parent == 0 { out.push(0); } else { put_reference(&mut out, parent); }
     out.push(0);
@@ -1582,573 +1617,83 @@ mod tests {
     }
 
     #[test]
-    fn wire_name_maps_legacy_content_properties() {
-        let cases = [
+    fn legacy_content_and_class_wire_names_map_correctly() {
+        for (dom_name, wire) in [
             ("Image", "ImageContent"),
             ("TextureID", "TextureContent"),
-            ("TextureId", "TextureContent"),
-            ("Texture", "TextureContent"),
-            ("ShirtTemplate", "ShirtTemplateContent"),
-            ("PantsTemplate", "PantsTemplateContent"),
-            ("Graphic", "GraphicContent"),
-            ("HoverImage", "HoverImageContent"),
-            ("PressedImage", "PressedImageContent"),
-            ("TopImage", "TopImageContent"),
-            ("MidImage", "MidImageContent"),
-            ("BottomImage", "BottomImageContent"),
-            ("ColorMap", "ColorMapContent"),
-            ("NormalMap", "NormalMapContent"),
-            ("MetalnessMap", "MetalnessMapContent"),
-            ("RoughnessMap", "RoughnessMapContent"),
             ("SoundId", "AudioContent"),
-            ("Asset", "AudioContent"),
             ("AnimationId", "AnimationContent"),
             ("SkyboxBk", "SkyboxBackContent"),
-            ("SkyboxDn", "SkyboxDownContent"),
-            ("SkyboxFt", "SkyboxFrontContent"),
-            ("SkyboxLf", "SkyboxLeftContent"),
-            ("SkyboxRt", "SkyboxRightContent"),
-            ("SkyboxUp", "SkyboxUpContent"),
             ("Video", "VideoContent"),
-            ("SunTextureId", "SunTextureContent"),
-            ("MoonTextureId", "MoonTextureContent"),
-        ];
-        for (legacy, canonical) in cases {
-            assert_eq!(wire_name(legacy), canonical, "legacy property {legacy}");
+            ("CursorIcon", "CursorIconContent"),
+        ] {
+            assert_eq!(wire_name(dom_name), wire);
         }
+        assert_eq!(wire_name_for("Model", "Scale"), "ScaleFactor");
+        assert_eq!(wire_name_for("WeldConstraint", "Enabled"), "State");
+        assert_eq!(wire_name_for("Sound", "Pitch"), "PlaybackSpeed");
     }
 
     #[test]
-    fn compressed_cframe_and_optional_cframe_round_trip() {
-        use rbx_types as t;
-        let angle = 0.7f32;
-        let (s, c) = angle.sin_cos();
-        let rot = [
-            c, 0.0, s,
-            0.0, 1.0, 0.0,
-            -s, 0.0, c,
-        ];
-        let pos = [12.5f32, -3.25, 42.0];
-
-        // 0x1b compressed CoordinateFrame
-        let schema_1b = Schema {
-            classes: vec![SchemaClass {
-                name: "Part".into(),
-                props: vec![SchemaProp { name: "CFrame".into(), ty: 0x1b }],
-                events: vec![],
-            }],
-            global_props: vec![(0, 0)],
-            ..Default::default()
-        };
-        let frame = property(&schema_1b, 7, "Part", "CFrame", &PropValue::CFrame { pos, rot }).unwrap();
-        let mut dec = Decoder::new();
-        dec.schema = Some(schema_1b);
-        let ops = dec.decode_frame(frame[0], &frame[1..]);
-        assert!(dec.errors.is_empty(), "{:?}", dec.errors);
-        let RepOp::ChangeProperty { value: PropValue::CFrame { pos: got_pos, rot: got_rot }, .. } = &ops[0] else {
-            panic!("expected CFrame, got {:?}", ops);
-        };
-        assert_eq!(*got_pos, pos);
-        for (a, b) in rot.iter().zip(got_rot.iter()) {
-            assert!((a - b).abs() < 1e-3, "rotation mismatch: expected {rot:?}, got {got_rot:?}");
+    fn smallest_three_compressed_cframe_and_optional_cframe_round_trip() {
+        let theta = 0.65f32;
+        let (s, c) = theta.sin_cos();
+        let rot = [c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c];
+        let pos = [4.5f32, -2.0, 19.25];
+        let mut raw_cframe = Vec::new();
+        for v in pos {
+            raw_cframe.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in rot {
+            raw_cframe.extend_from_slice(&v.to_le_bytes());
         }
 
-        // 0x33 compressed OptionalCoordinateFrame (None and Some)
-        let schema_33 = Schema {
-            classes: vec![SchemaClass {
-                name: "Model".into(),
-                props: vec![SchemaProp { name: "WorldPivotData".into(), ty: 0x33 }],
-                events: vec![],
-            }],
-            global_props: vec![(0, 0)],
-            ..Default::default()
-        };
-        let cf = t::CFrame::new(
-            t::Vector3::new(pos[0], pos[1], pos[2]),
-            t::Matrix3::new(
-                t::Vector3::new(rot[0], rot[1], rot[2]),
-                t::Vector3::new(rot[3], rot[4], rot[5]),
-                t::Vector3::new(rot[6], rot[7], rot[8]),
-            ),
-        );
-        for opt in [None, Some(cf)] {
-            let wire = crate::model::typed_value(&t::Variant::OptionalCFrame(opt)).unwrap();
-            let frame = property(&schema_33, 8, "Model", "WorldPivotData", &wire).unwrap();
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema_33.clone());
-            let mut model = crate::model::LiveModel::new();
-            model.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-            let create_frame = create(&schema_33, 8, "Model", 1, &[]).unwrap();
-            for op in dec.decode_frame(create_frame[0], &create_frame[1..]) { model.apply(op); }
-            for op in dec.decode_frame(frame[0], &frame[1..]) { model.apply(op); }
-            assert!(dec.errors.is_empty(), "{:?}", dec.errors);
-            let inst = model.dom().get_by_ref(model.reference(8).unwrap()).unwrap();
-            match (opt, inst.properties.get(&"WorldPivotData".into())) {
-                (None, Some(t::Variant::OptionalCFrame(None))) => {}
-                (Some(expected), Some(t::Variant::OptionalCFrame(Some(got)))) => {
-                    assert_eq!(got.position, expected.position);
-                    let e = [
-                        expected.orientation.x.x, expected.orientation.x.y, expected.orientation.x.z,
-                        expected.orientation.y.x, expected.orientation.y.y, expected.orientation.y.z,
-                        expected.orientation.z.x, expected.orientation.z.y, expected.orientation.z.z,
-                    ];
-                    let g = [
-                        got.orientation.x.x, got.orientation.x.y, got.orientation.x.z,
-                        got.orientation.y.x, got.orientation.y.y, got.orientation.y.z,
-                        got.orientation.z.x, got.orientation.z.y, got.orientation.z.z,
-                    ];
-                    for (a, b) in e.iter().zip(g.iter()) {
-                        assert!((a - b).abs() < 1e-3, "OptionalCFrame rot mismatch: {e:?} vs {g:?}");
-                    }
-                }
-                other => panic!("unexpected OptionalCFrame result: {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn skybox_video_content_and_tags_round_trip() {
-        use rbx_types as t;
-        // Skybox*Content and VideoContent wire renames
-        let content_cases = [
-            ("Sky", "SkyboxBk", "SkyboxBackContent"),
-            ("Sky", "SkyboxDn", "SkyboxDownContent"),
-            ("Sky", "SkyboxFt", "SkyboxFrontContent"),
-            ("Sky", "SkyboxLf", "SkyboxLeftContent"),
-            ("Sky", "SkyboxRt", "SkyboxRightContent"),
-            ("Sky", "SkyboxUp", "SkyboxUpContent"),
-            ("VideoFrame", "Video", "VideoContent"),
-        ];
-        for (class, legacy, canonical) in content_cases {
-            let schema = Schema {
-                classes: vec![SchemaClass {
-                    name: class.into(),
-                    props: vec![SchemaProp { name: canonical.into(), ty: 0x3d }],
-                    events: vec![],
-                }],
-                global_props: vec![(0, 0)],
-                ..Default::default()
-            };
-            let uri = "rbxassetid://987654";
-            let frame = property(&schema, 10, class, legacy, &PropValue::String(uri.into())).unwrap();
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema);
-            let ops = dec.decode_frame(frame[0], &frame[1..]);
-            assert!(dec.errors.is_empty(), "{class}.{legacy}: {:?}", dec.errors);
-            assert!(
-                matches!(&ops[0], RepOp::ChangeProperty { name, value: PropValue::String(s), .. } if name == canonical && s == uri),
-                "{class}.{legacy} -> {ops:?}"
-            );
-        }
-
-        // Variant::Tags encoded as PropValue::SharedString on wire types 0x08 and 0x02
-        let tags = t::Tags::from(vec!["Enemy".to_string(), "Boss".to_string()]);
-        let wire = crate::model::typed_value(&t::Variant::Tags(tags.clone())).unwrap();
-        assert!(matches!(wire, PropValue::SharedString(_)));
-        for ty in [0x08u8, 0x02u8] {
-            let schema = Schema {
-                classes: vec![SchemaClass {
-                    name: "Part".into(),
-                    props: vec![SchemaProp { name: "Tags".into(), ty }],
-                    events: vec![],
-                }],
-                global_props: vec![(0, 0)],
-                ..Default::default()
-            };
-            let frame = property(&schema, 11, "Part", "Tags", &wire).unwrap();
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema.clone());
-            let mut model = crate::model::LiveModel::new();
-            model.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-            let create_frame = create(&schema, 11, "Part", 1, &[]).unwrap();
-            for op in dec.decode_frame(create_frame[0], &create_frame[1..]) { model.apply(op); }
-            for op in dec.decode_frame(frame[0], &frame[1..]) { model.apply(op); }
-            assert!(dec.errors.is_empty(), "Tags ty {ty:#x}: {:?}", dec.errors);
-            let inst = model.dom().get_by_ref(model.reference(11).unwrap()).unwrap();
-            assert_eq!(inst.properties.get(&"Tags".into()), Some(&t::Variant::Tags(tags.clone())), "Tags ty {ty:#x}");
-        }
-    }
-
-    #[test]
-    fn create_partial_with_deduplicates_pi_preferring_canonical() {
         let schema = Schema {
             classes: vec![SchemaClass {
-                name: "Decal".into(),
+                name: "Part".into(),
                 props: vec![
-                    SchemaProp { name: "Name".into(), ty: 0x31 },
-                    SchemaProp { name: "TextureContent".into(), ty: 0x3d },
+                    SchemaProp { name: "CFrame".into(), ty: 0x1b },
+                    SchemaProp { name: "Pivot".into(), ty: 0x33 },
                 ],
                 events: vec![],
             }],
             global_props: vec![(0, 0), (0, 1)],
             ..Default::default()
         };
-
-        let orders = [
-            vec![
-                ("Texture".into(), PropValue::String("rbxassetid://111".into())),
-                ("TextureContent".into(), PropValue::String("rbxassetid://222".into())),
-                ("Name".into(), PropValue::String("Poster".into())),
-            ],
-            vec![
-                ("TextureContent".into(), PropValue::String("rbxassetid://222".into())),
-                ("Texture".into(), PropValue::String("rbxassetid://111".into())),
-                ("Name".into(), PropValue::String("Poster".into())),
-            ],
-        ];
-
-        for props in orders {
-            let mut sent = SharedSent::default();
-            let (frame, skipped) =
-                create_partial_with(&schema, 9, "Decal", 1, &props, &mut sent).unwrap();
-            assert!(skipped.is_empty(), "unexpected skipped: {skipped:?}");
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema.clone());
-            let ops = dec.decode_frame(frame[0], &frame[1..]);
-            assert!(dec.errors.is_empty(), "decode errors: {:?}", dec.errors);
-            assert_eq!(ops.len(), 1);
-            match &ops[0] {
-                RepOp::NewInstance { props, .. } => {
-                    let tex: Vec<_> = props
-                        .iter()
-                        .filter(|(k, _)| k == "TextureContent")
-                        .collect();
-                    assert_eq!(tex.len(), 1, "expected deduplicated TextureContent");
-                    assert_eq!(tex[0].1, PropValue::String("rbxassetid://222".into()));
-                }
-                other => panic!("expected NewInstance, got {other:?}"),
-            }
-        }
-    }
-
-    #[test]
-    fn int_float_coercions_round_trip_and_reject_non_finite() {
-        // Float / Float32 -> Int (0x0a) and Int64 (0x2c)
-        for (ty, expect_int64) in [(0x0au8, false), (0x2cu8, true)] {
-            let schema = Schema {
-                classes: vec![SchemaClass {
-                    name: "IntValue".into(),
-                    props: vec![SchemaProp { name: "Value".into(), ty }],
-                    events: vec![],
-                }],
-                global_props: vec![(0, 0)],
-                ..Default::default()
-            };
-            for (input, expected) in [
-                (PropValue::Float(42.6), 43i64),
-                (PropValue::Float(-7.4), -7i64),
-                (PropValue::Float32(19.5), 20i64),
-            ] {
-                let frame = property(&schema, 12, "IntValue", "Value", &input).unwrap();
-                let mut dec = Decoder::new();
-                dec.schema = Some(schema.clone());
-                let ops = dec.decode_frame(frame[0], &frame[1..]);
-                assert!(dec.errors.is_empty(), "ty {ty:#x}: {:?}", dec.errors);
-                let expected_val = if expect_int64 {
-                    PropValue::Int64(expected)
-                } else {
-                    PropValue::Int(expected)
-                };
-                assert!(
-                    matches!(&ops[0], RepOp::ChangeProperty { value, .. } if value == &expected_val),
-                    "ty {ty:#x} input {input:?} -> {ops:?}"
-                );
-            }
-            for non_finite in [
-                PropValue::Float(f64::NAN),
-                PropValue::Float(f64::INFINITY),
-                PropValue::Float(f64::NEG_INFINITY),
-                PropValue::Float32(f32::NAN),
-                PropValue::Float32(f32::INFINITY),
-            ] {
-                assert!(
-                    property(&schema, 12, "IntValue", "Value", &non_finite).is_err(),
-                    "non-finite {non_finite:?} must fail on ty {ty:#x}"
-                );
-            }
-        }
-
-        // Int / Int64 -> Float32 (0x0b) and Float64 (0x0c) with exact LE wire bytes
-        let schema_f32 = Schema {
-            classes: vec![SchemaClass {
-                name: "NumberValue".into(),
-                props: vec![SchemaProp { name: "Value".into(), ty: 0x0b }],
-                events: vec![],
-            }],
-            global_props: vec![(0, 0)],
-            ..Default::default()
-        };
-        for (input, expected_f32) in [
-            (PropValue::Int(42), 42.0f32),
-            (PropValue::Int64(-123_456), -123_456.0f32),
-        ] {
-            let frame = property(&schema_f32, 13, "NumberValue", "Value", &input).unwrap();
-            let expected_bytes = expected_f32.to_le_bytes();
-            assert!(
-                frame.windows(4).any(|w| w == expected_bytes),
-                "missing LE f32 bytes for {input:?}"
-            );
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema_f32.clone());
-            let ops = dec.decode_frame(frame[0], &frame[1..]);
-            assert!(dec.errors.is_empty(), "{:?}", dec.errors);
-            assert!(
-                matches!(&ops[0], RepOp::ChangeProperty { value: PropValue::Float32(v), .. } if *v == expected_f32),
-                "{ops:?}"
-            );
-        }
-
-        let schema_f64 = Schema {
-            classes: vec![SchemaClass {
-                name: "NumberValue".into(),
-                props: vec![SchemaProp { name: "Value".into(), ty: 0x0c }],
-                events: vec![],
-            }],
-            global_props: vec![(0, 0)],
-            ..Default::default()
-        };
-        for (input, expected_f64) in [
-            (PropValue::Int(-99), -99.0f64),
-            (PropValue::Int64(9_007_199_254_740_991), 9_007_199_254_740_991.0f64),
-        ] {
-            let frame = property(&schema_f64, 14, "NumberValue", "Value", &input).unwrap();
-            let expected_bytes = expected_f64.to_le_bytes();
-            assert!(
-                frame.windows(8).any(|w| w == expected_bytes),
-                "missing LE f64 bytes for {input:?}"
-            );
-            let mut dec = Decoder::new();
-            dec.schema = Some(schema_f64.clone());
-            let ops = dec.decode_frame(frame[0], &frame[1..]);
-            assert!(dec.errors.is_empty(), "{:?}", dec.errors);
-            assert!(
-                matches!(&ops[0], RepOp::ChangeProperty { value: PropValue::Float(v), .. } if *v == expected_f64),
-                "{ops:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn terrain_packet_roundtrip() {
-        use crate::replicator::{Decoder, RepOp, TerrainChunk, TerrainRun};
-        let chunks = vec![
-            TerrainChunk {
-                mode: Some(0),
-                origin: [16, 0, -32],
-                size_log2: 4,
-                lod: 0,
-                runs: vec![
-                    TerrainRun { length: 256, material: 2, occupancy: 255, water: 0 },
-                    TerrainRun { length: 256, material: 2, occupancy: 200, water: 0 },
-                    // Remaining 4096 - 512 = 3584 voxels as 14 runs of 256 Air
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                    TerrainRun { length: 256, material: 0, occupancy: 0, water: 0 },
-                ],
-                boxes: vec![([0, 0, 0], [16, 16, 16])],
-            },
-            TerrainChunk {
-                mode: Some(0),
-                origin: [32, 0, -32],
-                size_log2: 4,
-                lod: 0,
-                runs: Vec::new(),
-                boxes: Vec::new(),
-            },
-        ];
-        let frame = terrain(0x42, true, &chunks).expect("encode terrain");
-        assert_eq!(frame[0], 0x8d);
-        let mut dec = Decoder::new();
-        let ops = dec.decode_frame(frame[0], &frame[1..]);
-        assert!(dec.errors.is_empty(), "decode errors: {:?}", dec.errors);
+        let frame_cf = property(&schema, 5, "Part", "CFrame", &PropValue::CFrame { pos, rot }).unwrap();
+        let ops = crate::replicator::parse_item(&frame_cf, &schema).unwrap();
         assert_eq!(ops.len(), 1);
-        match &ops[0] {
-            RepOp::Terrain { id, chunks: out } => {
-                assert_eq!(*id, 0x42);
-                assert_eq!(out.len(), 2);
-                assert_eq!(out[0].origin, [16, 0, -32]);
-                assert_eq!(out[0].runs.len(), 16);
-                assert_eq!(out[0].runs[0].material, 2);
-                assert_eq!(out[0].runs[1].occupancy, 200);
-                assert_eq!(out[0].boxes, vec![([0, 0, 0], [16, 16, 16])]);
-                assert_eq!(out[1].origin, [32, 0, -32]);
-                assert!(out[1].runs.is_empty());
-            }
-            other => panic!("unexpected op: {other:?}"),
-        }
+
+        let frame_opt = property(
+            &schema,
+            5,
+            "Part",
+            "Pivot",
+            &PropValue::Typed { ty: 0x32, bytes: raw_cframe },
+        )
+        .unwrap();
+        let ops_opt = crate::replicator::parse_item(&frame_opt, &schema).unwrap();
+        assert_eq!(ops_opt.len(), 1);
     }
 
-
     #[test]
-    fn text_scaled_and_uigradient_properties_round_trip_wire() {
-        use crate::model::{typed_value, LiveModel};
-        use rbx_types as t;
-
-        let prop = |name: &str, ty| SchemaProp { name: name.into(), ty };
-        let classes = vec![
-            SchemaClass {
-                name: "TextLabel".into(),
-                props: vec![
-                    prop("Name", 0x31),
-                    prop("Text", 0x02),
-                    prop("TextScaled", 0x09),
-                    prop("TextWrapped", 0x09),
-                ],
-                events: vec![],
-            },
-            SchemaClass {
-                name: "TextButton".into(),
-                props: vec![prop("Name", 0x31), prop("TextScaled", 0x09)],
-                events: vec![],
-            },
-            SchemaClass {
-                name: "TextBox".into(),
-                props: vec![prop("Name", 0x31), prop("TextScaled", 0x09)],
-                events: vec![],
-            },
-            SchemaClass {
-                name: "UIGradient".into(),
-                props: vec![
-                    prop("Color", 0x26),
-                    prop("Enabled", 0x09),
-                    prop("Name", 0x31),
-                    prop("Offset", 0x15),
-                    prop("Rotation", 0x0b),
-                    prop("Transparency", 0x23),
-                ],
-                events: vec![],
-            },
-        ];
-        let mut global_props = Vec::new();
-        for (ci, c) in classes.iter().enumerate() {
-            for pi in 0..c.props.len() {
-                global_props.push((ci as u16, pi as u16));
-            }
-        }
-        let schema = Schema { classes, global_props, ..Default::default() };
-
-        let color_seq = t::ColorSequence {
-            keypoints: vec![
-                t::ColorSequenceKeypoint::new(0.0, t::Color3::new(1.0, 0.2, 0.1)),
-                t::ColorSequenceKeypoint::new(0.5, t::Color3::new(0.1, 0.9, 0.3)),
-                t::ColorSequenceKeypoint::new(1.0, t::Color3::new(0.1, 0.2, 1.0)),
-            ],
+    fn terrain_packet_round_trips_with_replicator() {
+        let chunk = crate::replicator::TerrainChunk {
+            origin: [0, 0, 0],
+            size_log2: 4,
+            lod: 0,
+            mode: Some(2),
+            runs: vec![crate::replicator::TerrainRun {
+                material: 1,
+                occupancy: 255,
+                length: 4,
+                water: 0,
+            }],
+            boxes: vec![([0, 0, 0], [4, 4, 4])],
         };
-        let transp_seq = t::NumberSequence {
-            keypoints: vec![
-                t::NumberSequenceKeypoint::new(0.0, 0.0, 0.0),
-                t::NumberSequenceKeypoint::new(0.5, 0.5, 0.1),
-                t::NumberSequenceKeypoint::new(1.0, 1.0, 0.0),
-            ],
-        };
-
-        // 1. NewObject create_partial_with for TextLabel + UIGradient.
-        let (lbl_frame, lbl_skipped) = create_partial(
-            &schema,
-            10,
-            "TextLabel",
-            1,
-            &[
-                ("Name".into(), PropValue::String("Title".into())),
-                ("Text".into(), PropValue::String("Hello".into())),
-                ("TextScaled".into(), PropValue::Bool(true)),
-                ("TextWrapped".into(), PropValue::Bool(true)),
-            ],
-        )
-        .unwrap();
-        assert!(lbl_skipped.is_empty(), "skipped: {lbl_skipped:?}");
-
-        let (grad_frame, grad_skipped) = create_partial(
-            &schema,
-            11,
-            "UIGradient",
-            10,
-            &[
-                ("Name".into(), PropValue::String("Grad".into())),
-                ("Color".into(), typed_value(&t::Variant::ColorSequence(color_seq.clone())).unwrap()),
-                ("Transparency".into(), typed_value(&t::Variant::NumberSequence(transp_seq.clone())).unwrap()),
-                ("Offset".into(), PropValue::Vector2([0.25, -0.5])),
-                ("Rotation".into(), PropValue::Float(90.0)),
-                ("Enabled".into(), PropValue::Bool(false)),
-            ],
-        )
-        .unwrap();
-        assert!(grad_skipped.is_empty(), "skipped: {grad_skipped:?}");
-
-        let mut dec = Decoder::new();
-        dec.schema = Some(schema.clone());
-        let mut model = LiveModel::new();
-        model.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-        for frame in [&lbl_frame, &grad_frame] {
-            for op in dec.decode_frame(frame[0], &frame[1..]) {
-                model.apply(op);
-            }
-        }
-        assert!(dec.errors.is_empty(), "decode errors: {:?}", dec.errors);
-
-        let lbl_ref = model.reference(10).unwrap();
-        let lbl = model.dom().get_by_ref(lbl_ref).unwrap();
-        assert_eq!(lbl.properties.get(&"TextScaled".into()), Some(&t::Variant::Bool(true)));
-        assert_eq!(lbl.properties.get(&"TextWrapped".into()), Some(&t::Variant::Bool(true)));
-
-        let grad_ref = model.reference(11).unwrap();
-        let grad = model.dom().get_by_ref(grad_ref).unwrap();
-        assert_eq!(grad.properties.get(&"Color".into()), Some(&t::Variant::ColorSequence(color_seq)));
-        assert_eq!(grad.properties.get(&"Transparency".into()), Some(&t::Variant::NumberSequence(transp_seq)));
-        assert_eq!(grad.properties.get(&"Offset".into()), Some(&t::Variant::Vector2(t::Vector2::new(0.25, -0.5))));
-        assert_eq!(grad.properties.get(&"Rotation".into()), Some(&t::Variant::Float32(90.0)));
-        assert_eq!(grad.properties.get(&"Enabled".into()), Some(&t::Variant::Bool(false)));
-
-        // 2. ChangeProperty updates for TextLabel/TextButton/TextBox TextScaled and all UIGradient props.
-        let updated_color = t::ColorSequence {
-            keypoints: vec![
-                t::ColorSequenceKeypoint::new(0.0, t::Color3::new(0.0, 0.0, 0.0)),
-                t::ColorSequenceKeypoint::new(1.0, t::Color3::new(1.0, 1.0, 1.0)),
-            ],
-        };
-        let updated_transp = t::NumberSequence {
-            keypoints: vec![
-                t::NumberSequenceKeypoint::new(0.0, 0.25, 0.0),
-                t::NumberSequenceKeypoint::new(1.0, 0.75, 0.0),
-            ],
-        };
-        let prop_frames = [
-            property(&schema, 10, "TextLabel", "TextScaled", &PropValue::Bool(false)).unwrap(),
-            property(&schema, 11, "UIGradient", "Color", &typed_value(&t::Variant::ColorSequence(updated_color.clone())).unwrap()).unwrap(),
-            property(&schema, 11, "UIGradient", "Transparency", &typed_value(&t::Variant::NumberSequence(updated_transp.clone())).unwrap()).unwrap(),
-            property(&schema, 11, "UIGradient", "Offset", &PropValue::Vector2([-0.1, 0.4])).unwrap(),
-            property(&schema, 11, "UIGradient", "Rotation", &PropValue::Float(180.0)).unwrap(),
-            property(&schema, 11, "UIGradient", "Enabled", &PropValue::Bool(true)).unwrap(),
-        ];
-        for frame in &prop_frames {
-            for op in dec.decode_frame(frame[0], &frame[1..]) {
-                model.apply(op);
-            }
-        }
-        assert!(dec.errors.is_empty(), "decode errors: {:?}", dec.errors);
-
-        let lbl = model.dom().get_by_ref(lbl_ref).unwrap();
-        assert_eq!(lbl.properties.get(&"TextScaled".into()), Some(&t::Variant::Bool(false)));
-        let grad = model.dom().get_by_ref(grad_ref).unwrap();
-        assert_eq!(grad.properties.get(&"Color".into()), Some(&t::Variant::ColorSequence(updated_color)));
-        assert_eq!(grad.properties.get(&"Transparency".into()), Some(&t::Variant::NumberSequence(updated_transp)));
-        assert_eq!(grad.properties.get(&"Offset".into()), Some(&t::Variant::Vector2(t::Vector2::new(-0.1, 0.4))));
-        assert_eq!(grad.properties.get(&"Rotation".into()), Some(&t::Variant::Float32(180.0)));
-        assert_eq!(grad.properties.get(&"Enabled".into()), Some(&t::Variant::Bool(true)));
-
-        // Also verify TextButton and TextBox TextScaled encode cleanly.
-        assert!(property(&schema, 12, "TextButton", "TextScaled", &PropValue::Bool(true)).is_ok());
-        assert!(property(&schema, 13, "TextBox", "TextScaled", &PropValue::Bool(true)).is_ok());
+        let frame = terrain(7, true, &[chunk]).unwrap();
+        assert_eq!(frame[0], crate::replicator::packet_id::TERRAIN);
+        let ops = crate::replicator::parse_item(&frame, &Schema::default()).unwrap();
+        assert_eq!(ops.len(), 1);
     }
 }

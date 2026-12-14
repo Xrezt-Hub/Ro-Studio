@@ -324,20 +324,20 @@ struct Sig {
     massless: bool,
 }
 
-/// Resolves a MeshPart's mesh asset URI from `MeshContent` or its legacy `MeshId` twin.
+/// Extracts a non-empty mesh URI from `MeshContent` (preferred) or `MeshId`.
 fn mesh_id_prop(doc: &Document, r: Ref) -> String {
-    for key in ["MeshContent", "MeshId"] {
-        let s = match doc.prop(r, key) {
-            Some(Variant::ContentId(c)) => c.as_str().trim().to_string(),
-            Some(Variant::Content(c)) => c.as_uri().unwrap_or("").trim().to_string(),
-            Some(Variant::String(s)) => s.trim().to_string(),
-            _ => String::new(),
-        };
-        if !s.is_empty() {
-            return s;
-        }
-    }
-    String::new()
+    ["MeshContent", "MeshId"]
+        .into_iter()
+        .find_map(|prop| {
+            let raw = match doc.prop(r, prop)? {
+                Variant::ContentId(c) => c.as_str().trim().to_owned(),
+                Variant::Content(c) => c.as_uri().unwrap_or_default().trim().to_owned(),
+                Variant::String(s) => s.trim().to_owned(),
+                _ => return None,
+            };
+            (!raw.is_empty()).then_some(raw)
+        })
+        .unwrap_or_default()
 }
 
 fn part_sig(doc: &Document, r: Ref) -> Option<(Xform, Sig)> {
@@ -571,14 +571,13 @@ fn rounded_cylinders() -> bool {
     })
 }
 
-/// Fidelity key to poll in `collision::hulls` when a mesh collider is still
-/// pending or awaiting asset bytes.
+/// Selects the collision-cache fidelity level to poll while a mesh or union collider is loading.
 fn effective_poll_fidelity(sig: &Sig) -> u32 {
-    if (sig.anchored
+    let anchored_exact = sig.anchored
         && (sig.fidelity == crate::collision::FIDELITY_PRECISE
-            || (sig.is_union && sig.fidelity == crate::collision::FIDELITY_DEFAULT)))
-        || (!sig.collide && !sig.anchored)
-    {
+            || (sig.is_union && sig.fidelity == crate::collision::FIDELITY_DEFAULT));
+    let dynamic_sensor = !sig.anchored && !sig.collide;
+    if anchored_exact || dynamic_sensor {
         crate::collision::FIDELITY_HULL
     } else {
         sig.fidelity
@@ -903,9 +902,10 @@ fn vec(doc: &Document, r: Ref, name: &str) -> Vec3 {
 }
 
 fn vec_or(doc: &Document, r: Ref, name: &str, default: Vec3) -> Vec3 {
-    vec3_of(doc.prop(r, name))
-        .filter(|v| !v.is_nan())
-        .unwrap_or(default)
+    match vec3_of(doc.prop(r, name)) {
+        Some(v) if !v.is_nan() => v,
+        _ => default,
+    }
 }
 
 fn rot_prop(doc: &Document, r: Ref, name: &str) -> Quat {
@@ -2648,23 +2648,36 @@ impl Physics {
         self.terrain_tris
     }
 
-    fn chunk_has_solid(v: &terrain::Voxels, key: [i32; 3]) -> bool {
-        v.chunk_bytes(key)
-            .is_some_and(|(mat, _)| mat.iter().any(|&m| m != 0 && m != terrain::WATER))
+    #[inline]
+    fn is_solid_voxel(mat: u8) -> bool {
+        mat != 0 && mat != terrain::WATER
     }
 
-    /// Whether chunk `key` can own any solid surface edge (edges span `key` and
-    /// its `+1` axial neighbours). Skips empty, air-only, and water-only chunks.
+    fn chunk_has_solid(v: &terrain::Voxels, key: [i32; 3]) -> bool {
+        v.chunk_bytes(key)
+            .is_some_and(|(mats, _)| mats.iter().copied().any(Self::is_solid_voxel))
+    }
+
+    /// True when `key` or any of its `+1` axial neighbors contains solid terrain
+    /// (surface marching spans `[k, k + 1]` along each axis).
     fn chunk_may_have_solid_surface(v: &terrain::Voxels, key: [i32; 3]) -> bool {
-        Self::chunk_has_solid(v, key)
-            || Self::chunk_has_solid(v, [key[0] + 1, key[1], key[2]])
-            || Self::chunk_has_solid(v, [key[0], key[1] + 1, key[2]])
-            || Self::chunk_has_solid(v, [key[0], key[1], key[2] + 1])
+        let [cx, cy, cz] = key;
+        [
+            [cx, cy, cz],
+            [cx + 1, cy, cz],
+            [cx, cy + 1, cz],
+            [cx, cy, cz + 1],
+        ]
+        .into_iter()
+        .any(|k| Self::chunk_has_solid(v, k))
     }
 
     fn chunk_solid_eq(a: Option<(&[u8], &[u8])>, b: Option<(&[u8], &[u8])>) -> bool {
         match (a, b) {
             (None, None) => true,
+            (Some((mats, _)), None) | (None, Some((mats, _))) => {
+                !mats.iter().copied().any(Self::is_solid_voxel)
+            }
             (Some((am, ao)), Some((bm, bo))) => {
                 if am == bm && ao == bo {
                     return true;
@@ -2673,49 +2686,43 @@ impl Physics {
                     .zip(ao.iter())
                     .zip(bm.iter().zip(bo.iter()))
                     .all(|((&ma, &oa), (&mb, &ob))| {
-                        let sa = ma != 0 && ma != terrain::WATER;
-                        let sb = mb != 0 && mb != terrain::WATER;
-                        if !sa && !sb { true } else { sa == sb && oa == ob }
+                        let solid_a = Self::is_solid_voxel(ma);
+                        let solid_b = Self::is_solid_voxel(mb);
+                        (!solid_a && !solid_b) || (solid_a == solid_b && oa == ob)
                     })
-            }
-            (Some((m, _)), None) | (None, Some((m, _))) => {
-                !m.iter().any(|&x| x != 0 && x != terrain::WATER)
             }
         }
     }
 
     fn build_bucket_trimesh(bucket: &[[[f32; 3]; 3]]) -> Option<(rp::ColliderBuilder, usize)> {
-        let build_vf = || -> (Vec<rp::Vector>, Vec<[u32; 3]>) {
-            let mut remap: HashMap<[u32; 3], u32> = HashMap::default();
+        let weld = || -> (Vec<rp::Vector>, Vec<[u32; 3]>) {
+            let mut lut: HashMap<[u32; 3], u32> = HashMap::default();
             let mut verts: Vec<rp::Vector> = Vec::with_capacity(bucket.len());
-            let mut faces: Vec<[u32; 3]> = Vec::with_capacity(bucket.len());
+            let mut indices: Vec<[u32; 3]> = Vec::with_capacity(bucket.len());
             for tri in bucket {
-                let f = [0, 1, 2].map(|k| {
-                    let p = tri[k];
-                    let key = [p[0].to_bits(), p[1].to_bits(), p[2].to_bits()];
-                    *remap.entry(key).or_insert_with(|| {
-                        verts.push(rv(Vec3::from(p)));
-                        verts.len() as u32 - 1
+                let face = tri.map(|pt| {
+                    let bits = [pt[0].to_bits(), pt[1].to_bits(), pt[2].to_bits()];
+                    *lut.entry(bits).or_insert_with(|| {
+                        let idx = verts.len() as u32;
+                        verts.push(rv(Vec3::from(pt)));
+                        idx
                     })
                 });
-                faces.push(f);
+                indices.push(face);
             }
-            (verts, faces)
+            (verts, indices)
         };
-        let (verts, faces) = build_vf();
-        let n = faces.len();
-        // Fixing internal edges stops balls catching on triangle seams; only
-        // rebuild vertices/faces on the rare fallback to avoid cloning on the
-        // hot path.
+        let (verts, indices) = weld();
+        let tri_count = indices.len();
         let flags = rapier3d::parry::shape::TriMeshFlags::FIX_INTERNAL_EDGES
             | rapier3d::parry::shape::TriMeshFlags::DELETE_DEGENERATE_TRIANGLES;
-        let b = rp::ColliderBuilder::trimesh_with_flags(verts, faces, flags)
+        let builder = rp::ColliderBuilder::trimesh_with_flags(verts, indices, flags)
             .or_else(|_| {
-                let (verts, faces) = build_vf();
-                rp::ColliderBuilder::trimesh(verts, faces)
+                let (fallback_verts, fallback_indices) = weld();
+                rp::ColliderBuilder::trimesh(fallback_verts, fallback_indices)
             })
             .ok()?;
-        Some((b, n))
+        Some((builder, tri_count))
     }
 
     /// (Re)builds Workspace.Terrain's colliders: its non-water surface as fixed
@@ -3728,25 +3735,19 @@ impl Physics {
         out
     }
 
-    /// Fills `out` with linear velocities of parts on moving assemblies, reusing its allocation.
+    /// Populates `out` with the linear velocity of every dynamic assembly and character part.
     pub fn velocities_into(&self, out: &mut rustc_hash::FxHashMap<Ref, Vec3>) {
         out.clear();
-        for a in self.asms.values() {
-            let Some(b) = self.world.bodies.get(a.body) else {
-                continue;
-            };
-            let v = gv(b.linvel());
-            for r in &a.parts {
-                out.insert(*r, v);
+        for asm in self.asms.values() {
+            if let Some(body) = self.world.bodies.get(asm.body) {
+                let vel = gv(body.linvel());
+                out.extend(asm.parts.iter().map(|&r| (r, vel)));
             }
         }
-        for h in self.hums.by_model.values() {
-            let Some(b) = self.world.bodies.get(h.body) else {
-                continue;
-            };
-            let v = gv(b.linvel());
-            for p in &h.parts {
-                out.insert(p.part, v);
+        for hum in self.hums.by_model.values() {
+            if let Some(body) = self.world.bodies.get(hum.body) {
+                let vel = gv(body.linvel());
+                out.extend(hum.parts.iter().map(|p| (p.part, vel)));
             }
         }
     }
@@ -3973,106 +3974,102 @@ impl Physics {
         rostudio_core::bench::take_sections()
     }
 
-    /// Drives `HingeConstraint` wheels connected to a `VehicleSeat`'s assembly
-    /// using the seat's `ThrottleFloat`, `SteerFloat`, `MaxSpeed`, `Torque`, and `TurnSpeed`.
+    /// Translates `VehicleSeat` throttle/steer inputs into motor targets on
+    /// connected `HingeConstraint` wheels (including wheels attached via steering
+    /// knuckles), while yielding to any client-driven vehicle joints.
     fn apply_vehicle_seats(&mut self, doc: &mut Document) {
         if self.joint_cons.is_empty() || self.vehicle_seats.is_empty() {
             return;
         }
         let Some(ws) = doc.workspace() else { return };
-        let mut asm_seat: HashMap<u32, Option<Ref>> = HashMap::default();
-        let find_seat = |part: Ref, asm_seat: &mut HashMap<u32, Option<Ref>>, doc: &Document| -> Option<Ref> {
+
+        let mut seat_by_asm: HashMap<u32, Option<Ref>> = HashMap::default();
+        let resolve_seat = |part: Ref, cache: &mut HashMap<u32, Option<Ref>>, doc: &Document| -> Option<Ref> {
             if let Some(asm_id) = self.parts.get(&part).and_then(|pb| pb.asm) {
-                if let Some(&cached) = asm_seat.get(&asm_id) {
+                if let Some(&cached) = cache.get(&asm_id) {
                     return cached;
                 }
-                let found = self.asms.get(&asm_id).and_then(|a| {
-                    a.parts
+                let seat = self.asms.get(&asm_id).and_then(|asm| {
+                    asm.parts
                         .iter()
                         .copied()
                         .find(|&r| doc.class_of(r).as_deref() == Some("VehicleSeat"))
                 });
-                asm_seat.insert(asm_id, found);
-                return found;
+                cache.insert(asm_id, seat);
+                return seat;
             }
             if doc.class_of(part).as_deref() == Some("VehicleSeat") {
                 return Some(part);
             }
-            let mut visited: HashSet<Ref> = HashSet::default();
-            let mut stack = vec![part];
-            visited.insert(part);
-            while let Some(cur) = stack.pop() {
-                if visited.len() > 64 {
+            let mut seen: HashSet<Ref> = HashSet::default();
+            let mut frontier = vec![part];
+            seen.insert(part);
+            while let Some(node) = frontier.pop() {
+                if seen.len() > 64 {
                     break;
                 }
-                if let Some(neighbors) = self.adj.get(&cur) {
-                    for &n in neighbors {
-                        if !visited.insert(n) {
+                if let Some(adj) = self.adj.get(&node) {
+                    for &nbr in adj {
+                        if !seen.insert(nbr) {
                             continue;
                         }
-                        if doc.class_of(n).as_deref() == Some("VehicleSeat") {
-                            return Some(n);
+                        if doc.class_of(nbr).as_deref() == Some("VehicleSeat") {
+                            return Some(nbr);
                         }
-                        stack.push(n);
+                        frontier.push(nbr);
                     }
                 }
             }
             None
         };
 
-        // Map assemblies attached to a VehicleSeat assembly via non-motor joints
-        // (e.g. steering knuckles / suspension arms) so front-wheel motor hinges
-        // mounted on steering knuckles also find their VehicleSeat.
-        let mut knuckle_seat: HashMap<u32, Ref> = HashMap::default();
-        for &jc in &self.joint_cons {
-            if !doc.is_ancestor(ws, jc) || !bool_prop(doc, jc, "Enabled", true) {
+        // Propagate seat ownership one hop across non-motor links (steering knuckles / suspension).
+        let mut linked_seat: HashMap<u32, Ref> = HashMap::default();
+        for &joint_ref in &self.joint_cons {
+            if !doc.is_ancestor(ws, joint_ref) || !bool_prop(doc, joint_ref, "Enabled", true) {
                 continue;
             }
-            let cls = doc.class_of(jc);
-            if cls.as_deref() == Some("HingeConstraint") && enum_u32(doc.prop(jc, "ActuatorType")) == Some(1) {
+            let is_motor_hinge = doc.class_of(joint_ref).as_deref() == Some("HingeConstraint")
+                && enum_u32(doc.prop(joint_ref, "ActuatorType")) == Some(1);
+            if is_motor_hinge {
                 continue;
             }
-            let (Some(a0), Some(a1)) = (ref_prop(doc, jc, "Attachment0"), ref_prop(doc, jc, "Attachment1")) else {
+            let (Some(a0), Some(a1)) = (ref_prop(doc, joint_ref, "Attachment0"), ref_prop(doc, joint_ref, "Attachment1")) else {
                 continue;
             };
             let (Some(p0), Some(p1)) = (attachment_part(doc, a0), attachment_part(doc, a1)) else {
                 continue;
             };
-            let (Some(m0), Some(m1)) = (
+            let (Some(asm0), Some(asm1)) = (
                 self.parts.get(&p0).and_then(|pb| pb.asm),
                 self.parts.get(&p1).and_then(|pb| pb.asm),
             ) else {
                 continue;
             };
-            if m0 == m1 {
+            if asm0 == asm1 {
                 continue;
             }
-            match (find_seat(p0, &mut asm_seat, doc), find_seat(p1, &mut asm_seat, doc)) {
+            match (resolve_seat(p0, &mut seat_by_asm, doc), resolve_seat(p1, &mut seat_by_asm, doc)) {
                 (Some(s), None) => {
-                    knuckle_seat.entry(m1).or_insert(s);
+                    linked_seat.entry(asm1).or_insert(s);
                 }
                 (None, Some(s)) => {
-                    knuckle_seat.entry(m0).or_insert(s);
+                    linked_seat.entry(asm0).or_insert(s);
                 }
                 _ => {}
             }
         }
 
-        // (hinge, p0, p1, target_omega, motor_torque)
-        let mut updates: Vec<(Ref, Ref, Ref, f32, f32)> = Vec::new();
+        let mut motor_writes: Vec<(Ref, Ref, Ref, f32, f32)> = Vec::new();
         for &hinge in &self.joint_cons {
-            // Never override hinges that a client script (e.g. A-Chassis) is driving.
             if self.hums.client_driven_joints.contains(&hinge) {
                 continue;
             }
             if doc.class_of(hinge).as_deref() != Some("HingeConstraint")
                 || !doc.is_ancestor(ws, hinge)
                 || !bool_prop(doc, hinge, "Enabled", true)
+                || enum_u32(doc.prop(hinge, "ActuatorType")) != Some(1)
             {
-                continue;
-            }
-            // Only drive Motor hinges (ActuatorType == 1); leave None (0) and Servo (2) hinges untouched.
-            if enum_u32(doc.prop(hinge, "ActuatorType")) != Some(1) {
                 continue;
             }
             let (Some(a0), Some(a1)) = (ref_prop(doc, hinge, "Attachment0"), ref_prop(doc, hinge, "Attachment1")) else {
@@ -4086,11 +4083,12 @@ impl Physics {
             if asm0 == asm1 {
                 continue;
             }
-            let seat0 = find_seat(p0, &mut asm_seat, doc)
-                .or_else(|| asm0.and_then(|m| knuckle_seat.get(&m).copied()));
-            let seat1 = find_seat(p1, &mut asm_seat, doc)
-                .or_else(|| asm1.and_then(|m| knuckle_seat.get(&m).copied()));
-            let (seat, chassis_is_a0, wheel_att, wheel_part) = match (seat0, seat1) {
+
+            let seat0 = resolve_seat(p0, &mut seat_by_asm, doc)
+                .or_else(|| asm0.and_then(|id| linked_seat.get(&id).copied()));
+            let seat1 = resolve_seat(p1, &mut seat_by_asm, doc)
+                .or_else(|| asm1.and_then(|id| linked_seat.get(&id).copied()));
+            let (seat, chassis_on_a0, wheel_att, wheel_part) = match (seat0, seat1) {
                 (Some(s), None) => (s, true, a1, p1),
                 (None, Some(s)) => (s, false, a0, p0),
                 _ => continue,
@@ -4098,112 +4096,109 @@ impl Physics {
             if bool_prop(doc, seat, "Disabled", false) {
                 continue;
             }
-            let throttle = {
-                let tf = num(doc, seat, "ThrottleFloat", 0.0);
-                if tf.abs() > 1e-4 { tf } else { num(doc, seat, "Throttle", 0.0) }
+
+            let read_axis_input = |float_prop: &str, int_prop: &str| {
+                let f = num(doc, seat, float_prop, 0.0);
+                if f.abs() > 1.0e-4 { f } else { num(doc, seat, int_prop, 0.0) }
             };
-            let steer = {
-                let sf = num(doc, seat, "SteerFloat", 0.0);
-                if sf.abs() > 1e-4 { sf } else { num(doc, seat, "Steer", 0.0) }
-            };
-            let torque = num(doc, seat, "Torque", 10.0).max(0.0);
+            let throttle = read_axis_input("ThrottleFloat", "Throttle");
+            let steer = read_axis_input("SteerFloat", "Steer");
+            let seat_torque = num(doc, seat, "Torque", 10.0).max(0.0);
             let max_speed = num(doc, seat, "MaxSpeed", 25.0).max(0.0);
-            if torque <= 0.0 || max_speed <= 0.0 {
+            if seat_torque <= 0.0 || max_speed <= 0.0 {
                 continue;
             }
             let turn_speed = num(doc, seat, "TurnSpeed", 1.0).max(0.0);
+
             let Some(seat_xf) = self.part_xform(doc, seat).or_else(|| xform_of(doc, seat)) else {
                 continue;
             };
-            let seat_right = seat_xf.rot.x_axis;
+            let right_axis = seat_xf.rot.x_axis;
 
-            let wheel_pos = self
+            let wheel_center = self
                 .part_xform(doc, wheel_part)
-                .and_then(|wp| {
-                    let wp_doc = xform_of(doc, wheel_part)?;
-                    let wa_doc = rostudio_core::attachment::world(doc, wheel_att, false)?;
-                    let local_pos = wp_doc.rot.transpose() * (wa_doc.pos - wp_doc.pos);
-                    Some(wp.pos + wp.rot * local_pos)
+                .and_then(|live_wp| {
+                    let doc_wp = xform_of(doc, wheel_part)?;
+                    let doc_att = rostudio_core::attachment::world(doc, wheel_att, false)?;
+                    let rel = doc_wp.rot.transpose() * (doc_att.pos - doc_wp.pos);
+                    Some(live_wp.pos + live_wp.rot * rel)
                 })
                 .or_else(|| self.part_xform(doc, wheel_part).map(|x| x.pos))
                 .or_else(|| xform_of(doc, wheel_part).map(|x| x.pos));
-            let Some(wheel_pos) = wheel_pos else { continue };
-            let side = (wheel_pos - seat_xf.pos).dot(seat_right);
+            let Some(wheel_center) = wheel_center else { continue };
 
-            let steer_term = if side > 1e-4 {
+            let lateral = (wheel_center - seat_xf.pos).dot(right_axis);
+            let steer_bias = if lateral > 1.0e-4 {
                 -steer * turn_speed
-            } else if side < -1e-4 {
+            } else if lateral < -1.0e-4 {
                 steer * turn_speed
             } else {
                 0.0
             };
-            let drive_speed = (throttle + steer_term).clamp(-1.0, 1.0) * max_speed;
+            let linear_target = (throttle + steer_bias).clamp(-1.0, 1.0) * max_speed;
 
-            let a0_axis = self
+            let hinge_axis = self
                 .part_xform(doc, p0)
-                .and_then(|p0_now| {
-                    let p0_doc = xform_of(doc, p0)?;
-                    let a0_doc = rostudio_core::attachment::world(doc, a0, false)?;
-                    let local_rot = p0_doc.rot.transpose() * a0_doc.rot;
-                    Some(p0_now.rot * local_rot.x_axis)
+                .and_then(|live_p0| {
+                    let doc_p0 = xform_of(doc, p0)?;
+                    let doc_a0 = rostudio_core::attachment::world(doc, a0, false)?;
+                    let local_rot = doc_p0.rot.transpose() * doc_a0.rot;
+                    Some(live_p0.rot * local_rot.x_axis)
                 })
                 .or_else(|| rostudio_core::attachment::world(doc, a0, false).map(|a| a.rot.x_axis))
-                .unwrap_or(seat_right);
+                .unwrap_or(right_axis);
 
-            let wheel_size = vec3_of(doc.prop(wheel_part, "Size")).unwrap_or(Vec3::splat(2.0));
+            let dims = vec3_of(doc.prop(wheel_part, "Size")).unwrap_or(Vec3::splat(2.0));
             let wheel_rot = self
                 .part_xform(doc, wheel_part)
                 .or_else(|| xform_of(doc, wheel_part))
                 .map_or(Mat3::IDENTITY, |x| x.rot);
-            let local_axis = (wheel_rot.transpose() * a0_axis).abs();
-            let wheel_radius = if local_axis.x >= local_axis.y && local_axis.x >= local_axis.z {
-                0.5 * wheel_size.y.max(wheel_size.z)
-            } else if local_axis.y >= local_axis.z {
-                0.5 * wheel_size.x.max(wheel_size.z)
+            let local_hinge = (wheel_rot.transpose() * hinge_axis).abs();
+            let radius = if local_hinge.x >= local_hinge.y && local_hinge.x >= local_hinge.z {
+                0.5 * dims.y.max(dims.z)
+            } else if local_hinge.y >= local_hinge.z {
+                0.5 * dims.x.max(dims.z)
             } else {
-                0.5 * wheel_size.x.max(wheel_size.y)
+                0.5 * dims.x.max(dims.y)
             }
             .max(0.25);
 
-            // Forward rolling (+drive_speed along -seat_z) needs wheel angular velocity along -seat_right.
-            let dir_sign = if a0_axis.dot(seat_right) >= 0.0 { -1.0 } else { 1.0 };
-            let order_sign = if chassis_is_a0 { 1.0 } else { -1.0 };
-            let target_omega = (drive_speed / wheel_radius) * dir_sign * order_sign;
-
-            let motor_torque = torque * 1000.0;
-            updates.push((hinge, p0, p1, target_omega, motor_torque));
+            let spin_sign = if hinge_axis.dot(right_axis) >= 0.0 { -1.0 } else { 1.0 };
+            let order_sign = if chassis_on_a0 { 1.0 } else { -1.0 };
+            let omega = (linear_target / radius) * spin_sign * order_sign;
+            motor_writes.push((hinge, p0, p1, omega, seat_torque * 1000.0));
         }
 
-        for (hinge, p0, p1, target_omega, base_torque) in updates {
-            let prev_vel = num(doc, hinge, "AngularVelocity", 0.0);
-            let prev_torque = num(doc, hinge, "MotorMaxTorque", 0.0);
-            let motor_torque = if prev_torque > base_torque { prev_torque } else { base_torque };
-            let vel_changed = (prev_vel - target_omega).abs() > 1e-4;
-            let torque_changed = (prev_torque - motor_torque).abs() > 1e-4;
-            if vel_changed || torque_changed {
+        for (hinge, p0, p1, omega, floor_torque) in motor_writes {
+            let cur_omega = num(doc, hinge, "AngularVelocity", 0.0);
+            let cur_torque = num(doc, hinge, "MotorMaxTorque", 0.0);
+            let target_torque = cur_torque.max(floor_torque);
+            let update_vel = (cur_omega - omega).abs() > 1.0e-4;
+            let update_torque = (cur_torque - target_torque).abs() > 1.0e-4;
+            if update_vel || update_torque {
                 if let Some(inst) = doc.dom.get_by_ref_mut(hinge) {
-                    if vel_changed {
-                        inst.properties.insert(ustr("AngularVelocity"), Variant::Float32(target_omega));
+                    if update_vel {
+                        inst.properties.insert(ustr("AngularVelocity"), Variant::Float32(omega));
                     }
-                    if torque_changed {
-                        inst.properties.insert(ustr("MotorMaxTorque"), Variant::Float32(motor_torque));
+                    if update_torque {
+                        inst.properties.insert(ustr("MotorMaxTorque"), Variant::Float32(target_torque));
                     }
                 }
-                if vel_changed {
+                if update_vel {
                     doc.mark_prop(hinge, ustr("AngularVelocity"));
                 }
-                if torque_changed {
+                if update_torque {
                     doc.mark_prop(hinge, ustr("MotorMaxTorque"));
                 }
             }
-            if target_omega.abs() > 1e-4 || vel_changed {
-                for p in [p0, p1] {
-                    if let Some(bh) = self.body_of(p) {
-                        if let Some(b) = self.world.bodies.get_mut(bh) {
-                            b.wake_up(true);
+            if omega.abs() > 1.0e-4 || update_vel {
+                for part in [p0, p1] {
+                    if let Some(handle) = self.body_of(part) {
+                        if let Some(body) = self.world.bodies.get_mut(handle) {
+                            body.wake_up(true);
                         }
                         if let Some(sv) = self.studio.as_mut() {
-                            sv.property_wake(bh);
+                            sv.property_wake(handle);
                         }
                     }
                 }
@@ -5132,8 +5127,9 @@ pub mod live {
     }
 
     pub(super) fn publish_in_place(doc: u64, update: impl FnOnce(&mut Stats)) {
-        let mut state = shared();
-        update(state.stats.entry(doc).or_default());
+        let mut guard = shared();
+        let entry = guard.stats.entry(doc).or_default();
+        update(entry);
     }
 
     /// Mirrors server live stats into a client document, remapping part refs via `s2c`.
@@ -5251,15 +5247,15 @@ pub mod live {
     }
 
     pub fn clear_shared(doc_id: u64) {
-        let mut state = shared();
-        state.stats.remove(&doc_id);
-        state.spins.remove(&doc_id);
-        state.spin_sets.remove(&doc_id);
-        state.reached.remove(&doc_id);
-        state.drags.remove(&doc_id);
-        if state.stats.is_empty() {
-            state.rockets.clear();
-            state.bp_done.clear();
+        let mut guard = shared();
+        guard.stats.remove(&doc_id);
+        guard.spins.remove(&doc_id);
+        guard.spin_sets.remove(&doc_id);
+        guard.reached.remove(&doc_id);
+        guard.drags.remove(&doc_id);
+        if guard.stats.is_empty() {
+            guard.rockets.clear();
+            guard.bp_done.clear();
         }
     }
 }

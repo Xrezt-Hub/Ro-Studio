@@ -128,19 +128,18 @@ impl ManageUi {
     }
 }
 
-/// Whether any Plugin Management, details, confirmation, import, publish,
-/// or permission prompt modal is currently open.
+/// Returns true if any plugin manager window, dialog, or permission prompt is visible.
 pub fn any_modal_open(m: &PluginManager) -> bool {
+    let has_permission_prompt = permissions::global()
+        .lock()
+        .is_ok_and(|state| !state.prompts.is_empty());
     m.ui.open
         || m.ui.details.is_some()
         || m.ui.confirm_remove.is_some()
         || m.ui.import_open
         || m.ui.import_dialog_open
         || m.ui.publish.is_some()
-        || permissions::global()
-            .lock()
-            .map(|g| !g.prompts.is_empty())
-            .unwrap_or(false)
+        || has_permission_prompt
 }
 
 /// Draws Manage Plugins (when open), the permission prompts and the
@@ -873,33 +872,44 @@ fn details_window(ctx: &egui::Context, m: &mut PluginManager) {
 }
 
 fn remove_confirm(ctx: &egui::Context, m: &mut PluginManager) {
-    let Some(id) = m.ui.confirm_remove.clone() else { return };
-    let Some(p) = m.store.get(&id) else {
+    let Some(target_id) = m.ui.confirm_remove.clone() else {
+        return;
+    };
+    let Some(entry) = m.store.get(&target_id) else {
         m.ui.confirm_remove = None;
         return;
     };
-    let is_local = p.kind == PluginKind::Local;
-    let title = if is_local { "Delete Local Plugin" } else { "Uninstall Plugin" };
-    let verb = if is_local { "Delete" } else { "Uninstall" };
-    let hint = if is_local {
-        format!("Deletes {} from the local Plugins folder.", p.path.display())
-    } else {
-        "Your Roblox account keeps it; install it again from Find Plugins.".to_string()
+    let (heading, action_label, detail) = match entry.kind {
+        PluginKind::Local => (
+            "Delete Local Plugin",
+            "Delete",
+            format!("Deletes {} from the local Plugins folder.", entry.path.display()),
+        ),
+        PluginKind::Installed => (
+            "Uninstall Plugin",
+            "Uninstall",
+            "Your Roblox account keeps it; install it again from Find Plugins.".to_string(),
+        ),
     };
     let pal = theme::current();
-    egui::Window::new(title).order(egui::Order::Foreground).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-        ui.label(format!("{verb} {}?", p.name));
-        ui.label(RichText::new(hint).small().color(pal.text_dim));
-        ui.horizontal(|ui| {
-            if ui.button(verb).clicked() {
-                m.remove_by_id(&id);
-                m.ui.confirm_remove = None;
-            }
-            if ui.button("Cancel").clicked() {
-                m.ui.confirm_remove = None;
-            }
+    egui::Window::new(heading)
+        .order(egui::Order::Foreground)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+        .show(ctx, |ui| {
+            ui.label(format!("{action_label} {}?", entry.name));
+            ui.label(RichText::new(detail).small().color(pal.text_dim));
+            ui.horizontal(|ui| {
+                if ui.button(action_label).clicked() {
+                    m.remove_by_id(&target_id);
+                    m.ui.confirm_remove = None;
+                }
+                if ui.button("Cancel").clicked() {
+                    m.ui.confirm_remove = None;
+                }
+            });
         });
-    });
 }
 
 fn import_window(ctx: &egui::Context, m: &mut PluginManager) {

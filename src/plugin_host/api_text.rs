@@ -53,6 +53,15 @@ fn legacy(name: &str) -> (&'static str, u32, bool) {
     }
 }
 
+/// Substitutes deprecated GothamSSm references with Montserrat for local font measurement.
+fn map_font_family(family: &str) -> String {
+    if family.ends_with("/GothamSSm.json") {
+        "rbxasset://fonts/families/Montserrat.json".to_string()
+    } else {
+        family.to_string()
+    }
+}
+
 /// The nearest local face file of a family (`rbxasset://fonts/families/X.json`).
 fn face_path(family_json: &str, weight: u32, italic: bool) -> Option<std::path::PathBuf> {
     let p = rostudio_core::assets::resolve(family_json, None)?;
@@ -190,11 +199,7 @@ pub fn call(lua: &Lua, class: &str, name: &str, _this: Ref, args: &MultiValue) -
             };
             let (fam, weight, italic) = match &font {
                 Some(f) => {
-                    let fam = if f.family.ends_with("/GothamSSm.json") {
-                        "rbxasset://fonts/families/Montserrat.json".to_string()
-                    } else {
-                        f.family.clone()
-                    };
+                    let fam = map_font_family(&f.family);
                     let w = {
                         use rbx_dom_weak::types::FontWeight as W;
                         match f.weight {

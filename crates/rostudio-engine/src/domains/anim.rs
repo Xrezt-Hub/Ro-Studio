@@ -84,6 +84,12 @@ pub fn run_hook(lua: &Lua, name: &str, args: &[Value]) {
     }
 }
 
+/// Edit-mode animation step: advances active TweenService tweens for Studio plugins
+/// without running Play-mode character tracks, motors, or IK.
+pub fn step_edit(lua: &Lua, dt: f64) -> mlua::Result<()> {
+    anim_tween::step(lua, dt)
+}
+
 /// The Animator's step: tracks (anim_tracks.rs), root motion extraction, then IKControls.
 fn animate(lua: &Lua, dt: f64) -> mlua::Result<()> {
     anim_tracks::step(lua, dt)?;
@@ -198,9 +204,10 @@ pub const LUA_METHODS: &[(&str, &str)] = &[
     ("GetAnimationClipAsync", "AnimationClipProvider"),
     ("GetAnimations", "AnimationClipProvider"),
     ("GetAnimationsAsync", "AnimationClipProvider"),
-    ("GetKeyframeSequenceAsync", "KeyframeSequenceProvider"),
     ("GetAnimations", "KeyframeSequenceProvider"),
     ("GetAnimationsAsync", "KeyframeSequenceProvider"),
+    // Legacy KeyframeSequenceProvider clip loader alias.
+    ("GetKeyframeSequenceAsync", "KeyframeSequenceProvider"),
 ];
 
 /// Events this domain adds. The status events and the tracker events

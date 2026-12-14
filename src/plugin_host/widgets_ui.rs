@@ -361,7 +361,7 @@ struct Slot {
     last_fix_rect: Option<egui::Vec2>,
     /// An Explorer drag left it (or was cancelled): its GUI keeps the hover
     /// it had, with no MouseLeave, until the pointer is over it again with
-    /// no drag (Studio 0.747, checks/plugins/ref/captures/xdrag.txt S2-S4).
+    /// no drag.
     hover_stale: bool,
     /// True once `gui` has synced marks while visible.
     synced_visible: bool,
@@ -738,15 +738,50 @@ fn str_prop(d: &Document, r: Ref, name: &str) -> String {
     }
 }
 
-/// Returns true while plugin widget instance `r` is still parented in `doc`.
-/// Destroyed/unparented widgets lose their parent and their dock panel closes.
-fn widget_alive(doc: &Document, r: Ref) -> bool {
-    if r.is_none() {
-        return false;
+/// Buffers document marks targeting a currently hidden widget up to a bounded
+/// cap, escalating to a full resync flag if the cap is exceeded.
+fn record_hidden_widget_marks(
+    doc: &Document,
+    widget_ref: Ref,
+    marks: &rostudio_core::doc::Marks,
+    buffered: &mut Vec<rostudio_core::doc::Mark>,
+    dirty_all: &mut bool,
+) {
+    const BUFFER_LIMIT: usize = 64;
+    match marks {
+        rostudio_core::doc::Marks::All => {
+            *dirty_all = true;
+            buffered.clear();
+        }
+        rostudio_core::doc::Marks::Some(items) => {
+            for &mark in items {
+                let target = match mark {
+                    rostudio_core::doc::Mark::Prop(r, _) | rostudio_core::doc::Mark::Tree(r) => r,
+                };
+                let relevant = target == widget_ref
+                    || doc.is_ancestor(widget_ref, target)
+                    || (matches!(mark, rostudio_core::doc::Mark::Tree(_)) && !doc.exists(target));
+                if !relevant {
+                    continue;
+                }
+                if buffered.len() >= BUFFER_LIMIT {
+                    *dirty_all = true;
+                    buffered.clear();
+                    return;
+                }
+                buffered.push(mark);
+            }
+        }
     }
-    doc.dom
-        .get_by_ref(r)
-        .is_some_and(|inst| inst.parent().is_some())
+}
+
+/// Checks whether a plugin widget `Ref` still exists and remains parented in `doc`.
+fn widget_alive(doc: &Document, widget_ref: Ref) -> bool {
+    widget_ref.is_some()
+        && doc
+            .dom
+            .get_by_ref(widget_ref)
+            .is_some_and(|node| node.parent().is_some())
 }
 
 fn key_name(k: egui::Key) -> Option<&'static str> {
@@ -831,44 +866,44 @@ fn key_name(k: egui::Key) -> Option<&'static str> {
     })
 }
 
-fn mouse_key_char(name: &str) -> Option<String> {
-    if name.len() == 1 {
-        return Some(name.to_lowercase());
+/// Maps a Roblox `KeyCode` name to the single-character string emitted by
+/// legacy `Mouse.KeyDown` / `Mouse.KeyUp` events.
+fn mouse_key_char(key_code: &str) -> Option<String> {
+    if key_code.len() == 1 {
+        return Some(key_code.to_ascii_lowercase());
     }
-    Some(
-        match name {
-            "Zero" => "0",
-            "One" => "1",
-            "Two" => "2",
-            "Three" => "3",
-            "Four" => "4",
-            "Five" => "5",
-            "Six" => "6",
-            "Seven" => "7",
-            "Eight" => "8",
-            "Nine" => "9",
-            "Space" => " ",
-            "Return" => "\r",
-            "Tab" => "\t",
-            "Backspace" => "\x08",
-            "Escape" => "\x1b",
-            "Delete" => "\x7f",
-            "Minus" => "-",
-            "Plus" => "+",
-            "Equals" => "=",
-            "Comma" => ",",
-            "Period" => ".",
-            "Slash" => "/",
-            "BackSlash" => "\\",
-            "Semicolon" => ";",
-            "Quote" => "'",
-            "LeftBracket" => "[",
-            "RightBracket" => "]",
-            "Backquote" => "`",
-            _ => return None,
-        }
-        .to_string(),
-    )
+    let ch = match key_code {
+        "Zero" => '0',
+        "One" => '1',
+        "Two" => '2',
+        "Three" => '3',
+        "Four" => '4',
+        "Five" => '5',
+        "Six" => '6',
+        "Seven" => '7',
+        "Eight" => '8',
+        "Nine" => '9',
+        "Space" => ' ',
+        "Return" => '\n',
+        "Tab" => '\t',
+        "Backspace" => '',
+        "Escape" => '',
+        "Delete" => '',
+        "Minus" => '-',
+        "Plus" => '+',
+        "Equals" => '=',
+        "Comma" => ',',
+        "Period" => '.',
+        "Slash" => '/',
+        "BackSlash" => '\\',
+        "Semicolon" => ';',
+        "Quote" => '\'',
+        "LeftBracket" => '[',
+        "RightBracket" => ']',
+        "Backquote" => '`',
+        _ => return None,
+    };
+    Some(ch.to_string())
 }
 
 impl Editor {
@@ -1144,34 +1179,7 @@ impl Editor {
                 } else {
                     s.synced_visible = false;
                     if is_alive && s.gui.has_synced() && !s.hidden_dirty_all {
-                        match &marks {
-                            rostudio_core::doc::Marks::All => {
-                                s.hidden_dirty_all = true;
-                                s.hidden_marks.clear();
-                            }
-                            rostudio_core::doc::Marks::Some(list) => {
-                                const MAX_HIDDEN_MARKS: usize = 64;
-                                for &m in list {
-                                    let r = match m {
-                                        rostudio_core::doc::Mark::Prop(r, _)
-                                        | rostudio_core::doc::Mark::Tree(r) => r,
-                                    };
-                                    let touches_widget = r == s.r
-                                        || doc.is_ancestor(s.r, r)
-                                        || (matches!(m, rostudio_core::doc::Mark::Tree(_))
-                                            && !doc.exists(r));
-                                    if touches_widget {
-                                        if s.hidden_marks.len() < MAX_HIDDEN_MARKS {
-                                            s.hidden_marks.push(m);
-                                        } else {
-                                            s.hidden_dirty_all = true;
-                                            s.hidden_marks.clear();
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        record_hidden_widget_marks(doc, s.r, &marks, &mut s.hidden_marks, &mut s.hidden_dirty_all);
                     }
                 }
             }
@@ -2422,25 +2430,21 @@ enum LayoutFlush {
     },
 }
 
+/// Records removals and upserts for a single GUI layout source relative to
+/// the keys previously pushed from that source.
 fn diff_layout_source(
-    src: &HashMap<Ref, GuiBox>,
-    prev_keys: &mut Vec<Ref>,
-    remove: &mut Vec<Ref>,
-    upsert: &mut Vec<(Ref, GuiBox)>,
+    current: &HashMap<Ref, GuiBox>,
+    tracked_keys: &mut Vec<Ref>,
+    removals: &mut Vec<Ref>,
+    upserts: &mut Vec<(Ref, GuiBox)>,
 ) {
-    for &old_ref in prev_keys.iter() {
-        if !src.contains_key(&old_ref) {
-            remove.push(old_ref);
-        }
-    }
-    prev_keys.clear();
-    if prev_keys.capacity() < src.len() {
-        prev_keys.reserve(src.len() - prev_keys.len());
-    }
-    upsert.reserve(src.len());
-    for (&k, &v) in src {
-        prev_keys.push(k);
-        upsert.push((k, v));
+    removals.extend(tracked_keys.iter().copied().filter(|k| !current.contains_key(k)));
+    tracked_keys.clear();
+    tracked_keys.reserve(current.len());
+    upserts.reserve(current.len());
+    for (&key, &rect_box) in current {
+        tracked_keys.push(key);
+        upserts.push((key, rect_box));
     }
 }
 
@@ -2607,52 +2611,83 @@ fn write_camera(rt: &rostudio_engine::runtime::Runtime, now: &(rostudio_core::ma
 }
 
 /// Fires queued input in the entered edit VM, in order.
-fn layout_fingerprint(map: &HashMap<Ref, GuiBox>) -> (usize, u64, u64) {
+/// Computes an order-independent fingerprint of a GUI layout map so unchanged
+/// subtrees can skip patching `World::input.gui_layout`.
+fn layout_fingerprint(entries: &HashMap<Ref, GuiBox>) -> (usize, u64, u64) {
     use std::hash::{Hash, Hasher};
-    let mut xor_acc = 0u64;
-    let mut sum_acc = 0u64;
-    for (r, b) in map {
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        r.hash(&mut h);
-        b.pos[0].to_bits().hash(&mut h);
-        b.pos[1].to_bits().hash(&mut h);
-        b.size[0].to_bits().hash(&mut h);
-        b.size[1].to_bits().hash(&mut h);
-        b.rot.to_bits().hash(&mut h);
-        b.text.map(|t| [t[0].to_bits(), t[1].to_bits()]).hash(&mut h);
-        b.text_fits.hash(&mut h);
-        b.canvas.map(|c| [c[0].to_bits(), c[1].to_bits()]).hash(&mut h);
-        b.window.map(|w| [w[0].to_bits(), w[1].to_bits()]).hash(&mut h);
-        b.canvas_fit
-            .map(|f| [f.basis[0].to_bits(), f.basis[1].to_bits(), f.floor[0].to_bits(), f.floor[1].to_bits(), f.scale.to_bits()])
-            .hash(&mut h);
-        let v = h.finish();
-        xor_acc ^= v;
-        sum_acc = sum_acc.wrapping_add(v);
+    let mut xor_digest = 0u64;
+    let mut sum_digest = 0u64;
+    for (r, g) in entries {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        r.hash(&mut hasher);
+        [
+            g.pos[0].to_bits(),
+            g.pos[1].to_bits(),
+            g.size[0].to_bits(),
+            g.size[1].to_bits(),
+            g.rot.to_bits(),
+        ]
+        .hash(&mut hasher);
+        g.text.map(|v| [v[0].to_bits(), v[1].to_bits()]).hash(&mut hasher);
+        g.text_fits.hash(&mut hasher);
+        g.canvas.map(|v| [v[0].to_bits(), v[1].to_bits()]).hash(&mut hasher);
+        g.window.map(|v| [v[0].to_bits(), v[1].to_bits()]).hash(&mut hasher);
+        g.canvas_fit
+            .map(|fit| [
+                fit.basis[0].to_bits(),
+                fit.basis[1].to_bits(),
+                fit.floor[0].to_bits(),
+                fit.floor[1].to_bits(),
+                fit.scale.to_bits(),
+            ])
+            .hash(&mut hasher);
+        let tag = hasher.finish();
+        xor_digest ^= tag;
+        sum_digest = sum_digest.wrapping_add(tag);
     }
-    (map.len(), xor_acc, sum_acc)
+    (entries.len(), xor_digest, sum_digest)
 }
 
-fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mouse: Option<Ref>, gui_service: Option<Ref>) {
+fn gui_events_need_barrier(events: &[rostudio_engine::gui::GuiEvent]) -> bool {
+    events.iter().any(|ev| match ev {
+        rostudio_engine::gui::GuiEvent::GuiStateChanged(_) => false,
+        rostudio_engine::gui::GuiEvent::Fire(_, signal, args) => match *signal {
+            "MouseMoved" | "MouseEnter" | "MouseLeave" => false,
+            "InputBegan" | "InputChanged" | "InputEnded" => !matches!(
+                args.first(),
+                Some(rostudio_engine::gui::GuiArg::Input { button: 0, .. })
+            ),
+            _ => true,
+        },
+        _ => true,
+    })
+}
+
+fn find_service(rt: &rostudio_engine::runtime::Runtime, name: &str) -> Option<Ref> {
+    rt.world_mut().and_then(|w| {
+        let doc = w.d();
+        doc.find_child(doc.dom.root_ref(), name)
+    })
+}
+
+/// Dispatches queued plugin input events in order, coalescing contiguous
+/// high-frequency hover/move events into a single `rt.dispatch()` while
+/// flushing immediately on discrete interaction boundaries.
+fn fire_inputs(
+    rt: &rostudio_engine::runtime::Runtime,
+    queue: Vec<In>,
+    active_mouse: Option<Ref>,
+    gui_service: Option<Ref>,
+) {
     let lua = &rt.lua;
-    let mut pending = false;
-    for ev in queue {
-        let boundary = match ev {
+    let mut needs_flush = false;
+
+    for event in queue {
+        let barrier = match event {
             In::Gui(evs) => {
-                let has_boundary = evs.iter().any(|e| match e {
-                    rostudio_engine::gui::GuiEvent::Fire(_, name, args) => match *name {
-                        "MouseMoved" | "MouseEnter" | "MouseLeave" => false,
-                        "InputBegan" | "InputChanged" | "InputEnded" => !matches!(
-                            args.first(),
-                            Some(rostudio_engine::gui::GuiArg::Input { button: 0, .. })
-                        ),
-                        _ => true,
-                    },
-                    rostudio_engine::gui::GuiEvent::GuiStateChanged(_) => false,
-                    _ => true,
-                });
+                let is_barrier = gui_events_need_barrier(&evs);
                 crate::play::game::fire_gui_events(rt, evs, gui_service);
-                has_boundary
+                is_barrier
             }
             In::Uis {
                 state,
@@ -2662,20 +2697,15 @@ fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                 delta,
                 gp,
             } => {
-                let Ok(s_state) = lua.create_string(state) else {
-                    if pending {
-                        rt.dispatch();
-                    }
-                    return;
-                };
-                let Ok(s_uit) = lua.create_string(uit) else {
-                    if pending {
-                        rt.dispatch();
-                    }
-                    return;
-                };
-                let Ok(s_key) = lua.create_string(&key) else {
-                    if pending {
+                let strings = (|| -> mlua::Result<_> {
+                    Ok((
+                        lua.create_string(state)?,
+                        lua.create_string(uit)?,
+                        lua.create_string(&key)?,
+                    ))
+                })();
+                let Ok((s_state, s_uit, s_key)) = strings else {
+                    if needs_flush {
                         rt.dispatch();
                     }
                     return;
@@ -2696,23 +2726,23 @@ fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                 );
                 uit != "MouseMovement"
             }
-            In::Mouse(name, key) => {
-                if let Some(m) = active_mouse {
-                    let args = match key {
-                        Some(k) => {
-                            let Ok(s) = lua.create_string(&k) else {
-                                if pending {
+            In::Mouse(signal, key) => {
+                if let Some(mouse_ref) = active_mouse {
+                    let payload = match key {
+                        Some(k) => match lua.create_string(&k) {
+                            Ok(s) => vec![Value::String(s)],
+                            Err(_) => {
+                                if needs_flush {
                                     rt.dispatch();
                                 }
                                 return;
-                            };
-                            vec![Value::String(s)]
-                        }
-                        None => vec![],
+                            }
+                        },
+                        None => Vec::new(),
                     };
-                    rt.fire(m, name, args);
+                    rt.fire(mouse_ref, signal, payload);
                 }
-                !matches!(name, "Move" | "Idle")
+                !matches!(signal, "Move" | "Idle")
             }
             In::Close(r) => {
                 W::close(rt, r);
@@ -2722,16 +2752,17 @@ fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                 rt.set(r, "Enabled", Value::Boolean(true));
                 true
             }
-            In::Focus(r, on) => {
-                rt.fire(r, if on { "WindowFocused" } else { "WindowFocusReleased" }, vec![]);
+            In::Focus(r, focused) => {
+                let sig = if focused { "WindowFocused" } else { "WindowFocusReleased" };
+                rt.fire(r, sig, Vec::new());
                 true
             }
-            In::Drag(r, name) => {
-                W::drag_fire(rt, r, name);
+            In::Drag(r, signal) => {
+                W::drag_fire(rt, r, signal);
                 true
             }
-            In::XDrag(r, name) => {
-                W::explorer_drag_fire(rt, r, name);
+            In::XDrag(r, signal) => {
+                W::explorer_drag_fire(rt, r, signal);
                 true
             }
             In::DragEnd => {
@@ -2739,59 +2770,55 @@ fn fire_inputs(rt: &rostudio_engine::runtime::Runtime, queue: Vec<In>, active_mo
                 true
             }
             In::MouseDragEnter(refs) => {
-                if let Some(m) = active_mouse {
-                    let alive: Vec<Ref> = match rt.world_mut() {
-                        Some(mut w) => refs.into_iter().filter(|r| w.dm().dom.get_by_ref(*r).is_some()).collect(),
-                        None => Vec::new(),
-                    };
-                    let list = lua.create_table().and_then(|t| {
-                        for r in &alive {
-                            t.push(rostudio_engine::runtime::inst_value(lua, *r)?)?;
+                if let Some(mouse_ref) = active_mouse {
+                    let live_refs: Vec<Ref> = rt
+                        .world_mut()
+                        .map(|mut w| {
+                            refs.into_iter()
+                                .filter(|r| w.dm().dom.get_by_ref(*r).is_some())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let tbl = lua.create_table().and_then(|t| {
+                        for &r in &live_refs {
+                            t.push(rostudio_engine::runtime::inst_value(lua, r)?)?;
                         }
                         Ok(t)
                     });
-                    if let Ok(t) = list {
-                        rt.fire(m, "DragEnter", vec![Value::Table(t)]);
+                    if let Ok(t) = tbl {
+                        rt.fire(mouse_ref, "DragEnter", vec![Value::Table(t)]);
                     }
                 }
                 true
             }
             In::ViewportHover(entered) => {
-                let svc = rt.world_mut().and_then(|w| {
-                    let d = w.d();
-                    d.find_child(d.dom.root_ref(), "MouseService")
-                });
-                if let Some(ms) = svc {
-                    rt.fire(
-                        ms,
-                        if entered { "MouseEnterStudioViewport" } else { "MouseLeaveStudioViewport" },
-                        vec![],
-                    );
+                if let Some(ms) = find_service(rt, "MouseService") {
+                    let sig = if entered {
+                        "MouseEnterStudioViewport"
+                    } else {
+                        "MouseLeaveStudioViewport"
+                    };
+                    rt.fire(ms, sig, Vec::new());
                 }
                 false
             }
-            In::UisWindowFocused(on) => {
-                let svc = rt.world_mut().and_then(|w| {
-                    let d = w.d();
-                    d.find_child(d.dom.root_ref(), "UserInputService")
-                });
-                if let Some(uis) = svc {
-                    rt.fire(
-                        uis,
-                        if on { "WindowFocused" } else { "WindowFocusReleased" },
-                        vec![],
-                    );
+            In::UisWindowFocused(focused) => {
+                if let Some(uis) = find_service(rt, "UserInputService") {
+                    let sig = if focused { "WindowFocused" } else { "WindowFocusReleased" };
+                    rt.fire(uis, sig, Vec::new());
                 }
                 true
             }
         };
-        pending = true;
-        if boundary {
+
+        needs_flush = true;
+        if barrier {
             rt.dispatch();
-            pending = false;
+            needs_flush = false;
         }
     }
-    if pending {
+
+    if needs_flush {
         rt.dispatch();
     }
 }
@@ -2809,8 +2836,7 @@ enum XGui {
 }
 
 /// Explorer instances dragged onto plugin widget `r` (drawn at `rect`), as
-/// Studio 0.747 does it (checks/plugins/ref/captures/xdrag.txt, probe
-/// checks/plugins/ref/xdrag/RefXD_explorer_drag.lua, real pointer drags):
+/// Studio drag-and-drop sequence for Explorer-to-plugin-widget drags:
 /// * entering: PluginDragEntered and at once PluginDragMoved at the same
 ///   point, then the GUI's MouseEnter / InputBegan (MouseMovement); each
 ///   move a PluginDragMoved, GUI moves too;
@@ -2939,51 +2965,54 @@ pub fn set_persist_dir(dir: Option<PathBuf>) {
 }
 
 impl Editor {
-    /// The nearest part (or Workspace.Terrain) along a ray, locked ones too
-    /// (Mouse.Target: Studio reports the locked Baseplate, F57), skipping
-    /// `Mouse.TargetFilter` and its descendants.
+    /// Raycasts against scene parts (including locked parts) and Workspace.Terrain
+    /// voxels while respecting `Mouse.TargetFilter` and its descendants.
     fn plugin_pick(&self, ray: &rostudio_core::math::Ray) -> Option<(Ref, f32)> {
-        let filter = self.plugins.edit_mouse_target_filter();
-        let mut best: Option<(f32, Ref)> = None;
-        for (sp, b) in self.game.scene.parts.iter().zip(&self.game.scene.bounds) {
-            if let Some(f) = filter {
-                if sp.r == f || self.game.doc.is_ancestor(f, sp.r) {
-                    continue;
-                }
-            }
-            let oc = b.truncate() - ray.origin;
-            let along = oc.dot(ray.dir);
-            if oc.length_squared() - along * along > b.w * b.w || along < -b.w {
+        let excluded = self.plugins.edit_mouse_target_filter();
+        let is_excluded = |candidate: Ref| {
+            excluded.is_some_and(|root| candidate == root || self.game.doc.is_ancestor(root, candidate))
+        };
+
+        let mut closest: Option<(f32, Ref)> = None;
+        for (part, sphere) in self.game.scene.parts.iter().zip(&self.game.scene.bounds) {
+            if is_excluded(part.r) {
                 continue;
             }
-            if let Some(t) = ray.hit_obb(&sp.xf, sp.size) {
-                if t > 0.0 && best.is_none_or(|(bt, _)| t < bt) {
-                    best = Some((t, sp.r));
+            let to_center = sphere.truncate() - ray.origin;
+            let proj = to_center.dot(ray.dir);
+            if proj < -sphere.w || (to_center.length_squared() - proj * proj) > sphere.w * sphere.w {
+                continue;
+            }
+            if let Some(dist) = ray.hit_obb(&part.xf, part.size) {
+                if dist > 0.0 && closest.is_none_or(|(best_d, _)| dist < best_d) {
+                    closest = Some((dist, part.r));
                 }
             }
         }
+
         if let Some(terrain_ref) = self
             .game
             .doc
             .workspace()
             .and_then(|ws| self.game.doc.find_child(ws, "Terrain"))
+            .filter(|&r| !is_excluded(r))
         {
-            let skipped = filter.is_some_and(|f| terrain_ref == f || self.game.doc.is_ancestor(f, terrain_ref));
-            if !skipped {
-                let max_d = best.map_or(10000.0, |(bt, _)| bt);
-                if let Some((_, _, v)) = self.game.terrain_drawn.as_ref() {
-                    if v.count() > 0 {
-                        if let Some((hit_pos, _)) = crate::terrain_editor::ray_voxels(v, ray.origin, ray.dir, max_d, false) {
-                            let t = (hit_pos - ray.origin).dot(ray.dir);
-                            if t > 0.0 && best.is_none_or(|(bt, _)| t < bt) {
-                                best = Some((t, terrain_ref));
-                            }
+            if let Some((_, _, voxels)) = self.game.terrain_drawn.as_ref() {
+                if voxels.count() > 0 {
+                    let ray_limit = closest.map_or(10_000.0, |(best_d, _)| best_d);
+                    if let Some((hit_pos, _)) =
+                        crate::terrain_editor::ray_voxels(voxels, ray.origin, ray.dir, ray_limit, false)
+                    {
+                        let dist = (hit_pos - ray.origin).dot(ray.dir);
+                        if dist > 0.0 && closest.is_none_or(|(best_d, _)| dist < best_d) {
+                            closest = Some((dist, terrain_ref));
                         }
                     }
                 }
             }
         }
-        best.map(|(t, r)| (r, t))
+
+        closest.map(|(dist, r)| (r, dist))
     }
 
     /// True when a touch landing at `pos` inside `rect` hits any visible 3D

@@ -831,25 +831,25 @@ impl Physics {
         h.finish()
     }
 
-    /// Lightweight mesh-collision signature for `humanoid_sig` that never allocates
-    /// a Rapier `SharedShape` or runs `touch_hull` on every frame.
+    /// Cheap collision-shape tag for `humanoid_sig` that avoids building Rapier
+    /// `SharedShape`s on every frame while still detecting mesh-load transitions.
     fn humanoid_mesh_shape_sig(sig: &Sig) -> (u8, usize, bool) {
         use crate::collision::{self as col, Lookup};
-        if sig.mesh.is_none() || sig.fidelity == col::FIDELITY_BOX {
+        let Some(asset_id) = sig.mesh.as_deref() else {
+            return (0, 0, false);
+        };
+        if sig.fidelity == col::FIDELITY_BOX {
             return (0, 0, false);
         }
         if sig.pieces != 0 {
             return (1, sig.pieces as usize, false);
         }
-        let Some(id) = sig.mesh.as_deref() else {
-            return (0, 0, false);
-        };
-        let fid = if !sig.collide && !sig.anchored {
+        let target_fid = if !sig.collide && !sig.anchored {
             col::FIDELITY_HULL
         } else {
             sig.fidelity
         };
-        match col::hulls(id, fid) {
+        match col::hulls(asset_id, target_fid) {
             Lookup::Pending => (2, 0, true),
             Lookup::Ready(hulls) => (3, hulls.len(), false),
             Lookup::Unavailable => (4, 0, false),
@@ -1211,26 +1211,28 @@ impl Physics {
         }
     }
 
-    /// Syncs Workspace fluid/aerodynamics settings (`FluidForces`, `AirDensity`,
-    /// `GlobalWind`) and per-part `EnableFluidForces` flags for dynamic assemblies.
+    /// Refreshes cached Workspace aerodynamic parameters (`FluidForces`, `AirDensity`,
+    /// `GlobalWind`) and collects dynamic assembly parts opting into fluid drag.
     pub fn sync_fluid_forces(&mut self, doc: &Document) {
+        self.hums.fluid_parts.clear();
         let Some(ws) = doc.workspace() else {
             self.hums.fluid_forces_enabled = false;
             self.hums.air_density = 0.0;
             self.hums.global_wind = Vec3::ZERO;
-            self.hums.fluid_parts.clear();
             return;
         };
-        self.hums.fluid_forces_enabled = enum_u32(doc.prop(ws, "FluidForces")) == Some(1);
+        let enabled = enum_u32(doc.prop(ws, "FluidForces")) == Some(1);
+        self.hums.fluid_forces_enabled = enabled;
         self.hums.air_density = f32_of(doc.prop(ws, "AirDensity")).unwrap_or(0.0012).max(0.0);
         self.hums.global_wind = vec3_of(doc.prop(ws, "GlobalWind")).unwrap_or(Vec3::ZERO);
-        self.hums.fluid_parts.clear();
-        if self.hums.fluid_forces_enabled {
-            for a in self.asms.values() {
-                for &r in &a.parts {
-                    if !matches!(doc.prop(r, "EnableFluidForces"), Some(Variant::Bool(false))) {
-                        self.hums.fluid_parts.insert(r);
-                    }
+        if !enabled {
+            return;
+        }
+        for asm in self.asms.values() {
+            for &part_ref in &asm.parts {
+                let opted_out = matches!(doc.prop(part_ref, "EnableFluidForces"), Some(Variant::Bool(false)));
+                if !opted_out {
+                    self.hums.fluid_parts.insert(part_ref);
                 }
             }
         }
@@ -2495,98 +2497,88 @@ impl Physics {
         self.humanoid_body_input(model, false)
     }
 
-    /// Whether an active `BodyVelocity` or `LinearVelocity` mover drives this
-    /// character's root assembly along world `[X, Z]` with nonzero horizontal `MaxForce`.
+    /// Returns `[drives_x, drives_z]` indicating whether any active `BodyVelocity`
+    /// or `LinearVelocity` mover applies nonzero horizontal force to `body`.
     fn humanoid_vel_mover_xz(&self, body: rp::RigidBodyHandle) -> [bool; 2] {
-        let mut xz = [false, false];
         let eps = crate::humanoid::EPS;
         let eps2 = eps * eps;
-        let mark_law = |law: &Law, xz: &mut [bool; 2]| match law {
-            Law::BodyVelocity { max, .. } => {
-                if max.x.abs() > eps {
-                    xz[0] = true;
-                }
-                if max.z.abs() > eps {
-                    xz[1] = true;
+        let mut driven = [false, false];
+
+        let apply_linvel = |mode: u32,
+                            is_world: bool,
+                            has_x: bool,
+                            has_z: bool,
+                            line: Vec3,
+                            planar_on: bool,
+                            t1: Vec3,
+                            t2: Vec3,
+                            out: &mut [bool; 2]| match mode {
+            0 => {
+                if has_x || has_z {
+                    if is_world {
+                        out[0] |= line.x.abs() > eps;
+                        out[1] |= line.z.abs() > eps;
+                    } else if line.length_squared() > eps2 {
+                        *out = [true, true];
+                    }
                 }
             }
+            1 => {
+                if planar_on {
+                    if is_world {
+                        out[0] |= t1.x.abs() > eps || t2.x.abs() > eps;
+                        out[1] |= t1.z.abs() > eps || t2.z.abs() > eps;
+                    } else {
+                        *out = [true, true];
+                    }
+                }
+            }
+            _ => {
+                out[0] |= has_x;
+                out[1] |= has_z;
+            }
+        };
+
+        let check_law = |law: &Law, out: &mut [bool; 2]| match law {
+            Law::BodyVelocity { max, .. } => {
+                out[0] |= max.x.abs() > eps;
+                out[1] |= max.z.abs() > eps;
+            }
             Law::LinearVelocity { mode, line, t1, t2, planar_max, frame, limit, .. } => {
-                let world = matches!(frame, Frame::World);
+                let is_world = matches!(frame, Frame::World);
                 let (has_x, has_z) = match limit {
                     Limit::None => (true, true),
                     Limit::Magnitude(f) => {
-                        let on = f.abs() > eps;
-                        (on, on)
+                        let active = f.abs() > eps;
+                        (active, active)
                     }
                     Limit::PerAxis(v, _) => {
-                        if world {
+                        if is_world {
                             (v.x.abs() > eps, v.z.abs() > eps)
                         } else {
-                            let on = v.x.abs() > eps || v.y.abs() > eps || v.z.abs() > eps;
-                            (on, on)
+                            let active = v.x.abs() > eps || v.y.abs() > eps || v.z.abs() > eps;
+                            (active, active)
                         }
                     }
                 };
-                match mode {
-                    0 => {
-                        if has_x || has_z {
-                            if world {
-                                if line.x.abs() > eps {
-                                    xz[0] = true;
-                                }
-                                if line.z.abs() > eps {
-                                    xz[1] = true;
-                                }
-                            } else if line.length_squared() > eps2 {
-                                xz[0] = true;
-                                xz[1] = true;
-                            }
-                        }
-                    }
-                    1 => {
-                        let on = match planar_max {
-                            Some(pm) => pm[0].abs() > eps || pm[1].abs() > eps,
-                            None => has_x || has_z,
-                        };
-                        if on {
-                            if world {
-                                if t1.x.abs() > eps || t2.x.abs() > eps {
-                                    xz[0] = true;
-                                }
-                                if t1.z.abs() > eps || t2.z.abs() > eps {
-                                    xz[1] = true;
-                                }
-                            } else {
-                                xz[0] = true;
-                                xz[1] = true;
-                            }
-                        }
-                    }
-                    _ => {
-                        if has_x {
-                            xz[0] = true;
-                        }
-                        if has_z {
-                            xz[1] = true;
-                        }
-                    }
-                }
+                let planar_on = match planar_max {
+                    Some(pm) => pm[0].abs() > eps || pm[1].abs() > eps,
+                    None => has_x || has_z,
+                };
+                apply_linvel(*mode as u32, is_world, has_x, has_z, *line, planar_on, *t1, *t2, out);
             }
             _ => {}
         };
-        let mark_desc = |d: &crate::solver::joints::instance::Desc, xz: &mut [bool; 2]| {
-            if !d.in_world || (d.a.body != Some(body) && d.b.body != Some(body)) {
+
+        let check_desc = |desc: &crate::solver::joints::instance::Desc, out: &mut [bool; 2]| {
+            if !desc.in_world || (desc.a.body != Some(body) && desc.b.body != Some(body)) {
                 return;
             }
             use crate::solver::joints::instance::Class as SClass;
-            match &d.class {
+            match &desc.class {
                 SClass::BodyVelocity { max_force, .. } => {
-                    if max_force.x.abs() > eps {
-                        xz[0] = true;
-                    }
-                    if max_force.z.abs() > eps {
-                        xz[1] = true;
-                    }
+                    out[0] |= max_force.x.abs() > eps;
+                    out[1] |= max_force.z.abs() > eps;
                 }
                 SClass::LinearVelocity {
                     mode,
@@ -2601,108 +2593,73 @@ impl Physics {
                     secondary_tangent,
                     ..
                 } => {
-                    let world = *relative_to == 2;
+                    let is_world = *relative_to == 2;
                     let (has_x, has_z) = if !*limits {
                         (true, true)
                     } else if *force_limit_mode == 0 {
-                        let on = max_force.abs() > eps;
-                        (on, on)
-                    } else if world {
+                        let active = max_force.abs() > eps;
+                        (active, active)
+                    } else if is_world {
                         (max_axes_force.x.abs() > eps, max_axes_force.z.abs() > eps)
                     } else {
-                        let on = max_axes_force.x.abs() > eps
+                        let active = max_axes_force.x.abs() > eps
                             || max_axes_force.y.abs() > eps
                             || max_axes_force.z.abs() > eps;
-                        (on, on)
+                        (active, active)
                     };
-                    match mode {
-                        0 => {
-                            if has_x || has_z {
-                                if world {
-                                    if line_direction.x.abs() > eps {
-                                        xz[0] = true;
-                                    }
-                                    if line_direction.z.abs() > eps {
-                                        xz[1] = true;
-                                    }
-                                } else if line_direction.length_squared() > eps2 {
-                                    xz[0] = true;
-                                    xz[1] = true;
-                                }
-                            }
-                        }
-                        1 => {
-                            let on = if !*limits {
-                                true
-                            } else if *force_limit_mode == 1 {
-                                max_planar_axes_force[0].abs() > eps
-                                    || max_planar_axes_force[1].abs() > eps
-                            } else {
-                                max_force.abs() > eps
-                            };
-                            if on {
-                                if world {
-                                    if primary_tangent.x.abs() > eps || secondary_tangent.x.abs() > eps {
-                                        xz[0] = true;
-                                    }
-                                    if primary_tangent.z.abs() > eps || secondary_tangent.z.abs() > eps {
-                                        xz[1] = true;
-                                    }
-                                } else {
-                                    xz[0] = true;
-                                    xz[1] = true;
-                                }
-                            }
-                        }
-                        _ => {
-                            if has_x {
-                                xz[0] = true;
-                            }
-                            if has_z {
-                                xz[1] = true;
-                            }
-                        }
-                    }
+                    let planar_on = !*limits
+                        || if *force_limit_mode == 1 {
+                            max_planar_axes_force[0].abs() > eps || max_planar_axes_force[1].abs() > eps
+                        } else {
+                            max_force.abs() > eps
+                        };
+                    apply_linvel(
+                        *mode,
+                        is_world,
+                        has_x,
+                        has_z,
+                        *line_direction,
+                        planar_on,
+                        *primary_tangent,
+                        *secondary_tangent,
+                        out,
+                    );
                 }
                 _ => {}
             }
         };
 
-        for (r, m) in &self.movers {
-            if self.hums.owned_descs.contains_key(r) {
-                continue;
-            }
-            if self.body_of(m.part) == Some(body) {
-                mark_law(&m.law, &mut xz);
-                if xz == [true, true] {
-                    return xz;
+        for (r, mover) in &self.movers {
+            if !self.hums.owned_descs.contains_key(r) && self.body_of(mover.part) == Some(body) {
+                check_law(&mover.law, &mut driven);
+                if driven == [true, true] {
+                    return driven;
                 }
             }
         }
-        for m in self.hums.foreign.values() {
-            if self.body_of(m.part) == Some(body) {
-                mark_law(&m.law, &mut xz);
-                if xz == [true, true] {
-                    return xz;
+        for mover in self.hums.foreign.values() {
+            if self.body_of(mover.part) == Some(body) {
+                check_law(&mover.law, &mut driven);
+                if driven == [true, true] {
+                    return driven;
                 }
             }
         }
-        for (_, d) in &self.hums.foreign_descs {
-            mark_desc(d, &mut xz);
-            if xz == [true, true] {
-                return xz;
+        for (_, desc) in &self.hums.foreign_descs {
+            check_desc(desc, &mut driven);
+            if driven == [true, true] {
+                return driven;
             }
         }
-        for d in self.hums.owned_descs.values() {
-            mark_desc(d, &mut xz);
-            if xz == [true, true] {
-                return xz;
+        for desc in self.hums.owned_descs.values() {
+            check_desc(desc, &mut driven);
+            if driven == [true, true] {
+                return driven;
             }
         }
-        xz
+        driven
     }
 
-    /// What Studio's force functions read off the root assembly.
     fn humanoid_body_input(&self, model: Ref, force: bool) -> Option<Body> {
         let h = self.hums.by_model.get(&model)?;
         let b = self.world.bodies.get(h.body)?;
@@ -2979,172 +2936,167 @@ impl Physics {
         self.apply_fluid_forces(h);
     }
 
-    /// Rigid-body water buoyancy, water drag, and aerodynamic fluid forces
-    /// (`Workspace.FluidForces == Experimental` & `BasePart.EnableFluidForces == true`)
-    /// for unanchored non-humanoid `BasePart` assemblies.
+    /// Applies terrain water buoyancy/drag and experimental aerodynamic drag to
+    /// dynamic non-humanoid assemblies.
     fn apply_fluid_forces(&mut self, h: f32) {
-        let has_water = self.voxels.is_some();
-        let aero_on = self.hums.fluid_forces_enabled
+        let water_active = self.voxels.is_some();
+        let aero_active = self.hums.fluid_forces_enabled
             && self.hums.air_density > 0.0
             && !self.hums.fluid_parts.is_empty();
-        if (!has_water && !aero_on) || self.asms.is_empty() {
+        if (!water_active && !aero_active) || self.asms.is_empty() {
             return;
         }
-        // Water density in Roblox physics units (Plastic = 0.7 floats, Concrete = 2.4 sinks).
-        const WATER_DENSITY: f32 = 1.0;
-        const WATER_LIN_DRAG: f32 = 3.0;
-        const WATER_QUAD_CD: f32 = 0.8;
-        const WATER_ANG_DRAG: f32 = 4.0;
-        const AERO_CD: f32 = 1.05;
-        // Conservative max step for adaptive level-4 stability clamp (4 * h = 1/60 s).
-        let dt_stab = (4.0 * h).max(1.0e-4);
-        let gravity = self.gravity;
-        let air_density = self.hums.air_density;
-        let global_wind = self.hums.global_wind;
 
-        let mut forces: Vec<(rp::RigidBodyHandle, Vec3, Vec3)> = Vec::new();
+        const WATER_RHO: f32 = 1.0;
+        const WATER_LIN_DAMP: f32 = 3.0;
+        const WATER_QUAD_CD: f32 = 0.8;
+        const WATER_ANG_DAMP: f32 = 4.0;
+        const AIR_CD: f32 = 1.05;
+        const ATMOSPHERE_SCALE_HEIGHT: f32 = 33_381.0;
+
+        // Stability horizon matches the coarsest adaptive step (4 * h = 1/60s).
+        let dt_limit = (4.0 * h).max(1.0e-4);
+        let gravity = self.gravity;
+        let air_rho_0 = self.hums.air_density;
+        let wind = self.hums.global_wind;
+
+        let box_projected_area = |ext: Vec3, dir: Vec3| -> f32 {
+            ext.y * ext.z * dir.x.abs() + ext.x * ext.z * dir.y.abs() + ext.x * ext.y * dir.z.abs()
+        };
+
+        let mut pending: Vec<(rp::RigidBodyHandle, Vec3, Vec3)> = Vec::new();
         for asm in self.asms.values() {
-            let Some(b) = self.world.bodies.get(asm.body) else { continue };
-            if !b.is_dynamic() || b.is_sleeping() {
+            let Some(body) = self.world.bodies.get(asm.body) else { continue };
+            if !body.is_dynamic() || body.is_sleeping() {
                 continue;
             }
-            let body_pose = *b.position();
-            let body_mass = b.mass();
-            if body_mass <= 1.0e-6 {
+            let mass = body.mass();
+            if mass <= 1.0e-6 {
                 continue;
             }
-            let com = gv(b.center_of_mass());
-            let mut f_total = Vec3::ZERO;
-            let mut t_total = Vec3::ZERO;
-            let mut f_drag_total = Vec3::ZERO;
-            let mut t_drag_total = Vec3::ZERO;
-            let mut max_rel_speed = 0.0_f32;
-            let mut max_sub_frac = 0.0_f32;
+
+            let body_pose = *body.position();
+            let com = gv(body.center_of_mass());
+            let mut buoy_f = Vec3::ZERO;
+            let mut buoy_t = Vec3::ZERO;
+            let mut drag_f = Vec3::ZERO;
+            let mut drag_t = Vec3::ZERO;
+            let mut peak_rel_speed = 0.0_f32;
+            let mut peak_submerge = 0.0_f32;
 
             for &part_ref in &asm.parts {
-                let Some(pb) = self.parts.get(&part_ref) else { continue };
-                let Some(col) = self.world.colliders.get(pb.collider) else { continue };
-                let local_pose = col.position_wrt_parent().copied().unwrap_or(pb.local);
+                let Some(part_entry) = self.parts.get(&part_ref) else { continue };
+                let Some(col) = self.world.colliders.get(part_entry.collider) else { continue };
+                let local_pose = col.position_wrt_parent().copied().unwrap_or(part_entry.local);
                 let world_pose = body_pose * local_pose;
                 let aabb = col.shape().compute_aabb(&world_pose);
-                let mins = gv(aabb.mins);
-                let maxs = gv(aabb.maxs);
-                let ext = (maxs - mins).max(Vec3::splat(1.0e-3));
-                let center = (mins + maxs) * 0.5;
-                let half_y = (ext.y * 0.5).max(1.0e-3);
+                let lo = gv(aabb.mins);
+                let hi = gv(aabb.maxs);
+                let ext = (hi - lo).max(Vec3::splat(1.0e-3));
+                let mid = (lo + hi) * 0.5;
+                let height = ext.y.max(2.0e-3);
 
-                // 1. Water buoyancy & linear water drag.
-                let mut sub_frac = 0.0_f32;
-                if has_water {
-                    let probe_bottom = Vec3::new(center.x, mins.y + half_y.min(0.1), center.z);
-                    let surface_y = self.water_top(probe_bottom).or_else(|| self.water_top(center));
-                    if let Some(water_y) = surface_y {
-                        let depth = (water_y - mins.y).clamp(0.0, 2.0 * half_y);
-                        sub_frac = (depth / (2.0 * half_y)).clamp(0.0, 1.0);
-                        if sub_frac > 0.0 {
-                            max_sub_frac = max_sub_frac.max(sub_frac);
-                            let shape_vol = col.shape().mass_properties(1.0).mass();
-                            let vol = if shape_vol > 1.0e-6 { shape_vol } else { ext.x * ext.y * ext.z };
-                            let submerged_vol = vol * sub_frac;
-                            let buoyancy_pt = Vec3::new(center.x, mins.y + 0.5 * depth, center.z);
-                            let f_buoy = Vec3::new(0.0, submerged_vol * WATER_DENSITY * gravity, 0.0);
-                            f_total += f_buoy;
-                            t_total += (buoyancy_pt - com).cross(f_buoy);
+                let mut submerge = 0.0_f32;
+                if water_active {
+                    let bottom_probe = Vec3::new(mid.x, lo.y + (height * 0.5).min(0.1), mid.z);
+                    if let Some(surface_y) = self.water_top(bottom_probe).or_else(|| self.water_top(mid)) {
+                        let depth = (surface_y - lo.y).clamp(0.0, height);
+                        submerge = (depth / height).clamp(0.0, 1.0);
+                        if submerge > 0.0 {
+                            peak_submerge = peak_submerge.max(submerge);
+                            let unit_vol = col.shape().mass_properties(1.0).mass();
+                            let vol = if unit_vol > 1.0e-6 { unit_vol } else { ext.x * ext.y * ext.z };
+                            let sub_vol = vol * submerge;
+                            let cob = Vec3::new(mid.x, lo.y + 0.5 * depth, mid.z);
+                            let lift = Vec3::Y * (sub_vol * WATER_RHO * gravity);
+                            buoy_f += lift;
+                            buoy_t += (cob - com).cross(lift);
 
-                            let v_pt = gv(b.velocity_at_point(rv(buoyancy_pt)));
-                            let speed = v_pt.length();
+                            let vel = gv(body.velocity_at_point(rv(cob)));
+                            let speed = vel.length();
                             if speed > 1.0e-4 {
-                                let dir = v_pt / speed;
-                                let area = ext.y * ext.z * dir.x.abs()
-                                    + ext.x * ext.z * dir.y.abs()
-                                    + ext.x * ext.y * dir.z.abs();
-                                let sub_area = area * sub_frac;
-                                let raw_mag = WATER_LIN_DRAG * submerged_vol * speed
-                                    + 0.5 * WATER_DENSITY * WATER_QUAD_CD * sub_area * speed * speed;
-                                max_rel_speed = max_rel_speed.max(speed);
-                                let f_drag = -dir * raw_mag;
-                                f_drag_total += f_drag;
-                                t_drag_total += (buoyancy_pt - com).cross(f_drag);
+                                let dir = vel / speed;
+                                let wetted_area = box_projected_area(ext, dir) * submerge;
+                                let mag = WATER_LIN_DAMP * sub_vol * speed
+                                    + 0.5 * WATER_RHO * WATER_QUAD_CD * wetted_area * speed * speed;
+                                peak_rel_speed = peak_rel_speed.max(speed);
+                                let f = -dir * mag;
+                                drag_f += f;
+                                drag_t += (cob - com).cross(f);
                             }
                         }
                     }
                 }
 
-                // 2. Aerodynamics (Workspace.FluidForces == Experimental & BasePart.EnableFluidForces).
-                if aero_on && sub_frac < 1.0 && self.hums.fluid_parts.contains(&part_ref) {
-                    let v_pt = gv(b.velocity_at_point(rv(center)));
-                    let v_rel = v_pt - global_wind;
-                    let speed = v_rel.length();
+                if aero_active && submerge < 1.0 && self.hums.fluid_parts.contains(&part_ref) {
+                    let rel_vel = gv(body.velocity_at_point(rv(mid))) - wind;
+                    let speed = rel_vel.length();
                     if speed > 1.0e-4 {
-                        let dir = v_rel / speed;
+                        let dir = rel_vel / speed;
                         let area = if let Some(cuboid) = col.shape().as_cuboid() {
-                            let s = gv(cuboid.half_extents) * 2.0;
+                            let dims = gv(cuboid.half_extents) * 2.0;
                             let rot = xform(&world_pose).rot;
-                            s.y * s.z * rot.x_axis.dot(dir).abs()
-                                + s.x * s.z * rot.y_axis.dot(dir).abs()
-                                + s.x * s.y * rot.z_axis.dot(dir).abs()
+                            let local_dir = rot.transpose() * dir;
+                            box_projected_area(dims, local_dir)
                         } else if let Some(ball) = col.shape().as_ball() {
                             std::f32::consts::PI * ball.radius * ball.radius
                         } else {
-                            ext.y * ext.z * dir.x.abs()
-                                + ext.x * ext.z * dir.y.abs()
-                                + ext.x * ext.y * dir.z.abs()
+                            box_projected_area(ext, dir)
                         };
-                        let exposed = 1.0 - sub_frac;
-                        let rho = air_density * (-center.y.max(0.0) / 33381.0).exp();
-                        let raw_mag = 0.5 * rho * AERO_CD * area * exposed * speed * speed;
-                        max_rel_speed = max_rel_speed.max(speed);
-                        let f_aero = -dir * raw_mag;
-                        f_drag_total += f_aero;
-                        t_drag_total += (center - com).cross(f_aero);
+                        let rho = air_rho_0 * (-mid.y.max(0.0) / ATMOSPHERE_SCALE_HEIGHT).exp();
+                        let mag = 0.5 * rho * AIR_CD * area * (1.0 - submerge) * speed * speed;
+                        peak_rel_speed = peak_rel_speed.max(speed);
+                        let f = -dir * mag;
+                        drag_f += f;
+                        drag_t += (mid - com).cross(f);
                     }
                 }
             }
 
-            // Clamp total assembly linear drag (not per-part) so multi-part assemblies cannot oscillate/explode.
-            let drag_mag = f_drag_total.length();
-            let max_drag = 0.5 * body_mass * max_rel_speed / dt_stab;
-            if drag_mag > max_drag && drag_mag > 1.0e-6 {
-                let scale = max_drag / drag_mag;
-                f_drag_total *= scale;
-                t_drag_total *= scale;
+            // Cap assembly-wide drag to prevent numerical overshoot across adaptive steps.
+            let drag_len = drag_f.length();
+            let drag_cap = 0.5 * mass * peak_rel_speed / dt_limit;
+            if drag_len > drag_cap && drag_len > 1.0e-6 {
+                let s = drag_cap / drag_len;
+                drag_f *= s;
+                drag_t *= s;
             }
-            f_total += f_drag_total;
-            t_total += t_drag_total;
 
-            // Angular water drag damping for submerged assemblies.
-            if max_sub_frac > 0.0 {
-                let w = gv(b.angvel());
-                if w.length_squared() > 1.0e-8 {
-                    let mp = b.mass_properties().local_mprops;
-                    let li = mp.reconstruct_inertia_matrix();
-                    let li = Mat3::from_cols(
-                        Vec3::new(li.x_axis.x, li.x_axis.y, li.x_axis.z),
-                        Vec3::new(li.y_axis.x, li.y_axis.y, li.y_axis.z),
-                        Vec3::new(li.z_axis.x, li.z_axis.y, li.z_axis.z),
+            let net_f = buoy_f + drag_f;
+            let mut net_t = buoy_t + drag_t;
+
+            if peak_submerge > 0.0 {
+                let angvel = gv(body.angvel());
+                if angvel.length_squared() > 1.0e-8 {
+                    let local_i = body.mass_properties().local_mprops.reconstruct_inertia_matrix();
+                    let local_mat = Mat3::from_cols(
+                        Vec3::new(local_i.x_axis.x, local_i.x_axis.y, local_i.x_axis.z),
+                        Vec3::new(local_i.y_axis.x, local_i.y_axis.y, local_i.y_axis.z),
+                        Vec3::new(local_i.z_axis.x, local_i.z_axis.y, local_i.z_axis.z),
                     );
                     let rot = xform(&body_pose).rot;
-                    let inertia = rot * li * rot.transpose();
-                    t_total -= inertia * w * (WATER_ANG_DRAG * max_sub_frac);
+                    let world_i = rot * local_mat * rot.transpose();
+                    net_t -= world_i * angvel * (WATER_ANG_DAMP * peak_submerge);
                 }
             }
 
-            if (f_total.length_squared() > 1.0e-12 || t_total.length_squared() > 1.0e-12)
-                && f_total.is_finite()
-                && t_total.is_finite()
+            if net_f.is_finite()
+                && net_t.is_finite()
+                && (net_f.length_squared() > 1.0e-12 || net_t.length_squared() > 1.0e-12)
             {
-                forces.push((asm.body, f_total, t_total));
+                pending.push((asm.body, net_f, net_t));
             }
         }
 
-        for (handle, f, t) in forces {
-            if let Some(b) = self.world.bodies.get_mut(handle) {
-                b.add_force(rv(f), false);
-                b.add_torque(rv(t), false);
+        for (handle, f, t) in pending {
+            if let Some(body) = self.world.bodies.get_mut(handle) {
+                body.add_force(rv(f), false);
+                body.add_torque(rv(t), false);
                 self.pushed.insert(handle);
             }
         }
     }
+
 
     /// The floor under a character for the controller (Studio via
     /// `find_floor`) with the floor's velocity, friction mix and solidity.

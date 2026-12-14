@@ -1153,11 +1153,10 @@ pub const GRASS_NEAR_SAMPLE_POINTS: [[f32; 2]; 32] = [
 /// A panel window (src/panels.rs) eframe couldn't show this many frames in
 /// a row is docked back into the main window (app.rs panel_windows).
 pub const PANEL_WINDOW_MAX_FAILS: u32 = 30;
-/// Per-frame compressed byte budget for synchronous audio decoding on the main
-/// game thread; larger payloads or subsequent clips overflow to worker threads.
+/// Compressed payload ceiling decoded synchronously on the main thread per frame;
+/// larger assets or remaining clips are handed off to background decoders.
 pub const AUDIO_SYNC_DECODE_BYTES: usize = 64 * 1024;
-/// Maximum number of undrawn but property-observed GUI objects evaluated per
-/// layout-change notification pass each frame.
+/// Cap on off-screen property-watched GUI instances evaluated per layout pass.
 pub const GUI_UNDRAWN_READS_PER_PASS: usize = 100;
 
 // --------------------------------------------------- physical properties

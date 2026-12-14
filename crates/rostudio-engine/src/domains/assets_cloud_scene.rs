@@ -33,15 +33,20 @@ thread_local!{
     /// dropped from `Memory::active`.
     static DEAD:std::cell::RefCell<Vec<(usize,usize)>>=const{std::cell::RefCell::new(Vec::new())};
 }
-/// Luau's thread destruction (security::userthread): no Lua access there.
-pub fn thread_died(vm:usize,thread:usize){
-    let _ = DEAD.try_with(|d| {
-        if let Ok(mut d) = d.try_borrow_mut() {
-            if d.len() < 1 << 20 {
-                d.push((vm, thread));
+const MAX_DEAD_THREAD_QUEUE: usize = 1 << 20;
+
+/// Records a GC-finalized Luau thread for deferred cleanup without accessing Lua state.
+/// Uses fallible TLS and borrow checks so thread teardown or re-entrant GC cannot panic.
+pub fn thread_died(vm: usize, thread: usize) {
+    let Ok(()) = DEAD.try_with(|queue| {
+        if let Ok(mut pending) = queue.try_borrow_mut() {
+            if pending.len() < MAX_DEAD_THREAD_QUEUE {
+                pending.push((vm, thread));
             }
         }
-    });
+    }) else {
+        return;
+    };
 }
 /// Drops this VM's destroyed threads from the map (before a new thread can
 /// reuse an address).
@@ -253,9 +258,9 @@ const CATEGORIES:&[(&str,usize)]=&[
     ("LuaSourceContainer",5),
     ("BindableEvent",5),
     ("BindableFunction",5),
-    ("RemoteEvent",5),
-    ("RemoteFunction",5),
-    ("UnreliableRemoteEvent",5),
+    ("RemoteEvent", 5),
+    ("UnreliableRemoteEvent", 5),
+    ("RemoteFunction", 5),
     ("Sound",6),
     ("SoundEffect",6),
     ("AudioPlayer",6),

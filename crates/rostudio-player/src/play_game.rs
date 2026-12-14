@@ -66,15 +66,20 @@ fn tool_handle(d: &Document, tool: Ref) -> Option<Ref> {
     })
 }
 
-/// Sentinel slot value pushed into `PlayInput::slots` when Backspace is pressed to drop the equipped Tool.
-const DROP_TOOL_SLOT: usize = usize::MAX;
+/// Special slot index signaling a Backspace tool-drop request in `PlayInput::slots`.
+const TOOL_DROP_SENTINEL: usize = usize::MAX;
 
-/// Whether a Tool should auto-fire `Activated`/`Deactivated` on mouse click
-/// (`Enabled` defaults to `true`, `ManualActivationOnly` defaults to `false`).
-fn tool_auto_activates(d: &Document, tool: Ref) -> bool {
-    let enabled = !matches!(d.prop(tool, "Enabled"), Some(Variant::Bool(false)));
-    let manual = matches!(d.prop(tool, "ManualActivationOnly"), Some(Variant::Bool(true)));
-    enabled && !manual
+/// Checks whether clicking should automatically trigger `Activated`/`Deactivated` on `tool`.
+fn allows_click_activation(doc: &Document, tool: Ref) -> bool {
+    let is_enabled = match doc.prop(tool, "Enabled") {
+        Some(Variant::Bool(v)) => v,
+        _ => true,
+    };
+    let manual_only = match doc.prop(tool, "ManualActivationOnly") {
+        Some(Variant::Bool(v)) => v,
+        _ => false,
+    };
+    is_enabled && !manual_only
 }
 
 struct Walk {
@@ -1056,7 +1061,7 @@ impl Game {
 
         let mut drop_requested = false;
         for slot in input.slots {
-            if slot == DROP_TOOL_SLOT {
+            if slot == TOOL_DROP_SENTINEL {
                 drop_requested = true;
                 continue;
             }
@@ -1105,10 +1110,10 @@ impl Game {
         for (button, down) in input.buttons {
             if button == 1 {
                 if let Some(t) = equipped {
-                    let server_ok = tool_auto_activates(&self.doc, t);
+                    let server_ok = allows_click_activation(&self.doc, t);
                     let client_ok = self
                         .client_of(t)
-                        .and_then(|ct| self.play.as_ref()?.other_doc.as_ref().map(|cd| tool_auto_activates(cd, ct)))
+                        .and_then(|ct| self.play.as_ref()?.other_doc.as_ref().map(|cd| allows_click_activation(cd, ct)))
                         .unwrap_or(true);
                     if server_ok && client_ok {
                         self.fire_both(t, if down { "Activated" } else { "Deactivated" });
@@ -1119,7 +1124,7 @@ impl Game {
                         .play
                         .as_ref()
                         .and_then(|s| s.other_doc.as_ref())
-                        .is_some_and(|cd| tool_auto_activates(cd, t));
+                        .is_some_and(|cd| allows_click_activation(cd, t));
                     if client_ok {
                         self.with_side(Side::Client, |rt, _, _| rt.fire(t, if down { "Activated" } else { "Deactivated" }, vec![]));
                     }
@@ -1674,38 +1679,49 @@ impl Game {
         self.unequip_client_tool(false);
     }
 
-    /// Once a frame: a server Tool a script moved out of the character (or
-    /// destroyed) isn't held any more.
+    /// Reconciles the tracked equipped server tool with the live character model
+    /// each frame, unequipping removed tools and adopting directly parented tools.
     pub(super) fn check_equipped_tool(&mut self) {
-        let Some(s) = self.play.as_ref() else { return };
-        let model = s.character.as_ref().filter(|c| !c.dead).map(|c| c.model);
-        if let Some(e) = s.game.equipped.as_ref() {
-            let held = model.is_some_and(|m| self.doc.dom.get_by_ref(e.tool).map(|i| i.parent()) == Some(m));
-            if !held {
-                let Some(e) = self.play.as_mut().and_then(|s| s.game.equipped.take()) else {
-                    return;
-                };
-                if let Some(s) = self.play.as_mut() {
-                    s.physics.skip.retain(|r| !e.parts.contains(r));
-                    s.physics.refresh(e.parts);
+        let live_model = match self.play.as_ref() {
+            Some(session) => session.character.as_ref().filter(|ch| !ch.dead).map(|ch| ch.model),
+            None => return,
+        };
+
+        // Release our equipped record if the tool was reparented away or destroyed.
+        let stale_tool = self
+            .play
+            .as_ref()
+            .and_then(|session| session.game.equipped.as_ref())
+            .is_some_and(|eq| {
+                let parent = self.doc.dom.get_by_ref(eq.tool).map(|inst| inst.parent());
+                live_model.is_none() || parent != live_model
+            });
+        if stale_tool {
+            if let Some(removed) = self.play.as_mut().and_then(|session| session.game.equipped.take()) {
+                if let Some(session) = self.play.as_mut() {
+                    session.physics.skip.retain(|part| !removed.parts.contains(part));
+                    session.physics.refresh(removed.parts);
                 }
-                if self.doc.exists(e.tool) {
-                    self.fire_both(e.tool, "Unequipped");
+                if self.doc.exists(removed.tool) {
+                    self.fire_both(removed.tool, "Unequipped");
                 }
             }
         }
-        // Detect Tools parented directly into the character (`tool.Parent = character`)
-        // without going through `Humanoid:EquipTool`, so `Equipped`, `Activated`,
-        // `Deactivated`, and `Unequipped` all work identically to Roblox.
-        let already_equipped = self.play.as_ref().is_some_and(|s| s.game.equipped.is_some());
-        if !already_equipped {
-            let direct_tool = model.and_then(|m| {
-                self.doc.dom.get_by_ref(m)?.children().iter().copied().find(|&c| {
-                    self.doc.class_of(c).is_some_and(|cls| doc::is_a(&cls, "BackpackItem"))
-                })
-            });
-            if let Some(t) = direct_tool {
-                self.equip_tool(t);
+
+        // Adopt a BackpackItem parented directly under the character without EquipTool.
+        let has_equipped = self.play.as_ref().is_some_and(|session| session.game.equipped.is_some());
+        if !has_equipped {
+            if let Some(model_ref) = live_model {
+                let child_tool = self.doc.dom.get_by_ref(model_ref).and_then(|inst| {
+                    inst.children().iter().copied().find(|&child| {
+                        self.doc
+                            .class_of(child)
+                            .is_some_and(|cls| doc::is_a(&cls, "BackpackItem"))
+                    })
+                });
+                if let Some(tool_ref) = child_tool {
+                    self.equip_tool(tool_ref);
+                }
             }
         }
     }
@@ -1814,77 +1830,82 @@ impl Game {
         self.fire_both(e.tool, "Unequipped");
     }
 
-    /// Drops the currently equipped Tool into Workspace in front of the character
-    /// when `Tool.CanBeDropped` is `true` (default `true`), firing `Unequipped`.
+    /// Computes a drop transform slightly ahead of and above the character's root.
+    fn compute_tool_drop_xform(&self) -> Option<Xform> {
+        let model = self.character_model()?;
+        let anchor = self
+            .doc
+            .find_named(model, "HumanoidRootPart")
+            .or_else(|| self.doc.find_named(model, "Torso"))?;
+        let origin = rostudio_render::scene::xform_of(&self.doc, anchor)?;
+        let look_dir = -origin.rot.z_axis;
+        Some(Xform {
+            pos: origin.pos + look_dir * 4.0 + Vec3::new(0.0, 0.5, 0.0),
+            rot: origin.rot,
+        })
+    }
+
+    /// Drops the currently held server or client Tool into Workspace if `CanBeDropped` allows it.
     fn drop_equipped_tool(&mut self) {
-        let drop_xf = self.character_model().and_then(|model| {
-            let root = self
-                .doc
-                .find_named(model, "HumanoidRootPart")
-                .or_else(|| self.doc.find_named(model, "Torso"))?;
-            let xf = rostudio_render::scene::xform_of(&self.doc, root)?;
-            let forward = -xf.rot.z_axis;
-            Some(Xform { pos: xf.pos + forward * 4.0 + Vec3::Y * 0.5, rot: xf.rot })
-        });
-        if let Some(tool) = self.play.as_ref().and_then(|s| s.game.equipped.as_ref().map(|e| e.tool)) {
-            let can_drop = !matches!(self.doc.prop(tool, "CanBeDropped"), Some(Variant::Bool(false)));
-            if !can_drop {
+        let target_xform = self.compute_tool_drop_xform();
+
+        // Server-replicated tool path.
+        if let Some(server_tool) = self
+            .play
+            .as_ref()
+            .and_then(|session| session.game.equipped.as_ref().map(|eq| eq.tool))
+        {
+            if matches!(self.doc.prop(server_tool, "CanBeDropped"), Some(Variant::Bool(false))) {
                 return;
             }
-            let Some(e) = self.play.as_mut().and_then(|s| s.game.equipped.take()) else {
+            let Some(eq) = self.play.as_mut().and_then(|session| session.game.equipped.take()) else {
                 return;
             };
-            if let Some(ws) = self.doc.workspace() {
-                if self.doc.exists(e.tool) {
-                    self.with_side(Side::Server, |rt, _, _| {
-                        if let Some(base) = drop_xf {
-                            for (part, off) in &e.offsets {
-                                let part_xf = rostudio_engine::ltypes::cf_mul(&base, off);
-                                rt.apply_prop(*part, "CFrame", Variant::CFrame(part_xf.to_cframe()));
+            if let Some(workspace_ref) = self.doc.workspace() {
+                if self.doc.exists(eq.tool) {
+                    self.with_side(Side::Server, |runtime, _, _| {
+                        if let Some(base) = target_xform {
+                            for (part_ref, local_off) in &eq.offsets {
+                                let world_xf = rostudio_engine::ltypes::cf_mul(&base, local_off);
+                                runtime.apply_prop(*part_ref, "CFrame", Variant::CFrame(world_xf.to_cframe()));
                             }
                         }
-                        rt.apply_parent(e.tool, ws);
+                        runtime.apply_parent(eq.tool, workspace_ref);
                     });
                 }
             }
-            if let Some(s) = self.play.as_mut() {
-                s.physics.skip.retain(|r| !e.parts.contains(r));
-                s.physics.refresh(e.parts);
+            if let Some(session) = self.play.as_mut() {
+                session.physics.skip.retain(|part_ref| !eq.parts.contains(part_ref));
+                session.physics.refresh(eq.parts);
             }
-            self.fire_both(e.tool, "Unequipped");
+            self.fire_both(eq.tool, "Unequipped");
             return;
         }
-        if let Some(ct) = self.play.as_ref().and_then(|s| s.game.client_tool.as_ref().map(|e| e.tool)) {
-            let can_drop = self
-                .play
-                .as_ref()
-                .and_then(|s| s.other_doc.as_ref())
-                .is_some_and(|cd| !matches!(cd.prop(ct, "CanBeDropped"), Some(Variant::Bool(false))));
-            if !can_drop {
-                return;
-            }
-            let offsets = self
-                .play
-                .as_ref()
-                .and_then(|s| s.game.client_tool.as_ref().map(|e| e.offsets.clone()))
-                .unwrap_or_default();
-            let ws = self
-                .play
-                .as_ref()
-                .and_then(|s| s.other_doc.as_ref())
-                .and_then(|cd| cd.workspace());
-            self.unequip_client_tool(false);
-            if let Some(ws) = ws {
-                self.with_side(Side::Client, |rt, _, _| {
-                    if let Some(base) = drop_xf {
-                        for (part, off) in &offsets {
-                            let part_xf = rostudio_engine::ltypes::cf_mul(&base, off);
-                            rt.apply_prop(*part, "CFrame", Variant::CFrame(part_xf.to_cframe()));
-                        }
+
+        // Client-only tool path.
+        let client_info = self.play.as_ref().and_then(|session| {
+            let eq = session.game.client_tool.as_ref()?;
+            let client_doc = session.other_doc.as_ref()?;
+            let droppable = !matches!(client_doc.prop(eq.tool, "CanBeDropped"), Some(Variant::Bool(false)));
+            Some((eq.tool, droppable, eq.offsets.clone(), client_doc.workspace()))
+        });
+        let Some((client_tool, droppable, offsets, client_ws)) = client_info else {
+            return;
+        };
+        if !droppable {
+            return;
+        }
+        self.unequip_client_tool(false);
+        if let Some(workspace_ref) = client_ws {
+            self.with_side(Side::Client, |runtime, _, _| {
+                if let Some(base) = target_xform {
+                    for (part_ref, local_off) in &offsets {
+                        let world_xf = rostudio_engine::ltypes::cf_mul(&base, local_off);
+                        runtime.apply_prop(*part_ref, "CFrame", Variant::CFrame(world_xf.to_cframe()));
                     }
-                    rt.apply_parent(ct, ws);
-                });
-            }
+                }
+                runtime.apply_parent(client_tool, workspace_ref);
+            });
         }
     }
 
@@ -2756,52 +2777,48 @@ impl Game {
         }
     }
 
-    /// Starts sounds saved with `Playing = true` inside newly cloned subtrees
-    /// (such as `StarterGui` children copied into `PlayerGui` on spawn).
+    /// Triggers playback for any `Sound` descendants under `roots` whose
+    /// `Playing` property is already `true` and that are not yet queued or active.
     pub(super) fn start_autoplay_sounds_in(&mut self, roots: &[Ref]) {
         if roots.is_empty() {
             return;
         }
-        let queued: HashSet<Ref> = self
-            .play
-            .as_ref()
-            .map(|s| {
-                let server = s.server.as_ref().and_then(|server| server.world.as_ref()).map(|w| &w.requests.sounds);
-                let client = s
-                    .client
-                    .as_ref()
-                    .and_then(|c| c.world.as_ref())
-                    .map(|w| &w.requests.sounds);
-                server
-                    .into_iter()
-                    .chain(client)
-                    .flatten()
-                    .map(|(r, _)| *r)
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut sounds = Vec::new();
-        let mut stack: Vec<Ref> = roots.to_vec();
-        while let Some(r) = stack.pop() {
-            if let Some(inst) = self.doc.dom.get_by_ref(r) {
-                if inst.class == "Sound"
-                    && matches!(inst.properties.get(&ustr("Playing")), Some(Variant::Bool(true)))
-                    && !queued.contains(&r)
-                {
-                    sounds.push(r);
-                }
-                stack.extend_from_slice(inst.children());
+
+        let mut already_requested = HashSet::new();
+        if let Some(session) = self.play.as_ref() {
+            if let Some(world) = session.server.as_ref().and_then(|rt| rt.world.as_ref()) {
+                already_requested.extend(world.requests.sounds.iter().map(|(r, _)| *r));
+            }
+            if let Some(world) = session.client.as_ref().and_then(|rt| rt.world.as_ref()) {
+                already_requested.extend(world.requests.sounds.iter().map(|(r, _)| *r));
             }
         }
-        for r in sounds {
-            let key = sound_key(r);
-            if self.play.as_ref().is_some_and(|s| s.game.tracks.contains_key(&key)) {
+
+        let mut to_start = Vec::new();
+        let mut pending = roots.to_vec();
+        let playing_key = ustr("Playing");
+        while let Some(node) = pending.pop() {
+            let Some(inst) = self.doc.dom.get_by_ref(node) else {
+                continue;
+            };
+            if inst.class == "Sound"
+                && !already_requested.contains(&node)
+                && matches!(inst.properties.get(&playing_key), Some(Variant::Bool(true)))
+            {
+                to_start.push(node);
+            }
+            pending.extend_from_slice(inst.children());
+        }
+
+        for sound_ref in to_start {
+            let track_key = sound_key(sound_ref);
+            if self.play.as_ref().is_some_and(|session| session.game.tracks.contains_key(&track_key)) {
                 continue;
             }
-            let client = self.client_of(r);
-            self.sound_command(Some(r), client, SoundCmd::Play);
-            self.set_sound_info(Some(r), client, |inp, x| {
-                inp.sound_playing.insert(x);
+            let client_ref = self.client_of(sound_ref);
+            self.sound_command(Some(sound_ref), client_ref, SoundCmd::Play);
+            self.set_sound_info(Some(sound_ref), client_ref, |info, target| {
+                info.sound_playing.insert(target);
             });
         }
     }
@@ -3027,7 +3044,7 @@ impl Game {
             }
             // Backspace drops the currently equipped Tool when CanBeDropped is true.
             if taps.contains(&Backspace) {
-                slots.push(DROP_TOOL_SLOT);
+                slots.push(TOOL_DROP_SENTINEL);
             }
             // "." opens the emote wheel (Roblox's Emotes menu key).
             if taps.contains(&Period) {

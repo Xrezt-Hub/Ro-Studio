@@ -162,54 +162,78 @@ mod tests {
         game.stop_play(&mut ());
     }
 
-    /// The game's fingers and their gestures reach the worker's client
-    /// (play.rs `__rs_touch_event` / `__rs_touch_gesture`; touch identity,
-    /// play_game.rs "Fingers in Play"), where the PlayerModule's thumbstick
-    /// and camera listen: the presentation collected them in its frame
-    /// (`Input::take`), the worker's step fires UserInputService for them.
-    /// (The presentation never drains them itself: a finger that stayed
-    /// there was fed to the gesture recognizer again every frame.)
     #[test]
-    fn fingers_reach_the_gameplay_worker() {
+    fn touch_events_and_gestures_forward_to_worker() {
         use rostudio_engine::gui::{TouchOut, TouchState};
         let mut game = Game::new(None);
         game.start_play_threaded(RunMode::Play, &mut (), false, None);
         assert!(game.is_playing());
-        assert!(game.run_luau(Side::Client, r#"
-            local uis = game:GetService("UserInputService")
-            local t = { touches = {}, taps = 0 }
-            _G.fingers = t
-            uis.TouchStarted:Connect(function(io, gpe) table.insert(t.touches, "S" .. io.Position.X .. (gpe and "g" or "")) end)
-            uis.TouchMoved:Connect(function(io) table.insert(t.touches, "M" .. io.Delta.X) end)
-            uis.TouchEnded:Connect(function(io) table.insert(t.touches, "E" .. io.Position.X) end)
-            uis.TouchTap:Connect(function(positions) t.taps += 1 end)
-            uis.InputBegan:Connect(function(io) t.last = io.UserInputType end)
-        "#).is_none());
+        assert!(game
+            .run_luau(
+                Side::Client,
+                r#"
+                local uis = game:GetService("UserInputService")
+                local log = { events = {}, tap_count = 0 }
+                _G.touch_log = log
+                uis.TouchStarted:Connect(function(io, gpe)
+                    table.insert(log.events, "S" .. io.Position.X .. (gpe and "g" or ""))
+                end)
+                uis.TouchMoved:Connect(function(io)
+                    table.insert(log.events, "M" .. io.Delta.X)
+                end)
+                uis.TouchEnded:Connect(function(io)
+                    table.insert(log.events, "E" .. io.Position.X)
+                end)
+                uis.TouchTap:Connect(function(_) log.tap_count += 1 end)
+                uis.InputBegan:Connect(function(io) log.last_type = io.UserInputType end)
+                "#,
+            )
+            .is_none());
+
         let ctx = egui::Context::default();
-        let sync = |game: &mut Game| {
-            game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
-            game.play_thread.as_ref().unwrap().worker.submit(|_, _| ()).unwrap().recv().unwrap();
+        let step_and_barrier = |g: &mut Game| {
+            g.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
+            g.play_thread.as_ref().unwrap().worker.submit(|_, _| ()).unwrap().recv().unwrap();
         };
-        sync(&mut game);
-        let finger = |state, x: f32, dx: f32| TouchOut { id: 7, state, x, y: 200.0, dx, dy: 0.0, sunk: false, began_on: Vec::new() };
-        let s = game.play.as_mut().unwrap();
-        s.game.touches.push(finger(TouchState::Begin, 100.0, 0.0));
-        s.game.touches.push(finger(TouchState::Change, 130.0, 30.0));
-        s.game.touch_gestures.push(crate::touch_gestures::Gesture::Tap { positions: vec![(100.0, 200.0)], gpe: false });
-        sync(&mut game);
-        // (taken by the step: nothing left to feed the recognizer twice)
+        step_and_barrier(&mut game);
+
+        let make_touch = |state, x: f32, dx: f32| TouchOut {
+            id: 7,
+            state,
+            x,
+            y: 200.0,
+            dx,
+            dy: 0.0,
+            sunk: false,
+            began_on: Vec::new(),
+        };
+        {
+            let session = game.play.as_mut().unwrap();
+            session.game.touches.push(make_touch(TouchState::Begin, 100.0, 0.0));
+            session.game.touches.push(make_touch(TouchState::Change, 130.0, 30.0));
+            session.game.touch_gestures.push(crate::touch_gestures::Gesture::Tap {
+                positions: vec![(100.0, 200.0)],
+                gpe: false,
+            });
+        }
+        step_and_barrier(&mut game);
         assert!(game.play.as_ref().unwrap().game.touches.is_empty());
         assert_eq!(game.play.as_ref().unwrap().game.touches_fed, 0);
-        game.play.as_mut().unwrap().game.touches.push(finger(TouchState::End, 130.0, 0.0));
-        sync(&mut game);
-        sync(&mut game);
-        let err = game.run_luau(Side::Client, r#"
-            local t = _G.fingers
-            assert(table.concat(t.touches, ",") == "S100,M30,E130", table.concat(t.touches, ","))
-            assert(t.taps == 1, t.taps)
-            assert(t.last == Enum.UserInputType.Touch, tostring(t.last))
-        "#);
-        assert!(err.is_none(), "{err:?}\n{:?}", game.log.iter().map(|l| l.text.clone()).collect::<Vec<_>>());
+
+        game.play.as_mut().unwrap().game.touches.push(make_touch(TouchState::End, 130.0, 0.0));
+        step_and_barrier(&mut game);
+        step_and_barrier(&mut game);
+
+        let err = game.run_luau(
+            Side::Client,
+            r#"
+            local log = _G.touch_log
+            assert(table.concat(log.events, ",") == "S100,M30,E130", table.concat(log.events, ","))
+            assert(log.tap_count == 1, log.tap_count)
+            assert(log.last_type == Enum.UserInputType.Touch, tostring(log.last_type))
+            "#,
+        );
+        assert!(err.is_none(), "{err:?}");
         game.stop_play(&mut ());
     }
 
@@ -291,25 +315,19 @@ mod tests {
         game.stop_play(&mut ());
     }
 
-    /// The client's scripts see the view's size from their first line
-    /// (Camera.ViewportSize, GuiService:GetHardwareSafeViewport): the Play
-    /// worker starts from the editor's rect rather than the first frame's
-    /// input (Roblox's PlayerList took a 0x0 view for a small touch screen,
-    /// then opened as a modal over the game).
     #[test]
-    fn play_worker_starts_with_the_views_size() {
+    fn worker_initializes_client_viewport_dimensions() {
         let mut game = Game::new(None);
-        game.viewport_rect = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(870.0, 400.0));
+        game.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(870.0, 400.0));
         game.start_play_threaded(RunMode::Play, &mut (), false, None);
         assert!(game.is_playing());
         let err = game.run_luau(
             Side::Client,
             r#"
-            local v = workspace.CurrentCamera.ViewportSize
-            assert(v.X == 870 and v.Y == 400, "ViewportSize " .. tostring(v))
-            local u = game:GetService("UserInputService")
-            assert(u:GetFocusedTextBox() == nil)
-        "#,
+            local sz = workspace.CurrentCamera.ViewportSize
+            assert(sz.X == 870 and sz.Y == 400, "unexpected ViewportSize: " .. tostring(sz))
+            assert(game:GetService("UserInputService"):GetFocusedTextBox() == nil)
+            "#,
         );
         assert_eq!(err, None);
         game.stop_play(&mut ());
@@ -967,63 +985,81 @@ impl Game {
         }
     }
 
-    /// Starts a session whose live DataModels stay on the gameplay worker.
-    /// The edit document remains local; its copy only seeds the session.
+    /// Returns true while an asynchronous threaded Play startup is in flight.
     pub fn is_starting_play(&self) -> bool {
         self.play_starting.is_some()
     }
 
+    /// Returns the `RunMode` of an in-flight asynchronous Play startup, if any.
     pub fn starting_play_mode(&self) -> Option<RunMode> {
-        self.play_starting.as_ref().map(|p| p.mode)
+        self.play_starting.as_ref().map(|pending| pending.mode)
     }
 
+    /// Polls an in-flight threaded Play startup without blocking the UI thread.
+    /// Returns `true` while startup is still in progress.
     pub fn poll_pending_play_start(&mut self, host: &mut dyn GameHost) -> bool {
         let Some(pending) = self.play_starting.take() else {
             return false;
         };
         match pending.reply.try_recv() {
+            Ok((initial_pub, snap_source)) => {
+                self.complete_threaded_play_boot(
+                    pending.worker,
+                    initial_pub,
+                    snap_source,
+                    pending.mode,
+                    pending.clear,
+                    host,
+                );
+                false
+            }
             Err(mpsc::TryRecvError::Empty) => {
                 self.play_starting = Some(pending);
-                return true;
+                true
             }
             Err(mpsc::TryRecvError::Disconnected) => {
                 self.error("Play worker stopped during startup");
-                return false;
-            }
-            Ok((startup, source)) => {
-                self.finish_play_threaded_start(pending.worker, startup, source, pending.mode, pending.clear, host);
-                return false;
+                false
             }
         }
     }
 
-    fn finish_play_threaded_start(
+    fn complete_threaded_play_boot(
         &mut self,
         worker: PlayWorker,
-        startup: Publication,
-        source: SnapshotSource,
+        initial_pub: Publication,
+        snap_source: SnapshotSource,
         mode: RunMode,
-        clear: bool,
+        clear_log: bool,
         host: &mut dyn GameHost,
     ) {
-        if clear {
+        if clear_log {
             self.log.clear();
             self.log_cleared = true;
             self.log_drained = 0;
         }
-        if matches!(startup.frame, PublishedFrame::Stopped) {
-            self.append_play_output(startup.log);
+        if matches!(initial_pub.frame, PublishedFrame::Stopped) {
+            self.append_play_output(initial_pub.log);
             return;
         }
+
         self.play_here = None;
-        let saved_sel = self.doc.selection.clone();
-        let saved_doc = std::mem::replace(&mut self.doc, Document::placeholder());
-        self.play = Some(PlaySession::new(mode, saved_doc, self.cam.clone(), saved_sel));
+        let saved_selection = self.doc.selection.clone();
+        let edit_doc = std::mem::replace(&mut self.doc, Document::placeholder());
+        self.play = Some(PlaySession::new(mode, edit_doc, self.cam.clone(), saved_selection));
+
         let mut receiver = SnapshotReceiver::default();
-        startup.apply(self, &mut receiver, host);
+        initial_pub.apply(self, &mut receiver, host);
         self.play_thread = Some(ThreadedPlay {
-            worker, pending: None, source: Some(source), receiver, follow_local_input: false,
-            deferred_dt: 0.0, queued_edits: None, pending_view_target: None, pending_add_clients: 0,
+            worker,
+            pending: None,
+            source: Some(snap_source),
+            receiver,
+            follow_local_input: false,
+            deferred_dt: 0.0,
+            queued_edits: None,
+            pending_view_target: None,
+            pending_add_clients: 0,
         });
     }
 
@@ -1114,7 +1150,7 @@ impl Game {
                 self.error("Play worker stopped during startup");
                 return;
             };
-            self.finish_play_threaded_start(worker, startup, source, mode, clear, host);
+            self.complete_threaded_play_boot(worker, startup, source, mode, clear, host);
         }
     }
 
@@ -1277,67 +1313,68 @@ impl ThreadedPlay {
 }
 
 impl Game {
-    /// Executes a synchronous control command on the gameplay worker thread (switching
-    /// active Server/Client view targets or spawning an additional local client) and
-    /// immediately publishes the resulting frame back to the main thread.
-    fn run_worker_control(
+    /// Dispatches a control operation onto the gameplay worker (or defers it
+    /// if a simulation step is still in flight) and publishes the resulting frame.
+    fn dispatch_worker_command(
         &mut self,
         host: &mut dyn GameHost,
-        err_msg: &'static str,
-        on_pending: impl FnOnce(&mut ThreadedPlay),
-        action: impl FnOnce(&mut Game, &mut WorkerHost) + Send + 'static,
+        failure_msg: &'static str,
+        defer_if_busy: impl FnOnce(&mut ThreadedPlay),
+        exec: impl FnOnce(&mut Game, &mut WorkerHost) + Send + 'static,
     ) -> bool {
-        let Some(mut threaded) = self.play_thread.take() else {
+        let Some(mut handle) = self.play_thread.take() else {
             return false;
         };
-        threaded.queue_edits(EditorEdits::take(self));
-        match threaded.receive(self, host, true) {
+        handle.queue_edits(EditorEdits::take(self));
+
+        match handle.receive(self, host, true) {
             Receive::Available => {}
             Receive::Pending => {
-                on_pending(&mut threaded);
-                self.play_thread = Some(threaded);
+                defer_if_busy(&mut handle);
+                self.play_thread = Some(handle);
                 return true;
             }
             Receive::Stopped => return false,
         }
 
-        let edits = threaded
+        let edits = handle
             .queued_edits
             .take()
-            .expect("editor edits queued before worker control message");
-        let mut source = threaded
+            .expect("queued editor edits must exist prior to worker command");
+        let mut snap_source = handle
             .source
             .take()
-            .expect("snapshot source returned from prior publication");
+            .expect("snapshot source must be available when worker is idle");
 
-        let Ok(reply) = threaded.worker.submit(move |game, worker_host| {
-            edits.apply(game);
-            action(game, worker_host);
-            let ui = worker_host.hooks.capture_play_ui(game);
-            let frame = Publication::capture(game, &mut source, None, true, ui);
-            (frame, source)
-        }) else {
-            self.error(err_msg);
+        let submitted = handle.worker.submit(move |worker_game, worker_host| {
+            edits.apply(worker_game);
+            exec(worker_game, worker_host);
+            let ui_state = worker_host.hooks.capture_play_ui(worker_game);
+            let published = Publication::capture(worker_game, &mut snap_source, None, true, ui_state);
+            (published, snap_source)
+        });
+
+        let Ok(rx) = submitted else {
+            self.error(failure_msg);
             self.stop_play(host);
             return false;
         };
 
-        threaded.pending = Some(reply);
-        match threaded.receive(self, host, true) {
-            Receive::Available | Receive::Pending => {
-                self.play_thread = Some(threaded);
-                true
-            }
-            Receive::Stopped => false,
+        handle.pending = Some(rx);
+        if matches!(handle.receive(self, host, true), Receive::Stopped) {
+            false
+        } else {
+            self.play_thread = Some(handle);
+            true
         }
     }
 
     pub(super) fn show_worker_target(&mut self, target: PlayViewTarget, host: &mut dyn GameHost) {
-        self.run_worker_control(
+        self.dispatch_worker_command(
             host,
             "Play worker stopped before changing view target",
-            |threaded| threaded.pending_view_target = Some(target),
-            move |game, worker_host| game.show_play_target(target, worker_host),
+            |handle| handle.pending_view_target = Some(target),
+            move |worker_game, worker_host| worker_game.show_play_target(target, worker_host),
         );
     }
 
@@ -1349,27 +1386,26 @@ impl Game {
         if !self.can_add_play_client() {
             return false;
         }
-        self.run_worker_control(
+        self.dispatch_worker_command(
             host,
             "Play worker stopped before adding local client",
-            |threaded| {
-                threaded.pending_add_clients = threaded.pending_add_clients.saturating_add(1);
+            |handle| {
+                handle.pending_add_clients = handle.pending_add_clients.saturating_add(1);
             },
-            |game, worker_host| {
-                let _ = game.add_play_client(worker_host);
+            |worker_game, worker_host| {
+                let _ = worker_game.add_play_client(worker_host);
             },
         )
     }
 
     pub fn pending_play_view_target(&self) -> Option<PlayViewTarget> {
-        self.play_thread.as_ref().and_then(|t| t.pending_view_target)
+        self.play_thread.as_ref().and_then(|handle| handle.pending_view_target)
     }
 
     pub fn pending_play_add_clients(&self) -> usize {
         self.play_thread
             .as_ref()
-            .map(|t| usize::from(t.pending_add_clients))
-            .unwrap_or(0)
+            .map_or(0, |handle| usize::from(handle.pending_add_clients))
     }
 
     pub fn queue_play_side(

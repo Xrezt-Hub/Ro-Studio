@@ -40,13 +40,19 @@ pub enum AssetDownloadError {
 }
 
 impl AssetDownloadError {
+    /// Classifies a transport-level `ureq::Error` into either a retryable
+    /// transient error or a terminal download error.
     pub(crate) fn from_ureq(asset_id: u64, stage: &str, err: ureq::Error) -> Self {
-        let transient = crate::http::is_transient_ureq_error(&err);
-        let wrapped = Error(format!("asset {asset_id}: {stage}: {err}"));
-        if transient {
-            Self::Transient { status: 0, retry_after: None, error: wrapped }
+        let is_retryable = crate::http::is_transient_ureq_error(&err);
+        let detail = Error(format!("asset {asset_id}: {stage}: {err}"));
+        if is_retryable {
+            Self::Transient {
+                status: 0,
+                retry_after: None,
+                error: detail,
+            }
         } else {
-            Self::Other(wrapped)
+            Self::Other(detail)
         }
     }
 
@@ -55,15 +61,15 @@ impl AssetDownloadError {
         stage: &str,
         response: &ureq::http::Response<ureq::Body>,
     ) -> Option<Self> {
-        let status = response.status().as_u16();
-        if !crate::http::is_transient_status(status) {
+        let code = response.status().as_u16();
+        if !crate::http::is_transient_status(code) {
             return None;
         }
         let retry_after = response.headers().get("retry-after").cloned();
         Some(Self::Transient {
-            status,
+            status: code,
             retry_after,
-            error: Error(format!("asset {asset_id}: {stage} returned HTTP {status}")),
+            error: Error(format!("asset {asset_id}: {stage} returned HTTP {code}")),
         })
     }
 }
@@ -102,45 +108,69 @@ pub fn public_asset(asset_id: u64) -> Result<Vec<u8>> {
     public_asset_typed(asset_id).map_err(Error::from)
 }
 
-enum PublicAssetSource {
-    Locations(Vec<String>),
-    Bytes(Vec<u8>),
+/// Resolved target for an anonymous public asset lookup.
+enum ResolvedPublicAsset {
+    DirectBytes(Vec<u8>),
+    CdnCandidates(Vec<String>),
+}
+
+const PUBLIC_ASSET_MAX_BYTES: u64 = 256 << 20;
+
+fn current_place_context() -> Option<String> {
+    let id = crate::session::PLACE_CONTEXT.load(std::sync::atomic::Ordering::Relaxed);
+    (id != 0).then(|| id.to_string())
+}
+
+fn inflate_if_gzip(raw: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    if !raw.starts_with(&[0x1f, 0x8b]) {
+        return Ok(raw);
+    }
+    let mut inflated = Vec::new();
+    flate2::read::GzDecoder::new(&raw[..]).read_to_end(&mut inflated)?;
+    Ok(inflated)
 }
 
 /// Like [`public_asset`], with HTTP retry information for download scheduling.
 pub fn public_asset_typed(asset_id: u64) -> std::result::Result<Vec<u8>, AssetDownloadError> {
-    let a = agent();
-    match public_asset_source(&a, asset_id)? {
-        PublicAssetSource::Bytes(bytes) => Ok(bytes),
-        PublicAssetSource::Locations(locations) => {
-            let mut last_err = None;
-            for location in locations {
-                match download_location(&a, asset_id, &location) {
-                    Ok(bytes) => return Ok(bytes),
-                    Err(e) => last_err = Some(e),
+    let client = agent();
+    match resolve_public_asset(&client, asset_id)? {
+        ResolvedPublicAsset::DirectBytes(payload) => Ok(payload),
+        ResolvedPublicAsset::CdnCandidates(urls) => {
+            let mut last_failure: Option<AssetDownloadError> = None;
+            for cdn_url in urls {
+                match fetch_cdn_payload(&client, asset_id, &cdn_url) {
+                    Ok(payload) => return Ok(payload),
+                    Err(err) => last_failure = Some(err),
                 }
             }
-            Err(last_err.unwrap_or_else(|| {
-                Error(format!("asset {asset_id}: public asset delivery: no download location")).into()
+            Err(last_failure.unwrap_or_else(|| {
+                Error(format!(
+                    "asset {asset_id}: public asset delivery: no download location"
+                ))
+                .into()
             }))
         }
     }
 }
 
-/// The CDN URL(s) (or direct 200 OK bytes) of a public asset: the v1 redirect,
-/// else (an answer that is neither a redirect nor a refusal) the v2 descriptor's
-/// locations.
-fn public_asset_source(a: &ureq::Agent, asset_id: u64) -> std::result::Result<PublicAssetSource, AssetDownloadError> {
-    let url = format!("{PUBLIC_ASSET_V1_URL}?id={asset_id}");
-    let place = crate::session::PLACE_CONTEXT.load(std::sync::atomic::Ordering::Relaxed);
-    let mut r = crate::http::retry_idempotent(
+/// Queries asset delivery v1 (redirect or direct payload) and falls back to
+/// the v2 descriptor when v1 returns neither a redirect, a refusal, nor a
+/// direct non-JSON body.
+fn resolve_public_asset(
+    client: &ureq::Agent,
+    asset_id: u64,
+) -> std::result::Result<ResolvedPublicAsset, AssetDownloadError> {
+    let endpoint = format!("{PUBLIC_ASSET_V1_URL}?id={asset_id}");
+    let place_hdr = current_place_context();
+    let mut resp = crate::http::retry_idempotent(
         None,
         |_| {
-            let mut req = a.get(&url);
-            if place != 0 {
-                req = req.header("Roblox-Place-Id", &place.to_string());
+            let mut builder = client.get(&endpoint);
+            if let Some(ref place_id) = place_hdr {
+                builder = builder.header("Roblox-Place-Id", place_id);
             }
-            req.config()
+            builder
+                .config()
                 .max_redirects(0)
                 .max_redirects_will_error(false)
                 .build()
@@ -149,35 +179,48 @@ fn public_asset_source(a: &ureq::Agent, asset_id: u64) -> std::result::Result<Pu
         |_| None,
     )
     .map_err(|e| AssetDownloadError::from_ureq(asset_id, "public asset delivery", e))?;
-    if let Some(error) = AssetDownloadError::transient_response(asset_id, "public asset delivery", &r) {
-        return Err(error);
+
+    if let Some(transient) =
+        AssetDownloadError::transient_response(asset_id, "public asset delivery", &resp)
+    {
+        return Err(transient);
     }
-    if r.status().is_redirection() {
-        if let Some(location) = r.headers().get("location").and_then(|l| l.to_str().ok()) {
-            return Ok(PublicAssetSource::Locations(vec![location.to_string()]));
+
+    if resp.status().is_redirection() {
+        if let Some(target) = resp
+            .headers()
+            .get("location")
+            .and_then(|val| val.to_str().ok())
+            .filter(|u| !u.is_empty())
+        {
+            return Ok(ResolvedPublicAsset::CdnCandidates(vec![target.to_owned()]));
         }
     }
-    let ok_status = r.status().is_success();
-    let mut bytes = Vec::new();
-    let _ = r.body_mut().with_config().limit(256 << 20).reader().read_to_end(&mut bytes);
-    if bytes.starts_with(&[0x1f, 0x8b]) {
-        let mut out = Vec::new();
-        if flate2::read::GzDecoder::new(&bytes[..]).read_to_end(&mut out).is_ok() {
-            bytes = out;
-        }
-    }
-    if let Ok(text) = std::str::from_utf8(&bytes) {
-        if let Some(why) = refusal(text) {
+
+    let is_ok = resp.status().is_success();
+    let mut raw = Vec::new();
+    let _ = resp
+        .body_mut()
+        .with_config()
+        .limit(PUBLIC_ASSET_MAX_BYTES)
+        .reader()
+        .read_to_end(&mut raw);
+    let body = inflate_if_gzip(raw.clone()).unwrap_or(raw);
+
+    if let Ok(as_text) = std::str::from_utf8(&body) {
+        if let Some(reason) = refusal(as_text) {
             return Err(AssetDownloadError::Refused(Error(format!(
-                "asset {asset_id}: public asset delivery: {why}"
+                "asset {asset_id}: public asset delivery: {reason}"
             ))));
         }
     }
-    // Some regional mirrors/proxies serve the asset body directly on v1 with HTTP 200.
-    if ok_status && !bytes.is_empty() && !bytes.trim_ascii_start().starts_with(b"{") {
-        return Ok(PublicAssetSource::Bytes(bytes));
+
+    // Regional proxies may serve the raw asset payload directly on v1 with HTTP 200.
+    if is_ok && !body.is_empty() && !body.trim_ascii_start().starts_with(b"{") {
+        return Ok(ResolvedPublicAsset::DirectBytes(body));
     }
-    public_asset_locations_v2(a, asset_id).map(PublicAssetSource::Locations)
+
+    resolve_v2_cdn_urls(client, asset_id).map(ResolvedPublicAsset::CdnCandidates)
 }
 
 /// The message of a JSON `errors` answer (`{"errors":[{"code":11,"message":"…"}]}`).
@@ -189,105 +232,123 @@ fn refusal(text: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// All CDN locations from the v2 descriptor (`locations[*].location`).
-fn public_asset_locations_v2(a: &ureq::Agent, asset_id: u64) -> std::result::Result<Vec<String>, AssetDownloadError> {
-    let url = format!("{PUBLIC_ASSET_DELIVERY_URL}/{asset_id}");
-    let place = crate::session::PLACE_CONTEXT.load(std::sync::atomic::Ordering::Relaxed);
-    let (status, text, transient_err) = crate::http::retry_idempotent(
+/// Resolves all CDN URLs from the v2 asset delivery descriptor.
+fn resolve_v2_cdn_urls(
+    client: &ureq::Agent,
+    asset_id: u64,
+) -> std::result::Result<Vec<String>, AssetDownloadError> {
+    let endpoint = format!("{PUBLIC_ASSET_DELIVERY_URL}/{asset_id}");
+    let place_hdr = current_place_context();
+
+    let (http_code, body_text, maybe_transient) = crate::http::retry_idempotent(
         None,
         |_| {
-            let mut req = a.get(&url);
-            if place != 0 {
-                req = req.header("Roblox-Place-Id", &place.to_string());
+            let mut builder = client.get(&endpoint);
+            if let Some(ref place_id) = place_hdr {
+                builder = builder.header("Roblox-Place-Id", place_id);
             }
-            let mut r = req.call()?;
-            if let Some(error) = AssetDownloadError::transient_response(asset_id, "public asset delivery", &r) {
-                return Ok((r.status().as_u16(), String::new(), Some(error)));
+            let mut resp = builder.call()?;
+            if let Some(err) =
+                AssetDownloadError::transient_response(asset_id, "public asset delivery", &resp)
+            {
+                return Ok((resp.status().as_u16(), String::new(), Some(err)));
             }
-            let status = r.status().as_u16();
-            let text = r.body_mut().read_to_string()?;
-            Ok((status, text, None))
+            let code = resp.status().as_u16();
+            let text = resp.body_mut().read_to_string()?;
+            Ok((code, text, None))
         },
         |_| None,
     )
     .map_err(|e| AssetDownloadError::from_ureq(asset_id, "public asset delivery", e))?;
-    if let Some(error) = transient_err {
-        return Err(error);
+
+    if let Some(err) = maybe_transient {
+        return Err(err);
     }
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|_| {
+
+    let parsed: serde_json::Value = serde_json::from_str(&body_text).map_err(|_| {
         Error(format!(
-            "asset {asset_id}: public asset delivery returned HTTP {status}"
+            "asset {asset_id}: public asset delivery returned HTTP {http_code}"
         ))
     })?;
-    let locations: Vec<String> = v
-        .get("locations")
-        .and_then(|l| l.as_array())
-        .into_iter()
-        .flatten()
-        .filter_map(|l| l.get("location").and_then(|u| u.as_str()))
-        .filter(|u| !u.is_empty())
-        .map(str::to_string)
-        .collect();
-    if locations.is_empty() {
-        let why = v.pointer("/errors/0/message").and_then(|m| m.as_str());
-        // v2 answers 200 with the refusal in the body: naming that status
-        // only reads as a contradiction.
-        let http = if status == 200 { String::new() } else { format!(" (HTTP {status})") };
-        let error = Error(format!(
-            "asset {asset_id}: public asset delivery: {}{http}",
-            why.unwrap_or("no download location")
+
+    let mut urls = Vec::new();
+    if let Some(entries) = parsed.get("locations").and_then(|v| v.as_array()) {
+        for entry in entries {
+            if let Some(loc) = entry
+                .get("location")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                urls.push(loc.to_owned());
+            }
+        }
+    }
+
+    if urls.is_empty() {
+        let reason = parsed.pointer("/errors/0/message").and_then(|m| m.as_str());
+        let suffix = if http_code == 200 {
+            String::new()
+        } else {
+            format!(" (HTTP {http_code})")
+        };
+        let err = Error(format!(
+            "asset {asset_id}: public asset delivery: {}{suffix}",
+            reason.unwrap_or("no download location")
         ));
-        return Err(match why {
-            Some(_) => AssetDownloadError::Refused(error),
-            None => AssetDownloadError::Other(error),
+        return Err(if reason.is_some() {
+            AssetDownloadError::Refused(err)
+        } else {
+            AssetDownloadError::Other(err)
         });
     }
-    Ok(locations)
+
+    Ok(urls)
 }
 
-/// An asset's bytes from its CDN location; gzip bodies are inflated.
-fn download_location(a: &ureq::Agent, asset_id: u64, location: &str) -> std::result::Result<Vec<u8>, AssetDownloadError> {
-    let (status, bytes, transient_err) = crate::http::retry_idempotent(
+/// Downloads an asset body from a CDN URL with idempotent retry and gzip inflation.
+fn fetch_cdn_payload(
+    client: &ureq::Agent,
+    asset_id: u64,
+    cdn_url: &str,
+) -> std::result::Result<Vec<u8>, AssetDownloadError> {
+    let (http_code, payload, maybe_transient) = crate::http::retry_idempotent(
         None,
         |_| {
-            let mut r = a.get(location)
+            let mut resp = client
+                .get(cdn_url)
                 .header("Accept-Encoding", "gzip")
                 .call()?;
-            if let Some(error) = AssetDownloadError::transient_response(asset_id, "download", &r) {
-                return Ok((r.status().as_u16(), Vec::new(), Some(error)));
+            if let Some(err) = AssetDownloadError::transient_response(asset_id, "download", &resp) {
+                return Ok((resp.status().as_u16(), Vec::new(), Some(err)));
             }
-            let status = r.status().as_u16();
-            if !r.status().is_success() {
-                return Ok((status, Vec::new(), None));
+            let code = resp.status().as_u16();
+            if !resp.status().is_success() {
+                return Ok((code, Vec::new(), None));
             }
-            let mut bytes = Vec::new();
-            r.body_mut()
+            let mut raw = Vec::new();
+            resp.body_mut()
                 .with_config()
-                .limit(256 << 20)
+                .limit(PUBLIC_ASSET_MAX_BYTES)
                 .reader()
-                .read_to_end(&mut bytes)
+                .read_to_end(&mut raw)
                 .map_err(ureq::Error::Io)?;
-            if bytes.starts_with(&[0x1f, 0x8b]) {
-                let mut out = Vec::new();
-                flate2::read::GzDecoder::new(&bytes[..])
-                    .read_to_end(&mut out)
-                    .map_err(ureq::Error::Io)?;
-                bytes = out;
-            }
-            Ok((status, bytes, None))
+            let inflated = inflate_if_gzip(raw).map_err(ureq::Error::Io)?;
+            Ok((code, inflated, None))
         },
         |_| None,
     )
     .map_err(|e| AssetDownloadError::from_ureq(asset_id, "download", e))?;
-    if let Some(error) = transient_err {
-        return Err(error);
+
+    if let Some(err) = maybe_transient {
+        return Err(err);
     }
-    if !(200..300).contains(&status) {
+    if !(200..300).contains(&http_code) {
         return Err(Error(format!(
-            "asset {asset_id}: download returned HTTP {status}"
-        )).into());
+            "asset {asset_id}: download returned HTTP {http_code}"
+        ))
+        .into());
     }
-    Ok(bytes)
+    Ok(payload)
 }
 
 #[cfg(test)]
@@ -688,46 +749,55 @@ pub fn headshots(user_ids: &[u64]) -> Result<Vec<(u64, Vec<u8>)>> {
     if user_ids.is_empty() {
         return Ok(Vec::new());
     }
-    let agent = session::session_agent();
-    let ids: Vec<String> = user_ids.iter().map(|i| i.to_string()).collect();
-    let url = format!(
-        "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={}&size=150x150&format=Png&isCircular=false",
-        ids.join(",")
+    let client = session::session_agent();
+    let id_param = user_ids
+        .iter()
+        .map(u64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let batch_url = format!(
+        "https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={id_param}&size=150x150&format=Png&isCircular=false"
     );
-    let (_, text) = crate::http::retry_idempotent(
+    let (_, manifest_text) = crate::http::retry_idempotent(
         None,
         |_| {
-            let mut r = agent.get(&url).call()?;
-            let status = r.status().as_u16();
-            let text = r.body_mut().read_to_string()?;
-            Ok((status, text))
+            let mut resp = client.get(&batch_url).call()?;
+            let code = resp.status().as_u16();
+            let body = resp.body_mut().read_to_string()?;
+            Ok((code, body))
         },
-        |(status, _)| Some(*status),
+        |(code, _)| Some(*code),
     )?;
-    let v: serde_json::Value = serde_json::from_str(&text)?;
-    let mut out = Vec::new();
-    for t in v.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
-        let (Some(id), Some(img)) = (
-            t.get("targetId").and_then(|x| x.as_u64()),
-            t.get("imageUrl").and_then(|x| x.as_str()),
+    let parsed: serde_json::Value = serde_json::from_str(&manifest_text)?;
+    let mut images = Vec::new();
+    for entry in parsed
+        .get("data")
+        .and_then(|d| d.as_array())
+        .into_iter()
+        .flatten()
+    {
+        let (Some(uid), Some(img_url)) = (
+            entry.get("targetId").and_then(|x| x.as_u64()),
+            entry.get("imageUrl").and_then(|x| x.as_str()),
         ) else {
             continue;
         };
-        if let Ok((200, bytes)) = crate::http::retry_idempotent(
+        let fetched = crate::http::retry_idempotent(
             None,
             |_| {
-                let mut r = agent.get(img).call()?;
-                let status = r.status().as_u16();
-                if status != 200 {
-                    return Ok((status, Vec::new()));
+                let mut resp = client.get(img_url).call()?;
+                let code = resp.status().as_u16();
+                if code != 200 {
+                    return Ok((code, Vec::new()));
                 }
-                let bytes = r.body_mut().with_config().limit(4 << 20).read_to_vec()?;
-                Ok((status, bytes))
+                let png = resp.body_mut().with_config().limit(4 << 20).read_to_vec()?;
+                Ok((code, png))
             },
-            |(status, _)| Some(*status),
-        ) {
-            out.push((id, bytes));
+            |(code, _)| Some(*code),
+        );
+        if let Ok((200, png)) = fetched {
+            images.push((uid, png));
         }
     }
-    Ok(out)
+    Ok(images)
 }

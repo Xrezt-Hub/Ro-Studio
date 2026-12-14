@@ -127,198 +127,405 @@ pub fn call(lua: &Lua, class: &str, name: &str, this: Ref, args: &MultiValue) ->
     Some(r)
 }
 
-fn ray_sphere_hit(ray: &rostudio_core::math::Ray, center: glam::Vec3, radius: f32) -> Option<(f32, glam::Vec3)> {
-    let oc = ray.origin - center;
-    let b = oc.dot(ray.dir);
-    let c = oc.length_squared() - radius * radius;
-    let disc = b * b - c;
-    if disc < 0.0 {
-        return None;
-    }
-    let s = disc.sqrt();
-    let t = if -b - s >= 0.0 {
-        -b - s
-    } else if -b + s >= 0.0 {
-        -b + s
-    } else {
-        return None;
-    };
-    let n = (ray.at(t) - center).normalize_or(glam::Vec3::Y);
-    Some((t, n))
+#[derive(Clone, Copy)]
+struct SurfaceHit {
+    dist: f32,
+    normal: glam::Vec3,
 }
 
-fn ray_obb_hit(
-    ray: &rostudio_core::math::Ray,
-    xf: &rostudio_core::math::Xform,
-    size: glam::Vec3,
-) -> Option<(f32, glam::Vec3)> {
-    let inv = xf.rot.transpose();
-    let o = inv * (ray.origin - xf.pos);
-    let d = inv * ray.dir;
-    let half = size * 0.5;
-    let mut tmin = f32::NEG_INFINITY;
-    let mut tmax = f32::INFINITY;
-    let mut hit_axis = 0usize;
-    let mut hit_sign = 1.0f32;
-    for i in 0..3 {
-        if d[i].abs() < 1e-8 {
-            if o[i] < -half[i] || o[i] > half[i] {
-                return None;
-            }
-        } else {
-            let t1 = (-half[i] - o[i]) / d[i];
-            let t2 = (half[i] - o[i]) / d[i];
-            let (near, far, sign) = if t1 <= t2 { (t1, t2, -1.0) } else { (t2, t1, 1.0) };
-            if near > tmin {
-                tmin = near;
-                hit_axis = i;
-                hit_sign = sign;
-            }
-            tmax = tmax.min(far);
+impl SurfaceHit {
+    fn keep_closer(current: Option<Self>, candidate: Self, max_dist: f32) -> Option<Self> {
+        if candidate.dist < 0.0 || candidate.dist > max_dist {
+            return current;
+        }
+        match current {
+            Some(prev) if prev.dist <= candidate.dist => Some(prev),
+            _ => Some(candidate),
         }
     }
-    if tmax < tmin.max(0.0) {
-        return None;
-    }
-    let t = tmin.max(0.0);
-    let local_n = if tmin < 0.0 {
-        (-d).normalize_or(glam::Vec3::Y)
-    } else {
-        let mut n = glam::Vec3::ZERO;
-        n[hit_axis] = hit_sign;
-        n
-    };
-    Some((t, (xf.rot * local_n).normalize_or(glam::Vec3::Y)))
 }
 
-fn ray_cylinder_z_hit(
-    ray: &rostudio_core::math::Ray,
-    xf: &rostudio_core::math::Xform,
-    radius: f32,
-    inner_radius: f32,
-    height: f32,
-) -> Option<(f32, glam::Vec3)> {
-    if radius <= 1e-5 || inner_radius >= radius - 1e-5 {
+fn intersect_sphere(ray: &rostudio_core::math::Ray, center: glam::Vec3, radius: f32) -> Option<SurfaceHit> {
+    let delta = ray.origin - center;
+    let half_b = delta.dot(ray.dir);
+    let c = delta.length_squared() - radius * radius;
+    let discriminant = half_b * half_b - c;
+    if discriminant < 0.0 {
         return None;
     }
-    let inv = xf.rot.transpose();
-    let o = inv * (ray.origin - xf.pos);
-    let d = inv * ray.dir;
-    let hz = height * 0.5;
-    let mut best: Option<(f32, glam::Vec3)> = None;
+    let root = discriminant.sqrt();
+    let dist = {
+        let near = -half_b - root;
+        let far = -half_b + root;
+        if near >= 0.0 {
+            near
+        } else if far >= 0.0 {
+            far
+        } else {
+            return None;
+        }
+    };
+    let normal = (ray.at(dist) - center).normalize_or(glam::Vec3::Y);
+    Some(SurfaceHit { dist, normal })
+}
 
-    // Curved outer (and optional inner) lateral surface along local Z.
-    let a = d.x * d.x + d.y * d.y;
-    let b = 2.0 * (o.x * d.x + o.y * d.y);
-    if a > 1e-8 {
-        let mut test_wall = |rad: f32, normal_sign: f32| {
-            let c = o.x * o.x + o.y * o.y - rad * rad;
-            let disc = b * b - 4.0 * a * c;
-            if disc >= 0.0 {
-                let s = disc.sqrt();
-                for t in [(-b - s) / (2.0 * a), (-b + s) / (2.0 * a)] {
-                    if t >= 0.0 {
-                        let p = o + d * t;
-                        if p.z >= -hz && p.z <= hz {
-                            let ln = glam::Vec3::new(p.x, p.y, 0.0).normalize_or(glam::Vec3::X) * normal_sign;
-                            if best.is_none_or(|(bt, _)| t < bt) {
-                                best = Some((t, (xf.rot * ln).normalize_or(glam::Vec3::Y)));
-                            }
-                        }
-                    }
+fn intersect_oriented_box(
+    ray: &rostudio_core::math::Ray,
+    frame: &rostudio_core::math::Xform,
+    extents: glam::Vec3,
+) -> Option<SurfaceHit> {
+    let to_local = frame.rot.transpose();
+    let local_o = to_local * (ray.origin - frame.pos);
+    let local_d = to_local * ray.dir;
+    let half = extents * 0.5;
+
+    let mut t_enter = f32::NEG_INFINITY;
+    let mut t_exit = f32::INFINITY;
+    let mut enter_axis = 0usize;
+    let mut enter_sign = 1.0f32;
+
+    for axis in 0..3 {
+        let dir_comp = local_d[axis];
+        if dir_comp.abs() < 1e-8 {
+            if local_o[axis] < -half[axis] || local_o[axis] > half[axis] {
+                return None;
+            }
+            continue;
+        }
+        let inv_d = 1.0 / dir_comp;
+        let slab_lo = (-half[axis] - local_o[axis]) * inv_d;
+        let slab_hi = (half[axis] - local_o[axis]) * inv_d;
+        let (near_t, far_t, sign) = if slab_lo <= slab_hi {
+            (slab_lo, slab_hi, -1.0)
+        } else {
+            (slab_hi, slab_lo, 1.0)
+        };
+        if near_t > t_enter {
+            t_enter = near_t;
+            enter_axis = axis;
+            enter_sign = sign;
+        }
+        t_exit = t_exit.min(far_t);
+    }
+
+    let dist = t_enter.max(0.0);
+    if t_exit < dist {
+        return None;
+    }
+
+    let local_normal = if t_enter < 0.0 {
+        (-local_d).normalize_or(glam::Vec3::Y)
+    } else {
+        let mut n = glam::Vec3::ZERO;
+        n[enter_axis] = enter_sign;
+        n
+    };
+    Some(SurfaceHit {
+        dist,
+        normal: (frame.rot * local_normal).normalize_or(glam::Vec3::Y),
+    })
+}
+
+fn intersect_hollow_cylinder_z(
+    ray: &rostudio_core::math::Ray,
+    frame: &rostudio_core::math::Xform,
+    outer_radius: f32,
+    inner_radius: f32,
+    height: f32,
+) -> Option<SurfaceHit> {
+    if outer_radius <= 1e-5 || inner_radius >= outer_radius - 1e-5 {
+        return None;
+    }
+    let to_local = frame.rot.transpose();
+    let lo = to_local * (ray.origin - frame.pos);
+    let ld = to_local * ray.dir;
+    let half_h = height * 0.5;
+    let mut closest: Option<SurfaceHit> = None;
+
+    // Intersect outer wall (and inner bore if hollow) in the XY plane.
+    let quad_a = ld.x * ld.x + ld.y * ld.y;
+    let quad_b = 2.0 * (lo.x * ld.x + lo.y * ld.y);
+    if quad_a > 1e-8 {
+        let mut check_shell = |r_shell: f32, outward: f32| {
+            let quad_c = lo.x * lo.x + lo.y * lo.y - r_shell * r_shell;
+            let disc = quad_b * quad_b - 4.0 * quad_a * quad_c;
+            if disc < 0.0 {
+                return;
+            }
+            let sqrt_d = disc.sqrt();
+            let inv_2a = 0.5 / quad_a;
+            for t in [(-quad_b - sqrt_d) * inv_2a, (-quad_b + sqrt_d) * inv_2a] {
+                if t < 0.0 {
+                    continue;
+                }
+                let pt = lo + ld * t;
+                if pt.z >= -half_h && pt.z <= half_h {
+                    let radial = glam::Vec3::new(pt.x, pt.y, 0.0).normalize_or(glam::Vec3::X) * outward;
+                    let world_n = (frame.rot * radial).normalize_or(glam::Vec3::Y);
+                    closest = SurfaceHit::keep_closer(closest, SurfaceHit { dist: t, normal: world_n }, f32::INFINITY);
                 }
             }
         };
-        test_wall(radius, 1.0);
+        check_shell(outer_radius, 1.0);
         if inner_radius > 1e-4 {
-            test_wall(inner_radius, -1.0);
+            check_shell(inner_radius, -1.0);
         }
     }
 
-    // End caps at z = ±hz (annular when inner_radius > 0).
-    let r2_outer = radius * radius;
-    let r2_inner = inner_radius * inner_radius;
-    if d.z.abs() > 1e-8 {
-        for (cap_z, sign) in [(-hz, -1.0f32), (hz, 1.0f32)] {
-            let t = (cap_z - o.z) / d.z;
-            if t >= 0.0 {
-                let p = o + d * t;
-                let r2 = p.x * p.x + p.y * p.y;
-                if r2 <= r2_outer && r2 >= r2_inner && best.is_none_or(|(bt, _)| t < bt) {
-                    let ln = glam::Vec3::new(0.0, 0.0, sign);
-                    best = Some((t, (xf.rot * ln).normalize_or(glam::Vec3::Y)));
-                }
+    // Intersect top and bottom annular caps at z = ±half_h.
+    if ld.z.abs() > 1e-8 {
+        let outer_sq = outer_radius * outer_radius;
+        let inner_sq = inner_radius * inner_radius;
+        for (z_plane, z_sign) in [(-half_h, -1.0f32), (half_h, 1.0f32)] {
+            let t = (z_plane - lo.z) / ld.z;
+            if t < 0.0 {
+                continue;
+            }
+            let pt = lo + ld * t;
+            let r_sq = pt.x * pt.x + pt.y * pt.y;
+            if r_sq <= outer_sq && r_sq >= inner_sq {
+                let world_n = (frame.rot * glam::Vec3::new(0.0, 0.0, z_sign)).normalize_or(glam::Vec3::Y);
+                closest = SurfaceHit::keep_closer(closest, SurfaceHit { dist: t, normal: world_n }, f32::INFINITY);
             }
         }
     }
-    best
+
+    closest
 }
 
-fn resolve_gizmo_adornee(
+fn adornee_frame_and_extents(
     doc: &rostudio_core::doc::Document,
-    r: Ref,
+    adornment_ref: Ref,
     inst: &rbx_dom_weak::Instance,
 ) -> Option<(rostudio_core::math::Xform, glam::Vec3)> {
-    let target_ref = match doc.prop(r, "Adornee") {
+    let target = match doc.prop(adornment_ref, "Adornee") {
         Some(Variant::Ref(a)) if doc.exists(a) => Some(a),
         _ => {
-            let par = inst.parent();
-            doc.exists(par).then_some(par)
+            let parent = inst.parent();
+            doc.exists(parent).then_some(parent)
         }
     }?;
-    let target_cls = doc.class_of(target_ref)?;
-    if target_cls == "Terrain" {
-        return Some((
+    let cls = doc.class_of(target)?;
+    match cls.as_str() {
+        "Terrain" => Some((
             rostudio_core::math::Xform {
                 pos: glam::Vec3::ZERO,
                 rot: glam::Mat3::IDENTITY,
             },
             glam::Vec3::ZERO,
-        ));
-    }
-    if target_cls == "Bone" {
-        return Some((rostudio_core::attachment::world(doc, target_ref, true)?, glam::Vec3::ZERO));
-    }
-    if rostudio_core::doc::is_a(&target_cls, "Attachment") {
-        return Some((rostudio_core::attachment::world(doc, target_ref, false)?, glam::Vec3::ZERO));
-    }
-    if target_cls == "Model" {
-        let (mut lo, mut hi) = (glam::Vec3::splat(f32::MAX), glam::Vec3::splat(f32::MIN));
-        for sub in doc.subtree(target_ref) {
-            if doc.class_of(sub).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
-                if let (Some(Variant::CFrame(c)), Some(Variant::Vector3(s))) =
-                    (doc.prop(sub, "CFrame"), doc.prop(sub, "Size"))
+        )),
+        "Bone" => Some((rostudio_core::attachment::world(doc, target, true)?, glam::Vec3::ZERO)),
+        c if rostudio_core::doc::is_a(c, "Attachment") => {
+            Some((rostudio_core::attachment::world(doc, target, false)?, glam::Vec3::ZERO))
+        }
+        "Model" => {
+            let mut min_pt = glam::Vec3::splat(f32::MAX);
+            let mut max_pt = glam::Vec3::splat(f32::MIN);
+            for child in doc.subtree(target) {
+                if !doc.class_of(child).is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart")) {
+                    continue;
+                }
+                if let (Some(Variant::CFrame(cf)), Some(Variant::Vector3(sz))) =
+                    (doc.prop(child, "CFrame"), doc.prop(child, "Size"))
                 {
-                    let x = rostudio_core::math::Xform::from_cframe(&c);
-                    let sv = rostudio_core::math::v3(s);
-                    let e = x.rot.x_axis.abs() * sv.x * 0.5
-                        + x.rot.y_axis.abs() * sv.y * 0.5
-                        + x.rot.z_axis.abs() * sv.z * 0.5;
-                    lo = lo.min(x.pos - e);
-                    hi = hi.max(x.pos + e);
+                    let xf = rostudio_core::math::Xform::from_cframe(&cf);
+                    let size = rostudio_core::math::v3(sz);
+                    let half_ext = xf.rot.x_axis.abs() * (size.x * 0.5)
+                        + xf.rot.y_axis.abs() * (size.y * 0.5)
+                        + xf.rot.z_axis.abs() * (size.z * 0.5);
+                    min_pt = min_pt.min(xf.pos - half_ext);
+                    max_pt = max_pt.max(xf.pos + half_ext);
                 }
             }
+            if min_pt.x <= max_pt.x {
+                Some((
+                    rostudio_core::math::Xform {
+                        pos: (min_pt + max_pt) * 0.5,
+                        rot: glam::Mat3::IDENTITY,
+                    },
+                    max_pt - min_pt,
+                ))
+            } else {
+                None
+            }
         }
-        if lo.x <= hi.x {
-            return Some((
-                rostudio_core::math::Xform {
-                    pos: (lo + hi) * 0.5,
+        _ => {
+            let Variant::CFrame(cf) = doc.prop(target, "CFrame")? else {
+                return None;
+            };
+            let xf = rostudio_core::math::Xform::from_cframe(&cf);
+            let extents = match doc.prop(target, "Size") {
+                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
+                _ => glam::Vec3::ZERO,
+            };
+            Some((xf, extents))
+        }
+    }
+}
+
+fn read_scalar_prop(doc: &rostudio_core::doc::Document, r: Ref, key: &str, default: f32) -> f32 {
+    match doc.prop(r, key) {
+        Some(Variant::Float32(v)) => v,
+        Some(Variant::Float64(v)) => v as f32,
+        Some(Variant::Int32(v)) => v as f32,
+        _ => default,
+    }
+}
+
+fn is_gizmo_adornment_class(cls: &str) -> bool {
+    matches!(
+        cls,
+        "BoxHandleAdornment"
+            | "SphereHandleAdornment"
+            | "CylinderHandleAdornment"
+            | "ConeHandleAdornment"
+            | "LineHandleAdornment"
+            | "ImageHandleAdornment"
+            | "PyramidHandleAdornment"
+            | "Handles"
+            | "ArcHandles"
+    )
+}
+
+fn test_adornment_hit(
+    doc: &rostudio_core::doc::Document,
+    ray: &rostudio_core::math::Ray,
+    max_dist: f32,
+    r: Ref,
+    cls: &str,
+    ad_xf: &rostudio_core::math::Xform,
+    ad_size: glam::Vec3,
+) -> Option<SurfaceHit> {
+    match cls {
+        "Handles" => {
+            use rbx_dom_weak::types::Faces;
+            let faces = match doc.prop(r, "Faces") {
+                Some(Variant::Faces(f)) => f,
+                _ => Faces::all(),
+            };
+            let mut best = None;
+            for (flag, dir_local) in [
+                (Faces::RIGHT, glam::Vec3::X),
+                (Faces::LEFT, -glam::Vec3::X),
+                (Faces::TOP, glam::Vec3::Y),
+                (Faces::BOTTOM, -glam::Vec3::Y),
+                (Faces::BACK, glam::Vec3::Z),
+                (Faces::FRONT, -glam::Vec3::Z),
+            ] {
+                if !faces.contains(flag) {
+                    continue;
+                }
+                let offset = (dir_local * ad_size).abs().max_element() * 0.5 + 2.0;
+                if let Some(hit) = intersect_sphere(ray, ad_xf.apply(dir_local * offset), 0.55) {
+                    best = SurfaceHit::keep_closer(best, hit, max_dist);
+                }
+            }
+            best
+        }
+        "ArcHandles" => {
+            use rbx_dom_weak::types::Axes;
+            let ring_radius = (ad_size * 0.5).length() + 2.0;
+            let axes = match doc.prop(r, "Axes") {
+                Some(Variant::Axes(a)) => a,
+                _ => Axes::all(),
+            };
+            let mut best = None;
+            for (flag, axis_local) in [
+                (Axes::X, glam::Vec3::X),
+                (Axes::Y, glam::Vec3::Y),
+                (Axes::Z, glam::Vec3::Z),
+            ] {
+                if !axes.contains(flag) {
+                    continue;
+                }
+                let axis_world = (ad_xf.rot * axis_local).normalize_or(axis_local);
+                if let Some(dist) = ray.hit_plane(ad_xf.pos, axis_world) {
+                    let radial_err = ((ray.at(dist) - ad_xf.pos).length() - ring_radius).abs();
+                    if radial_err <= 0.35 {
+                        let normal = if axis_world.dot(ray.dir) > 0.0 {
+                            -axis_world
+                        } else {
+                            axis_world
+                        };
+                        best = SurfaceHit::keep_closer(best, SurfaceHit { dist, normal }, max_dist);
+                    }
+                }
+            }
+            best
+        }
+        _ => {
+            let rel_offset = match doc.prop(r, "SizeRelativeOffset") {
+                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
+                _ => glam::Vec3::ZERO,
+            };
+            let local_cf = match doc.prop(r, "CFrame") {
+                Some(Variant::CFrame(cf)) => rostudio_core::math::Xform::from_cframe(&cf),
+                _ => rostudio_core::math::Xform {
+                    pos: glam::Vec3::ZERO,
                     rot: glam::Mat3::IDENTITY,
                 },
-                hi - lo,
-            ));
+            };
+            let anchor = rostudio_core::math::Xform {
+                pos: ad_xf.apply(ad_size * rel_offset * 0.5),
+                rot: ad_xf.rot,
+            };
+            let world_frame = rostudio_core::math::cf_mul(&anchor, &local_cf);
+            match cls {
+                "BoxHandleAdornment" => {
+                    let sz = match doc.prop(r, "Size") {
+                        Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
+                        _ => glam::Vec3::ONE,
+                    };
+                    intersect_oriented_box(ray, &world_frame, sz)
+                }
+                "SphereHandleAdornment" => {
+                    let radius = read_scalar_prop(doc, r, "Radius", 1.0).max(0.01);
+                    intersect_sphere(ray, world_frame.pos, radius)
+                }
+                "CylinderHandleAdornment" => {
+                    let outer_r = read_scalar_prop(doc, r, "Radius", 1.0).max(0.01);
+                    let inner_r = read_scalar_prop(doc, r, "InnerRadius", 0.0).max(0.0);
+                    let height = read_scalar_prop(doc, r, "Height", 1.0).max(0.01);
+                    intersect_hollow_cylinder_z(ray, &world_frame, outer_r, inner_r, height)
+                }
+                "ConeHandleAdornment" => {
+                    let radius = read_scalar_prop(doc, r, "Radius", 1.0).max(0.01);
+                    let height = read_scalar_prop(doc, r, "Height", 2.0).max(0.01);
+                    let center = rostudio_core::math::Xform {
+                        pos: world_frame.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
+                        rot: world_frame.rot,
+                    };
+                    intersect_oriented_box(ray, &center, glam::Vec3::new(radius * 2.0, radius * 2.0, height))
+                }
+                "LineHandleAdornment" => {
+                    let length = read_scalar_prop(doc, r, "Length", 5.0).max(0.01);
+                    let thickness = (read_scalar_prop(doc, r, "Thickness", 1.0) * 0.05).max(0.15);
+                    let center = rostudio_core::math::Xform {
+                        pos: world_frame.apply(glam::Vec3::new(0.0, 0.0, -length * 0.5)),
+                        rot: world_frame.rot,
+                    };
+                    intersect_oriented_box(ray, &center, glam::Vec3::new(thickness, thickness, length))
+                }
+                "ImageHandleAdornment" => {
+                    let sz = match doc.prop(r, "Size") {
+                        Some(Variant::Vector2(v)) => glam::Vec3::new(v.x.max(0.01), v.y.max(0.01), 0.05),
+                        _ => glam::Vec3::new(1.0, 1.0, 0.05),
+                    };
+                    intersect_oriented_box(ray, &world_frame, sz)
+                }
+                "PyramidHandleAdornment" => {
+                    let size = read_scalar_prop(doc, r, "Size", 1.0).max(0.01);
+                    let height = read_scalar_prop(doc, r, "Height", 1.0).max(0.01);
+                    let center = rostudio_core::math::Xform {
+                        pos: world_frame.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
+                        rot: world_frame.rot,
+                    };
+                    intersect_oriented_box(ray, &center, glam::Vec3::new(size, size, height))
+                }
+                _ => None,
+            }
         }
-        return None;
     }
-    if let Some(Variant::CFrame(cf)) = doc.prop(target_ref, "CFrame") {
-        let ad_xf = rostudio_core::math::Xform::from_cframe(&cf);
-        let ad_size = match doc.prop(target_ref, "Size") {
-            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
-            _ => glam::Vec3::ZERO,
-        };
-        return Some((ad_xf, ad_size));
-    }
-    None
 }
 
 fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
@@ -329,220 +536,78 @@ fn gizmo_raycast(lua: &Lua, args: &MultiValue) -> mlua::Result<MultiValue> {
     let direction = opt_ud::<rostudio_engine::ltypes::LVector3>(&argv(args, 2))
         .map(|v| v.0)
         .ok_or_else(|| rt_err("Unable to cast value to Vector3"))?;
+
     let max_dist = direction.length();
-    if !max_dist.is_finite() || max_dist <= 1e-6 || !origin.is_finite() {
+    if !origin.is_finite() || !max_dist.is_finite() || max_dist <= 1e-6 {
         return ret1(Value::Nil);
     }
+
     let ray = rostudio_core::math::Ray {
         origin,
         dir: direction / max_dist,
     };
-    let params = rostudio_engine::ltypes::raycast_params(&argv(args, 3));
-    let (filter_refs, filter_include) = match &params {
-        Some(p) => (p.filter.iter().filter_map(opt_inst).collect::<Vec<_>>(), p.is_include()),
-        None => (Vec::new(), false),
-    };
+    let ray_params = rostudio_engine::ltypes::raycast_params(&argv(args, 3));
+    let filter_mode = ray_params.as_ref().map(|p| {
+        let refs: Vec<Ref> = p.filter.iter().filter_map(opt_inst).collect();
+        (refs, p.is_include())
+    });
 
-    let best: Option<(Ref, f32, glam::Vec3, String)> = {
+    let closest_match: Option<(Ref, SurfaceHit, String)> = {
         let w = world(lua)?;
         let doc = w.d();
         let root = doc.dom.root_ref();
-        let mut best: Option<(Ref, f32, glam::Vec3, String)> = None;
-        let num_prop = |r: Ref, key: &str, def: f32| match doc.prop(r, key) {
-            Some(Variant::Float32(x)) => x,
-            Some(Variant::Float64(x)) => x as f32,
-            Some(Variant::Int32(x)) => x as f32,
-            _ => def,
-        };
+        let mut best: Option<(Ref, SurfaceHit, String)> = None;
 
-        for container_name in ["CoreGui", "Workspace"] {
-            let Some(container) = doc.find_child(root, container_name) else {
+        for service_name in ["CoreGui", "Workspace"] {
+            let Some(container) = doc.find_child(root, service_name) else {
                 continue;
             };
-            let mut stack = vec![container];
-            while let Some(r) = stack.pop() {
-                let Some(inst) = doc.dom.get_by_ref(r) else { continue };
+            let mut worklist = vec![container];
+            while let Some(node) = worklist.pop() {
+                let Some(inst) = doc.dom.get_by_ref(node) else {
+                    continue;
+                };
                 let cls = inst.class.as_str();
-                if matches!(
-                    cls,
-                    "BoxHandleAdornment"
-                        | "SphereHandleAdornment"
-                        | "CylinderHandleAdornment"
-                        | "ConeHandleAdornment"
-                        | "LineHandleAdornment"
-                        | "ImageHandleAdornment"
-                        | "PyramidHandleAdornment"
-                        | "Handles"
-                        | "ArcHandles"
-                ) {
-                    let visible = !matches!(doc.prop(r, "Visible"), Some(Variant::Bool(false)));
-                    let allowed = if params.is_none() {
-                        true
-                    } else {
-                        let in_list = filter_refs.iter().any(|&f| r == f || doc.is_ancestor(f, r));
-                        if filter_include { in_list } else { !in_list }
+                if is_gizmo_adornment_class(cls) {
+                    let is_visible = !matches!(doc.prop(node, "Visible"), Some(Variant::Bool(false)));
+                    let passes_filter = match &filter_mode {
+                        None => true,
+                        Some((refs, include)) => {
+                            let matched = refs.iter().any(|&f| node == f || doc.is_ancestor(f, node));
+                            if *include { matched } else { !matched }
+                        }
                     };
-                    if visible && allowed {
-                        if let Some((ad_xf, ad_size)) = resolve_gizmo_adornee(doc, r, inst) {
-                            let hit: Option<(f32, glam::Vec3)> = match cls {
-                                "Handles" => {
-                                    let faces = match doc.prop(r, "Faces") {
-                                        Some(Variant::Faces(f)) => f,
-                                        _ => rbx_dom_weak::types::Faces::all(),
-                                    };
-                                    use rbx_dom_weak::types::Faces as F;
-                                    let mut hbest: Option<(f32, glam::Vec3)> = None;
-                                    for (flag, n) in [
-                                        (F::RIGHT, glam::Vec3::X),
-                                        (F::LEFT, -glam::Vec3::X),
-                                        (F::TOP, glam::Vec3::Y),
-                                        (F::BOTTOM, -glam::Vec3::Y),
-                                        (F::BACK, glam::Vec3::Z),
-                                        (F::FRONT, -glam::Vec3::Z),
-                                    ] {
-                                        if !faces.contains(flag) {
-                                            continue;
-                                        }
-                                        let out = (n * ad_size).abs().max_element() * 0.5 + 2.0;
-                                        if let Some((t, hn)) = ray_sphere_hit(&ray, ad_xf.apply(n * out), 0.55) {
-                                            if t <= max_dist && hbest.is_none_or(|(bt, _)| t < bt) {
-                                                hbest = Some((t, hn));
-                                            }
-                                        }
-                                    }
-                                    hbest
-                                }
-                                "ArcHandles" => {
-                                    let radius = (ad_size * 0.5).length() + 2.0;
-                                    let axes = match doc.prop(r, "Axes") {
-                                        Some(Variant::Axes(x)) => x,
-                                        _ => rbx_dom_weak::types::Axes::all(),
-                                    };
-                                    use rbx_dom_weak::types::Axes as A;
-                                    let mut hbest: Option<(f32, glam::Vec3)> = None;
-                                    for (flag, axis_local) in [
-                                        (A::X, glam::Vec3::X),
-                                        (A::Y, glam::Vec3::Y),
-                                        (A::Z, glam::Vec3::Z),
-                                    ] {
-                                        if !axes.contains(flag) {
-                                            continue;
-                                        }
-                                        let axis_w = (ad_xf.rot * axis_local).normalize_or(axis_local);
-                                        if let Some(t) = ray.hit_plane(ad_xf.pos, axis_w) {
-                                            if t <= max_dist {
-                                                let dist_r = (ray.at(t) - ad_xf.pos).length();
-                                                if (dist_r - radius).abs() <= 0.35
-                                                    && hbest.is_none_or(|(bt, _)| t < bt)
-                                                {
-                                                    let n = if axis_w.dot(ray.dir) > 0.0 { -axis_w } else { axis_w };
-                                                    hbest = Some((t, n));
-                                                }
-                                            }
-                                        }
-                                    }
-                                    hbest
-                                }
-                                _ => {
-                                    let rel = match doc.prop(r, "SizeRelativeOffset") {
-                                        Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
-                                        _ => glam::Vec3::ZERO,
-                                    };
-                                    let local = match doc.prop(r, "CFrame") {
-                                        Some(Variant::CFrame(lcf)) => rostudio_core::math::Xform::from_cframe(&lcf),
-                                        _ => rostudio_core::math::Xform {
-                                            pos: glam::Vec3::ZERO,
-                                            rot: glam::Mat3::IDENTITY,
-                                        },
-                                    };
-                                    let off_xf = rostudio_core::math::Xform {
-                                        pos: ad_xf.apply(ad_size * rel * 0.5),
-                                        rot: ad_xf.rot,
-                                    };
-                                    let base = rostudio_core::math::cf_mul(&off_xf, &local);
-                                    match cls {
-                                        "BoxHandleAdornment" => {
-                                            let sz = match doc.prop(r, "Size") {
-                                                Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
-                                                _ => glam::Vec3::ONE,
-                                            };
-                                            ray_obb_hit(&ray, &base, sz)
-                                        }
-                                        "SphereHandleAdornment" => {
-                                            let radius = num_prop(r, "Radius", 1.0).max(0.01);
-                                            ray_sphere_hit(&ray, base.pos, radius)
-                                        }
-                                        "CylinderHandleAdornment" => {
-                                            let radius = num_prop(r, "Radius", 1.0).max(0.01);
-                                            let inner_radius = num_prop(r, "InnerRadius", 0.0).max(0.0);
-                                            let height = num_prop(r, "Height", 1.0).max(0.01);
-                                            ray_cylinder_z_hit(&ray, &base, radius, inner_radius, height)
-                                        }
-                                        "ConeHandleAdornment" => {
-                                            let radius = num_prop(r, "Radius", 1.0).max(0.01);
-                                            let height = num_prop(r, "Height", 2.0).max(0.01);
-                                            let center_xf = rostudio_core::math::Xform {
-                                                pos: base.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
-                                                rot: base.rot,
-                                            };
-                                            ray_obb_hit(&ray, &center_xf, glam::Vec3::new(radius * 2.0, radius * 2.0, height))
-                                        }
-                                        "LineHandleAdornment" => {
-                                            let len = num_prop(r, "Length", 5.0).max(0.01);
-                                            let thick = (num_prop(r, "Thickness", 1.0) * 0.05).max(0.15);
-                                            let center_xf = rostudio_core::math::Xform {
-                                                pos: base.apply(glam::Vec3::new(0.0, 0.0, -len * 0.5)),
-                                                rot: base.rot,
-                                            };
-                                            ray_obb_hit(&ray, &center_xf, glam::Vec3::new(thick, thick, len))
-                                        }
-                                        "ImageHandleAdornment" => {
-                                            let sz = match doc.prop(r, "Size") {
-                                                Some(Variant::Vector2(v)) => glam::Vec3::new(v.x.max(0.01), v.y.max(0.01), 0.05),
-                                                _ => glam::Vec3::new(1.0, 1.0, 0.05),
-                                            };
-                                            ray_obb_hit(&ray, &base, sz)
-                                        }
-                                        "PyramidHandleAdornment" => {
-                                            let size = num_prop(r, "Size", 1.0).max(0.01);
-                                            let height = num_prop(r, "Height", 1.0).max(0.01);
-                                            let center_xf = rostudio_core::math::Xform {
-                                                pos: base.apply(glam::Vec3::new(0.0, 0.0, -height * 0.5)),
-                                                rot: base.rot,
-                                            };
-                                            ray_obb_hit(&ray, &center_xf, glam::Vec3::new(size, size, height))
-                                        }
-                                        _ => None,
-                                    }
-                                }
-                            };
-                            if let Some((t, normal)) = hit {
-                                if t >= 0.0 && t <= max_dist && best.as_ref().is_none_or(|b| t < b.1) {
-                                    best = Some((r, t, normal, inst.name.clone()));
+                    if is_visible && passes_filter {
+                        if let Some((ad_xf, ad_size)) = adornee_frame_and_extents(doc, node, inst) {
+                            if let Some(hit) = test_adornment_hit(doc, &ray, max_dist, node, cls, &ad_xf, ad_size) {
+                                if hit.dist >= 0.0
+                                    && hit.dist <= max_dist
+                                    && best.as_ref().is_none_or(|(_, prev, _)| hit.dist < prev.dist)
+                                {
+                                    best = Some((node, hit, inst.name.clone()));
                                 }
                             }
                         }
                     }
                 }
-                stack.extend_from_slice(inst.children());
+                worklist.extend_from_slice(inst.children());
             }
         }
         best
     };
 
-    let Some((hit_ref, hit_dist, hit_normal, name)) = best else {
+    let Some((hit_ref, hit, name)) = closest_match else {
         return ret1(Value::Nil);
     };
-    let material = rostudio_engine::ltypes::LEnumItem::from_name("Material", "Plastic");
-    let res = rostudio_engine::ltypes::LRaycastResult {
+    let result = rostudio_engine::ltypes::LRaycastResult {
         instance: inst_value(lua, hit_ref)?,
         name,
-        position: ray.at(hit_dist),
-        normal: hit_normal,
-        distance: hit_dist,
-        material,
+        position: ray.at(hit.dist),
+        normal: hit.normal,
+        distance: hit.dist,
+        material: rostudio_engine::ltypes::LEnumItem::from_name("Material", "Plastic"),
     };
-    ret1(Value::UserData(lua.create_userdata(res)?))
+    ret1(Value::UserData(lua.create_userdata(result)?))
 }
 
 /// PluginManager(): the DataModel's PluginManagerInterface (made on first

@@ -498,13 +498,25 @@ end
 local ACP = {}
 function ACP.RegisterAnimationClip(self, clip) return provider_reg(self, clip, false) end
 function ACP.RegisterActiveAnimationClip(self, clip) return provider_reg(self, clip, true) end
+-- Parses a numeric Roblox asset ID from plain numbers, rbxassetid:// URIs,
+-- or HTTP asset URLs carrying an `id=` query parameter.
+local function parse_numeric_asset_id(raw)
+    local direct = string.match(raw, "^%s*(%d+)%s*$")
+    if direct then return tonumber(direct) end
+    local from_scheme = string.match(raw, "://(%d+)")
+    if from_scheme then return tonumber(from_scheme) end
+    local from_query = string.match(string.lower(raw), "[?&]id=(%d+)")
+    if from_query then return tonumber(from_query) end
+    return tonumber(string.match(raw, "(%d+)%s*$") or string.match(raw, "(%d+)"))
+end
+
 -- The clip behind an AnimationId: a registered one as it is, an asset
 -- through InsertService (Studio: "Animation failed to load, assetId: …").
 function ACP.GetAnimationClipAsync(self, id)
     id = tostring(id)
     local clip = __rs_anim_registered(id)
     if clip then return clip end
-    local n = tonumber(string.match(id, "://(%d+)") or string.match(id, "[?&][iI][dD]=(%d+)") or string.match(id, "(%d+)"))
+    local n = parse_numeric_asset_id(id)
     local fail = "Animation failed to load, assetId: https://assetdelivery.roblox.com/v1/asset?id=" .. tostring(n or id) .. "&serverplaceid=0"
     if not n then error(fail, 0) end
     local state = __rs_asset_ready(n)
@@ -542,7 +554,14 @@ function ACP.GetAnimationsAsync(self, user)
     end)
 end
 ACP.GetAnimations = ACP.GetAnimationsAsync
-local KSP = { GetAnimationsAsync = ACP.GetAnimationsAsync, GetAnimations = ACP.GetAnimationsAsync, GetKeyframeSequenceAsync = ACP.GetAnimationClipAsync }
+local KSP = {
+    GetAnimations = ACP.GetAnimationsAsync,
+    GetAnimationsAsync = ACP.GetAnimationsAsync,
+}
+-- Legacy KeyframeSequenceProvider loader delegates to AnimationClipProvider.
+function KSP.GetKeyframeSequenceAsync(self, asset_id)
+    return ACP.GetAnimationClipAsync(self, asset_id)
+end
 
 ------------------------------------------------------------- Animator
 local ANIM = {}
@@ -980,8 +999,15 @@ end
 
 -- Yielding members go straight into __rs_lua_methods (anim.rs LUA_METHODS),
 -- dispatched here by class.
-local YIELDING = { "PlayEmote", "PlayEmoteAsync", "ApplyAvatarRulesAsync", "GetAnimationClipAsync",
-    "GetKeyframeSequenceAsync", "GetAnimations", "GetAnimationsAsync" }
+local YIELDING = {
+    "PlayEmote",
+    "PlayEmoteAsync",
+    "ApplyAvatarRulesAsync",
+    "GetAnimationClipAsync",
+    "GetAnimations",
+    "GetAnimationsAsync",
+    "GetKeyframeSequenceAsync",
+}
 for _, name in YIELDING do
     local prev = __rs_lua_methods[name]
     __rs_lua_methods[name] = function(self, ...)

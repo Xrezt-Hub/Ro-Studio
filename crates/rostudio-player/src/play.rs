@@ -647,105 +647,106 @@ impl PlaySession {
         self.other_doc.as_ref().map(|d| d.id)
     }
 
-    /// Swaps the currently checked-out client (`loaded_client`) back into
-    /// `self.clients[loaded_client]` and checks out `self.clients[target]`
-    /// into `PlaySession`'s top-level fields.
-    /// Precondition: the server doc is in `Game::doc` (`server_front()`).
+    fn stash_active_client(&mut self) -> Option<PlayClient> {
+        let runtime = self.client.take()?;
+        Some(PlayClient {
+            runtime,
+            doc: self.other_doc.take(),
+            map: std::mem::take(&mut self.map),
+            player: std::mem::replace(&mut self.player, Ref::none()),
+            character: self.character.take(),
+            initial_spawn_frames: self.initial_spawn_frames.take(),
+            respawn_at: self.respawn_at.take(),
+            character_client_pending: self.character_client_pending.take(),
+            handover: std::mem::take(&mut self.handover),
+            spawns: std::mem::replace(&mut self.spawns, 0),
+            client_joints: std::mem::take(&mut self.client_joints),
+            client_sim: std::mem::take(&mut self.client_sim),
+            client_touches: std::mem::take(&mut self.client_touches),
+            own_client: std::mem::take(&mut self.own_client),
+            vehicle_engine_active: self.vehicle_engine_active.take(),
+            mouse_behavior: std::mem::replace(&mut self.mouse_behavior, 0),
+            mouse_icon: std::mem::replace(&mut self.mouse_icon, true),
+            cursor_image: self.cursor_image.take(),
+            camera_relative: std::mem::replace(&mut self.camera_relative, false),
+            game: std::mem::take(&mut self.game),
+        })
+    }
+
+    fn mount_client(&mut self, slot: PlayClient) {
+        self.client = Some(slot.runtime);
+        self.other_doc = slot.doc;
+        self.map = slot.map;
+        self.player = slot.player;
+        self.character = slot.character;
+        self.initial_spawn_frames = slot.initial_spawn_frames;
+        self.respawn_at = slot.respawn_at;
+        self.character_client_pending = slot.character_client_pending;
+        self.handover = slot.handover;
+        self.spawns = slot.spawns;
+        self.client_joints = slot.client_joints;
+        self.client_sim = slot.client_sim;
+        self.client_touches = slot.client_touches;
+        self.own_client = slot.own_client;
+        self.vehicle_engine_active = slot.vehicle_engine_active;
+        self.mouse_behavior = slot.mouse_behavior;
+        self.mouse_icon = slot.mouse_icon;
+        self.cursor_image = slot.cursor_image;
+        self.camera_relative = slot.camera_relative;
+        self.game = slot.game;
+    }
+
+    /// Checks out client slot `target` into `PlaySession`'s active fields,
+    /// parking the previously loaded client back into `self.clients`.
+    /// Requires the server document to currently be in `Game::doc`.
     pub(crate) fn swap_loaded_client(&mut self, target: usize) {
         if target == self.loaded_client || target >= self.clients.len() {
             return;
         }
-        let Some(incoming) = self.clients[target].take() else {
+        let Some(next_slot) = self.clients[target].take() else {
             return;
         };
-        if let Some(outgoing_runtime) = self.client.take() {
-            let outgoing = PlayClient {
-                runtime: outgoing_runtime,
-                doc: self.other_doc.take(),
-                map: std::mem::take(&mut self.map),
-                player: std::mem::replace(&mut self.player, Ref::none()),
-                character: self.character.take(),
-                initial_spawn_frames: self.initial_spawn_frames.take(),
-                respawn_at: self.respawn_at.take(),
-                character_client_pending: self.character_client_pending.take(),
-                handover: std::mem::take(&mut self.handover),
-                spawns: std::mem::replace(&mut self.spawns, 0),
-                client_joints: std::mem::take(&mut self.client_joints),
-                client_sim: std::mem::take(&mut self.client_sim),
-                client_touches: std::mem::take(&mut self.client_touches),
-                own_client: std::mem::take(&mut self.own_client),
-                vehicle_engine_active: self.vehicle_engine_active.take(),
-                mouse_behavior: std::mem::replace(&mut self.mouse_behavior, 0),
-                mouse_icon: std::mem::replace(&mut self.mouse_icon, true),
-                cursor_image: self.cursor_image.take(),
-                camera_relative: std::mem::replace(&mut self.camera_relative, false),
-                game: std::mem::take(&mut self.game),
-            };
-            self.clients[self.loaded_client] = Some(outgoing);
+        if let Some(prev_slot) = self.stash_active_client() {
+            self.clients[self.loaded_client] = Some(prev_slot);
         }
-        self.client = Some(incoming.runtime);
-        self.other_doc = incoming.doc;
-        self.map = incoming.map;
-        self.player = incoming.player;
-        self.character = incoming.character;
-        self.initial_spawn_frames = incoming.initial_spawn_frames;
-        self.respawn_at = incoming.respawn_at;
-        self.character_client_pending = incoming.character_client_pending;
-        self.handover = incoming.handover;
-        self.spawns = incoming.spawns;
-        self.client_joints = incoming.client_joints;
-        self.client_sim = incoming.client_sim;
-        self.client_touches = incoming.client_touches;
-        self.own_client = incoming.own_client;
-        self.vehicle_engine_active = incoming.vehicle_engine_active;
-        self.mouse_behavior = incoming.mouse_behavior;
-        self.mouse_icon = incoming.mouse_icon;
-        self.cursor_image = incoming.cursor_image;
-        self.camera_relative = incoming.camera_relative;
-        self.game = incoming.game;
+        self.mount_client(next_slot);
         self.loaded_client = target;
     }
 
-    /// Returns all player character models across all clients (loaded + stored).
-    pub(crate) fn all_character_models(&self) -> Vec<Ref> {
-        let mut out = Vec::with_capacity(self.client_count.max(1));
-        if let Some(c) = &self.character {
-            out.push(c.model);
-        }
-        for c in self.clients.iter().flatten() {
-            if let Some(ch) = &c.character {
-                out.push(ch.model);
-            }
-        }
-        out
-    }
-
-    /// Returns all non-dead player character models across all clients.
-    pub(crate) fn live_character_models(&self) -> Vec<Ref> {
-        let mut out = Vec::with_capacity(self.client_count.max(1));
-        if let Some(c) = &self.character {
-            if !c.dead {
-                out.push(c.model);
-            }
-        }
-        for c in self.clients.iter().flatten() {
-            if let Some(ch) = &c.character {
-                if !ch.dead {
-                    out.push(ch.model);
+    fn collect_character_models(&self, alive_only: bool) -> Vec<Ref> {
+        let mut models = Vec::with_capacity(self.client_count.max(1));
+        let mut consider = |ch: Option<&Character>| {
+            if let Some(character) = ch {
+                if !alive_only || !character.dead {
+                    models.push(character.model);
                 }
             }
+        };
+        consider(self.character.as_ref());
+        for parked in self.clients.iter().flatten() {
+            consider(parked.character.as_ref());
         }
-        out
+        models
     }
 
-    /// Writes a server-space rig pose to every client's DataModel.
+    /// Collects every player character model across the loaded and parked clients.
+    pub(crate) fn all_character_models(&self) -> Vec<Ref> {
+        self.collect_character_models(false)
+    }
+
+    /// Collects all alive player character models across the loaded and parked clients.
+    pub(crate) fn live_character_models(&self) -> Vec<Ref> {
+        self.collect_character_models(true)
+    }
+
+    /// Applies a solved server-space rig pose into every client DataModel.
     pub(crate) fn write_pose_all_clients(&mut self, pose: &[(Ref, Xform)]) {
-        if let Some(cdoc) = self.other_doc.as_mut() {
-            rig::write_pose(cdoc, pose, Some(&self.map.s2c));
+        if let Some(active_doc) = self.other_doc.as_mut() {
+            rig::write_pose(active_doc, pose, Some(&self.map.s2c));
         }
-        for c in self.clients.iter_mut().flatten() {
-            if let Some(cdoc) = c.doc.as_mut() {
-                rig::write_pose(cdoc, pose, Some(&c.map.s2c));
+        for parked in self.clients.iter_mut().flatten() {
+            if let Some(client_doc) = parked.doc.as_mut() {
+                rig::write_pose(client_doc, pose, Some(&parked.map.s2c));
             }
         }
     }
@@ -916,109 +917,98 @@ impl Game {
         self.server_front();
     }
 
-    /// Returns the currently active playtest view target (`Server` or `Client(index)`).
+    /// Active playtest view target (`Server` or `Client(index)`), if a session is running.
     pub fn play_view_target(&self) -> Option<PlayViewTarget> {
-        self.play.as_ref().map(|session| session.active_view)
+        self.play.as_ref().map(|s| s.active_view)
     }
 
-    /// Returns the number of simulated local clients in the active Play session.
+    /// Number of simulated local clients in the active Play session.
     pub fn play_client_count(&self) -> usize {
-        self.play.as_ref().map(|session| session.client_count).unwrap_or(0)
+        self.play.as_ref().map_or(0, |s| s.client_count)
     }
 
-    /// Returns true when the active Play session runs with `Workspace.AuthorityMode == Server`.
+    /// True when the active session runs under `Workspace.AuthorityMode == Server`.
     pub fn play_server_authority(&self) -> bool {
-        self.play.as_ref().is_some_and(|session| session.server_authority)
+        self.play.as_ref().is_some_and(|s| s.server_authority)
     }
 
-    /// Returns true when another simulated local client can be spawned into the active Play session.
+    /// True when another simulated local client can be added to the running Play session.
     pub fn can_add_play_client(&self) -> bool {
-        self.play.as_ref().is_some_and(|session| {
-            session.mode == RunMode::Play
-                && session.client_count > 0
-                && session.client_count + self.pending_play_add_clients() < MAX_LOCAL_CLIENTS
+        self.play.as_ref().is_some_and(|s| {
+            s.mode == RunMode::Play
+                && s.client_count > 0
+                && s.client_count + self.pending_play_add_clients() < MAX_LOCAL_CLIENTS
         })
     }
 
-    /// Spawns a new simulated local client into a running Play / Server & Clients session,
-    /// initializing its replicated `DataModel`, `Player`, `PlayerAdded` signal, `PlayerScripts`,
-    /// and deferred character spawn.
+    /// Dynamically joins an additional simulated local client to a running Play session.
     pub fn add_play_client(&mut self, host: &mut dyn GameHost) -> bool {
         if self.play_thread.is_some() {
             return self.add_worker_client(host);
         }
-        let Some((prev_loaded_idx, client_idx)) = self.play.as_ref().and_then(|session| {
-            if session.mode == RunMode::Play
-                && !session.clients.is_empty()
-                && session.clients.len() < MAX_LOCAL_CLIENTS
-            {
-                Some((session.loaded_client, session.clients.len()))
-            } else {
-                None
-            }
+
+        let Some((restore_idx, new_idx)) = self.play.as_ref().and_then(|s| {
+            let can_spawn = s.mode == RunMode::Play
+                && !s.clients.is_empty()
+                && s.clients.len() < MAX_LOCAL_CLIENTS;
+            can_spawn.then_some((s.loaded_client, s.clients.len()))
         }) else {
             return false;
         };
 
-        let total_clients = client_idx + 1;
+        let new_total = new_idx + 1;
         self.server_front();
         self.replicate_now();
 
         let signal_mode = SignalMode::of(&self.doc);
-        let shared_groups = self
+        let (groups_shared, arrival_shared) = self
             .play
             .as_ref()
             .and_then(|s| s.server.as_ref())
             .and_then(|sv| sv.world.as_ref())
-            .map(|w| w.groups.clone());
-        let shared_arrival = self
-            .play
-            .as_ref()
-            .and_then(|s| s.server.as_ref())
-            .and_then(|sv| sv.world.as_ref())
-            .and_then(|w| w.teleport_arrival.clone());
-        let place_title = {
-            let raw = self
-                .play
+            .map(|w| (Some(w.groups.clone()), w.teleport_arrival.clone()))
+            .unwrap_or((None, None));
+
+        let base_title = strip_play_title_suffix(
+            self.play
                 .as_ref()
                 .and_then(|s| s.saved_doc.as_ref())
-                .map(|d| d.title.as_str())
-                .unwrap_or(self.doc.title.as_str());
-            strip_play_title_suffix(raw).to_owned()
-        };
+                .map_or(self.doc.title.as_str(), |d| d.title.as_str()),
+        )
+        .to_owned();
 
-        let mut client_rt = match new_side_seeded(
+        let mut runtime = match new_side_seeded(
             RunMode::Play,
             Side::Client,
             true,
             signal_mode,
-            2 + client_idx as u64,
+            2 + new_idx as u64,
         ) {
             Ok(rt) => rt,
             Err(err) => {
                 self.shown_front();
-                self.error(format!("Could not start client {} runtime: {err}", client_idx + 1));
+                self.error(format!("Failed to initialize client {} runtime: {err}", new_idx + 1));
                 return false;
             }
         };
-        if let Some(world) = client_rt.world.as_mut() {
-            if let Some(groups) = shared_groups {
+        if let Some(world) = runtime.world.as_mut() {
+            if let Some(groups) = groups_shared {
                 world.groups = groups;
             }
-            world.teleport_arrival = shared_arrival;
+            world.teleport_arrival = arrival_shared;
             world.avatar = self.account.avatar().cloned();
         }
 
-        let client_title = format!("{place_title} (Play: Client {})", client_idx + 1);
-        let (mut client_doc, client_map) = replicate::initial_client(&self.doc, client_title);
+        let doc_title = format!("{base_title} (Play: Client {})", new_idx + 1);
+        let (mut client_doc, rep_map) = replicate::initial_client(&self.doc, doc_title);
         let _ = rostudio_core::doc::workspace_server_authority(&client_doc);
         let core_scripts = prepare_client_core_scripts(&mut client_doc);
 
         if let Some(session) = self.play.as_mut() {
             session.clients.push(Some(PlayClient {
-                runtime: client_rt,
+                runtime,
                 doc: Some(client_doc),
-                map: client_map,
+                map: rep_map,
                 player: Ref::none(),
                 character: None,
                 initial_spawn_frames: None,
@@ -1038,55 +1028,52 @@ impl Game {
                 game: Default::default(),
             }));
             session.client_count = session.clients.len();
-            session.swap_loaded_client(client_idx);
+            session.swap_loaded_client(new_idx);
         }
 
         self.with_side(Side::Client, |rt, _, _| {
             if let Err(err) = rt.bind_globals() {
                 if let Some(mut world) = rt.world_mut() {
-                    world
-                        .output
-                        .push((Level::Error, rostudio_engine::runtime::describe_error(&err)));
+                    world.output.push((
+                        Level::Error,
+                        rostudio_engine::runtime::describe_error(&err),
+                    ));
                 }
             }
+            host.load_plugins(rt);
         });
-        self.with_side(Side::Client, |rt, _, _| host.load_plugins(rt));
 
-        self.create_player_for(client_idx, total_clients);
+        self.create_player_for(new_idx, new_total);
         if self.play.as_ref().is_some_and(|s| s.map.streaming()) {
-            let (spawn_pos, _) = self.character_spawn_point();
+            let (spawn_origin, _) = self.character_spawn_point();
             if let Some(session) = self.play.as_mut() {
-                session.map.set_streaming_spawn(spawn_pos);
+                session.map.set_streaming_spawn(spawn_origin);
             }
         }
 
-        let player_ref = self
-            .play
-            .as_ref()
-            .map(|session| session.player)
-            .unwrap_or_else(Ref::none);
-        let player_scripts: Vec<Ref> = ["Backpack", "PlayerGui"]
-            .iter()
-            .filter_map(|container| self.doc.find_child(player_ref, container))
+        let player_ref = self.play.as_ref().map_or_else(Ref::none, |s| s.player);
+        let starter_scripts: Vec<Ref> = ["Backpack", "PlayerGui"]
+            .into_iter()
+            .filter_map(|name| self.doc.find_child(player_ref, name))
             .flat_map(|folder| self.server_scripts(Some(folder)))
             .collect();
 
-        // Ensure all clients receive the new Player hierarchy before PlayerAdded fires.
+        // Flush the newly created Player hierarchy to all peers before firing PlayerAdded.
         self.replicate_now();
 
-        let players_service = self.doc.find_child(self.doc.dom.root_ref(), "Players");
-        let player_descendants: Vec<Ref> = self
+        let players_svc = self.doc.find_child(self.doc.dom.root_ref(), "Players");
+        let subtree_refs: Vec<Ref> = self
             .doc
             .dom
             .descendants_of(player_ref)
             .map(|inst| inst.referent())
             .collect();
         self.with_side(Side::Server, |rt, _, _| {
-            if let Some(players) = players_service {
+            if let Some(players) = players_svc {
                 rt.fire(players, "PlayerAdded", vec![rt.inst(player_ref)]);
-                rt.notify_parent(player_ref, Ref::none(), players, player_descendants);
+                rt.notify_parent(player_ref, Ref::none(), players, subtree_refs);
             }
-            for script_ref in player_scripts {
+            for script_ref in starter_scripts {
                 rt.start_collected(script_ref);
             }
             rt.dispatch();
@@ -1102,12 +1089,12 @@ impl Game {
         }
 
         if let Some(session) = self.play.as_mut() {
-            session.swap_loaded_client(prev_loaded_idx);
+            session.swap_loaded_client(restore_idx);
         }
         self.shown_front();
         self.info(format!(
-            "Added local client Player{} ({total_clients} clients active)",
-            client_idx + 1
+            "Added local client Player{} ({new_total} clients active)",
+            new_idx + 1
         ));
         true
     }
@@ -1118,12 +1105,14 @@ impl Game {
             self.show_worker_target(target, host);
             return;
         }
-        let Some(session) = self.play.as_ref() else { return };
+        let Some(session) = self.play.as_ref() else {
+            return;
+        };
         if session.active_view == target {
             return;
         }
         if let PlayViewTarget::Client(idx) = target {
-            if session.clients.is_empty() || idx >= session.clients.len() {
+            if idx >= session.clients.len() {
                 return;
             }
         }
@@ -1150,19 +1139,19 @@ impl Game {
         self.draw_cache = Default::default();
         self.vf_scene = rostudio_render::scene::Scene::viewport_frames();
         self.vf_draw_cache = Default::default();
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.clear_items();
+        if let Some(gpu_renderer) = self.renderer.as_mut() {
+            gpu_renderer.clear_items();
         }
         self.gui.on_document_changed();
         host.document_changed(&self.doc);
     }
 
-    /// Switches the viewport between the Server DataModel and the currently active Client DataModel.
+    /// Switches the viewport between Server and the currently selected Client.
     pub fn show_play_side(&mut self, side: Side, host: &mut dyn GameHost) {
         let target = match side {
             Side::Server => PlayViewTarget::Server,
             Side::Client => PlayViewTarget::Client(
-                self.play.as_ref().map(|session| session.active_client).unwrap_or(0),
+                self.play.as_ref().map_or(0, |s| s.active_client),
             ),
         };
         self.show_play_target(target, host);
@@ -3258,15 +3247,15 @@ impl Game {
 
     /// StarterPlayer.StarterCharacter (a Model holding a Humanoid) and its
     /// rig type (UpperTorso = R15).
-    /// The controller's view of character model `m` standing at `start`
-    /// (capsule centre) facing `yaw`: a fresh spawn's or an adopted rig's.
-    fn character_at(&self, m: Ref, rig_type: RigType, humanoid: Ref, start: Vec3, yaw: f32) -> Character {
-        let rig = Rig::read(&self.doc, m);
-        let root_lift =
-            rig::root_height(&self.doc, m)
-                - (mech::CHARACTER_HALF_HEIGHT + mech::CHARACTER_RADIUS + mech::CHARACTER_HOVER);
+    /// Builds a `Character` controller record for `model` anchored at `start`
+    /// facing `yaw`.
+    fn character_at(&self, model: Ref, rig_type: RigType, humanoid: Ref, start: Vec3, yaw: f32) -> Character {
+        let rig = Rig::read(&self.doc, model);
+        let root_lift = rig::root_height(&self.doc, model)
+            - (mech::CHARACTER_HALF_HEIGHT + mech::CHARACTER_RADIUS + mech::CHARACTER_HOVER);
+        let shape = hum_shape(&self.doc, model, root_lift);
         Character {
-            model: m,
+            model,
             accessories_seen: usize::MAX,
             floor_material: 0,
             humanoid,
@@ -3276,7 +3265,6 @@ impl Game {
                 pos: start,
                 vel_y: 0.0,
                 grounded: false,
-                // Not just off a ledge: no coyote jump mid-air at spawn.
                 air_time: f32::MAX,
                 ..Default::default()
             },
@@ -3293,7 +3281,7 @@ impl Game {
             last_root: None,
             seat: None,
             client_sit: false,
-            shape: hum_shape(&self.doc, m, root_lift),
+            shape,
             hum_mode_left: false,
             pitch: 0.0,
             wall: None,
@@ -3308,269 +3296,288 @@ impl Game {
         }
     }
 
-    /// A server script's `Player.Character = model` (or nil), which Roblox
-    /// treats as a spawn: the setter (runtime.rs) stored it and fired the old
-    /// character's CharacterRemoving; here the old one goes — out of
-    /// Workspace now, destroyed once the new one's CharacterAdded fired, as
-    /// on a respawn — and the new model is the player's character: the
-    /// controller moves it from where it stands, CharacterAdded fires on the
-    /// server, then on the client once the model has replicated, with the
-    /// camera on its Humanoid and its LocalScripts started
-    /// (`character_client_half`). Nothing is cloned into it (no
-    /// StarterCharacterScripts, Animate or Health) and the Backpack and
-    /// PlayerGui stay: that is LoadCharacter's work, not the property's, as
-    /// on Roblox (a custom rig brings its own scripts). A games's rig swap
-    /// (`player.Character = someRig`) was dead to input before: the
-    /// controller still moved the old model the script had destroyed.
-    fn adopt_character(&mut self, player: Ref, m: Ref) {
+    fn detach_previous_character(&mut self, previous_model: Ref) {
+        self.fire_character_removing_on(previous_model, false, true);
+        self.unseat_character();
+        self.drop_equipped();
+        self.unequip_client_tool_dropped();
+
+        let prev_parts: Vec<Ref> = self
+            .doc
+            .dom
+            .descendants_of(previous_model)
+            .filter(|inst| doc::is_a(&inst.class, "BasePart"))
+            .map(|inst| inst.referent())
+            .collect();
+
+        if let Some(session) = self.play.as_mut() {
+            session.character = None;
+            session.physics.remove_humanoid(previous_model);
+            session.physics.skip.retain(|r| !prev_parts.contains(r));
+            session.physics.dead_parts.retain(|r| !prev_parts.contains(r));
+            session.physics.refresh(prev_parts);
+            session.game.states_off.clear();
+            session.game.forced_state = None;
+            session.game.sit_on = None;
+            session.game.jump = false;
+            session.game.move_target = None;
+            session.game.move_target_elapsed = 0.0;
+        }
+
+        if self.doc.exists(previous_model) {
+            self.with_side(Side::Server, |runtime, _, _| {
+                runtime.apply_parent(previous_model, Ref::none());
+                runtime.dispatch();
+            });
+        }
+    }
+
+    fn destroy_replaced_character(&mut self, previous: Option<Ref>) {
+        if let Some(old_ref) = previous.filter(|&r| self.doc.exists(r)) {
+            self.with_side(Side::Server, |runtime, _, _| {
+                runtime.apply_destroy(old_ref);
+                runtime.dispatch();
+            });
+        }
+    }
+
+    fn normalize_standard_limb_collisions(&mut self, model: Ref, rig_type: RigType) {
+        let updates: Vec<(Ref, bool)> = self
+            .doc
+            .dom
+            .get_by_ref(model)
+            .map(|inst| inst.children().to_vec())
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|child| {
+                let inst = self.doc.dom.get_by_ref(child)?;
+                if !doc::is_a(&inst.class, "BasePart") || !rig::is_standard_part(&inst.name) {
+                    return None;
+                }
+                let desired = rig::studio_collides(&inst.name, rig_type);
+                (self.doc.prop(child, "CanCollide") != Some(Variant::Bool(desired)))
+                    .then_some((child, desired))
+            })
+            .collect();
+
+        if updates.is_empty() {
+            return;
+        }
+        let applied = self
+            .with_side(Side::Server, |runtime, _, _| {
+                for &(part_ref, collide) in &updates {
+                    runtime.apply_prop(part_ref, "CanCollide", Variant::Bool(collide));
+                }
+                runtime.dispatch();
+            })
+            .is_some();
+        for (part_ref, collide) in updates {
+            if !applied {
+                if let Some(inst) = self.doc.dom.get_by_ref_mut(part_ref) {
+                    inst.properties.insert(ustr("CanCollide"), Variant::Bool(collide));
+                }
+                self.doc.mark_prop(part_ref, ustr("CanCollide"));
+            }
+            self.record(RepOp::Prop(part_ref, "CanCollide".into()));
+        }
+    }
+
+    /// Adopts a custom `Model` assigned via `Player.Character = model` (or clears
+    /// the active character when set to nil), detaching the prior character,
+    /// binding physics/controller state, firing server `CharacterAdded`, and
+    /// scheduling client-side completion once replication catches up.
+    fn adopt_character(&mut self, player: Ref, model: Ref) {
         if self.play.as_ref().is_none_or(|s| s.player != player || s.player.is_none()) {
             return;
         }
-        let old = self.play.as_ref().and_then(|s| s.character.as_ref()).map(|c| c.model);
-        if m.is_some() && old == Some(m) {
+        let previous = self
+            .play
+            .as_ref()
+            .and_then(|session| session.character.as_ref())
+            .map(|ch| ch.model);
+        if model.is_some() && previous == Some(model) {
             return;
         }
-        if let Some(old) = old {
-            // The client's CharacterRemoving (the server's fired in the
-            // setter); the tool it held goes with it; its body leaves the
-            // controller; it leaves Workspace.
-            self.fire_character_removing_on(old, false, true);
-            self.unseat_character();
-            self.drop_equipped();
-            self.unequip_client_tool_dropped();
-            let parts: Vec<Ref> = self
-                .doc
-                .dom
-                .descendants_of(old)
-                .filter(|i| doc::is_a(&i.class, "BasePart"))
-                .map(|i| i.referent())
-                .collect();
-            if let Some(s) = self.play.as_mut() {
-                s.character = None;
-                s.physics.remove_humanoid(old);
-                s.physics.skip.retain(|x| !parts.contains(x));
-                s.physics.dead_parts.retain(|x| !parts.contains(x));
-                s.physics.refresh(parts.iter().copied());
-                s.game.states_off.clear();
-                s.game.forced_state = None;
-                s.game.sit_on = None;
-                s.game.jump = false;
-                s.game.move_target = None;
-                s.game.move_target_elapsed = 0.0;
-            }
-            if self.doc.exists(old) {
-                self.with_side(Side::Server, |rt, _, _| {
-                    rt.apply_parent(old, Ref::none());
-                    rt.dispatch();
-                });
-            }
+
+        if let Some(old_model) = previous {
+            self.detach_previous_character(old_model);
         }
-        if let Some(s) = self.play.as_mut() {
-            s.respawn_at = None;
-            s.character_client_pending = None;
-            s.initial_spawn_frames = None;
+        if let Some(session) = self.play.as_mut() {
+            session.respawn_at = None;
+            session.character_client_pending = None;
+            session.initial_spawn_frames = None;
         }
-        let destroy_old = |this: &mut Self| {
-            if let Some(old) = old.filter(|o| this.doc.exists(*o)) {
-                this.with_side(Side::Server, |rt, _, _| {
-                    rt.apply_destroy(old);
-                    rt.dispatch();
-                });
-            }
-        };
-        if m.is_none() || !self.doc.exists(m) {
-            // Character = nil (or a model gone since): no character; the
-            // client learns it the same way.
-            destroy_old(self);
+
+        if model.is_none() || !self.doc.exists(model) {
+            self.destroy_replaced_character(previous);
             self.record(RepOp::Prop(player, "Character".into()));
             return;
         }
-        // Out of the NPCs if it stood in Workspace as one.
-        self.npc_remove(m);
+
+        // Remove from NPC tracking if the model was previously simulated as an NPC.
+        self.npc_remove(model);
+
         let humanoid = self
             .doc
             .dom
-            .get_by_ref(m)
-            .and_then(|i| {
-                i.children()
+            .get_by_ref(model)
+            .and_then(|inst| {
+                inst.children()
                     .iter()
                     .copied()
-                    .find(|c| self.doc.class_of(*c).is_some_and(|k| k == "Humanoid"))
+                    .find(|&child| self.doc.class_of(child).is_some_and(|cls| cls == "Humanoid"))
             })
             .unwrap_or_else(Ref::none);
-        let root = self.doc.find_named(m, "HumanoidRootPart");
-        let root_xf = root.and_then(|r| rostudio_render::scene::xform_of(&self.doc, r));
-        let name = self.doc.dom.get_by_ref(m).map(|i| i.name.clone()).unwrap_or_default();
-        match (humanoid.is_some(), root_xf) {
-            (true, Some(root_xf)) => {
-                // R15 by its Humanoid.RigType, else by its torso.
-                let rig_type = match rostudio_render::scene::enum_u32(self.doc.prop(humanoid, "RigType")) {
-                    Some(0) => RigType::R6,
-                    Some(1) => RigType::R15,
-                    _ if self.doc.find_named(m, "UpperTorso").is_some() => RigType::R15,
-                    _ => RigType::R6,
-                };
-                // Studio's limb collisions for the parts of its rigs; a custom
-                // rig's other parts keep what they were saved with.
-                let body: Vec<(Ref, bool)> = self
-                    .doc
-                    .dom
-                    .get_by_ref(m)
-                    .map(|i| i.children().to_vec())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|c| {
-                        let i = self.doc.dom.get_by_ref(c)?;
-                        (doc::is_a(&i.class, "BasePart") && rig::is_standard_part(&i.name))
-                            .then(|| (c, rig::studio_collides(&i.name, rig_type)))
-                    })
-                    .collect();
-                let changed_body: Vec<(Ref, bool)> = body
-                    .into_iter()
-                    .filter(|&(c, on)| self.doc.prop(c, "CanCollide") != Some(Variant::Bool(on)))
-                    .collect();
-                if !changed_body.is_empty() {
-                    let set = self
-                        .with_side(Side::Server, |rt, _, _| {
-                            for &(c, on) in &changed_body {
-                                rt.apply_prop(c, "CanCollide", Variant::Bool(on));
-                            }
-                            rt.dispatch();
-                        })
-                        .is_some();
-                    for (c, on) in changed_body {
-                        if !set {
-                            if let Some(i) = self.doc.dom.get_by_ref_mut(c) {
-                                i.properties.insert(ustr("CanCollide"), Variant::Bool(on));
-                            }
-                            self.doc.mark_prop(c, ustr("CanCollide"));
-                        }
-                        self.record(RepOp::Prop(c, "CanCollide".into()));
-                    }
-                }
-                let mut ch = self.character_at(m, rig_type, humanoid, Vec3::ZERO, 0.0);
-                // Where it stands, facing where it faces (a script's PivotTo
-                // before the write is where it starts, as on Roblox).
-                ch.body.pos = root_xf.pos - Vec3::Y * ch.root_lift;
-                ch.yaw = rostudio_physics::humanoid::yaw_of_look(-root_xf.rot.z_axis);
-                ch.last_root = Some(root_xf);
-                let parts: Vec<Ref> = self
-                    .doc
-                    .dom
-                    .descendants_of(m)
-                    .filter(|i| doc::is_a(&i.class, "BasePart"))
-                    .map(|i| i.referent())
-                    .collect();
-                self.info(format!(
-                    "Character: {name} ({}, set by a script)",
-                    if rig_type == RigType::R15 { "R15" } else { "R6" }
-                ));
-                if let Some(p) = self.play.as_mut() {
-                    p.physics.skip.extend(parts.iter().copied());
-                    p.physics.refresh(parts);
-                    p.character = Some(ch);
-                }
+        let root_xform = self
+            .doc
+            .find_named(model, "HumanoidRootPart")
+            .and_then(|root_ref| rostudio_render::scene::xform_of(&self.doc, root_ref));
+        let model_name = self
+            .doc
+            .dom
+            .get_by_ref(model)
+            .map(|inst| inst.name.clone())
+            .unwrap_or_default();
+
+        if humanoid.is_some() && root_xform.is_some() {
+            let root_xf = root_xform.unwrap();
+            let rig_type = match rostudio_render::scene::enum_u32(self.doc.prop(humanoid, "RigType")) {
+                Some(0) => RigType::R6,
+                Some(1) => RigType::R15,
+                _ if self.doc.find_named(model, "UpperTorso").is_some() => RigType::R15,
+                _ => RigType::R6,
+            };
+            self.normalize_standard_limb_collisions(model, rig_type);
+
+            let mut character = self.character_at(model, rig_type, humanoid, Vec3::ZERO, 0.0);
+            character.body.pos = root_xf.pos - Vec3::Y * character.root_lift;
+            character.yaw = rostudio_physics::humanoid::yaw_of_look(-root_xf.rot.z_axis);
+            character.last_root = Some(root_xf);
+
+            let model_parts: Vec<Ref> = self
+                .doc
+                .dom
+                .descendants_of(model)
+                .filter(|inst| doc::is_a(&inst.class, "BasePart"))
+                .map(|inst| inst.referent())
+                .collect();
+
+            self.info(format!(
+                "Character: {model_name} ({}, set by a script)",
+                if rig_type == RigType::R15 { "R15" } else { "R6" }
+            ));
+            if let Some(session) = self.play.as_mut() {
+                session.physics.skip.extend(model_parts.iter().copied());
+                session.physics.refresh(model_parts);
+                session.character = Some(character);
             }
-            _ => self.warn(format!(
-                "Character: {name} (set by a script) has no {}: nothing moves it",
-                if humanoid.is_none() { "Humanoid" } else { "HumanoidRootPart" }
-            )),
+        } else {
+            let missing = if humanoid.is_none() { "Humanoid" } else { "HumanoidRootPart" };
+            self.warn(format!("Character: {model_name} (set by a script) has no {missing}: nothing moves it"));
         }
-        if let Some(s) = self.play.as_mut() {
-            s.spawns += 1;
-            s.character_client_pending = Some(m);
+
+        if let Some(session) = self.play.as_mut() {
+            session.spawns += 1;
+            session.character_client_pending = Some(model);
         }
-        // Server: CharacterAdded, then the old character's Destroying.
-        self.with_side(Side::Server, |rt, _, _| {
-            rt.fire(player, "CharacterAdded", vec![rt.inst(m)]);
-            rt.dispatch();
+
+        self.with_side(Side::Server, |runtime, _, _| {
+            runtime.fire(player, "CharacterAdded", vec![runtime.inst(model)]);
+            runtime.dispatch();
         });
-        destroy_old(self);
+        self.destroy_replaced_character(previous);
     }
 
-    /// The client's half of a character a script set (`adopt_character`),
-    /// once the model has replicated (one parented later comes later): the
-    /// property, with the model's LocalScripts held until the client's
-    /// CharacterAdded; the camera on its Humanoid; CharacterAdded; the
-    /// scripts — a spawn's order (`spawn_character`).
+    /// Completes client-side setup for an adopted custom character once it has
+    /// replicated: updates `CameraSubject`, fires client `CharacterAdded`, and
+    /// releases held/local scripts in spawn order.
     fn character_client_half(&mut self) {
-        let Some((player, m)) = self
+        let Some((player_ref, model_ref)) = self
             .play
             .as_ref()
-            .and_then(|s| s.character_client_pending.map(|m| (s.player, m)))
+            .and_then(|session| Some((session.player, session.character_client_pending?)))
         else {
             return;
         };
-        if !self.doc.exists(m) {
-            if let Some(s) = self.play.as_mut() {
-                s.character_client_pending = None;
+        if !self.doc.exists(model_ref) {
+            if let Some(session) = self.play.as_mut() {
+                session.character_client_pending = None;
             }
             return;
         }
+
         self.replicate_now();
-        let (Some(cp), Some(cm)) = self
-            .play
-            .as_ref()
-            .map(|s| (s.map.s2c.get(&player).copied(), s.map.s2c.get(&m).copied()))
-            .unwrap_or((None, None))
-        else {
+        let mapped = self.play.as_ref().and_then(|session| {
+            let cp = *session.map.s2c.get(&player_ref)?;
+            let cm = *session.map.s2c.get(&model_ref)?;
+            Some((cp, cm))
+        });
+        let Some((client_player, client_model)) = mapped else {
             return;
         };
-        if let Some(s) = self.play.as_mut() {
-            s.character_client_pending = None;
+        if let Some(session) = self.play.as_mut() {
+            session.character_client_pending = None;
         }
-        self.record(RepOp::Prop(player, "Character".into()));
-        self.with_side(Side::Client, |rt, _, _| {
-            if let Some(mut w) = rt.world_mut() {
-                w.hold_character_scripts = true;
+
+        self.record(RepOp::Prop(player_ref, "Character".into()));
+        self.with_side(Side::Client, |runtime, _, _| {
+            if let Some(mut world) = runtime.world_mut() {
+                world.hold_character_scripts = true;
             }
         });
         self.replicate_now();
-        let held = self
-            .with_side(Side::Client, |rt, _, _| {
-                rt.world_mut()
-                    .map(|mut w| {
-                        w.hold_character_scripts = false;
-                        std::mem::take(&mut w.held)
+
+        let mut scripts_to_run = self
+            .with_side(Side::Client, |runtime, _, _| {
+                runtime
+                    .world_mut()
+                    .map(|mut world| {
+                        world.hold_character_scripts = false;
+                        std::mem::take(&mut world.held)
                     })
                     .unwrap_or_default()
             })
             .unwrap_or_default();
-        let humanoid = self
-            .doc
-            .dom
-            .get_by_ref(m)
-            .and_then(|i| {
-                i.children()
-                    .iter()
-                    .copied()
-                    .find(|c| self.doc.class_of(*c).is_some_and(|k| k == "Humanoid"))
-            });
-        let (chum, ccam, local) = self
+
+        let server_humanoid = self.doc.dom.get_by_ref(model_ref).and_then(|inst| {
+            inst.children()
+                .iter()
+                .copied()
+                .find(|&child| self.doc.class_of(child).is_some_and(|cls| cls == "Humanoid"))
+        });
+
+        let (client_humanoid, client_camera, local_scripts) = self
             .play
             .as_ref()
-            .map(|s| {
-                let chum = humanoid.and_then(|h| s.map.s2c.get(&h).copied());
-                let cd = s.other_doc.as_ref();
-                let ccam = cd.and_then(|cd| match cd.workspace().and_then(|ws| cd.prop(ws, "CurrentCamera")) {
-                    Some(Variant::Ref(c)) if cd.exists(c) => Some(c),
-                    _ => None,
+            .map(|session| {
+                let c_hum = server_humanoid.and_then(|h| session.map.s2c.get(&h).copied());
+                let c_doc = session.other_doc.as_ref();
+                let c_cam = c_doc.and_then(|doc| {
+                    let ws = doc.workspace()?;
+                    match doc.prop(ws, "CurrentCamera") {
+                        Some(Variant::Ref(cam_ref)) if doc.exists(cam_ref) => Some(cam_ref),
+                        _ => None,
+                    }
                 });
-                let local = cd.map(|cd| client_scripts(cd, &[Some(cm)])).unwrap_or_default();
-                (chum, ccam, local)
+                let locals = c_doc
+                    .map(|doc| client_scripts(doc, &[Some(client_model)]))
+                    .unwrap_or_default();
+                (c_hum, c_cam, locals)
             })
             .unwrap_or((None, None, Vec::new()));
-        let scripts: Vec<Ref> = held.into_iter().chain(local).collect();
-        self.with_side(Side::Client, |rt, _, _| {
-            if let (Some(cam), Some(h)) = (ccam, chum) {
-                rt.set(cam, "CameraSubject", rt.inst(h));
+
+        scripts_to_run.extend(local_scripts);
+
+        self.with_side(Side::Client, |runtime, _, _| {
+            if let (Some(cam), Some(hum)) = (client_camera, client_humanoid) {
+                runtime.set(cam, "CameraSubject", runtime.inst(hum));
             }
-            rt.fire(cp, "CharacterAdded", vec![rt.inst(cm)]);
-            rt.dispatch();
-            for r in scripts {
-                rt.start_collected(r);
+            runtime.fire(client_player, "CharacterAdded", vec![runtime.inst(client_model)]);
+            runtime.dispatch();
+            for script_ref in scripts_to_run {
+                runtime.start_collected(script_ref);
             }
-            rt.dispatch();
+            runtime.dispatch();
         });
     }
 
@@ -3667,19 +3674,20 @@ impl Game {
         f32_of(self.doc.prop(h, name)).unwrap_or(default)
     }
 
-    /// Unseats the local character via `__rs_unseat` if it is currently seated.
+    /// Releases the local character from its current seat via `__rs_unseat`.
     fn unseat_character(&mut self) {
-        let seated = self
+        let pair = self
             .play
             .as_mut()
-            .and_then(|s| s.character.as_mut())
-            .and_then(|ch| ch.seat.take().map(|seat| (ch.humanoid, seat)));
-        if let Some((humanoid, seat)) = seated {
-            self.with_side(Side::Server, |rt, _, _| {
-                rt.spawn_global("__rs_unseat", vec![rt.inst(humanoid), rt.inst(seat)]);
-                rt.dispatch();
-            });
-        }
+            .and_then(|session| session.character.as_mut())
+            .and_then(|ch| Some((ch.humanoid, ch.seat.take()?)));
+        let Some((hum_ref, seat_ref)) = pair else {
+            return;
+        };
+        self.with_side(Side::Server, |runtime, _, _| {
+            runtime.spawn_global("__rs_unseat", vec![runtime.inst(hum_ref), runtime.inst(seat_ref)]);
+            runtime.dispatch();
+        });
     }
 
     fn respawn_time(&self) -> f32 {
@@ -6424,55 +6432,46 @@ fn kept_on_spawn(d: &Document, r: Ref) -> bool {
         && matches!(d.prop(r, "ResetOnSpawn"), Some(Variant::Bool(false)))
 }
 
-/// Puts Studio's data model patch in the client's DataModel
-/// (core_scripts::install). Returns what to start and a line for Output.
+/// Ensures `Stats.PerformanceStats` items exist on the client DataModel and
+/// installs CoreScripts when enabled in settings.
 fn prepare_client_core_scripts(
     cdoc: &mut Document,
 ) -> Option<Result<(rostudio_core::core_scripts::Installed, String), String>> {
-    if rostudio_core::rostudio_settings::core_scripts()
+    let enabled = rostudio_core::rostudio_settings::core_scripts()
         && (rostudio_core::core_scripts::patch_path().is_some()
-            || rostudio_core::rostudio_settings::core_scripts_forced())
-    {
-        let root = cdoc.dom.root_ref();
-        let stats = cdoc.find_child(root, "Stats").unwrap_or_else(|| {
-            cdoc.dom
-                .insert(root, InstanceBuilder::new("Stats").with_name("Stats"))
-        });
-        let perf = cdoc
-            .dom
-            .get_by_ref(stats)
-            .and_then(|s| {
-                s.children()
-                    .iter()
-                    .copied()
-                    .find(|c| cdoc.dom.get_by_ref(*c).is_some_and(|i| i.name == "PerformanceStats"))
-            })
-            .unwrap_or_else(|| {
-                cdoc.dom
-                    .insert(stats, InstanceBuilder::new("Folder").with_name("PerformanceStats"))
-            });
-        for n in [
-            "Memory", "CPU", "GPU", "NetworkSent", "NetworkReceived", "Ping",
-            "MaxMemory", "MaxCPU", "MaxGPU", "MaxNetworkSent", "MaxNetworkReceived", "MaxPing",
-        ] {
-            let exists = cdoc.dom.get_by_ref(perf).is_some_and(|p| {
-                p.children()
-                    .iter()
-                    .any(|c| cdoc.dom.get_by_ref(*c).is_some_and(|i| i.name == n))
-            });
-            if !exists {
-                cdoc.dom.insert(
-                    perf,
-                    InstanceBuilder::new("StatsItem")
-                        .with_name(n)
-                        .with_property("DisplayName", rbx_dom_weak::types::Variant::String(n.into())),
-                );
-            }
-        }
-        Some(load_core_scripts(cdoc))
-    } else {
-        None
+            || rostudio_core::rostudio_settings::core_scripts_forced());
+    if !enabled {
+        return None;
     }
+
+    const PERF_METRICS: &[&str] = &[
+        "Memory", "CPU", "GPU", "NetworkSent", "NetworkReceived", "Ping",
+        "MaxMemory", "MaxCPU", "MaxGPU", "MaxNetworkSent", "MaxNetworkReceived", "MaxPing",
+    ];
+
+    let root = cdoc.dom.root_ref();
+    let stats_ref = cdoc
+        .find_child(root, "Stats")
+        .unwrap_or_else(|| cdoc.dom.insert(root, InstanceBuilder::new("Stats").with_name("Stats")));
+    let perf_folder = cdoc
+        .find_named(stats_ref, "PerformanceStats")
+        .unwrap_or_else(|| {
+            cdoc.dom
+                .insert(stats_ref, InstanceBuilder::new("Folder").with_name("PerformanceStats"))
+        });
+
+    for &metric in PERF_METRICS {
+        if cdoc.find_named(perf_folder, metric).is_none() {
+            cdoc.dom.insert(
+                perf_folder,
+                InstanceBuilder::new("StatsItem")
+                    .with_name(metric)
+                    .with_property("DisplayName", rbx_dom_weak::types::Variant::String(metric.into())),
+            );
+        }
+    }
+
+    Some(load_core_scripts(cdoc))
 }
 
 fn load_core_scripts(cdoc: &mut Document) -> Result<(rostudio_core::core_scripts::Installed, String), String> {
@@ -6629,85 +6628,78 @@ struct VehicleControlState {
 }
 
 impl VehicleControlState {
+    const AXIS_EPS: f32 = 1e-4;
+
     fn read(doc: &Document, seat_ref: Ref) -> Self {
-        let read_i32 = |key: &str| match doc.prop(seat_ref, key) {
-            Some(Variant::Int32(n)) => n,
-            Some(Variant::Float32(f)) => f as i32,
+        let int_prop = |name: &str| match doc.prop(seat_ref, name) {
+            Some(Variant::Int32(v)) => v,
+            Some(Variant::Float32(v)) => v as i32,
             _ => 0,
         };
-        let read_f32 = |key: &str| match doc.prop(seat_ref, key) {
-            Some(Variant::Float32(f)) => f,
-            Some(Variant::Int32(n)) => n as f32,
+        let float_prop = |name: &str| match doc.prop(seat_ref, name) {
+            Some(Variant::Float32(v)) => v,
+            Some(Variant::Int32(v)) => v as f32,
             _ => 0.0,
         };
         Self {
-            throttle: read_i32("Throttle"),
-            throttle_float: read_f32("ThrottleFloat"),
-            steer: read_i32("Steer"),
-            steer_float: read_f32("SteerFloat"),
+            throttle: int_prop("Throttle"),
+            throttle_float: float_prop("ThrottleFloat"),
+            steer: int_prop("Steer"),
+            steer_float: float_prop("SteerFloat"),
         }
     }
 
-    fn quantize_axis(val: f32) -> i32 {
-        if val > 1e-4 {
+    fn quantize_axis(axis: f32) -> i32 {
+        if axis > Self::AXIS_EPS {
             1
-        } else if val < -1e-4 {
+        } else if axis < -Self::AXIS_EPS {
             -1
         } else {
             0
         }
     }
 
-    fn apply_diff(self, rt: &Runtime, seat_ref: Ref, current: Self) {
-        if current.throttle != self.throttle {
+    fn merge_axis(prev_i: i32, prev_f: f32, next_i: i32, next_f: f32) -> (bool, i32, f32) {
+        let int_dirty = next_i != prev_i;
+        let float_dirty = (next_f - prev_f).abs() > Self::AXIS_EPS;
+        if !int_dirty && !float_dirty {
+            return (false, next_i, next_f);
+        }
+        let clamped_f = if float_dirty {
+            next_f.clamp(-1.0, 1.0)
+        } else {
+            next_i.clamp(-1, 1) as f32
+        };
+        let quantized_i = if int_dirty && !float_dirty {
+            next_i.clamp(-1, 1)
+        } else {
+            Self::quantize_axis(clamped_f)
+        };
+        (true, quantized_i, clamped_f)
+    }
+
+    fn apply_diff(self, rt: &Runtime, seat_ref: Ref, baseline: Self) {
+        if baseline.throttle != self.throttle {
             rt.apply_prop(seat_ref, "Throttle", Variant::Int32(self.throttle));
         }
-        if (current.throttle_float - self.throttle_float).abs() > 1e-4 {
+        if (baseline.throttle_float - self.throttle_float).abs() > Self::AXIS_EPS {
             rt.apply_prop(seat_ref, "ThrottleFloat", Variant::Float32(self.throttle_float));
         }
-        if current.steer != self.steer {
+        if baseline.steer != self.steer {
             rt.apply_prop(seat_ref, "Steer", Variant::Int32(self.steer));
         }
-        if (current.steer_float - self.steer_float).abs() > 1e-4 {
+        if (baseline.steer_float - self.steer_float).abs() > Self::AXIS_EPS {
             rt.apply_prop(seat_ref, "SteerFloat", Variant::Float32(self.steer_float));
         }
     }
 
-    /// Reconciles client-side changes to integer/float Throttle & Steer properties
-    /// against the pre-step server state. Returns `Some(normalized)` when any field changed.
+    /// Reconciles client-side VehicleSeat Throttle/Steer updates against pre-step state.
     fn reconcile(pre: Self, post: Self) -> Option<Self> {
-        let t_changed = post.throttle != pre.throttle;
-        let tf_changed = (post.throttle_float - pre.throttle_float).abs() > 1e-4;
-        let s_changed = post.steer != pre.steer;
-        let sf_changed = (post.steer_float - pre.steer_float).abs() > 1e-4;
-        if !(t_changed || tf_changed || s_changed || sf_changed) {
-            return None;
-        }
-        let throttle_float = if tf_changed {
-            post.throttle_float.clamp(-1.0, 1.0)
-        } else if t_changed {
-            post.throttle.clamp(-1, 1) as f32
-        } else {
-            post.throttle_float.clamp(-1.0, 1.0)
-        };
-        let throttle = if t_changed && !tf_changed {
-            post.throttle.clamp(-1, 1)
-        } else {
-            Self::quantize_axis(throttle_float)
-        };
-        let steer_float = if sf_changed {
-            post.steer_float.clamp(-1.0, 1.0)
-        } else if s_changed {
-            post.steer.clamp(-1, 1) as f32
-        } else {
-            post.steer_float.clamp(-1.0, 1.0)
-        };
-        let steer = if s_changed && !sf_changed {
-            post.steer.clamp(-1, 1)
-        } else {
-            Self::quantize_axis(steer_float)
-        };
-        Some(Self {
+        let (t_dirty, throttle, throttle_float) =
+            Self::merge_axis(pre.throttle, pre.throttle_float, post.throttle, post.throttle_float);
+        let (s_dirty, steer, steer_float) =
+            Self::merge_axis(pre.steer, pre.steer_float, post.steer, post.steer_float);
+        (t_dirty || s_dirty).then_some(Self {
             throttle,
             throttle_float,
             steer,
@@ -6777,25 +6769,22 @@ impl Game {
     }
 }
 
-/// Strips any trailing ` (Play: ...)` or ` (Run: ...)` session suffix from a
-/// place title so multi-client and added-client titles never stack like
-/// `Baseplate (Play: Server) (Play: Client 2)`.
-fn strip_play_title_suffix(mut title: &str) -> &str {
-    loop {
-        let stripped = title.strip_suffix(')').and_then(|without_paren| {
-            let open = without_paren.rfind(" (")?;
-            let inner = &without_paren[open + 2..];
-            if inner.starts_with("Play: ") || inner.starts_with("Run: ") {
-                Some(&without_paren[..open])
-            } else {
-                None
-            }
-        });
-        match stripped {
-            Some(next) => title = next,
-            None => return title,
+/// Removes trailing ` (Play: ...)` or ` (Run: ...)` suffixes from a place title
+/// so multi-client window titles do not accumulate nested tags.
+fn strip_play_title_suffix(title: &str) -> &str {
+    let mut current = title;
+    while let Some(trimmed) = current.strip_suffix(')') {
+        let Some(split_pos) = trimmed.rfind(" (") else {
+            break;
+        };
+        let tag = &trimmed[split_pos + 2..];
+        if tag.starts_with("Play: ") || tag.starts_with("Run: ") {
+            current = &trimmed[..split_pos];
+        } else {
+            break;
         }
     }
+    current
 }
 
 #[cfg(test)]

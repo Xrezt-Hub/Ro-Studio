@@ -15,18 +15,17 @@ use rbx_dom_weak::types::Ref;
 
 use super::*;
 
-/// Builds a right-handed Roblox CFrame rotation whose LookVector (-Z) points
-/// along `dir` (so `Mouse.Origin.LookVector` and `Mouse.Hit.LookVector` match
-/// `Mouse.UnitRay.Direction`, as in Roblox Studio).
+/// Constructs an orthonormal right-handed rotation matrix whose `-Z` axis
+/// (Roblox `LookVector`) aligns with `dir`.
 pub(crate) fn ray_look_rot(dir: glam::Vec3) -> glam::Mat3 {
-    let fwd = dir.normalize_or_zero();
-    if fwd.length_squared() < 1e-8 {
+    let look = dir.normalize_or_zero();
+    if look.length_squared() <= 1e-8 {
         return glam::Mat3::IDENTITY;
     }
-    let up_ref = if fwd.y.abs() > 0.999 { glam::Vec3::Z } else { glam::Vec3::Y };
-    let right = fwd.cross(up_ref).normalize_or_zero();
-    let up = right.cross(fwd).normalize_or_zero();
-    glam::Mat3::from_cols(right, up, -fwd)
+    let world_up = if look.y.abs() > 0.999 { glam::Vec3::Z } else { glam::Vec3::Y };
+    let x_axis = look.cross(world_up).normalize_or_zero();
+    let y_axis = x_axis.cross(look).normalize_or_zero();
+    glam::Mat3::from_cols(x_axis, y_axis, -look)
 }
 
 /// Whether the pointer is over the 3D view (edit-mode input sets it).
@@ -74,37 +73,42 @@ pub fn prop_get(lua: &Lua, _r: Ref, class: &str, key: &str) -> mlua::Result<Opti
     Ok(match key {
         "X" | "Y" if !pointer_in_view(lua) => Some(Value::Number(-1.0)),
         "TargetFilter" => {
-            let tf = world(lua)?.input.mouse_target_filter;
-            match tf {
-                Some(r) if world(lua).is_ok_and(|w| w.d().exists(r)) => Some(inst_value(lua, r)?),
-                _ => Some(Value::Nil),
-            }
+            let valid_filter = {
+                let w = world(lua)?;
+                w.input.mouse_target_filter.filter(|&target| w.d().exists(target))
+            };
+            Some(match valid_filter {
+                Some(target) => inst_value(lua, target)?,
+                None => Value::Nil,
+            })
         }
         "UnitRay" => {
-            let ray = world(lua)?.input.mouse_ray;
-            let dir = ray.1.normalize_or_zero();
-            Some(Value::UserData(lua.create_userdata(rostudio_engine::ltypes::LRay {
-                origin: ray.0,
-                direction: dir,
-            })?))
+            let (origin, raw_dir) = world(lua)?.input.mouse_ray;
+            let lray = rostudio_engine::ltypes::LRay {
+                origin,
+                direction: raw_dir.normalize_or_zero(),
+            };
+            Some(Value::UserData(lua.create_userdata(lray)?))
         }
         "Origin" => {
-            let ray = world(lua)?.input.mouse_ray;
-            let xf = rostudio_core::math::Xform {
-                pos: ray.0,
-                rot: ray_look_rot(ray.1),
+            let (origin, raw_dir) = world(lua)?.input.mouse_ray;
+            let cframe = rostudio_core::math::Xform {
+                pos: origin,
+                rot: ray_look_rot(raw_dir),
             };
-            Some(rostudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
+            Some(rostudio_engine::ltypes::LCFrame(cframe).into_lua(lua)?)
         }
         "Hit" | "hit" => {
-            let (ray, hit) = {
+            let ((origin, raw_dir), hit_pos) = {
                 let w = world(lua)?;
-                (w.input.mouse_ray, w.input.mouse_hit)
+                (w.input.mouse_ray, w.input.mouse_hit.map(|h| h.pos))
             };
-            let rot = ray_look_rot(ray.1);
-            let pos = hit.map(|h| h.pos).unwrap_or_else(|| ray.0 + ray.1 * 1000.0);
-            let xf = rostudio_core::math::Xform { pos, rot };
-            Some(rostudio_engine::ltypes::LCFrame(xf).into_lua(lua)?)
+            let pos = hit_pos.unwrap_or_else(|| origin + raw_dir * 1000.0);
+            let cframe = rostudio_core::math::Xform {
+                pos,
+                rot: ray_look_rot(raw_dir),
+            };
+            Some(rostudio_engine::ltypes::LCFrame(cframe).into_lua(lua)?)
         }
         _ => None,
     })

@@ -44,10 +44,10 @@ pub fn is_open() -> bool {
     wheel().lock().map(|w| w.open).unwrap_or(false)
 }
 
-/// Closes the wheel when Play stops.
+/// Dismisses the emote wheel (used when exiting play mode).
 pub fn close() {
-    if let Ok(mut w) = wheel().lock() {
-        w.open = false;
+    if let Ok(mut guard) = wheel().lock() {
+        guard.open = false;
     }
 }
 

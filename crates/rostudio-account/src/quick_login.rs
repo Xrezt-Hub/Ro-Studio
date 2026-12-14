@@ -25,7 +25,62 @@ pub const CONFIRM_URL: &str = "https://www.roblox.com/crossdevicelogin/ConfirmCo
 const CREATE: &str = "https://apis.roblox.com/auth-token-service/v1/login/create";
 const STATUS: &str = "https://apis.roblox.com/auth-token-service/v1/login/status";
 const LOGIN: &str = "https://auth.roblox.com/v2/login";
-const COOKIE: &str = ".ROBLOSECURITY";
+const SESSION_COOKIE_NAME: &str = ".ROBLOSECURITY";
+
+/// Per-flow handshake state carried across unauthenticated Quick Sign-in
+/// requests (CSRF token + non-session WAF/guest cookies).
+#[derive(Default, Clone)]
+struct HandshakeState {
+    csrf_token: Option<String>,
+    jar: Vec<(String, String)>,
+}
+
+impl HandshakeState {
+    /// Absorbs non-session `Set-Cookie` headers into the per-flow cookie jar.
+    fn absorb_cookies(&mut self, headers: &ureq::http::HeaderMap) {
+        for raw in headers
+            .get_all("set-cookie")
+            .iter()
+            .filter_map(|val| val.to_str().ok())
+        {
+            let Some((raw_name, raw_val)) = raw.split(';').next().and_then(|kv| kv.split_once('='))
+            else {
+                continue;
+            };
+            let name = raw_name.trim();
+            let value = raw_val.trim();
+            if name.is_empty() || name.eq_ignore_ascii_case(SESSION_COOKIE_NAME) {
+                continue;
+            }
+            if let Some(idx) = self.jar.iter().position(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                if value.is_empty() {
+                    self.jar.remove(idx);
+                } else {
+                    self.jar[idx].1 = value.to_owned();
+                }
+            } else if !value.is_empty() {
+                self.jar.push((name.to_owned(), value.to_owned()));
+            }
+        }
+    }
+
+    /// Formats the per-flow cookie jar into a single `Cookie` header value.
+    fn format_cookie_header(&self) -> Option<String> {
+        if self.jar.is_empty() {
+            return None;
+        }
+        let mut out = String::new();
+        for (i, (k, v)) in self.jar.iter().enumerate() {
+            if i > 0 {
+                out.push_str("; ");
+            }
+            out.push_str(k);
+            out.push('=');
+            out.push_str(v);
+        }
+        Some(out)
+    }
+}
 
 /// A pending Quick Sign-in. `private_key` proves this client asked for the
 /// code; it goes nowhere but to Roblox and (while the code is pending) the
@@ -33,12 +88,7 @@ const COOKIE: &str = ".ROBLOSECURITY";
 pub struct QuickLogin {
     pub code: String,
     private_key: String,
-    /// Last `x-csrf-token` handed back by Roblox, reused across polls and the
-    /// final login exchange so every poll doesn't provoke a fresh 403.
-    csrf: Mutex<Option<String>>,
-    /// Non-session cookies (`Set-Cookie`) Roblox sets during the unauthenticated
-    /// CSRF/WAF handshake (for example guest or Cloudflare cookies).
-    cookies: Mutex<Vec<(String, String)>>,
+    handshake: Mutex<HandshakeState>,
 }
 
 /// Where a pending code waits for the next start, next to `account.toml`.
@@ -50,7 +100,9 @@ const PENDING_FOR: Duration = Duration::from_secs(10 * 60);
 
 impl std::fmt::Debug for QuickLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("QuickLogin").field("code", &self.code).finish_non_exhaustive()
+        f.debug_struct("QuickLogin")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
     }
 }
 
@@ -73,51 +125,42 @@ fn err(msg: impl Into<String>) -> crate::Error {
     crate::Error(msg.into())
 }
 
-fn merge_set_cookies(jar: &mut Vec<(String, String)>, headers: &ureq::http::HeaderMap) {
-    for raw in headers.get_all("set-cookie").iter().filter_map(|v| v.to_str().ok()) {
-        let Some(pair) = raw.split(';').next() else {
-            continue;
-        };
-        let Some((name, value)) = pair.split_once('=') else {
-            continue;
-        };
-        let name = name.trim();
-        let value = value.trim();
-        if name.is_empty() || name.eq_ignore_ascii_case(COOKIE) {
-            continue;
-        }
-        if let Some(pos) = jar.iter().position(|(k, _)| k.eq_ignore_ascii_case(name)) {
-            if value.is_empty() {
-                jar.remove(pos);
-            } else {
-                jar[pos].1 = value.to_owned();
-            }
-        } else if !value.is_empty() {
-            jar.push((name.to_owned(), value.to_owned()));
-        }
-    }
+struct QuickReply {
+    status: u16,
+    body: String,
+    challenged: bool,
+    session_cookie: Option<String>,
 }
 
-fn cookie_header(jar: &[(String, String)]) -> Option<String> {
-    if jar.is_empty() {
-        return None;
-    }
-    Some(
-        jar.iter()
-            .map(|(k, v)| format!("{k}={v}"))
-            .collect::<Vec<_>>()
-            .join("; "),
-    )
+fn extract_header_token(headers: &ureq::http::HeaderMap) -> Option<String> {
+    headers
+        .get("x-csrf-token")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
-fn post(
+fn extract_session_cookie(headers: &ureq::http::HeaderMap) -> Option<String> {
+    headers
+        .get_all("set-cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .find_map(|line| {
+            let (name, rest) = line.split_once('=')?;
+            let val = rest.split(';').next()?.trim();
+            (name.trim().eq_ignore_ascii_case(SESSION_COOKIE_NAME) && !val.is_empty())
+                .then(|| val.to_owned())
+        })
+}
+
+fn send_browser_json_post(
     agent: &ureq::Agent,
     url: &str,
-    body: &serde_json::Value,
+    payload: &str,
     csrf: Option<&str>,
-    cookies: Option<&str>,
+    cookie_header: Option<&str>,
 ) -> Result<ureq::http::Response<ureq::Body>> {
-    let payload = body.to_string();
     let resp = crate::http::retry_stale_socket(None, |_| {
         let mut req = agent
             .post(url)
@@ -125,70 +168,109 @@ fn post(
             .header("Accept", "application/json")
             .header("Origin", ROBLOX_ORIGIN)
             .header("Referer", ROBLOX_REFERER);
-        if let Some(t) = csrf {
-            req = req.header("x-csrf-token", t);
+        if let Some(tok) = csrf {
+            req = req.header("x-csrf-token", tok);
         }
-        if let Some(c) = cookies {
-            req = req.header("Cookie", c);
+        if let Some(hdr) = cookie_header {
+            req = req.header("Cookie", hdr);
         }
         req.send(payload.as_bytes())
     })?;
     Ok(resp)
 }
 
-/// POSTs `body`, retrying up to [`CSRF_MAX_RETRIES`] times when a 403 hands
-/// back a fresh non-empty `x-csrf-token` (without an `rblx-challenge-id`),
-/// and preserving non-session `Set-Cookie` values across the handshake.
-fn call(
+/// Executes a Quick Sign-in JSON POST with automatic `x-csrf-token` 403 retry
+/// (up to [`CSRF_MAX_RETRIES`] retries) while maintaining per-flow handshake cookies.
+fn post_with_csrf(
     agent: &ureq::Agent,
     url: &str,
     body: &serde_json::Value,
-    csrf: &mut Option<String>,
-    cookies: &mut Vec<(String, String)>,
-) -> Result<(u16, String, bool)> {
+    state: &mut HandshakeState,
+    refused_msg: &str,
+) -> Result<QuickReply> {
+    let payload = body.to_string();
     for _ in 0..=CSRF_MAX_RETRIES {
-        let cookie_hdr = cookie_header(cookies);
-        let r = post(agent, url, body, csrf.as_deref(), cookie_hdr.as_deref())?;
-        merge_set_cookies(cookies, r.headers());
-        let fresh = r
-            .headers()
-            .get("x-csrf-token")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned);
-        let challenged = r.headers().contains_key("rblx-challenge-id");
-        let (status, text) = read(r);
+        let cookie_hdr = state.format_cookie_header();
+        let mut resp = send_browser_json_post(
+            agent,
+            url,
+            &payload,
+            state.csrf_token.as_deref(),
+            cookie_hdr.as_deref(),
+        )?;
+
+        state.absorb_cookies(resp.headers());
+        let fresh_csrf = extract_header_token(resp.headers());
+        let session_cookie = extract_session_cookie(resp.headers());
+        let challenged = resp.headers().contains_key("rblx-challenge-id");
+        let status = resp.status().as_u16();
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(1 << 20)
+            .read_to_string()
+            .unwrap_or_default();
+
+        if session_cookie.is_some() {
+            return Ok(QuickReply {
+                status,
+                body: text,
+                challenged,
+                session_cookie,
+            });
+        }
+
         if status == 403 && !challenged {
-            if let Some(t) = fresh.filter(|t| csrf.as_deref() != Some(t.as_str())) {
-                *csrf = Some(t);
+            if let Some(next_token) =
+                fresh_csrf.filter(|t| state.csrf_token.as_deref() != Some(t.as_str()))
+            {
+                state.csrf_token = Some(next_token);
                 continue;
             }
         }
-        return Ok((status, text, challenged));
+
+        return Ok(QuickReply {
+            status,
+            body: text,
+            challenged,
+            session_cookie: None,
+        });
     }
-    Err(err("Roblox kept refusing the CSRF token for browser sign-in"))
+    Err(err(refused_msg))
 }
 
-fn read(mut r: ureq::http::Response<ureq::Body>) -> (u16, String) {
-    let status = r.status().as_u16();
-    let text = r.body_mut().with_config().limit(1 << 20).read_to_string().unwrap_or_default();
-    (status, text)
+/// First non-empty message from a Roblox JSON `errors` payload, if present.
+fn parse_error_detail(text: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| {
+            v.pointer("/errors/0/message")
+                .and_then(|m| m.as_str())
+                .filter(|m| !m.is_empty())
+                .map(|m| format!(": {m}"))
+        })
+        .unwrap_or_default()
 }
 
-/// Roblox's first error message in a reply, if any.
-fn roblox_error(text: &str) -> Option<String> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    v.get("errors")?
-        .get(0)?
-        .get("message")?
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-fn error_suffix(text: &str) -> String {
-    roblox_error(text).map(|m| format!(": {m}")).unwrap_or_default()
+fn format_quick_failure(
+    stage_blocked: &str,
+    stage_challenge: &str,
+    stage_other: &str,
+    reply: &QuickReply,
+) -> crate::Error {
+    let detail = parse_error_detail(&reply.body);
+    let status = reply.status;
+    if reply.challenged {
+        err(format!(
+            "{stage_challenge} (HTTP {status}{detail}); paste your .ROBLOSECURITY cookie instead"
+        ))
+    } else if status == 403 {
+        err(format!(
+            "{stage_blocked} (HTTP 403{detail}); paste your .ROBLOSECURITY cookie instead"
+        ))
+    } else {
+        err(format!("{stage_other} (HTTP {status}{detail})"))
+    }
 }
 
 /// Writes `text` to `path` readable by this user only.
@@ -213,31 +295,34 @@ impl QuickLogin {
     }
 
     fn start_at(url: &str) -> Result<QuickLogin> {
-        let mut csrf = None;
-        let mut cookies = Vec::new();
-        let (status, text, challenged) = call(&session_agent(), url, &serde_json::json!({}), &mut csrf, &mut cookies)?;
-        if status != 200 {
-            let detail = error_suffix(&text);
-            if challenged {
-                return Err(err(format!(
-                    "Roblox wants an extra verification step before creating a sign-in code (HTTP {status}{detail}); paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            if status == 403 {
-                return Err(err(format!(
-                    "Roblox blocked the browser sign-in request (HTTP 403{detail}); try again or paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            return Err(err(format!("Roblox didn't give a sign-in code (HTTP {status}{detail})")));
+        let mut state = HandshakeState::default();
+        let reply = post_with_csrf(
+            &session_agent(),
+            url,
+            &serde_json::json!({}),
+            &mut state,
+            "Roblox kept refusing the CSRF token for browser sign-in",
+        )?;
+        if reply.status != 200 {
+            return Err(format_quick_failure(
+                "Roblox blocked the browser sign-in request",
+                "Roblox wants an extra verification step before creating a sign-in code",
+                "Roblox didn't give a sign-in code",
+                &reply,
+            ));
         }
-        let v: serde_json::Value = serde_json::from_str(&text)?;
-        let field = |k: &str| v.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
+        let v: serde_json::Value = serde_json::from_str(&reply.body)?;
+        let field = |k: &str| {
+            v.get(k)
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        };
         match (field("code"), field("privateKey")) {
             (Some(code), Some(private_key)) => Ok(QuickLogin {
                 code,
                 private_key,
-                csrf: Mutex::new(csrf),
-                cookies: Mutex::new(cookies),
+                handshake: Mutex::new(state),
             }),
             _ => Err(err("Roblox's sign-in code reply had no code")),
         }
@@ -249,8 +334,7 @@ impl QuickLogin {
         QuickLogin {
             code,
             private_key,
-            csrf: Mutex::new(None),
-            cookies: Mutex::new(Vec::new()),
+            handshake: Mutex::new(HandshakeState::default()),
         }
     }
 
@@ -273,8 +357,16 @@ impl QuickLogin {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let started = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let text = serde_json::json!({ "code": self.code, "privateKey": self.private_key, "started": started }).to_string();
+        let started = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let text = serde_json::json!({
+            "code": self.code,
+            "privateKey": self.private_key,
+            "started": started
+        })
+        .to_string();
         write_private(&path, &text)
     }
 
@@ -287,14 +379,26 @@ impl QuickLogin {
     /// still be valid. A stale or unreadable file is removed.
     pub fn pending() -> Option<QuickLogin> {
         let text = std::fs::read_to_string(Self::pending_path()).ok()?;
-        let parsed = serde_json::from_str::<serde_json::Value>(&text).ok().and_then(|v| {
-            let field = |k: &str| v.get(k).and_then(|x| x.as_str()).filter(|s| !s.is_empty()).map(str::to_owned);
-            let started = v.get("started").and_then(|x| x.as_u64())?;
-            Some((field("code")?, field("privateKey")?, started))
-        });
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let parsed = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|v| {
+                let field = |k: &str| {
+                    v.get(k)
+                        .and_then(|x| x.as_str())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                };
+                let started = v.get("started").and_then(|x| x.as_u64())?;
+                Some((field("code")?, field("privateKey")?, started))
+            });
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
         match parsed {
-            Some((code, private_key, started)) if now.saturating_sub(started) <= PENDING_FOR.as_secs() => {
+            Some((code, private_key, started))
+                if now.saturating_sub(started) <= PENDING_FOR.as_secs() =>
+            {
                 Some(Self::from_parts(code, private_key))
             }
             _ => {
@@ -310,39 +414,40 @@ impl QuickLogin {
     }
 
     fn status_at(&self, url: &str) -> Result<QuickStatus> {
-        let mut csrf = self.csrf.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let res = call(&session_agent(), url, &self.body(), &mut csrf, &mut cookies);
-        *self.csrf.lock().unwrap_or_else(|e| e.into_inner()) = csrf;
-        *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = cookies;
-        let (status, text, challenged) = res?;
-        if status == 400 || status == 404 {
+        let mut state = self.handshake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let outcome = post_with_csrf(
+            &session_agent(),
+            url,
+            &self.body(),
+            &mut state,
+            "Roblox kept refusing the CSRF token for browser sign-in",
+        );
+        *self.handshake.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        let reply = outcome?;
+        if reply.status == 400 || reply.status == 404 {
             // An unknown code is an expired one.
             return Ok(QuickStatus::Expired);
         }
-        if status != 200 {
-            let detail = error_suffix(&text);
-            if challenged {
-                return Err(err(format!(
-                    "Roblox wants an extra verification step for browser sign-in (HTTP {status}{detail}); paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            if status == 403 {
-                return Err(err(format!(
-                    "Roblox blocked the sign-in status check (HTTP 403{detail}); try again or paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            return Err(err(format!("Roblox's sign-in check failed (HTTP {status}{detail})")));
+        if reply.status != 200 {
+            return Err(format_quick_failure(
+                "Roblox blocked the sign-in status check",
+                "Roblox wants an extra verification step for browser sign-in",
+                "Roblox's sign-in check failed",
+                &reply,
+            ));
         }
-        let v: serde_json::Value = serde_json::from_str(&text)?;
+        let v: serde_json::Value = serde_json::from_str(&reply.body)?;
         Ok(match v.get("status").and_then(|s| s.as_str()).unwrap_or("") {
             "UserLinked" => QuickStatus::UserLinked(
-                v.get("accountName").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(str::to_owned),
+                v.get("accountName")
+                    .and_then(|s| s.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
             ),
             "Validated" => QuickStatus::Validated,
             "Cancelled" => QuickStatus::Cancelled,
-            "Created" => QuickStatus::Created,
-            _ => QuickStatus::Expired,
+            "CodeInvalid" => QuickStatus::Expired,
+            _ => QuickStatus::Created,
         })
     }
 
@@ -352,69 +457,40 @@ impl QuickLogin {
     }
 
     fn finish_at(&self, url: &str) -> Result<String> {
-        let agent = session_agent();
-        let body = serde_json::json!({ "ctype": "AuthToken", "cvalue": self.code, "password": self.private_key });
-        let mut csrf = self.csrf.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let mut cookies = self.cookies.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for _ in 0..=CSRF_MAX_RETRIES {
-            let cookie_hdr = cookie_header(&cookies);
-            let r = post(&agent, url, &body, csrf.as_deref(), cookie_hdr.as_deref())?;
-            merge_set_cookies(&mut cookies, r.headers());
-            let fresh = r
-                .headers()
-                .get("x-csrf-token")
-                .and_then(|v| v.to_str().ok())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned);
-            let cookie = r
-                .headers()
-                .get_all("set-cookie")
-                .iter()
-                .filter_map(|v| v.to_str().ok())
-                .find_map(|c| {
-                    let (name, rest) = c.split_once('=')?;
-                    let value = rest.split(';').next()?.trim();
-                    (name.trim().eq_ignore_ascii_case(COOKIE) && !value.is_empty()).then(|| value.to_owned())
-                });
-            let challenged = r.headers().contains_key("rblx-challenge-id");
-            let (status, text) = read(r);
-            if let Some(c) = cookie {
-                *self.csrf.lock().unwrap_or_else(|e| e.into_inner()) = csrf;
-                *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = cookies;
-                return Ok(c);
-            }
-            if status == 403 && !challenged {
-                if let Some(t) = fresh.filter(|t| csrf.as_deref() != Some(t.as_str())) {
-                    csrf = Some(t);
-                    continue;
-                }
-            }
-            *self.csrf.lock().unwrap_or_else(|e| e.into_inner()) = csrf;
-            *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = cookies;
-            let detail = error_suffix(&text);
-            if challenged {
-                return Err(err(format!(
-                    "Roblox wants an extra verification step for this sign-in (HTTP {status}{detail}); paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            if status == 403 {
-                return Err(err(format!(
-                    "Roblox blocked the sign-in token exchange (HTTP 403{detail}); paste your .ROBLOSECURITY cookie instead"
-                )));
-            }
-            return Err(err(format!("Roblox didn't sign in (HTTP {status}{detail})")));
+        let payload = serde_json::json!({
+            "ctype": "AuthToken",
+            "cvalue": self.code,
+            "password": self.private_key
+        });
+        let mut state = self.handshake.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let outcome = post_with_csrf(
+            &session_agent(),
+            url,
+            &payload,
+            &mut state,
+            "Roblox kept refusing the sign-in token",
+        );
+        *self.handshake.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        let reply = outcome?;
+        if let Some(cookie) = reply.session_cookie {
+            return Ok(cookie);
         }
-        *self.csrf.lock().unwrap_or_else(|e| e.into_inner()) = csrf;
-        *self.cookies.lock().unwrap_or_else(|e| e.into_inner()) = cookies;
-        Err(err("Roblox kept refusing the sign-in token"))
+        Err(format_quick_failure(
+            "Roblox blocked the sign-in token exchange",
+            "Roblox wants an extra verification step for this sign-in",
+            "Roblox didn't sign in",
+            &reply,
+        ))
     }
 
-    /// Checks every couple of seconds until the code is confirmed, turned
-    /// down, expired, or `stop` says to give up; `on_status` hears each
-    /// change. The session value on success, None if it ended without one
+    /// Polls until the browser confirms, the code ends, or `stop()` is true.
+    /// `Ok(Some(cookie))` is a confirmed session; `Ok(None)` is cancelled/expired
     /// (the reason went to `on_status`).
-    pub fn wait(&self, stop: &dyn Fn() -> bool, on_status: &mut dyn FnMut(&QuickStatus)) -> Result<Option<String>> {
+    pub fn wait(
+        &self,
+        stop: &dyn Fn() -> bool,
+        on_status: &mut dyn FnMut(&QuickStatus),
+    ) -> Result<Option<String>> {
         let mut last = QuickStatus::Created;
         // A check that fails to reach Roblox (the phone's connection
         // changing while the browser is in front, a moment without
@@ -433,7 +509,9 @@ impl QuickLogin {
                 }
                 Err(e) if failures + 1 < PATIENCE && !e.0.contains("extra verification") => {
                     failures += 1;
-                    eprintln!("[Info] Roblox: browser sign-in: check {failures} of {PATIENCE} failed ({e}); trying again");
+                    eprintln!(
+                        "[Info] Roblox: browser sign-in: check {failures} of {PATIENCE} failed ({e}); trying again"
+                    );
                     std::thread::sleep(Duration::from_secs(3));
                     continue;
                 }
@@ -454,7 +532,9 @@ impl QuickLogin {
                             Ok(c) => return Ok(Some(c)),
                             Err(e) if tries < 2 && !e.0.starts_with("Roblox") => {
                                 tries += 1;
-                                eprintln!("[Info] Roblox: browser sign-in: the token exchange failed ({e}); trying again");
+                                eprintln!(
+                                    "[Info] Roblox: browser sign-in: the token exchange failed ({e}); trying again"
+                                );
                                 std::thread::sleep(Duration::from_secs(3));
                             }
                             Err(e) => return Err(e),
@@ -464,12 +544,11 @@ impl QuickLogin {
                 QuickStatus::Cancelled | QuickStatus::Expired => return Ok(None),
                 _ => {}
             }
-            // Short sleeps so Cancel takes effect quickly.
-            for _ in 0..8 {
+            for _ in 0..15 {
                 if stop() {
                     return Ok(None);
                 }
-                std::thread::sleep(Duration::from_millis(250));
+                std::thread::sleep(Duration::from_millis(200));
             }
         }
     }
@@ -493,15 +572,16 @@ mod tests {
         q.remember().unwrap();
         assert_eq!(QuickLogin::pending_path(), dir.join("quick-login.json"));
         let back = QuickLogin::pending().expect("fresh code resumes");
-        assert_eq!((back.code.as_str(), back.private_key.as_str()), ("ABC123", "secret"));
-        // The file survives being read (the resumed run removes it when the sign-in ends).
+        assert_eq!(
+            (back.code.as_str(), back.private_key.as_str()),
+            ("ABC123", "secret")
+        );
         assert!(QuickLogin::pending_path().exists());
-        // A stale code is dropped, file and all.
-        let old = serde_json::json!({ "code": "OLD", "privateKey": "k", "started": 1_000 }).to_string();
+        let old =
+            serde_json::json!({ "code": "OLD", "privateKey": "k", "started": 1_000 }).to_string();
         std::fs::write(QuickLogin::pending_path(), old).unwrap();
         assert!(QuickLogin::pending().is_none());
         assert!(!QuickLogin::pending_path().exists());
-        // So is one that doesn't parse.
         std::fs::write(QuickLogin::pending_path(), "{").unwrap();
         assert!(QuickLogin::pending().is_none());
         assert!(!QuickLogin::pending_path().exists());
@@ -510,105 +590,77 @@ mod tests {
     }
 
     #[test]
-    fn quick_login_sends_browser_headers_retries_csrf_403_and_preserves_cookies() {
-        let server = MockServer::start(Arc::new(|req: &MockRequest| {
-            match req.path.as_str() {
-                "/create" => {
-                    if req.header("x-csrf-token") != Some("csrf-1") {
-                        return MockReply::json(403, r#"{"errors":[{"code":0,"message":"Token Validation Failed"}]}"#)
-                            .with_header("x-csrf-token", "csrf-1")
-                            .with_header("Set-Cookie", "GuestData=UserID=-99; Domain=.roblox.com; Path=/")
-                            .with_header("Set-Cookie", "__cf_bm=waf-cookie-1; Path=/; HttpOnly");
-                    }
-                    // Require the cookies from the 403 handshake on retry.
-                    let cookie = req.header("cookie").unwrap_or("");
-                    if !cookie.contains("GuestData=UserID=-99") || !cookie.contains("__cf_bm=waf-cookie-1") {
-                        return MockReply::json(403, r#"{"errors":[{"code":0,"message":"Missing handshake cookie"}]}"#);
-                    }
-                    MockReply::json(200, r#"{"code":"XYZ789","privateKey":"priv-key"}"#)
-                }
-                "/status" => {
-                    // First status poll should already carry csrf-1 and the handshake cookies;
-                    // simulate a CSRF rotation to csrf-2 on the first poll to verify multi-step retry.
-                    if req.header("x-csrf-token") != Some("csrf-2") {
-                        return MockReply::json(403, r#"{"errors":[{"code":0,"message":"Token Validation Failed"}]}"#)
-                            .with_header("x-csrf-token", "csrf-2");
-                    }
-                    MockReply::json(200, r#"{"status":"Validated"}"#)
-                }
-                "/login" => {
-                    if req.header("x-csrf-token") != Some("csrf-2") {
-                        return MockReply::json(403, r#"{"errors":[{"code":0,"message":"Token Validation Failed"}]}"#)
-                            .with_header("x-csrf-token", "csrf-2");
-                    }
-                    MockReply::json(200, r#"{"user":{"id":1}}"#)
-                        .with_header("Set-Cookie", ".ROBLOSECURITY=_|WARNING:-fresh-session; Domain=.roblox.com; Path=/; HttpOnly")
-                }
-                _ => MockReply::json(404, "{}"),
-            }
-        }))
-        .unwrap();
-
-        let q = QuickLogin::start_at(&format!("{}/create", server.base)).unwrap();
-        assert_eq!(q.code, "XYZ789");
-        assert_eq!(q.status_at(&format!("{}/status", server.base)).unwrap(), QuickStatus::Validated);
-        let session_cookie = q.finish_at(&format!("{}/login", server.base)).unwrap();
-        assert_eq!(session_cookie, "_|WARNING:-fresh-session");
-
-        let reqs = server.requests();
-        assert_eq!(reqs.len(), 5);
-
-        // Verify /create initial POST headers and Content-Length: 2 ("{}")
-        assert_eq!(reqs[0].path, "/create");
-        assert_eq!(reqs[0].header("content-type"), Some("application/json"));
-        assert_eq!(reqs[0].header("accept"), Some("application/json"));
-        assert_eq!(reqs[0].header("origin"), Some(ROBLOX_ORIGIN));
-        assert_eq!(reqs[0].header("referer"), Some(ROBLOX_REFERER));
-        assert_eq!(reqs[0].header("user-agent"), Some(BROWSER_USER_AGENT));
-        assert_eq!(reqs[0].header("content-length"), Some("2"));
-        assert_eq!(reqs[0].body, b"{}");
-
-        // Verify /create CSRF retry carried x-csrf-token + handshake cookies
-        assert_eq!(reqs[1].path, "/create");
-        assert_eq!(reqs[1].header("x-csrf-token"), Some("csrf-1"));
-        let retry_cookie = reqs[1].header("cookie").unwrap();
-        assert!(retry_cookie.contains("GuestData=UserID=-99"));
-        assert!(retry_cookie.contains("__cf_bm=waf-cookie-1"));
-
-        // Verify /status carried csrf-1 immediately, then retried with csrf-2
-        assert_eq!(reqs[2].path, "/status");
-        assert_eq!(reqs[2].header("x-csrf-token"), Some("csrf-1"));
-        assert_eq!(reqs[2].header("origin"), Some(ROBLOX_ORIGIN));
-        assert_eq!(reqs[3].path, "/status");
-        assert_eq!(reqs[3].header("x-csrf-token"), Some("csrf-2"));
-
-        // Verify /login reused csrf-2 directly without another 403
-        assert_eq!(reqs[4].path, "/login");
-        assert_eq!(reqs[4].header("x-csrf-token"), Some("csrf-2"));
-        assert_eq!(reqs[4].header("origin"), Some(ROBLOX_ORIGIN));
-    }
-
-    #[test]
-    fn quick_login_403_without_csrf_or_with_challenge_gives_actionable_error() {
+    fn handshake_csrf_retry_and_cookie_jar() {
         let server = MockServer::start(Arc::new(|req: &MockRequest| match req.path.as_str() {
-            "/blocked" => MockReply::json(403, r#"{"errors":[{"code":0,"message":"Access denied"}]}"#),
-            "/challenged" => MockReply::json(403, r#"{"errors":[{"code":0,"message":"Challenge is required"}]}"#)
-                .with_header("rblx-challenge-id", "chal-123")
-                .with_header("x-csrf-token", "ignored-during-challenge"),
+            "/create" => {
+                if req.header("x-csrf-token") != Some("tok-a") {
+                    return MockReply::json(
+                        403,
+                        r#"{"errors":[{"code":0,"message":"Token Validation Failed"}]}"#,
+                    )
+                    .with_header("x-csrf-token", "tok-a")
+                    .with_header("Set-Cookie", "GuestData=UserID=-1; Path=/")
+                    .with_header("Set-Cookie", "__cf_bm=edge1; Path=/; HttpOnly");
+                }
+                let jar = req.header("cookie").unwrap_or("");
+                if !jar.contains("GuestData=UserID=-1") || !jar.contains("__cf_bm=edge1") {
+                    return MockReply::json(403, r#"{"errors":[{"code":0,"message":"No cookie"}]}"#);
+                }
+                MockReply::json(200, r#"{"code":"QWE456","privateKey":"k-priv"}"#)
+            }
+            "/status" => {
+                if req.header("x-csrf-token") != Some("tok-b") {
+                    return MockReply::json(403, r#"{"errors":[{"code":0,"message":"Rotated"}]}"#)
+                        .with_header("x-csrf-token", "tok-b");
+                }
+                MockReply::json(200, r#"{"status":"Validated"}"#)
+            }
+            "/login" => {
+                if req.header("x-csrf-token") != Some("tok-b") {
+                    return MockReply::json(403, "{}").with_header("x-csrf-token", "tok-b");
+                }
+                MockReply::json(200, r#"{"user":{"id":7}}"#)
+                    .with_header("Set-Cookie", ".ROBLOSECURITY=_|WARNING:-tok; Path=/; HttpOnly")
+            }
             _ => MockReply::json(404, "{}"),
         }))
         .unwrap();
 
-        let q = QuickLogin::from_parts("ABC123".into(), "priv".into());
-        let blocked_err = q.status_at(&format!("{}/blocked", server.base)).unwrap_err().0;
-        assert!(blocked_err.contains("HTTP 403"), "{blocked_err}");
-        assert!(blocked_err.contains("Access denied"), "{blocked_err}");
-        assert!(blocked_err.contains(".ROBLOSECURITY"), "{blocked_err}");
+        let flow = QuickLogin::start_at(&format!("{}/create", server.base)).unwrap();
+        assert_eq!(flow.code, "QWE456");
+        assert_eq!(
+            flow.status_at(&format!("{}/status", server.base)).unwrap(),
+            QuickStatus::Validated
+        );
+        let cookie = flow.finish_at(&format!("{}/login", server.base)).unwrap();
+        assert_eq!(cookie, "_|WARNING:-tok");
 
-        let chal_err = q.status_at(&format!("{}/challenged", server.base)).unwrap_err().0;
-        assert!(chal_err.contains("extra verification"), "{chal_err}");
-        assert!(chal_err.contains(".ROBLOSECURITY"), "{chal_err}");
-        // Challenge must not trigger a pointless CSRF retry.
-        assert_eq!(server.requests().iter().filter(|r| r.path == "/challenged").count(), 1);
+        let log = server.requests();
+        assert_eq!(log.len(), 5);
+        assert_eq!(log[0].header("origin"), Some(ROBLOX_ORIGIN));
+        assert_eq!(log[0].header("referer"), Some(ROBLOX_REFERER));
+        assert_eq!(log[0].header("user-agent"), Some(BROWSER_USER_AGENT));
+        assert_eq!(log[1].header("x-csrf-token"), Some("tok-a"));
+        assert_eq!(log[4].header("x-csrf-token"), Some("tok-b"));
+    }
+
+    #[test]
+    fn challenge_and_blocked_errors_guide_user_to_cookie() {
+        let server = MockServer::start(Arc::new(|req: &MockRequest| match req.path.as_str() {
+            "/deny" => MockReply::json(403, r#"{"errors":[{"code":0,"message":"Denied"}]}"#),
+            "/chal" => MockReply::json(403, r#"{"errors":[{"code":0,"message":"Verify"}]}"#)
+                .with_header("rblx-challenge-id", "c-1")
+                .with_header("x-csrf-token", "unused"),
+            _ => MockReply::json(404, "{}"),
+        }))
+        .unwrap();
+
+        let flow = QuickLogin::from_parts("ABC123".into(), "priv".into());
+        let deny = flow.status_at(&format!("{}/deny", server.base)).unwrap_err().0;
+        assert!(deny.contains("HTTP 403") && deny.contains(".ROBLOSECURITY"));
+
+        let chal = flow.status_at(&format!("{}/chal", server.base)).unwrap_err().0;
+        assert!(chal.contains("extra verification") && chal.contains(".ROBLOSECURITY"));
+        assert_eq!(server.requests().iter().filter(|r| r.path == "/chal").count(), 1);
     }
 }

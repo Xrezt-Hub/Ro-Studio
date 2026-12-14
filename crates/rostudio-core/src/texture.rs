@@ -13,28 +13,55 @@ pub struct Rgba {
     pub pixels: Vec<u8>,
 }
 
-/// Decodes PNG, JPEG, DDS, WebP, BMP, or TGA bytes, detected by magic number
-/// (with TGA header detection via the `image` crate).
+/// Decodes PNG, JPEG, DDS, WebP, BMP, or TGA image bytes into RGBA8.
 pub fn decode(bytes: &[u8]) -> Result<Rgba, String> {
-    if bytes.starts_with(b"\x89PNG") {
-        decode_with_image(bytes, image::ImageFormat::Png)
-    } else if bytes.starts_with(&[0xFF, 0xD8]) {
-        decode_with_image(bytes, image::ImageFormat::Jpeg)
-    } else if bytes.starts_with(b"DDS ") {
-        decode_dds(bytes)
-    } else if (bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP")
-        || bytes.starts_with(b"BM")
-    {
-        decode_with_image_auto(bytes)
-    } else if looks_like_tga(bytes) {
-        decode_with_image(bytes, image::ImageFormat::Tga)
-    } else {
-        let head: Vec<String> = bytes.iter().take(4).map(|b| format!("{b:02x}")).collect();
-        Err(format!(
-            "texture: unrecognised format (first bytes: {})",
-            head.join(" ")
-        ))
+    if bytes.starts_with(b"DDS ") {
+        return decode_dds(bytes);
     }
+    if let Some(fmt) = detect_raster_format(bytes) {
+        return decode_raster(bytes, fmt);
+    }
+    let prefix: Vec<String> = bytes.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    Err(format!(
+        "texture: unrecognised format (first bytes: {})",
+        prefix.join(" ")
+    ))
+}
+
+/// Identifies standard raster formats by signature, falling back to an 18-byte
+/// TGA header check since TGA lacks a fixed magic prefix.
+fn detect_raster_format(raw: &[u8]) -> Option<image::ImageFormat> {
+    if raw.starts_with(b"\x89PNG") {
+        return Some(image::ImageFormat::Png);
+    }
+    if raw.starts_with(&[0xFF, 0xD8]) {
+        return Some(image::ImageFormat::Jpeg);
+    }
+    if raw.len() >= 12 && &raw[..4] == b"RIFF" && &raw[8..12] == b"WEBP" {
+        return Some(image::ImageFormat::WebP);
+    }
+    if raw.starts_with(b"BM") {
+        return Some(image::ImageFormat::Bmp);
+    }
+    if is_valid_tga_header(raw) {
+        return Some(image::ImageFormat::Tga);
+    }
+    None
+}
+
+fn is_valid_tga_header(raw: &[u8]) -> bool {
+    if raw.len() < 18 {
+        return false;
+    }
+    let cmap = raw[1];
+    let img_type = raw[2];
+    let w = u16::from_le_bytes([raw[12], raw[13]]);
+    let h = u16::from_le_bytes([raw[14], raw[15]]);
+    let bpp = raw[16];
+    let valid_cmap = cmap <= 1;
+    let valid_type = matches!(img_type, 1..=3 | 9..=11);
+    let valid_bpp = matches!(bpp, 8 | 15 | 16 | 24 | 32);
+    valid_cmap && valid_type && valid_bpp && w > 0 && h > 0
 }
 
 #[cfg(target_os = "android")]
@@ -42,47 +69,24 @@ const MAX_DECODE_DIM: u32 = 1024;
 #[cfg(not(target_os = "android"))]
 const MAX_DECODE_DIM: u32 = 4096;
 
-fn cap_decoded_image(img: image::DynamicImage) -> Rgba {
-    let img = if img.width() > MAX_DECODE_DIM || img.height() > MAX_DECODE_DIM {
-        img.resize(MAX_DECODE_DIM, MAX_DECODE_DIM, image::imageops::FilterType::Triangle)
+fn decode_raster(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, String> {
+    let decoded = image::load_from_memory_with_format(bytes, format)
+        .map_err(|e| format!("texture: {format:?} decode failed: {e}"))?;
+    let bounded = if decoded.width() > MAX_DECODE_DIM || decoded.height() > MAX_DECODE_DIM {
+        decoded.resize(
+            MAX_DECODE_DIM,
+            MAX_DECODE_DIM,
+            image::imageops::FilterType::Triangle,
+        )
     } else {
-        img
+        decoded
     };
-    let rgba = img.into_rgba8();
-    Rgba {
+    let rgba = bounded.into_rgba8();
+    Ok(Rgba {
         width: rgba.width(),
         height: rgba.height(),
         pixels: rgba.into_raw(),
-    }
-}
-
-fn decode_with_image(bytes: &[u8], format: image::ImageFormat) -> Result<Rgba, String> {
-    let img = image::load_from_memory_with_format(bytes, format)
-        .map_err(|e| format!("texture: {format:?} decode failed: {e}"))?;
-    Ok(cap_decoded_image(img))
-}
-
-fn decode_with_image_auto(bytes: &[u8]) -> Result<Rgba, String> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("texture: image decode failed: {e}"))?;
-    Ok(cap_decoded_image(img))
-}
-
-/// Heuristic check for an 18-byte TGA header (TGA has no fixed magic bytes).
-fn looks_like_tga(bytes: &[u8]) -> bool {
-    if bytes.len() < 18 {
-        return false;
-    }
-    let color_map_type = bytes[1];
-    let image_type = bytes[2];
-    let width = u16::from_le_bytes([bytes[12], bytes[13]]);
-    let height = u16::from_le_bytes([bytes[14], bytes[15]]);
-    let pixel_depth = bytes[16];
-    matches!(color_map_type, 0 | 1)
-        && matches!(image_type, 1 | 2 | 3 | 9 | 10 | 11)
-        && width > 0
-        && height > 0
-        && matches!(pixel_depth, 8 | 15 | 16 | 24 | 32)
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -225,23 +229,23 @@ fn decode_dds(bytes: &[u8]) -> Result<Rgba, String> {
     })
 }
 
-const MAX_DDS_DIM: usize = 8192;
-const MAX_DDS_RGBA_BYTES: usize = 64 << 20;
+const DDS_DIMENSION_CAP: usize = 8192;
+const DDS_RGBA_BYTE_CAP: usize = 64 * 1024 * 1024;
 
-fn checked_rgba_len(w: usize, h: usize) -> Result<usize, String> {
-    if w > MAX_DDS_DIM || h > MAX_DDS_DIM {
-        return Err(format!("dds: dimensions {w}x{h} exceed limit {MAX_DDS_DIM}"));
+/// Computes the RGBA8 buffer size for a DDS surface while guarding against
+/// arithmetic overflow and excessive allocations.
+fn validate_dds_rgba_buffer(w: usize, h: usize) -> Result<usize, String> {
+    if w > DDS_DIMENSION_CAP || h > DDS_DIMENSION_CAP {
+        return Err(format!("dds: surface {w}x{h} exceeds max dimension {DDS_DIMENSION_CAP}"));
     }
-    let out_len = w
+    let bytes = w
         .checked_mul(h)
-        .and_then(|n| n.checked_mul(4))
-        .ok_or("dds: image too large")?;
-    if out_len > MAX_DDS_RGBA_BYTES {
-        return Err(format!(
-            "dds: decoded size {out_len} bytes exceeds limit {MAX_DDS_RGBA_BYTES}"
-        ));
+        .and_then(|px| px.checked_mul(4))
+        .ok_or_else(|| "dds: RGBA byte size overflow".to_string())?;
+    if bytes > DDS_RGBA_BYTE_CAP {
+        return Err(format!("dds: surface requires {bytes} bytes (cap {DDS_RGBA_BYTE_CAP})"));
     }
-    Ok(out_len)
+    Ok(bytes)
 }
 
 /// Decodes a block-compressed image: `block_bytes` per 4x4 block, rows of
@@ -253,7 +257,7 @@ fn decode_bc(
     block_bytes: usize,
     block: impl Fn(&[u8], &mut [[u8; 4]; 16]),
 ) -> Result<Vec<u8>, String> {
-    let out_len = checked_rgba_len(w, h)?;
+    let out_len = validate_dds_rgba_buffer(w, h)?;
     let (bw, bh) = (w.div_ceil(4), h.div_ceil(4));
     let need = bw
         .checked_mul(bh)
@@ -367,7 +371,7 @@ fn decode_masked(
     masks: [u32; 4],
     luminance: bool,
 ) -> Result<Vec<u8>, String> {
-    let out_len = checked_rgba_len(w, h)?;
+    let out_len = validate_dds_rgba_buffer(w, h)?;
     let need = w
         .checked_mul(h)
         .and_then(|n| n.checked_mul(bpp))
@@ -770,41 +774,43 @@ pub fn mip_chain(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
         (cw, ch) = ((cw / 2).max(1), (ch / 2).max(1));
         total += (cw * ch * 4) as usize;
     }
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(rgba);
-    let (mut cw, mut ch) = (w, h);
-    let mut prev_off: usize = 0;
-    let mut prev_len: usize = rgba.len();
-    while cw > 1 || ch > 1 {
-        let (nw, nh) = ((cw / 2).max(1), (ch / 2).max(1));
-        let next_off = prev_off + prev_len;
-        let next_len = (nw * nh * 4) as usize;
-        out.resize(next_off + next_len, 0);
-        let (before, next) = out.split_at_mut(next_off);
-        let prev = &before[prev_off..prev_off + prev_len];
-        for y in 0..nh {
-            for x in 0..nw {
-                let mut acc = [0f32; 4];
-                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
-                    let sx = (x * 2 + dx).min(cw - 1);
-                    let sy = (y * 2 + dy).min(ch - 1);
-                    let o = ((sy * cw + sx) * 4) as usize;
-                    for c in 0..3 {
-                        acc[c] += to_lin[prev[o + c] as usize];
-                    }
-                    acc[3] += prev[o + 3] as f32;
+    let mut out = vec![0u8; total];
+    out[..rgba.len()].copy_from_slice(rgba);
+    let (mut cur_w, mut cur_h) = (w, h);
+    let mut src_start = 0usize;
+    let mut dst_start = rgba.len();
+    while cur_w > 1 || cur_h > 1 {
+        let (next_w, next_h) = ((cur_w / 2).max(1), (cur_h / 2).max(1));
+        let dst_len = (next_w * next_h * 4) as usize;
+        let (written, tail) = out.split_at_mut(dst_start);
+        let src_mip = &written[src_start..dst_start];
+        let dst_mip = &mut tail[..dst_len];
+        for y in 0..next_h {
+            let sy0 = (y * 2).min(cur_h - 1);
+            let sy1 = (y * 2 + 1).min(cur_h - 1);
+            for x in 0..next_w {
+                let sx0 = (x * 2).min(cur_w - 1);
+                let sx1 = (x * 2 + 1).min(cur_w - 1);
+                let mut rgb_lin = [0.0f32; 3];
+                let mut alpha_sum = 0.0f32;
+                for &(sx, sy) in &[(sx0, sy0), (sx1, sy0), (sx0, sy1), (sx1, sy1)] {
+                    let base = ((sy * cur_w + sx) * 4) as usize;
+                    rgb_lin[0] += to_lin[src_mip[base] as usize];
+                    rgb_lin[1] += to_lin[src_mip[base + 1] as usize];
+                    rgb_lin[2] += to_lin[src_mip[base + 2] as usize];
+                    alpha_sum += src_mip[base + 3] as f32;
                 }
-                let o = ((y * nw + x) * 4) as usize;
-                for c in 0..3 {
-                    next[o + c] = to_srgb(acc[c] * 0.25);
+                let out_idx = ((y * next_w + x) * 4) as usize;
+                for ch in 0..3 {
+                    dst_mip[out_idx + ch] = to_srgb(rgb_lin[ch] * 0.25);
                 }
-                next[o + 3] = (acc[3] * 0.25 + 0.5) as u8;
+                dst_mip[out_idx + 3] = (alpha_sum * 0.25 + 0.5) as u8;
             }
         }
-        prev_off = next_off;
-        prev_len = next_len;
-        cw = nw;
-        ch = nh;
+        src_start = dst_start;
+        dst_start += dst_len;
+        cur_w = next_w;
+        cur_h = next_h;
     }
     out
 }

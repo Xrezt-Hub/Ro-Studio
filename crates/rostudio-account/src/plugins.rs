@@ -185,44 +185,47 @@ pub fn enc(s: &str) -> String {
     encoded
 }
 
-/// Executes an authenticated GET request with exponential backoff on HTTP 429.
-fn get_json(s: &Session, url: &str) -> std::result::Result<Value, Failure> {
-    let mut backoff = 2u64;
-    let (status, text) = loop {
-        let (st, body) = s.get(url).map_err(transport_err)?;
-        if st != 429 || backoff > MAX_RETRY_BACKOFF_SECS {
-            break (st, body);
+/// Retries an authenticated HTTP call on HTTP 429 using doubling backoff up to `max_wait_secs`.
+fn retry_on_rate_limit<T>(
+    max_wait_secs: u64,
+    mut call: impl FnMut() -> std::result::Result<(u16, T), Failure>,
+) -> std::result::Result<(u16, T), Failure> {
+    let mut delay_secs = 2u64;
+    loop {
+        let (code, body) = call()?;
+        if code != 429 || delay_secs > max_wait_secs {
+            return Ok((code, body));
         }
-        std::thread::sleep(Duration::from_secs(backoff));
-        backoff *= 2;
-    };
-    if status != 200 {
-        return Err(Failure::from_reply(status, &text));
+        std::thread::sleep(Duration::from_secs(delay_secs));
+        delay_secs = delay_secs.saturating_mul(2);
     }
-    serde_json::from_str(&text).map_err(|e| Failure::Other(format!("{url}: {e}")))
 }
 
-/// Executes a CSRF-protected JSON request with exponential backoff on HTTP 429.
+/// Performs a session-authenticated GET and decodes the JSON reply.
+fn get_json(s: &Session, url: &str) -> std::result::Result<Value, Failure> {
+    let (code, body) = retry_on_rate_limit(MAX_RETRY_BACKOFF_SECS, || {
+        s.get(url).map_err(transport_err)
+    })?;
+    if code != 200 {
+        return Err(Failure::from_reply(code, &body));
+    }
+    serde_json::from_str(&body).map_err(|e| Failure::Other(format!("{url}: {e}")))
+}
+
+/// Sends a CSRF-protected JSON mutation with exponential backoff on HTTP 429.
 fn send_json_csrf(
     s: &Session,
     method: &str,
     url: &str,
     body: &[u8],
 ) -> std::result::Result<(u16, String), Failure> {
-    let mut backoff = 2u64;
-    loop {
-        let (st, reply) = s
-            .send_csrf(method, url, "application/json", body)
-            .map_err(transport_err)?;
-        if st != 429 || backoff > MAX_RETRY_BACKOFF_SECS {
-            return Ok((st, reply));
-        }
-        std::thread::sleep(Duration::from_secs(backoff));
-        backoff *= 2;
-    }
+    retry_on_rate_limit(MAX_RETRY_BACKOFF_SECS, || {
+        s.send_csrf(method, url, "application/json", body)
+            .map_err(transport_err)
+    })
 }
 
-/// Builds the JSON payload for creating or updating a cloud plugin metadata entry.
+/// Serializes a `CloudPlugin` record into the wire JSON expected by `plugin-metadata`.
 pub fn metadata_payload(row: &CloudPlugin) -> Value {
     serde_json::json!({
         "pluginAssetId": row.plugin_asset_id,
@@ -235,72 +238,69 @@ pub fn metadata_payload(row: &CloudPlugin) -> Value {
     })
 }
 
-/// Builds the item URL for deleting a cloud plugin metadata entry.
+/// Returns the resource URL for deleting a plugin metadata row by asset ID.
 pub fn metadata_delete_url(asset_id: u64) -> String {
     format!("{PLUGIN_METADATA_URL}/{asset_id}")
 }
 
-/// Fetches the account's installed cloud plugin metadata list, deduplicated by asset ID.
+/// Fetches the signed-in account's installed cloud plugins, deduplicated by asset ID.
 pub fn installed(s: &Session) -> std::result::Result<Vec<CloudPlugin>, Failure> {
-    let reply = get_json(s, PLUGIN_METADATA_URL)?;
-    let mut seen = HashSet::new();
-    let rows = parse_installed(&reply)
+    let payload = get_json(s, PLUGIN_METADATA_URL)?;
+    let mut seen_ids = HashSet::new();
+    Ok(parse_installed(&payload)
         .into_iter()
-        .filter(|row| seen.insert(row.plugin_asset_id))
-        .collect();
-    Ok(rows)
+        .filter(|entry| seen_ids.insert(entry.plugin_asset_id))
+        .collect())
 }
 
-/// Parses a `plugin-metadata` JSON response into `CloudPlugin` rows.
+/// Extracts `CloudPlugin` entries from a `plugin-metadata` response object.
 pub fn parse_installed(v: &Value) -> Vec<CloudPlugin> {
     v.get("pluginMetadata")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter_map(|item| serde_json::from_value::<CloudPlugin>(item.clone()).ok())
+        .filter_map(|node| serde_json::from_value::<CloudPlugin>(node.clone()).ok())
         .collect()
 }
 
-/// Creates a new cloud plugin metadata entry for the signed-in account.
-/// Falls back to an upsert if the server reports 409 Conflict (entry already exists).
+/// Creates a new cloud plugin metadata row, falling back to `upsert_metadata` on HTTP 409.
 pub fn create_metadata(s: &Session, row: &CloudPlugin) -> std::result::Result<(), Failure> {
-    let payload = metadata_payload(row).to_string();
-    let (status, reply) = send_json_csrf(s, "POST", PLUGIN_METADATA_URL, payload.as_bytes())?;
-    if (200..300).contains(&status) {
-        return Ok(());
+    let serialized = metadata_payload(row).to_string();
+    let (code, body) = send_json_csrf(s, "POST", PLUGIN_METADATA_URL, serialized.as_bytes())?;
+    match code {
+        200..=299 => Ok(()),
+        409 => upsert_metadata(s, row),
+        _ => Err(Failure::from_reply(code, &body)),
     }
-    if status == 409 {
-        return upsert_metadata(s, row);
-    }
-    Err(Failure::from_reply(status, &reply))
 }
 
-/// Updates (or creates if missing) a cloud plugin metadata entry for the signed-in account.
+/// Updates an existing cloud plugin metadata row, or inserts it via `POST` if HTTP 404.
 pub fn upsert_metadata(s: &Session, row: &CloudPlugin) -> std::result::Result<(), Failure> {
-    let payload = metadata_payload(row).to_string();
-    let (status, reply) = send_json_csrf(s, "PUT", PLUGIN_METADATA_URL, payload.as_bytes())?;
-    if (200..300).contains(&status) {
-        return Ok(());
-    }
-    if status == 404 {
-        let (st2, reply2) = send_json_csrf(s, "POST", PLUGIN_METADATA_URL, payload.as_bytes())?;
-        if (200..300).contains(&st2) {
-            return Ok(());
+    let serialized = metadata_payload(row).to_string();
+    let (code, body) = send_json_csrf(s, "PUT", PLUGIN_METADATA_URL, serialized.as_bytes())?;
+    match code {
+        200..=299 => Ok(()),
+        404 => {
+            let (post_code, post_body) =
+                send_json_csrf(s, "POST", PLUGIN_METADATA_URL, serialized.as_bytes())?;
+            if (200..300).contains(&post_code) {
+                Ok(())
+            } else {
+                Err(Failure::from_reply(post_code, &post_body))
+            }
         }
-        return Err(Failure::from_reply(st2, &reply2));
+        _ => Err(Failure::from_reply(code, &body)),
     }
-    Err(Failure::from_reply(status, &reply))
 }
 
-/// Removes a cloud plugin metadata entry from the signed-in account.
-/// Treats 404 Not Found as already deleted.
+/// Deletes a cloud plugin metadata row, treating HTTP 404 as idempotent success.
 pub fn delete_metadata(s: &Session, asset_id: u64) -> std::result::Result<(), Failure> {
-    let url = metadata_delete_url(asset_id);
-    let (status, reply) = send_json_csrf(s, "DELETE", &url, b"")?;
-    if (200..300).contains(&status) || status == 404 {
-        return Ok(());
+    let endpoint = metadata_delete_url(asset_id);
+    let (code, body) = send_json_csrf(s, "DELETE", &endpoint, b"")?;
+    match code {
+        200..=299 | 404 => Ok(()),
+        _ => Err(Failure::from_reply(code, &body)),
     }
-    Err(Failure::from_reply(status, &reply))
 }
 
 /// Batch-fetches current plugin version metadata in chunks of 50 IDs.

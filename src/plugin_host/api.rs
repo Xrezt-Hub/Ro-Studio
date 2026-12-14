@@ -817,11 +817,9 @@ fn core_newindex(lua: &Lua, r: Ref, class: &str, key: &str, value: &Value) -> ml
             if let Some(mut s) = lua.app_data_mut::<SelectionExtras>() {
                 s.active = target;
             }
-            {
-                let mut w = world(lua)?;
-                w.fire(r, "Changed", vec![lstr(lua, "ActiveInstance")?]);
-                w.fire(r, "Changed:ActiveInstance", vec![]);
-            }
+            let mut w = world(lua)?;
+            w.fire(r, "Changed", vec![lstr(lua, "ActiveInstance")?]);
+            w.fire(r, "Changed:ActiveInstance", Vec::new());
             Ok(true)
         }
         ("Selection", "ShowActiveInstanceHighlight") => {
@@ -1027,13 +1025,18 @@ pub(crate) fn activate(lua: &Lua, this: Ref, exclusive: bool) -> mlua::Result<()
         let mut v = vm::vm(lua).ok_or_else(|| rt_err("This Plugin is not loaded"))?;
         let id = v.by_root(this).map(|p| p.id).ok_or_else(|| rt_err("This Plugin is not loaded"))?;
         if v.active == Some(id) {
-            if exclusive {
-                if let Some(p) = v.plugins.iter_mut().find(|p| p.id == id) {
-                    if !p.exclusive_mouse {
-                        p.exclusive_mouse = true;
-                        v.activation_seq += 1;
-                    }
-                }
+            // Re-activating an already active plugin with exclusive mouse access upgrades it in place.
+            let upgraded = exclusive
+                && v.plugins
+                    .iter_mut()
+                    .find(|entry| entry.id == id)
+                    .is_some_and(|entry| {
+                        let was_shared = !entry.exclusive_mouse;
+                        entry.exclusive_mouse = true;
+                        was_shared
+                    });
+            if upgraded {
+                v.activation_seq += 1;
             }
             return Ok(());
         }

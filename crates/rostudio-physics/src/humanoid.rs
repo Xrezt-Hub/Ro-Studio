@@ -870,8 +870,9 @@ impl Humanoid {
                                 }
                             }
                         }
-                        if e < 0.0 && v.y > 0.0 {
-                            a = a.max(0.0);
+                        // Do not pull downward while the character is already lifting off above target altitude.
+                        if e < 0.0 && v.y > 0.0 && a < 0.0 {
+                            a = 0.0;
                         }
                         fpd = if !solid {
                             (a.min(ACCEL_MAX) * m).max(m / PD_REF_MASS * PD_SOFT_MIN).min(m / PD_REF_MASS * PD_SOFT_MAX)
@@ -902,17 +903,11 @@ impl Humanoid {
             if !climbing {
                 ay = ay.max(ACCEL_Y_MIN).min(ACCEL_MAX);
             }
-            // Horizontal.
-            let mut ax = if b.vel_mover_xz[0] {
-                0.0
-            } else {
-                (self.v_des.x + self.floor_v.x - v.x) * VEL_GAIN - b.fext.x / m
-            };
-            let mut az = if b.vel_mover_xz[1] {
-                0.0
-            } else {
-                (self.v_des.z + self.floor_v.z - v.z) * VEL_GAIN - b.fext.z / m
-            };
+            // Horizontal acceleration: yield to active velocity movers on driven axes.
+            let target_h = self.v_des + self.floor_v;
+            let [drive_x, drive_z] = b.vel_mover_xz;
+            let mut ax = if !drive_x { (target_h.x - v.x) * VEL_GAIN - b.fext.x / m } else { 0.0 };
+            let mut az = if !drive_z { (target_h.z - v.z) * VEL_GAIN - b.fext.z / m } else { 0.0 };
             let a2 = ax * ax + az * az;
             if max_a * max_a < a2 {
                 let l = a2.sqrt();
@@ -1031,8 +1026,9 @@ impl Humanoid {
         let push = self.unstick(b);
         let nh = Vec3::new(self.contact_n.x, 0.0, self.contact_n.z);
         self.v_air -= nh * self.v_air.dot(nh);
-        let mut ax = if b.vel_mover_xz[0] { 0.0 } else { (self.v_air.x - b.v.x) * VEL_GAIN };
-        let mut az = if b.vel_mover_xz[1] { 0.0 } else { (self.v_air.z - b.v.z) * VEL_GAIN };
+        let [drive_x, drive_z] = b.vel_mover_xz;
+        let mut ax = if !drive_x { (self.v_air.x - b.v.x) * VEL_GAIN } else { 0.0 };
+        let mut az = if !drive_z { (self.v_air.z - b.v.z) * VEL_GAIN } else { 0.0 };
         let cap = AIR_ACCEL * 1.0;
         let a2 = ax * ax + az * az;
         if cap * cap < a2 {

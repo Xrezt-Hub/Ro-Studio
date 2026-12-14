@@ -135,61 +135,89 @@ mod tests {
     use super::*;
     use rostudio_engine::runtime::{RunMode, Side};
 
-    fn origin(place_id: u64, universe_id: u64) -> rostudio_account::CloudOrigin {
-        rostudio_account::CloudOrigin { place_id, universe_id, ..Default::default() }
+    fn make_cloud_origin(place_id: u64, universe_id: u64) -> rostudio_account::CloudOrigin {
+        rostudio_account::CloudOrigin {
+            place_id,
+            universe_id,
+            ..Default::default()
+        }
     }
 
-    /// A server TeleportAsync to the open place ends the session and starts
-    /// another on the edit document (unsaved edits included), whose player
-    /// arrives with the data; Stop then brings the edit document back.
     #[test]
-    // (macOS CI runners time out waiting for the destination; tracked to
-    // find out whether they're only slow or the teleport stalls there)
     #[cfg_attr(target_os = "macos", ignore)]
-    fn teleport_to_the_open_place_restarts_play_with_join_data() {
-        let mut game = Game::new(None);
-        game.doc.cloud = Some(origin(5, 9));
-        let edit_id = game.doc.id;
-        game.start_play(RunMode::Play, &mut (), false, None);
-        assert!(game.is_playing());
-        assert_eq!(game.run_luau(Side::Server, r#"
-            assert(game.PlaceId==5 and game.GameId==9)
-            local p=game:GetService('Players'):GetPlayers()[1]
-            assert(next(p:GetJoinData())==nil)
-            workspace:SetAttribute('session',1)
-            local o=Instance.new('TeleportOptions');o:SetTeleportData({coins=3})
-            assert(game:GetService('TeleportService'):TeleportAsync(5,{p},o)==nil)
-        "#), None);
-        let ctx = egui::Context::default();
-        let t = Instant::now();
-        let mut ready = false;
-        // (generous: a cold CI runner without Studio content is slow to build
-        // the destination session)
-        while !ready && t.elapsed() < Duration::from_secs(60) {
-            game.play_tick(&ctx, 1.0 / 60.0, &mut (), true, false);
-            ready = game.poll_teleport();
+    fn same_place_teleport_carries_join_data_and_resets_after_stop() {
+        let mut session = Game::new(None);
+        session.doc.cloud = Some(make_cloud_origin(5, 9));
+        let original_doc_id = session.doc.id;
+
+        session.start_play(RunMode::Play, &mut (), false, None);
+        assert!(session.is_playing());
+        assert_eq!(
+            session.run_luau(
+                Side::Server,
+                r#"
+                assert(game.PlaceId == 5 and game.GameId == 9)
+                local plr = game:GetService('Players'):GetPlayers()[1]
+                assert(next(plr:GetJoinData()) == nil)
+                workspace:SetAttribute('session', 1)
+                local opts = Instance.new('TeleportOptions')
+                opts:SetTeleportData({ coins = 3 })
+                assert(game:GetService('TeleportService'):TeleportAsync(5, { plr }, opts) == nil)
+                "#,
+            ),
+            None
+        );
+
+        let egui_ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut arrived = false;
+        while !arrived && Instant::now() < deadline {
+            session.play_tick(&egui_ctx, 1.0 / 60.0, &mut (), true, false);
+            arrived = session.poll_teleport();
         }
-        assert!(ready, "the destination never got ready");
-        game.stop_play(&mut ());
-        assert_eq!(game.doc.id, edit_id, "Stop of the old session brings the edit document back");
-        game.start_play(RunMode::Play, &mut (), false, None);
-        assert_eq!(game.run_luau(Side::Server, r#"
-            assert(game.PlaceId==5 and game.GameId==9)
-            assert(workspace:GetAttribute('session')==nil,'a fresh server from the edit document')
-            local j=game:GetService('Players'):GetPlayers()[1]:GetJoinData()
-            assert(j.SourcePlaceId==5 and j.SourceGameId==9 and j.TeleportData.coins==3 and j.Members==nil)
-        "#), None);
-        assert_eq!(game.run_luau(Side::Client, r#"
-            local d=game:GetService('TeleportService'):GetLocalPlayerTeleportData()
-            assert(d and d.coins==3)
-        "#), None);
-        game.stop_play(&mut ());
-        assert_eq!(game.doc.id, edit_id);
-        // A plain Play afterwards is no teleport's arrival.
-        game.start_play(RunMode::Play, &mut (), false, None);
-        assert_eq!(game.run_luau(Side::Server, r#"
-            assert(next(game:GetService('Players'):GetPlayers()[1]:GetJoinData())==nil)
-        "#), None);
-        game.stop_play(&mut ());
+        assert!(arrived, "timed out waiting for teleport destination");
+
+        session.stop_play(&mut ());
+        assert_eq!(session.doc.id, original_doc_id);
+
+        session.start_play(RunMode::Play, &mut (), false, None);
+        assert_eq!(
+            session.run_luau(
+                Side::Server,
+                r#"
+                assert(game.PlaceId == 5 and game.GameId == 9)
+                assert(workspace:GetAttribute('session') == nil)
+                local jd = game:GetService('Players'):GetPlayers()[1]:GetJoinData()
+                assert(jd.SourcePlaceId == 5 and jd.SourceGameId == 9 and jd.TeleportData.coins == 3 and jd.Members == nil)
+                "#,
+            ),
+            None
+        );
+        assert_eq!(
+            session.run_luau(
+                Side::Client,
+                r#"
+                local td = game:GetService('TeleportService'):GetLocalPlayerTeleportData()
+                assert(td and td.coins == 3)
+                "#,
+            ),
+            None
+        );
+
+        session.stop_play(&mut ());
+        assert_eq!(session.doc.id, original_doc_id);
+
+        // Subsequent normal play session should start with empty join data.
+        session.start_play(RunMode::Play, &mut (), false, None);
+        assert_eq!(
+            session.run_luau(
+                Side::Server,
+                r#"
+                assert(next(game:GetService('Players'):GetPlayers()[1]:GetJoinData()) == nil)
+                "#,
+            ),
+            None
+        );
+        session.stop_play(&mut ());
     }
 }

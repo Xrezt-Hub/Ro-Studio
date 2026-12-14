@@ -70,9 +70,9 @@ pub enum OptKind {
         log: bool,
     },
     Path,
-    /// Whole-number setting clamped to `min..=max` with an optional unit suffix (e.g. "s").
+    /// Integer setting bounded by `min..=max`, displayed with `suffix` (e.g. `"s"` or `"%"`).
     IntRange { min: u64, max: u64, suffix: &'static str },
-    /// One-shot action button row (not persisted to JSON).
+    /// Trigger button row in the settings panel (never written to disk).
     Action { button: &'static str },
 }
 
@@ -689,7 +689,7 @@ pub const OPTS: &[Opt] = &[
         key: "builtin_ui_editor",
         cat: "Plugins",
         label: "UI Editor",
-        desc: "Use rostudio's native 2D GUI gizmos or Roblox's built-in UIEditor plugin. Applies when opening a place or restarting.",
+        desc: "Choose between rostudio's built-in 2D GUI gizmos and Roblox's UIEditor plugin. Takes effect on place reopen or restart.",
         env: "ROSTUDIO_BUILTIN_UI_EDITOR",
         kind: OptKind::Choice(TOOL_IMPLS),
     },
@@ -1311,17 +1311,29 @@ pub enum Shown {
 }
 
 static WEAK_GPU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// Optional Studio Settings > Rendering > Editor Quality Level override:
-/// 255 = unset (use rostudio quality preset), 0 = Automatic, 1..=21 = Level 1..21.
-static EDIT_QUALITY_LEVEL: AtomicU8 = AtomicU8::new(255);
+/// Sentinel indicating no explicit Studio Rendering Editor Quality Level override.
+const EDIT_QUALITY_UNSET: u8 = u8::MAX;
+const EDIT_QUALITY_MAX: u8 = 21;
+
+/// Optional override from Studio Settings > Rendering > Editor Quality Level
+/// (`None` = use rostudio quality preset, `Some(0)` = Automatic, `Some(1..=21)` = fixed level).
+static EDIT_QUALITY_LEVEL: AtomicU8 = AtomicU8::new(EDIT_QUALITY_UNSET);
 
 pub fn set_edit_quality_level(level: Option<u8>) {
-    EDIT_QUALITY_LEVEL.store(level.map_or(255, |l| l.min(21)), Ordering::Relaxed);
+    let encoded = match level {
+        Some(lvl) => lvl.min(EDIT_QUALITY_MAX),
+        None => EDIT_QUALITY_UNSET,
+    };
+    EDIT_QUALITY_LEVEL.store(encoded, Ordering::Relaxed);
 }
 
 pub fn edit_quality_level() -> Option<u8> {
-    let v = EDIT_QUALITY_LEVEL.load(Ordering::Relaxed);
-    (v <= 21).then_some(v)
+    let raw = EDIT_QUALITY_LEVEL.load(Ordering::Relaxed);
+    if raw <= EDIT_QUALITY_MAX {
+        Some(raw)
+    } else {
+        None
+    }
 }
 
 /// Weak-GPU mode (rostudio-render gpu_caps.rs: software adapters, OpenGL,
@@ -1355,14 +1367,13 @@ fn choice_default_for(key: &str, _weak: bool, android: bool) -> Option<&'static 
     }
 }
 
-/// Normalizes legacy saved/env choice values (e.g. `"manual"` -> `"custom"`
-/// for `"quality"` when loading older `rostudio-settings.json` files).
+/// Maps legacy choice aliases (such as `"manual"` -> `"custom"` for `"quality"`)
+/// onto their canonical identifiers.
 pub fn normalize_choice_value<'a>(key: &str, value: &'a str) -> &'a str {
-    let trimmed = value.trim();
-    if key == "quality" && trimmed.eq_ignore_ascii_case("manual") {
-        "custom"
-    } else {
-        trimmed
+    let clean = value.trim();
+    match (key, clean) {
+        ("quality", v) if v.eq_ignore_ascii_case("manual") => "custom",
+        _ => clean,
     }
 }
 
@@ -1373,50 +1384,55 @@ fn resolve_choice_index(
     saved_val: Option<&str>,
     default_val: Option<&str>,
 ) -> usize {
-    let raw = env_val.or(saved_val).or(default_val);
-    if let Some(target) = raw.map(|v| normalize_choice_value(key, v)) {
-        if let Some(idx) = items.iter().position(|(id, _)| id.eq_ignore_ascii_case(target)) {
-            return idx;
+    if let Some(candidate) = env_val.or(saved_val).or(default_val) {
+        let norm = normalize_choice_value(key, candidate);
+        if let Some(pos) = items.iter().position(|(id, _)| id.eq_ignore_ascii_case(norm)) {
+            return pos;
         }
     }
-    if let Some(def) = default_val {
-        if let Some(idx) = items.iter().position(|(id, _)| *id == def) {
-            return idx;
-        }
-    }
-    0
+    default_val
+        .and_then(|def| items.iter().position(|(id, _)| *id == def))
+        .unwrap_or(0)
 }
 
 pub fn performance_choice(key: &str) -> usize {
     thread_local! {
-        static CACHE: std::cell::RefCell<(u64, Vec<(&'static str, usize)>)> =
+        static CHOICE_CACHE: std::cell::RefCell<(u64, Vec<(&'static str, usize)>)> =
             const { std::cell::RefCell::new((0, Vec::new())) };
     }
     let o = opt(key);
-    let OptKind::Choice(items) = o.kind else { return 0 };
-    let generation = SETTINGS_GEN.load(std::sync::atomic::Ordering::Acquire);
-    let cached = CACHE.with(|c| {
-        let mut b = c.borrow_mut();
-        if b.0 != generation {
-            b.0 = generation;
-            b.1.clear();
+    let OptKind::Choice(items) = o.kind else {
+        return 0;
+    };
+    let gen = SETTINGS_GEN.load(Ordering::Acquire);
+    let hit = CHOICE_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.0 != gen {
+            guard.0 = gen;
+            guard.1.clear();
             return None;
         }
-        b.1.iter().find(|(k, _)| *k == o.key).map(|(_, v)| *v)
+        guard.1.iter().find_map(|&(k, idx)| (k == o.key).then_some(idx))
     });
-    if let Some(idx) = cached {
+    if let Some(idx) = hit {
         return idx;
     }
     let env_val = env(o.env);
     let saved_val = saved(key).and_then(|v| v.as_str().map(str::to_owned));
-    let idx = resolve_choice_index(key, items, env_val.as_deref(), saved_val.as_deref(), choice_default(key));
-    CACHE.with(|c| {
-        let mut b = c.borrow_mut();
-        if b.0 == generation {
-            b.1.push((o.key, idx));
+    let resolved = resolve_choice_index(
+        key,
+        items,
+        env_val.as_deref(),
+        saved_val.as_deref(),
+        choice_default(key),
+    );
+    CHOICE_CACHE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        if guard.0 == gen {
+            guard.1.push((o.key, resolved));
         }
     });
-    idx
+    resolved
 }
 
 /// The selected choice's saved id for a Performance row ("50", "low", "off"),
@@ -1427,16 +1443,17 @@ pub fn performance_value(key: &str) -> &'static str {
     items.get(performance_choice(key)).map_or("", |(id, _)| *id)
 }
 
-/// Generic boolean option resolver: `env` (`""` / `"0"` / `"false"` / `"off"` = false,
-/// anything else = true), then `saved`, then `default`.
+/// Resolves a boolean option with `env > saved > default` precedence.
+/// Empty, `"0"`, `"false"`, and `"off"` evaluate to `false`; other env values are `true`.
 pub fn resolve_bool_opt(env: Option<&str>, saved: Option<&Value>, default: bool) -> bool {
-    match env {
-        Some(v) => {
-            let v = v.trim();
-            !(v.is_empty() || v == "0" || v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off"))
-        }
-        None => saved.and_then(Value::as_bool).unwrap_or(default),
+    if let Some(raw) = env {
+        let token = raw.trim();
+        return !token.is_empty()
+            && token != "0"
+            && !token.eq_ignore_ascii_case("false")
+            && !token.eq_ignore_ascii_case("off");
     }
+    saved.and_then(Value::as_bool).unwrap_or(default)
 }
 
 /// Parses a 3D resolution scale id (`"100"` -> `1.0`, `"90"` -> `0.9`,
@@ -1865,12 +1882,10 @@ pub fn set_autosave_interval_secs(secs: u64) {
 }
 
 pub fn set_int(key: &str, v: u64) {
-    if key == "autosave_interval_secs" {
-        set_autosave_interval_secs(v);
-    } else if key == "virtual_mouse_opacity" {
-        set_virtual_mouse_opacity_pct(v);
-    } else {
-        set(key, Some(Value::from(v)));
+    match key {
+        "autosave_interval_secs" => set_autosave_interval_secs(v),
+        "virtual_mouse_opacity" => set_virtual_mouse_opacity_pct(v),
+        _ => set(key, Some(Value::from(v))),
     }
 }
 

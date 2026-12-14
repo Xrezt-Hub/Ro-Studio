@@ -879,137 +879,159 @@ fn sample_gradient(d: &Document, g: Ref, t: f32) -> ([f32; 3], f32) {
     (c, a)
 }
 
-/// A UIGradient over a rect, owned (sampled into a table), for text glyphs
-/// and stroke paths whose colour callbacks outlive the walk's borrow.
+/// Pre-sampled `UIGradient` lookup table over a target rect, owned so closures
+/// used during text and stroke emission do not borrow the document.
 #[derive(Clone)]
 struct GradLut {
-    lut: Arc<Vec<([f32; 3], f32)>>,
-    rect: Rect,
-    dir: egui::Vec2,
+    samples: Arc<Vec<([f32; 3], f32)>>,
+    bounds: Rect,
+    axis: egui::Vec2,
     offset: [f32; 2],
-    grad_type: u32,
+    kind: u32,
     scale: f32,
-    tile_mode: u32,
+    tile: u32,
+}
+
+fn eval_color_seq(keys: &[rbx_types::ColorSequenceKeypoint], t: f32) -> [f32; 3] {
+    if keys.is_empty() {
+        return [1.0, 1.0, 1.0];
+    }
+    if t <= keys[0].time {
+        let c = &keys[0].color;
+        return [c.r, c.g, c.b];
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if t <= b.time {
+            let span = b.time - a.time;
+            let frac = if span > 0.0 { (t - a.time) / span } else { 0.0 };
+            return [
+                a.color.r + (b.color.r - a.color.r) * frac,
+                a.color.g + (b.color.g - a.color.g) * frac,
+                a.color.b + (b.color.b - a.color.b) * frac,
+            ];
+        }
+    }
+    let last = &keys[keys.len() - 1].color;
+    [last.r, last.g, last.b]
+}
+
+fn eval_number_seq(keys: &[rbx_types::NumberSequenceKeypoint], t: f32) -> f32 {
+    if keys.is_empty() {
+        return 0.0;
+    }
+    if t <= keys[0].time {
+        return keys[0].value;
+    }
+    for pair in keys.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if t <= b.time {
+            let span = b.time - a.time;
+            let frac = if span > 0.0 { (t - a.time) / span } else { 0.0 };
+            return a.value + (b.value - a.value) * frac;
+        }
+    }
+    keys[keys.len() - 1].value
 }
 
 impl GradLut {
-    const STEPS: usize = 64;
+    const TABLE_LEN: usize = 64;
+
     fn new(d: &Document, g: Ref, rect: Rect) -> GradLut {
-        let rot = num(d, g, "Rotation", 0.0).to_radians();
+        let angle = num(d, g, "Rotation", 0.0).to_radians();
+        let (sin_a, cos_a) = angle.sin_cos();
         let raw_scale = num(d, g, "Scale", 1.0);
         let scale = if raw_scale.is_finite() { raw_scale.max(0.001) } else { 1.0 };
+
         let color_prop = d.prop(g, "Color");
-        let trans_prop = d.prop(g, "Transparency");
-        let color_keys = match &color_prop {
-            Some(Variant::ColorSequence(seq)) if !seq.keypoints.is_empty() => Some(seq.keypoints.as_slice()),
-            _ => None,
+        let alpha_prop = d.prop(g, "Transparency");
+        let c_keys = match &color_prop {
+            Some(Variant::ColorSequence(seq)) => seq.keypoints.as_slice(),
+            _ => &[],
         };
-        let trans_keys = match &trans_prop {
-            Some(Variant::NumberSequence(seq)) if !seq.keypoints.is_empty() => Some(seq.keypoints.as_slice()),
-            _ => None,
+        let a_keys = match &alpha_prop {
+            Some(Variant::NumberSequence(seq)) => seq.keypoints.as_slice(),
+            _ => &[],
         };
-        let mut lut = Vec::with_capacity(Self::STEPS);
-        for i in 0..Self::STEPS {
-            let t = i as f32 / (Self::STEPS - 1) as f32;
-            let c = if let Some(k) = color_keys {
-                let mut out = [k[0].color.r, k[0].color.g, k[0].color.b];
-                for w in k.windows(2) {
-                    if t >= w[0].time && t <= w[1].time {
-                        let f = if w[1].time > w[0].time {
-                            (t - w[0].time) / (w[1].time - w[0].time)
-                        } else {
-                            0.0
-                        };
-                        out = [
-                            w[0].color.r + (w[1].color.r - w[0].color.r) * f,
-                            w[0].color.g + (w[1].color.g - w[0].color.g) * f,
-                            w[0].color.b + (w[1].color.b - w[0].color.b) * f,
-                        ];
-                    }
-                }
-                if t > k[k.len() - 1].time {
-                    let l = &k[k.len() - 1].color;
-                    out = [l.r, l.g, l.b];
-                }
-                out
-            } else {
-                [1.0, 1.0, 1.0]
-            };
-            let a = if let Some(k) = trans_keys {
-                let mut out = k[0].value;
-                for w in k.windows(2) {
-                    if t >= w[0].time && t <= w[1].time {
-                        let f = if w[1].time > w[0].time {
-                            (t - w[0].time) / (w[1].time - w[0].time)
-                        } else {
-                            0.0
-                        };
-                        out = w[0].value + (w[1].value - w[0].value) * f;
-                    }
-                }
-                if t > k[k.len() - 1].time {
-                    out = k[k.len() - 1].value;
-                }
-                out
-            } else {
-                0.0
-            };
-            lut.push((c, a));
-        }
+
+        let denom = (Self::TABLE_LEN - 1) as f32;
+        let samples: Vec<([f32; 3], f32)> = (0..Self::TABLE_LEN)
+            .map(|idx| {
+                let t = idx as f32 / denom;
+                (eval_color_seq(c_keys, t), eval_number_seq(a_keys, t))
+            })
+            .collect();
+
         GradLut {
-            lut: Arc::new(lut),
-            rect,
-            dir: egui::vec2(rot.cos(), rot.sin()),
+            samples: Arc::new(samples),
+            bounds: rect,
+            axis: egui::vec2(cos_a, sin_a),
             offset: vec2(d, g, "Offset", [0.0, 0.0]),
-            grad_type: enum_u32(d.prop(g, "Type")).unwrap_or(0),
+            kind: enum_u32(d.prop(g, "Type")).unwrap_or(0),
             scale,
-            tile_mode: enum_u32(d.prop(g, "TileMode")).unwrap_or(0),
+            tile: enum_u32(d.prop(g, "TileMode")).unwrap_or(0),
         }
     }
+
     fn at(&self, p: Pos2) -> ([f32; 3], f32) {
-        let u = (p.x - self.rect.center().x) / self.rect.width().max(1e-3) - self.offset[0];
-        let v = (p.y - self.rect.center().y) / self.rect.height().max(1e-3) - self.offset[1];
-        let raw_t = match self.grad_type {
-            // Radial (1): circular distance from center with radius (w + h) / 4 (Roblox 2026 spec)
+        let w = self.bounds.width().max(1e-3);
+        let h = self.bounds.height().max(1e-3);
+        let center = self.bounds.center();
+        let nx = (p.x - center.x) / w - self.offset[0];
+        let ny = (p.y - center.y) / h - self.offset[1];
+        let inv_scale = 1.0 / self.scale;
+
+        let raw_t = match self.kind {
+            // Radial: circular distance normalized by average half-extent.
             1 => {
-                let w = self.rect.width().max(1e-3);
-                let h = self.rect.height().max(1e-3);
-                let rad = ((w + h) * 0.25).max(1e-3);
-                let dx = (u * w) / rad;
-                let dy = (v * h) / rad;
-                (dx * dx + dy * dy).sqrt() / self.scale
+                let radius = ((w + h) * 0.25).max(1e-3);
+                let dx = (nx * w) / radius;
+                let dy = (ny * h) / radius;
+                dx.hypot(dy) * inv_scale
             }
-            // Conical (2): sweep angle around center (Enum.GradientType.Conical = 2)
+            // Conical: angular sweep around center in rotated frame.
             2 => {
-                let ru = u * self.dir.x + v * self.dir.y;
-                let rv = -u * self.dir.y + v * self.dir.x;
-                (rv.atan2(ru).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU) / self.scale
+                let rx = nx * self.axis.x + ny * self.axis.y;
+                let ry = -nx * self.axis.y + ny * self.axis.x;
+                let norm_angle = ry.atan2(rx).rem_euclid(std::f32::consts::TAU) / std::f32::consts::TAU;
+                norm_angle * inv_scale
             }
-            // Elliptical (3): rotated normalized elliptical distance (Enum.GradientType.Elliptical = 3)
+            // Elliptical: rotated normalized radius.
             3 => {
-                let ru = u * self.dir.x + v * self.dir.y;
-                let rv = -u * self.dir.y + v * self.dir.x;
-                (ru * ru + rv * rv).sqrt() * 2.0 / self.scale
+                let rx = nx * self.axis.x + ny * self.axis.y;
+                let ry = -nx * self.axis.y + ny * self.axis.x;
+                rx.hypot(ry) * 2.0 * inv_scale
             }
-            // Linear (0)
-            _ => (u * self.dir.x + v * self.dir.y) / self.scale + 0.5,
+            // Linear (default)
+            _ => (nx * self.axis.x + ny * self.axis.y) * inv_scale + 0.5,
         };
-        let t = match self.tile_mode {
+
+        let tiled_t = match self.tile {
             1 => raw_t.rem_euclid(1.0),
             2 => {
-                let m = raw_t.rem_euclid(2.0);
-                if m <= 1.0 { m } else { 2.0 - m }
+                let period = raw_t.rem_euclid(2.0);
+                if period <= 1.0 { period } else { 2.0 - period }
             }
             _ => raw_t.clamp(0.0, 1.0),
         };
-        self.lut[(t * (Self::STEPS - 1) as f32).round().clamp(0.0, (Self::STEPS - 1) as f32) as usize]
+        let max_idx = (Self::TABLE_LEN - 1) as f32;
+        let idx = (tiled_t * max_idx).round().clamp(0.0, max_idx) as usize;
+        self.samples[idx]
     }
-    /// A premultiplied colour times the gradient at p.
+
+    /// Multiplies a premultiplied color by the gradient sample at `p`.
     fn tint(&self, p: Pos2, c: Color32) -> Color32 {
-        let (g, t) = self.at(p);
-        let k = 1.0 - t;
-        let m = |x: u8, f: f32| (x as f32 * f * k).round().clamp(0.0, 255.0) as u8;
-        Color32::from_rgba_premultiplied(m(c.r(), g[0]), m(c.g(), g[1]), m(c.b(), g[2]), m(c.a(), 1.0))
+        let (rgb, transparency) = self.at(p);
+        let alpha_keep = 1.0 - transparency;
+        let scale_chan = |chan: u8, factor: f32| -> u8 {
+            (chan as f32 * factor * alpha_keep).round().clamp(0.0, 255.0) as u8
+        };
+        Color32::from_rgba_premultiplied(
+            scale_chan(c.r(), rgb[0]),
+            scale_chan(c.g(), rgb[1]),
+            scale_chan(c.b(), rgb[2]),
+            scale_chan(c.a(), 1.0),
+        )
     }
 }
 
@@ -1103,97 +1125,79 @@ fn corner_segments(r: f32) -> usize {
     }
 }
 
-/// A rounded rectangle's deduplicated clockwise boundary with exact outward normals.
-/// For sharp corners (`r < 0.5`), normals are miter offsets `(±1, ±1)` so `±half * normal`
-/// shifts each axis-aligned edge orthogonally by `±half`.
-/// CSS / Roblox proportional clamping of 4 independent corner radii `[tl, tr, br, bl]`.
+/// Scales four corner radii `[tl, tr, br, bl]` proportionally so adjacent
+/// corners never exceed the rectangle's width or height.
 pub(super) fn clamp_radii(rect: Rect, radii: [f32; 4]) -> [f32; 4] {
     let w = rect.width().max(0.0);
     let h = rect.height().max(0.0);
-    let mut r = radii.map(|v| v.max(0.0));
-    let mut k = 1.0f32;
-    let top = r[0] + r[1];
-    if top > w && top > 0.0 { k = k.min(w / top); }
-    let bot = r[2] + r[3];
-    if bot > w && bot > 0.0 { k = k.min(w / bot); }
-    let left = r[0] + r[3];
-    if left > h && left > 0.0 { k = k.min(h / left); }
-    let right = r[1] + r[2];
-    if right > h && right > 0.0 { k = k.min(h / right); }
-    for v in &mut r {
-        *v *= k;
-    }
-    r
+    let clamped = radii.map(|v| v.max(0.0));
+    let pairs = [
+        (clamped[0] + clamped[1], w),
+        (clamped[2] + clamped[3], w),
+        (clamped[0] + clamped[3], h),
+        (clamped[1] + clamped[2], h),
+    ];
+    let factor = pairs.into_iter().fold(1.0f32, |acc, (sum, limit)| {
+        if sum > limit && sum > 0.0 {
+            acc.min(limit / sum)
+        } else {
+            acc
+        }
+    });
+    clamped.map(|v| v * factor)
 }
 
+/// Builds a clockwise rounded-rectangle perimeter with outward normals for
+/// independent `[tl, tr, br, bl]` corner radii. Sharp corners (`r < 0.5`) emit
+/// diagonal `(±1, ±1)` miter normals.
 fn rounded_path_4(rect: Rect, radii: [f32; 4]) -> Vec<(Pos2, egui::Vec2)> {
     let r = clamp_radii(rect, radii);
-    if r.iter().all(|v| *v < 0.5) {
+    let (left, top, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    if r.iter().all(|&v| v < 0.5) {
         return vec![
-            (rect.left_top(), egui::vec2(-1.0, -1.0)),
-            (rect.right_top(), egui::vec2(1.0, -1.0)),
-            (rect.right_bottom(), egui::vec2(1.0, 1.0)),
-            (rect.left_bottom(), egui::vec2(-1.0, 1.0)),
+            (Pos2::new(left, top), egui::vec2(-1.0, -1.0)),
+            (Pos2::new(right, top), egui::vec2(1.0, -1.0)),
+            (Pos2::new(right, bottom), egui::vec2(1.0, 1.0)),
+            (Pos2::new(left, bottom), egui::vec2(-1.0, 1.0)),
         ];
     }
-    let (l, t, ri, b) = (rect.left(), rect.top(), rect.right(), rect.bottom());
-    let mut pts = Vec::with_capacity(64);
-    let push_pt = |pts: &mut Vec<(Pos2, egui::Vec2)>, p: Pos2, n: egui::Vec2| {
-        if let Some((last_p, _)) = pts.last() {
-            if (*last_p - p).length_sq() < 1e-4 {
-                return;
+
+    let mut path: Vec<(Pos2, egui::Vec2)> = Vec::with_capacity(64);
+    let append_unique = |buf: &mut Vec<(Pos2, egui::Vec2)>, pt: Pos2, norm: egui::Vec2| {
+        if buf.last().is_some_and(|(prev, _)| (*prev - pt).length_sq() < 1e-4) {
+            return;
+        }
+        buf.push((pt, norm));
+    };
+
+    let corners = [
+        (Pos2::new(left, top), egui::vec2(-1.0, -1.0), Pos2::new(left + r[0], top + r[0]), r[0], 0u8),
+        (Pos2::new(right, top), egui::vec2(1.0, -1.0), Pos2::new(right - r[1], top + r[1]), r[1], 1u8),
+        (Pos2::new(right, bottom), egui::vec2(1.0, 1.0), Pos2::new(right - r[2], bottom - r[2]), r[2], 2u8),
+        (Pos2::new(left, bottom), egui::vec2(-1.0, 1.0), Pos2::new(left + r[3], bottom - r[3]), r[3], 3u8),
+    ];
+
+    for (sharp_pt, sharp_norm, center, rad, quad_idx) in corners {
+        if rad < 0.5 {
+            append_unique(&mut path, sharp_pt, sharp_norm);
+        } else {
+            let segs = corner_segments(rad);
+            for &(c, s) in quarter_arc(segs) {
+                let norm = match quad_idx {
+                    0 => egui::vec2(-c, -s),
+                    1 => egui::vec2(s, -c),
+                    2 => egui::vec2(c, s),
+                    _ => egui::vec2(-s, c),
+                };
+                append_unique(&mut path, center + norm * rad, norm);
             }
         }
-        pts.push((p, n));
-    };
-    // Q0: top-left
-    if r[0] < 0.5 {
-        push_pt(&mut pts, Pos2::new(l, t), egui::vec2(-1.0, -1.0));
-    } else {
-        let n = corner_segments(r[0]);
-        let c0 = Pos2::new(l + r[0], t + r[0]);
-        for &(co, si) in quarter_arc(n) {
-            let normal = egui::vec2(-co, -si);
-            push_pt(&mut pts, c0 + normal * r[0], normal);
-        }
     }
-    // Q1: top-right
-    if r[1] < 0.5 {
-        push_pt(&mut pts, Pos2::new(ri, t), egui::vec2(1.0, -1.0));
-    } else {
-        let n = corner_segments(r[1]);
-        let c1 = Pos2::new(ri - r[1], t + r[1]);
-        for &(co, si) in quarter_arc(n) {
-            let normal = egui::vec2(si, -co);
-            push_pt(&mut pts, c1 + normal * r[1], normal);
-        }
+
+    if path.len() > 2 && (path[0].0 - path[path.len() - 1].0).length_sq() < 1e-4 {
+        path.pop();
     }
-    // Q2: bottom-right
-    if r[2] < 0.5 {
-        push_pt(&mut pts, Pos2::new(ri, b), egui::vec2(1.0, 1.0));
-    } else {
-        let n = corner_segments(r[2]);
-        let c2 = Pos2::new(ri - r[2], b - r[2]);
-        for &(co, si) in quarter_arc(n) {
-            let normal = egui::vec2(co, si);
-            push_pt(&mut pts, c2 + normal * r[2], normal);
-        }
-    }
-    // Q3: bottom-left
-    if r[3] < 0.5 {
-        push_pt(&mut pts, Pos2::new(l, b), egui::vec2(-1.0, 1.0));
-    } else {
-        let n = corner_segments(r[3]);
-        let c3 = Pos2::new(l + r[3], b - r[3]);
-        for &(co, si) in quarter_arc(n) {
-            let normal = egui::vec2(-si, co);
-            push_pt(&mut pts, c3 + normal * r[3], normal);
-        }
-    }
-    if pts.len() > 2 && (pts.first().unwrap().0 - pts.last().unwrap().0).length_sq() < 1e-4 {
-        pts.pop();
-    }
-    pts
+    path
 }
 
 fn rounded_path(rect: Rect, radius: f32) -> Vec<(Pos2, egui::Vec2)> {
@@ -1671,72 +1675,87 @@ fn rounded_quad_mesh(
     fill_rounded_aa_mesh(rect, radii, feather, Some(uv), tex, col, true)
 }
 
-/// Clip an arbitrary textured mesh against a convex rounded-rectangle polygon
-/// (used to apply `UICorner` to `ScaleType::Slice` and `ScaleType::Tile` images).
+fn lerp_mesh_vertex(a: Vertex, b: Vertex, t: f32) -> Vertex {
+    let blend_u8 = |c0: u8, c1: u8| -> u8 {
+        (c0 as f32 + (c1 as f32 - c0 as f32) * t).round().clamp(0.0, 255.0) as u8
+    };
+    Vertex {
+        pos: Pos2::new(a.pos.x + (b.pos.x - a.pos.x) * t, a.pos.y + (b.pos.y - a.pos.y) * t),
+        uv: Pos2::new(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
+        color: Color32::from_rgba_premultiplied(
+            blend_u8(a.color.r(), b.color.r()),
+            blend_u8(a.color.g(), b.color.g()),
+            blend_u8(a.color.b(), b.color.b()),
+            blend_u8(a.color.a(), b.color.a()),
+        ),
+    }
+}
+
+/// Clips a textured mesh against the convex rounded rectangle `(rect, radii)`
+/// using Sutherland-Hodgman polygon clipping per triangle.
 fn clip_mesh_rounded(mesh: &Mesh, rect: Rect, radii: [f32; 4]) -> Mesh {
-    let poly: Vec<Pos2> = rounded_path_4(rect, radii).into_iter().map(|(p, _)| p).collect();
-    if poly.len() < 3 || mesh.indices.len() < 3 {
+    let clip_ring: Vec<Pos2> = rounded_path_4(rect, radii).into_iter().map(|(p, _)| p).collect();
+    if clip_ring.len() < 3 || mesh.indices.len() < 3 {
         return mesh.clone();
     }
-    let mut out = Mesh::with_texture(mesh.texture_id);
-    let lerp_v = |a: Vertex, b: Vertex, t: f32| -> Vertex {
-        let mix = |x: u8, y: u8| -> u8 { (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8 };
-        Vertex {
-            pos: Pos2::new(a.pos.x + (b.pos.x - a.pos.x) * t, a.pos.y + (b.pos.y - a.pos.y) * t),
-            uv: Pos2::new(a.uv.x + (b.uv.x - a.uv.x) * t, a.uv.y + (b.uv.y - a.uv.y) * t),
-            color: Color32::from_rgba_premultiplied(
-                mix(a.color.r(), b.color.r()),
-                mix(a.color.g(), b.color.g()),
-                mix(a.color.b(), b.color.b()),
-                mix(a.color.a(), b.color.a()),
-            ),
-        }
-    };
-    let mut buf_a: Vec<Vertex> = Vec::with_capacity(16);
-    let mut buf_b: Vec<Vertex> = Vec::with_capacity(16);
+    let mut clipped = Mesh::with_texture(mesh.texture_id);
+    let mut cur_poly: Vec<Vertex> = Vec::with_capacity(16);
+    let mut next_poly: Vec<Vertex> = Vec::with_capacity(16);
+    let edge_count = clip_ring.len();
+
     for tri in mesh.indices.chunks_exact(3) {
-        buf_a.clear();
-        buf_a.push(mesh.vertices[tri[0] as usize]);
-        buf_a.push(mesh.vertices[tri[1] as usize]);
-        buf_a.push(mesh.vertices[tri[2] as usize]);
-        for i in 0..poly.len() {
-            if buf_a.is_empty() {
+        cur_poly.clear();
+        cur_poly.push(mesh.vertices[tri[0] as usize]);
+        cur_poly.push(mesh.vertices[tri[1] as usize]);
+        cur_poly.push(mesh.vertices[tri[2] as usize]);
+
+        for edge_idx in 0..edge_count {
+            if cur_poly.is_empty() {
                 break;
             }
-            let e0 = poly[i];
-            let e1 = poly[(i + 1) % poly.len()];
-            let ex = e1.x - e0.x;
-            let ey = e1.y - e0.y;
-            // Inside half-plane for clockwise polygon in screen coords (+Y down): cross(edge, p - e0) >= 0.
-            let inside = |p: Pos2| ex * (p.y - e0.y) - ey * (p.x - e0.x) >= -1e-4;
-            buf_b.clear();
-            for j in 0..buf_a.len() {
-                let cur = buf_a[j];
-                let prev = buf_a[(j + buf_a.len() - 1) % buf_a.len()];
-                let cur_in = inside(cur.pos);
-                let prev_in = inside(prev.pos);
-                if cur_in != prev_in {
-                    let da = ex * (prev.pos.y - e0.y) - ey * (prev.pos.x - e0.x);
-                    let db = ex * (cur.pos.y - e0.y) - ey * (cur.pos.x - e0.x);
-                    let denom = da - db;
-                    let t = if denom.abs() > 1e-6 { (da / denom).clamp(0.0, 1.0) } else { 0.5 };
-                    buf_b.push(lerp_v(prev, cur, t));
+            let p0 = clip_ring[edge_idx];
+            let p1 = clip_ring[(edge_idx + 1) % edge_count];
+            let edge_dx = p1.x - p0.x;
+            let edge_dy = p1.y - p0.y;
+            let signed_dist = |pt: Pos2| edge_dx * (pt.y - p0.y) - edge_dy * (pt.x - p0.x);
+
+            next_poly.clear();
+            let v_count = cur_poly.len();
+            let mut prev = cur_poly[v_count - 1];
+            let mut prev_d = signed_dist(prev.pos);
+            let mut prev_inside = prev_d >= -1e-4;
+
+            for &curr in &cur_poly {
+                let curr_d = signed_dist(curr.pos);
+                let curr_inside = curr_d >= -1e-4;
+                if curr_inside != prev_inside {
+                    let denom = prev_d - curr_d;
+                    let t = if denom.abs() > 1e-6 {
+                        (prev_d / denom).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    next_poly.push(lerp_mesh_vertex(prev, curr, t));
                 }
-                if cur_in {
-                    buf_b.push(cur);
+                if curr_inside {
+                    next_poly.push(curr);
                 }
+                prev = curr;
+                prev_d = curr_d;
+                prev_inside = curr_inside;
             }
-            std::mem::swap(&mut buf_a, &mut buf_b);
+            std::mem::swap(&mut cur_poly, &mut next_poly);
         }
-        if buf_a.len() >= 3 {
-            let base = out.vertices.len() as u32;
-            out.vertices.extend_from_slice(&buf_a);
-            for k in 1..(buf_a.len() as u32 - 1) {
-                out.indices.extend_from_slice(&[base, base + k, base + k + 1]);
+
+        if cur_poly.len() >= 3 {
+            let base = clipped.vertices.len() as u32;
+            clipped.vertices.extend_from_slice(&cur_poly);
+            for fan in 1..(cur_poly.len() as u32 - 1) {
+                clipped.indices.extend_from_slice(&[base, base + fan, base + fan + 1]);
             }
         }
     }
-    out
+    clipped
 }
 
 fn quad_mesh(
@@ -2284,18 +2303,19 @@ pub(crate) fn fallback_font_data(bytes: &'static [u8]) -> egui::FontData {
 }
 
 impl Gui {
-    /// Clears failed image cache entries so signed-in / retried assets reload cleanly.
+    /// Removes failed entries from the GUI image cache so retried assets can reload.
     pub fn retry(&mut self, done: &[rostudio_core::assets::AssetRef]) {
-        let mut cleared = false;
-        self.images.retain(|k, v| {
-            let drop_it = matches!(v, Img::Failed)
-                && (done.is_empty() || done.iter().any(|a| k.contains(&a.id.to_string())));
-            if drop_it {
-                cleared = true;
+        let before = self.images.len();
+        self.images.retain(|key, entry| {
+            if !matches!(entry, Img::Failed) {
+                return true;
             }
-            !drop_it
+            if done.is_empty() {
+                return false;
+            }
+            !done.iter().any(|asset| key.contains(&asset.id.to_string()))
         });
-        if cleared {
+        if self.images.len() != before {
             self.cache.clear();
             self.memo.clear();
         }
@@ -2307,13 +2327,13 @@ impl Gui {
         self.faces_preloaded = None;
         self.em_ratio.clear();
         if let Ok(mut guard) = STANDALONE_FONTS.lock() {
-            if let Some(sf) = guard.as_mut() {
-                sf.reset();
+            if let Some(standalone) = guard.as_mut() {
+                standalone.reset();
             }
         }
-        if let Ok(mut m) = TEXT_FACES.lock() {
-            if let Some(map) = m.as_mut() {
-                map.clear();
+        if let Ok(mut guard) = TEXT_FACES.lock() {
+            if let Some(faces) = guard.as_mut() {
+                faces.clear();
             }
         }
     }
@@ -2324,89 +2344,97 @@ impl Gui {
 
     #[cfg(target_os = "android")]
     fn enforce_image_budget(&mut self, keep_key: &str) {
-        const MAX_GUI_IMAGE_BYTES: usize = 20 << 20;
-        let img_bytes = |k: &str, size: [usize; 2]| -> usize {
-            let base = size[0].saturating_mul(size[1]).saturating_mul(4);
-            if !k.ends_with("#nearest") && self.mips.get(k).is_some_and(|m| !m.is_empty()) {
+        const BUDGET_BYTES: usize = 20 << 20;
+        const GRACE_TICKS: u64 = 120;
+
+        let estimate_gui_bytes = |key: &str, dims: [usize; 2], has_mips: bool| -> usize {
+            let base = dims[0].saturating_mul(dims[1]).saturating_mul(4);
+            if has_mips && !key.ends_with("#nearest") {
                 base.saturating_add(base / 3)
             } else {
                 base
             }
         };
-        let mut total_bytes: usize = self
-            .images
-            .iter()
-            .filter_map(|(k, v)| match v {
-                Img::Ready(_, size) => Some(img_bytes(k, *size)),
-                Img::Failed => None,
-            })
-            .chain(self.fx_images.values().filter_map(|v| {
-                let h = v.as_ref()?;
-                let size = h.size();
-                Some(size[0].saturating_mul(size[1]).saturating_mul(4))
-            }))
-            .fold(0usize, usize::saturating_add);
-        if total_bytes > MAX_GUI_IMAGE_BYTES && !self.fx_images.is_empty() {
-            let mut fx_evict: Vec<(String, u64, usize)> = self
-                .fx_images
-                .iter()
-                .filter_map(|(k, v)| {
-                    let h = v.as_ref()?;
-                    let size = h.size();
-                    if k.as_str() == keep_key {
-                        return None;
-                    }
-                    let tick = self.image_last_used.get(k).copied().unwrap_or(0);
-                    if self.image_use_tick.saturating_sub(tick) < 120 {
-                        return None;
-                    }
-                    Some((k.clone(), tick, size[0].saturating_mul(size[1]).saturating_mul(4)))
-                })
-                .collect();
-            fx_evict.sort_by_key(|(_, tick, _)| *tick);
-            for (k, _, bytes) in fx_evict {
-                if total_bytes <= MAX_GUI_IMAGE_BYTES {
-                    break;
-                }
-                self.fx_images.remove(&k);
-                self.image_last_used.remove(&k);
-                total_bytes = total_bytes.saturating_sub(bytes);
+
+        let mut used_bytes: usize = 0;
+        for (key, entry) in &self.images {
+            if let Img::Ready(_, dims) = entry {
+                let has_mips = self.mips.get(key).is_some_and(|m| !m.is_empty());
+                used_bytes = used_bytes.saturating_add(estimate_gui_bytes(key, *dims, has_mips));
             }
         }
-        if total_bytes <= MAX_GUI_IMAGE_BYTES {
+        for handle in self.fx_images.values().flatten() {
+            let dims = handle.size();
+            used_bytes = used_bytes.saturating_add(dims[0].saturating_mul(dims[1]).saturating_mul(4));
+        }
+        if used_bytes <= BUDGET_BYTES {
             return;
         }
-        let cur_tick = self.image_use_tick;
-        let mut candidates: Vec<(String, u64, usize)> = self
+
+        let now = self.image_use_tick;
+        if !self.fx_images.is_empty() {
+            let mut stale_fx: Vec<(String, u64, usize)> = self
+                .fx_images
+                .iter()
+                .filter_map(|(key, opt)| {
+                    let handle = opt.as_ref()?;
+                    if key.as_str() == keep_key {
+                        return None;
+                    }
+                    let last = self.image_last_used.get(key).copied().unwrap_or(0);
+                    if now.saturating_sub(last) < GRACE_TICKS {
+                        return None;
+                    }
+                    let dims = handle.size();
+                    Some((key.clone(), last, dims[0].saturating_mul(dims[1]).saturating_mul(4)))
+                })
+                .collect();
+            stale_fx.sort_by_key(|&(_, tick, _)| tick);
+            for (key, _, bytes) in stale_fx {
+                if used_bytes <= BUDGET_BYTES {
+                    break;
+                }
+                self.fx_images.remove(&key);
+                self.image_last_used.remove(&key);
+                used_bytes = used_bytes.saturating_sub(bytes);
+            }
+        }
+        if used_bytes <= BUDGET_BYTES {
+            return;
+        }
+
+        let mut stale_gui: Vec<(String, u64, usize)> = self
             .images
             .iter()
-            .filter_map(|(k, v)| {
-                let Img::Ready(_, size) = v else { return None };
-                if k.as_str() == keep_key || self.editable_gens.contains_key(k.as_str()) {
+            .filter_map(|(key, entry)| {
+                let Img::Ready(_, dims) = entry else { return None };
+                if key.as_str() == keep_key || self.editable_gens.contains_key(key.as_str()) {
                     return None;
                 }
-                let tick = self.image_last_used.get(k).copied().unwrap_or(0);
-                if cur_tick.saturating_sub(tick) < 120 {
+                let last = self.image_last_used.get(key).copied().unwrap_or(0);
+                if now.saturating_sub(last) < GRACE_TICKS {
                     return None;
                 }
-                Some((k.clone(), tick, img_bytes(k, *size)))
+                let has_mips = self.mips.get(key).is_some_and(|m| !m.is_empty());
+                Some((key.clone(), last, estimate_gui_bytes(key, *dims, has_mips)))
             })
             .collect();
-        candidates.sort_by_key(|(_, tick, _)| *tick);
-        let mut evicted_any = false;
-        for (k, _, bytes) in candidates {
-            if total_bytes <= MAX_GUI_IMAGE_BYTES {
+        stale_gui.sort_by_key(|&(_, tick, _)| tick);
+
+        let mut dropped_any = false;
+        for (key, _, bytes) in stale_gui {
+            if used_bytes <= BUDGET_BYTES {
                 break;
             }
-            self.images.remove(&k);
-            self.image_last_used.remove(&k);
-            if !k.ends_with("#nearest") {
-                self.mips.remove(&k);
+            self.images.remove(&key);
+            self.image_last_used.remove(&key);
+            if !key.ends_with("#nearest") {
+                self.mips.remove(&key);
             }
-            total_bytes = total_bytes.saturating_sub(bytes);
-            evicted_any = true;
+            used_bytes = used_bytes.saturating_sub(bytes);
+            dropped_any = true;
         }
-        if evicted_any {
+        if dropped_any {
             self.cache.clear();
             self.memo.clear();
         }
@@ -2415,11 +2443,8 @@ impl Gui {
     #[cfg(not(target_os = "android"))]
     fn enforce_image_budget(&mut self, _keep_key: &str) {}
 
-    /// Drops all cached GUI textures, mipmaps, FX textures, editable-image
-    /// generations, and queued decoded images to release GPU VRAM (e.g. on
-    /// place switch or Android `onTrimMemory`), and invalidates all cached
-    /// GUI meshes/memos so visible `ImageLabel` / `ImageButton` / `BillboardGui`
-    /// elements re-walk and reload their textures on the next frame.
+    /// Releases cached GUI textures, mipmaps, FX textures, and transient buffers
+    /// (e.g. on place switch or Android memory trim) and invalidates cached meshes.
     pub fn clear_textures(&mut self) {
         self.images.clear();
         self.image_last_used.clear();
@@ -2448,15 +2473,15 @@ impl Gui {
         self.reset_custom_fonts();
     }
 
-    /// Whether any GUI or 3D-effect image is currently decoding off-thread or
-    /// waiting for GPU upload.
+    /// Returns true while any GUI or FX image decode or upload is in flight.
     pub fn has_pending_images(&self) -> bool {
         !self.images_decoding.is_empty()
             || !self.images_ready.is_empty()
             || !self.fx_images_decoding.is_empty()
     }
 
-    /// Resets per-document GUI caches and failed image entries when opening a new place.
+    /// Clears document-scoped layout, hit-test, input, and failed-image state
+    /// whenever the active document changes.
     pub fn on_document_changed(&mut self) {
         self.clear_billboard_canvases();
         self.cache.clear();
@@ -2464,6 +2489,7 @@ impl Gui {
         self.cache_owner.clear();
         self.cache_kids.clear();
         self.cache_owned.clear();
+
         self.focus = None;
         self.hovered.clear();
         self.pressed = [None; 2];
@@ -2478,18 +2504,21 @@ impl Gui {
         self.last_over_sink = false;
         self.last_wheel_sunk = false;
         self.events.clear();
+
         self.tb_text = None;
         self.tb_doc_base = None;
         self.tb_selecting = None;
         self.tb_last_click = None;
         self.tb_held_key = None;
         self.acs_cache.clear();
+
         {
-            let mut sh = share();
-            sh.focus = None;
-            sh.pressed = None;
-            sh.touch_down = false;
+            let mut shared = share();
+            shared.focus = None;
+            shared.pressed = None;
+            shared.touch_down = false;
         }
+
         self.text_fit.clear();
         self.p2d.clear();
         self.p2d.shrink_to_fit();
@@ -2497,7 +2526,7 @@ impl Gui {
         self.tb_scroll.shrink_to_fit();
         self.tb_layouts.clear();
         self.tb_layouts.shrink_to_fit();
-        self.images.retain(|_, v| !matches!(v, Img::Failed));
+        self.images.retain(|_, entry| !matches!(entry, Img::Failed));
         self.reset_custom_fonts();
     }
 
@@ -2768,7 +2797,7 @@ impl Gui {
         }
     }
 
-    /// An image as an egui texture (and its pixel size), loaded on first use.
+    /// Loads or retrieves a GUI texture with default linear filtering.
     pub fn texture(
         &mut self,
         ctx: &egui::Context,
@@ -2779,7 +2808,8 @@ impl Gui {
         self.texture_with_resample(ctx, store, doc_dir, id, false)
     }
 
-    /// Like `texture`, with `nearest = true` for `Enum.ResamplerMode.Pixelated`.
+    /// Loads or retrieves a GUI texture, selecting nearest-neighbor sampling when
+    /// `nearest` is true (`Enum.ResamplerMode.Pixelated`).
     pub(crate) fn texture_with_resample(
         &mut self,
         ctx: &egui::Context,
@@ -2788,87 +2818,101 @@ impl Gui {
         id: &str,
         nearest: bool,
     ) -> Option<(egui::TextureId, [usize; 2])> {
-        if let Some((base, gen)) = rostudio_core::editable_source::image_key(id) {
-            // (EditableImage pixels change without a document mark)
+        // Dynamic EditableImage sources bypass the asset store and disable walk caching.
+        if let Some((base_key, req_gen)) = rostudio_core::editable_source::image_key(id) {
             self.no_cache = Some("editable image");
-            if self.editable_gens.get(base).is_some_and(|h| *h >= gen) {
-                if let Some(Img::Ready(h, s)) = self.images.get(base) {
-                    return Some((h.id(), *s));
+            if self.editable_gens.get(base_key).is_some_and(|&g| g >= req_gen) {
+                if let Some(Img::Ready(handle, dims)) = self.images.get(base_key) {
+                    return Some((handle.id(), *dims));
                 }
             }
-            let (now, img) = rostudio_core::editable_source::image_pixels(id)?;
-            let size = [img.width as usize, img.height as usize];
-            let color = egui::ColorImage::from_rgba_unmultiplied(size, &img.pixels);
+            let (cur_gen, img) = rostudio_core::editable_source::image_pixels(id)?;
+            let dims = [img.width as usize, img.height as usize];
+            let rgba_img = egui::ColorImage::from_rgba_unmultiplied(dims, &img.pixels);
             let opts = egui::TextureOptions::NEAREST;
-            let out = match self.images.get_mut(base) {
-                Some(Img::Ready(h, s)) => {
-                    h.set(color, opts);
-                    *s = size;
-                    (h.id(), size)
+            let tex_id = match self.images.get_mut(base_key) {
+                Some(Img::Ready(handle, stored_dims)) => {
+                    handle.set(rgba_img, opts);
+                    *stored_dims = dims;
+                    handle.id()
                 }
                 _ => {
-                    let h = ctx.load_texture(format!("gui:{base}"), color, opts);
-                    let out = (h.id(), size);
-                    self.images.insert(base.to_string(), Img::Ready(h, size));
-                    out
+                    let handle = ctx.load_texture(format!("gui:{base_key}"), rgba_img, opts);
+                    let tid = handle.id();
+                    self.images.insert(base_key.to_string(), Img::Ready(handle, dims));
+                    tid
                 }
             };
-            self.editable_gens.insert(base.to_string(), now.max(gen));
-            return Some(out);
+            self.editable_gens.insert(base_key.to_string(), cur_gen.max(req_gen));
+            return Some((tex_id, dims));
         }
+
         if !store.allows(id) {
             return None;
         }
-        let key: Cow<'_, str> = if nearest {
+        let cache_key: Cow<'_, str> = if nearest {
             Cow::Owned(format!("{id}#nearest"))
         } else {
             Cow::Borrowed(id)
         };
-        if self.images_decoding.contains(key.as_ref()) {
+
+        if self.images_decoding.contains(cache_key.as_ref()) {
             self.poll_images(ctx);
         }
-        if let Some(i) = self.images.get(key.as_ref()) {
-            let res = match i {
-                Img::Ready(h, s) => Some((h.id(), *s)),
+        if let Some(entry) = self.images.get(cache_key.as_ref()) {
+            return match entry {
+                Img::Ready(handle, dims) => {
+                    let tick = self.image_use_tick.max(1);
+                    self.image_use_tick = tick;
+                    if let Some(slot) = self.image_last_used.get_mut(cache_key.as_ref()) {
+                        *slot = tick;
+                    } else {
+                        self.image_last_used.insert(cache_key.into_owned(), tick);
+                    }
+                    Some((handle.id(), *dims))
+                }
                 Img::Failed => None,
             };
-            if res.is_some() {
-                let tick = self.image_use_tick.max(1);
-                self.image_use_tick = tick;
-                if let Some(slot) = self.image_last_used.get_mut(key.as_ref()) {
-                    *slot = tick;
-                } else {
-                    self.image_last_used.insert(key.into_owned(), tick);
-                }
-            }
-            return res;
         }
-        if self.images_decoding.contains(key.as_ref()) {
+        if self.images_decoding.contains(cache_key.as_ref()) {
             self.no_cache = Some("image loading");
             return None;
         }
-        let _load = rostudio_core::bench::scope("gui_image_load");
-        let mut bytes = match store.content(id, doc_dir) {
+
+        let _scope = rostudio_core::bench::scope("gui_image_load");
+        let mut raw_bytes = match store.content(id, doc_dir) {
             Fetch::Ready(b) => b,
             Fetch::Pending => {
                 self.no_cache = Some("image loading");
                 return None;
             }
             Fetch::Unavailable(_) => {
-                self.images.insert(key.into_owned(), Img::Failed);
+                self.images.insert(cache_key.into_owned(), Img::Failed);
                 return None;
             }
         };
-        // A Decal asset (XML) points at its image.
-        let trimmed_xml = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
-        let trimmed_xml = trimmed_xml.iter().position(|b| !b.is_ascii_whitespace()).map_or(trimmed_xml, |i| &trimmed_xml[i..]);
-        if trimmed_xml.starts_with(b"<roblox") || trimmed_xml.starts_with(b"<?xml") {
-            let inner = Document::decode(trimmed_xml).ok().and_then(|dom| {
-                dom.descendants().find_map(|i| {
+
+        // Resolve XML Decal assets pointing to an underlying texture URI.
+        let no_bom = raw_bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw_bytes);
+        let xml_start = no_bom
+            .iter()
+            .position(|b| !b.is_ascii_whitespace())
+            .map_or(no_bom, |idx| &no_bom[idx..]);
+        if xml_start.starts_with(b"<roblox") || xml_start.starts_with(b"<?xml") {
+            let target_uri = Document::decode(xml_start).ok().and_then(|dom| {
+                dom.descendants().find_map(|inst| {
                     for prop in ["Texture", "TextureContent"] {
-                        match i.properties.get(&rbx_dom_weak::ustr(prop)) {
-                            Some(Variant::ContentId(c)) if !c.as_str().is_empty() => return Some(c.as_str().to_string()),
-                            Some(Variant::Content(c)) => if let Some(u) = c.as_uri() { if !u.is_empty() { return Some(u.to_string()); } },
+                        match inst.properties.get(&rbx_dom_weak::ustr(prop)) {
+                            Some(Variant::ContentId(cid)) if !cid.as_str().is_empty() => {
+                                return Some(cid.as_str().to_string());
+                            }
+                            Some(Variant::Content(content)) => {
+                                if let Some(uri) = content.as_uri() {
+                                    if !uri.is_empty() {
+                                        return Some(uri.to_string());
+                                    }
+                                }
+                            }
                             Some(Variant::String(s)) if !s.is_empty() => return Some(s.clone()),
                             _ => {}
                         }
@@ -2876,32 +2920,34 @@ impl Gui {
                     None
                 })
             });
-            match inner.map(|i| store.content(&i, doc_dir)) {
-                Some(Fetch::Ready(b)) => bytes = b,
+            match target_uri.map(|uri| store.content(&uri, doc_dir)) {
+                Some(Fetch::Ready(b)) => raw_bytes = b,
                 Some(Fetch::Pending) => {
                     self.no_cache = Some("decal image loading");
                     return None;
                 }
                 _ => {
-                    self.images.insert(key.into_owned(), Img::Failed);
+                    self.images.insert(cache_key.into_owned(), Img::Failed);
                     return None;
                 }
             }
         }
+
         if rostudio_core::sim_clock::on() {
-            let decoded = decode_gui_image(&bytes, !nearest);
+            let decoded = decode_gui_image(&raw_bytes, !nearest);
             return self.finish_image(ctx, id, nearest, decoded);
         }
+
         let (tx, _) = self.image_decode.get_or_insert_with(std::sync::mpsc::channel);
-        let tx = tx.clone();
-        let repaint = ctx.clone();
-        let name = id.to_string();
+        let tx_clone = tx.clone();
+        let repaint_ctx = ctx.clone();
+        let asset_id = id.to_string();
         decode_off_thread(Box::new(move || {
-            let decoded = decode_gui_image(&bytes, !nearest);
-            let _ = tx.send((name, nearest, decoded));
-            repaint.request_repaint();
+            let decoded = decode_gui_image(&raw_bytes, !nearest);
+            let _ = tx_clone.send((asset_id, nearest, decoded));
+            repaint_ctx.request_repaint();
         }));
-        self.images_decoding.insert(key.into_owned());
+        self.images_decoding.insert(cache_key.into_owned());
         self.no_cache = Some("image loading");
         None
     }
@@ -3080,116 +3126,111 @@ impl Gui {
         self.vf_size.get(&r).copied()
     }
 
-    /// Screen-space bounding rect of a laid-out `GuiObject` from the last draw,
-    /// using exact screen-space `hits` when present and falling back to `layout`.
+    /// Returns the screen-space axis-aligned bounding box of `r` from the last
+    /// draw pass, preferring recorded hit quads and falling back to cached layout.
     pub fn rect_of(&self, r: Ref, viewport: Rect) -> Option<Rect> {
-        if let Some(h) = self.hits.iter().rev().find(|h| h.r == r) {
-            let mut min_x = f32::INFINITY;
-            let mut min_y = f32::INFINITY;
-            let mut max_x = f32::NEG_INFINITY;
-            let mut max_y = f32::NEG_INFINITY;
-            for pt in h.quad {
-                min_x = min_x.min(pt.x);
-                min_y = min_y.min(pt.y);
-                max_x = max_x.max(pt.x);
-                max_y = max_y.max(pt.y);
-            }
-            if min_x.is_finite() && max_x.is_finite() {
+        if let Some(hit) = self.hits.iter().rev().find(|h| h.r == r) {
+            let xs = hit.quad.map(|pt| pt.x);
+            let ys = hit.quad.map(|pt| pt.y);
+            let min_x = xs.into_iter().fold(f32::INFINITY, f32::min);
+            let max_x = xs.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            let min_y = ys.into_iter().fold(f32::INFINITY, f32::min);
+            let max_y = ys.into_iter().fold(f32::NEG_INFINITY, f32::max);
+            if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
                 return Some(Rect::from_min_max(Pos2::new(min_x, min_y), Pos2::new(max_x, max_y)));
             }
         }
-        let b = self.layout.get(&r)?;
-        let min = Pos2::new(viewport.min.x + b.pos[0], viewport.min.y + b.pos[1]);
-        Some(Rect::from_min_size(min, egui::vec2(b.size[0], b.size[1])))
+        let box_layout = self.layout.get(&r)?;
+        let origin = Pos2::new(viewport.min.x + box_layout.pos[0], viewport.min.y + box_layout.pos[1]);
+        Some(Rect::from_min_size(origin, egui::vec2(box_layout.size[0], box_layout.size[1])))
     }
 
-    /// Oriented screen-space box of `r` (preserves unrotated width/height and rotation).
+    /// Returns `(center, unrotated_size, rotation_deg, screen_quad)` for `r`.
     pub fn oriented_rect_of(&self, r: Ref, viewport: Rect) -> Option<(Pos2, egui::Vec2, f32, [Pos2; 4])> {
-        if let Some(h) = self.hits.iter().rev().find(|h| h.r == r && h.scrollbar.is_none()) {
-            let c = Pos2::new(
-                (h.quad[0].x + h.quad[1].x + h.quad[2].x + h.quad[3].x) * 0.25,
-                (h.quad[0].y + h.quad[1].y + h.quad[2].y + h.quad[3].y) * 0.25,
-            );
-            let w = (h.quad[1] - h.quad[0]).length();
-            let ht = (h.quad[3] - h.quad[0]).length();
+        if let Some(hit) = self.hits.iter().rev().find(|h| h.r == r && h.scrollbar.is_none()) {
+            let sum = hit.quad.iter().fold(egui::Vec2::ZERO, |acc, p| acc + p.to_vec2());
+            let center = (sum * 0.25).to_pos2();
+            let width = (hit.quad[1] - hit.quad[0]).length();
+            let height = (hit.quad[3] - hit.quad[0]).length();
             let rot = self.layout.get(&r).map_or(0.0, |b| b.rot);
-            return Some((c, egui::vec2(w, ht), rot, h.quad));
+            return Some((center, egui::vec2(width, height), rot, hit.quad));
         }
-        let b = self.layout.get(&r)?;
-        let rect = Rect::from_min_size(
-            Pos2::new(viewport.left() + b.pos[0], viewport.top() + b.pos[1]),
-            egui::vec2(b.size[0], b.size[1]),
+        let box_layout = self.layout.get(&r)?;
+        let bounds = Rect::from_min_size(
+            Pos2::new(viewport.left() + box_layout.pos[0], viewport.top() + box_layout.pos[1]),
+            egui::vec2(box_layout.size[0], box_layout.size[1]),
         );
-        let quad = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom()];
-        Some((rect.center(), rect.size(), b.rot, quad))
+        let corners = [
+            bounds.left_top(),
+            bounds.right_top(),
+            bounds.right_bottom(),
+            bounds.left_bottom(),
+        ];
+        Some((bounds.center(), bounds.size(), box_layout.rot, corners))
     }
 
-    /// Screen-space content rect of `r`'s enclosing `GuiObject` or `ScreenGui` parent
-    /// (including `UIPadding` and `ScreenGui` safe insets).
+    /// Computes the screen-space padded content rectangle of `r`'s nearest
+    /// `GuiObject` or `ScreenGui` ancestor.
     pub fn parent_rect_of(&self, d: &Document, r: Ref, viewport: Rect) -> Rect {
-        let mut cur = d.dom.get_by_ref(r).map(|i| i.parent());
-        while let Some(parent) = cur {
-            let Some(inst) = d.dom.get_by_ref(parent) else {
+        let mut cursor = d.dom.get_by_ref(r).map(|inst| inst.parent());
+        while let Some(ancestor) = cursor {
+            let Some(inst) = d.dom.get_by_ref(ancestor) else {
                 break;
             };
             if inst.class == "Folder" {
-                cur = Some(inst.parent());
+                cursor = Some(inst.parent());
                 continue;
             }
             if doc::is_a(inst.class.as_str(), "GuiObject") {
-                let base = if let Some(b) = self.layout.get(&parent) {
-                    let aabb = self.rect_of(parent, viewport).unwrap_or(viewport);
-                    Rect::from_center_size(aabb.center(), egui::vec2(b.size[0], b.size[1]))
-                } else {
-                    self.rect_of(parent, viewport).unwrap_or(viewport)
+                let aabb = self.rect_of(ancestor, viewport).unwrap_or(viewport);
+                let base = match self.layout.get(&ancestor) {
+                    Some(b) => Rect::from_center_size(aabb.center(), egui::vec2(b.size[0], b.size[1])),
+                    None => aabb,
                 };
-                let scale = self.ancestor_ui_scale(d, parent);
-                return walk::padded(d, parent, base, scale);
+                let scale = self.ancestor_ui_scale(d, ancestor);
+                return walk::padded(d, ancestor, base, scale);
             }
             if inst.class == "ScreenGui" {
-                let si = enum_u32(d.prop(parent, "ScreenInsets"));
-                let emulated = Self::device_emulator_enabled();
-                let eff_safe = if emulated { Self::device_emulator_safe_insets() } else { [0.0; 4] };
-                let ignore = !emulated || matches!(si, Some(0) | Some(1));
-                let inset = if ignore { 0.0 } else { mech::GUI_TOP_INSET };
-                let (target, canvas, _) = self.screen_root(viewport, si, inset, eff_safe, false);
+                let insets_enum = enum_u32(d.prop(ancestor, "ScreenInsets"));
+                let emu_on = Self::device_emulator_enabled();
+                let safe_insets = if emu_on { Self::device_emulator_safe_insets() } else { [0.0; 4] };
+                let ignore_top = !emu_on || matches!(insets_enum, Some(0) | Some(1));
+                let top_inset = if ignore_top { 0.0 } else { mech::GUI_TOP_INSET };
+                let (target, canvas, _) = self.screen_root(viewport, insets_enum, top_inset, safe_insets, false);
                 let (origin, disp_scale) = match target {
-                    input::Target::Screen { origin: o, scale } => (o, scale),
+                    input::Target::Screen { origin, scale } => (origin, scale),
                     _ => (viewport.min, 1.0),
                 };
-                let base = Rect::from_min_size(origin, egui::vec2(canvas[0] * disp_scale, canvas[1] * disp_scale));
-                let scale = self.ancestor_ui_scale(d, parent) * disp_scale;
-                return walk::padded(d, parent, base, scale);
+                let base = Rect::from_min_size(
+                    origin,
+                    egui::vec2(canvas[0] * disp_scale, canvas[1] * disp_scale),
+                );
+                let scale = self.ancestor_ui_scale(d, ancestor) * disp_scale;
+                return walk::padded(d, ancestor, base, scale);
             }
             break;
         }
         viewport
     }
 
-    /// Accumulated `UIScale` multiplier from `r` and all its ancestors.
+    /// Returns the product of all positive `UIScale` children on `r` and its ancestors.
     pub fn ancestor_ui_scale(&self, d: &Document, r: Ref) -> f32 {
-        let mut scale = 1.0f32;
-        let mut cur = Some(r);
-        let mut guard = 0;
-        while let Some(node) = cur {
-            let Some(inst) = d.dom.get_by_ref(node) else {
-                break;
-            };
-            for &ch in inst.children() {
-                if d.class_of(ch).as_deref() == Some("UIScale") {
-                    let s = num(d, ch, "Scale", 1.0);
+        let mut factor = 1.0f32;
+        let mut cursor = Some(r);
+        for _ in 0..=64 {
+            let Some(node) = cursor else { break };
+            let Some(inst) = d.dom.get_by_ref(node) else { break };
+            for &child in inst.children() {
+                if d.class_of(child).as_deref() == Some("UIScale") {
+                    let s = num(d, child, "Scale", 1.0);
                     if s > 0.0 {
-                        scale *= s;
+                        factor *= s;
                     }
                 }
             }
-            cur = Some(inst.parent());
-            guard += 1;
-            if guard > 64 {
-                break;
-            }
+            cursor = Some(inst.parent());
         }
-        scale.max(1e-3)
+        factor.max(1e-3)
     }
 
     /// What each ViewportFrame drawn this frame shows, read now: its size
@@ -3337,7 +3378,7 @@ fn half_image(src: &egui::ColorImage) -> egui::ColorImage {
 
 // ------------------------------------------------------------------ rich text
 
-/// One run of rich text.
+/// Styled text span produced by parsing Roblox RichText markup.
 struct Run {
     text: String,
     bold: bool,
@@ -3353,85 +3394,78 @@ struct Run {
     mark_color: Option<Color32>,
 }
 
-fn parse_color(s: &str) -> Option<[f32; 3]> {
-    let s = s.trim();
-    if let Some(h) = s.strip_prefix('#') {
-        let v = u32::from_str_radix(h, 16).ok()?;
-        return match h.len() {
-            3 => Some([
-                (((v >> 8) & 15) * 17) as f32 / 255.0,
-                (((v >> 4) & 15) * 17) as f32 / 255.0,
-                ((v & 15) * 17) as f32 / 255.0,
-            ]),
-            6 => Some([
-                ((v >> 16) & 255) as f32 / 255.0,
-                ((v >> 8) & 255) as f32 / 255.0,
-                (v & 255) as f32 / 255.0,
-            ]),
-            8 => Some([
-                ((v >> 24) & 255) as f32 / 255.0,
-                ((v >> 16) & 255) as f32 / 255.0,
-                ((v >> 8) & 255) as f32 / 255.0,
-            ]),
-            _ => None,
+fn parse_color(raw: &str) -> Option<[f32; 3]> {
+    let trimmed = raw.trim();
+    if let Some(hex) = trimmed.strip_prefix('#') {
+        let bits = u32::from_str_radix(hex, 16).ok()?;
+        let (r, g, b) = match hex.len() {
+            3 => (((bits >> 8) & 0xF) * 17, ((bits >> 4) & 0xF) * 17, (bits & 0xF) * 17),
+            6 => ((bits >> 16) & 0xFF, (bits >> 8) & 0xFF, bits & 0xFF),
+            8 => ((bits >> 24) & 0xFF, (bits >> 16) & 0xFF, (bits >> 8) & 0xFF),
+            _ => return None,
         };
+        return Some([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]);
     }
-    if s.len() >= 5 && s.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("rgb(")) && s.ends_with(')') {
-        let inner = &s[4..s.len() - 1];
-        let v: Vec<f32> = inner
+    if trimmed.len() >= 5
+        && trimmed.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("rgb("))
+        && trimmed.ends_with(')')
+    {
+        let mut parts = trimmed[4..trimmed.len() - 1]
             .split(',')
-            .filter_map(|x| x.trim().parse().ok())
-            .collect();
-        return (v.len() == 3).then(|| [v[0] / 255.0, v[1] / 255.0, v[2] / 255.0]);
+            .filter_map(|tok| tok.trim().parse::<f32>().ok());
+        let r = parts.next()?;
+        let g = parts.next()?;
+        let b = parts.next()?;
+        if parts.next().is_none() {
+            return Some([r / 255.0, g / 255.0, b / 255.0]);
+        }
     }
     None
 }
 
 fn attr(tag: &str, name: &str) -> Option<String> {
-    let bytes = tag.as_bytes();
-    let nbytes = name.as_bytes();
-    if nbytes.is_empty() || bytes.len() <= nbytes.len() {
+    let haystack = tag.as_bytes();
+    let needle = name.as_bytes();
+    if needle.is_empty() || haystack.len() <= needle.len() {
         return None;
     }
-    let mut in_quote: Option<u8> = None;
-    let mut i = 0;
-    while i + nbytes.len() < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = in_quote {
-            if b == q {
-                in_quote = None;
+    let mut quote: Option<u8> = None;
+    let mut idx = 0;
+    while idx + needle.len() < haystack.len() {
+        let ch = haystack[idx];
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
             }
-            i += 1;
+            idx += 1;
             continue;
         }
-        if b == b'"' || b == b'\'' {
-            in_quote = Some(b);
-            i += 1;
+        if ch == b'"' || ch == b'\'' {
+            quote = Some(ch);
+            idx += 1;
             continue;
         }
-        let boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
-        if boundary && bytes[i..i + nbytes.len()].eq_ignore_ascii_case(nbytes) {
-            let mut j = i + nbytes.len();
-            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
-                j += 1;
+        let at_word_start = idx == 0 || haystack[idx - 1].is_ascii_whitespace();
+        if at_word_start && haystack[idx..idx + needle.len()].eq_ignore_ascii_case(needle) {
+            let mut pos = idx + needle.len();
+            while pos < haystack.len() && haystack[pos].is_ascii_whitespace() {
+                pos += 1;
             }
-            if j < bytes.len() && bytes[j] == b'=' {
-                let rest = tag[j + 1..].trim_start();
-                let q = rest.chars().next()?;
-                if q == '"' || q == '\'' {
-                    let end = rest[1..].find(q)?;
-                    return Some(rest[1..1 + end].to_string());
-                } else {
-                    return Some(
-                        rest.split_whitespace()
-                            .next()?
-                            .trim_end_matches(['>', '/'])
-                            .to_string(),
-                    );
+            if pos < haystack.len() && haystack[pos] == b'=' {
+                let value_part = tag[pos + 1..].trim_start();
+                let first = value_part.chars().next()?;
+                if first == '"' || first == '\'' {
+                    let close = value_part[1..].find(first)?;
+                    return Some(value_part[1..1 + close].to_string());
                 }
+                let bare = value_part
+                    .split_whitespace()
+                    .next()?
+                    .trim_end_matches(['>', '/']);
+                return Some(bare.to_string());
             }
         }
-        i += 1;
+        idx += 1;
     }
     None
 }
@@ -3444,190 +3478,235 @@ fn unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
-/// Roblox RichText: <b> <i> <u> <s> <font color size transparency weight>
-/// <stroke color thickness transparency> <mark color transparency> <comment>
-/// <br/> <uppercase>/<uc> <smallcaps>/<sc> (as uppercase) and the XML escapes.
+/// Parses Roblox RichText tags (`<b>`, `<i>`, `<u>`, `<s>`, `<font>`, `<stroke>`,
+/// `<mark>`, `<comment>`, `<br/>`, `<uppercase>`/`<uc>`, `<smallcaps>`/`<sc>`,
+/// self-closing tags, and XML character entities) into flat styled runs.
 fn rich_runs(src: &str) -> Vec<Run> {
     #[derive(Clone, Default)]
-    struct St {
-        b: bool,
-        i: bool,
-        u: bool,
-        s: bool,
-        upper: bool,
+    struct StyleState {
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        strike: bool,
+        uppercase: bool,
         smallcaps: bool,
         color: Option<[f32; 3]>,
         size: Option<f32>,
-        tr: Option<f32>,
-        stroke_tr: Option<f32>,
+        transparency: Option<f32>,
+        stroke_transparency: Option<f32>,
         stroke_color: Option<[f32; 3]>,
         stroke_thickness: Option<f32>,
         mark_color: Option<[f32; 3]>,
-        mark_tr: Option<f32>,
+        mark_transparency: Option<f32>,
     }
-    let mut stack: Vec<(String, St)> = Vec::new();
-    let mut st = St::default();
-    let mut comment_depth: usize = 0;
-    let mut out = Vec::new();
-    let mut rest = src;
-    let push = |out: &mut Vec<Run>, text: &str, st: &St| {
-        if text.is_empty() {
-            return;
+
+    impl StyleState {
+        fn build_run(&self, text: String, size: Option<f32>) -> Run {
+            Run {
+                text,
+                bold: self.bold,
+                italic: self.italic,
+                underline: self.underline,
+                strike: self.strike,
+                color: self.color,
+                size,
+                transparency: self.transparency,
+                stroke_transparency: self.stroke_transparency,
+                stroke_color: self.stroke_color,
+                stroke_thickness: self.stroke_thickness,
+                mark_color: self.mark_color.map(|rgb| {
+                    let alpha = (1.0 - self.mark_transparency.unwrap_or(0.0)).clamp(0.0, 1.0);
+                    rgba(rgb, alpha)
+                }),
+            }
         }
-        let t = unescape(text);
-        let mk_run = |seg: String, sz: Option<f32>| Run {
-            text: seg,
-            bold: st.b,
-            italic: st.i,
-            underline: st.u,
-            strike: st.s,
-            color: st.color,
-            size: sz,
-            transparency: st.tr,
-            stroke_transparency: st.stroke_tr,
-            stroke_color: st.stroke_color,
-            stroke_thickness: st.stroke_thickness,
-            mark_color: st.mark_color.map(|c| {
-                let a = (1.0 - st.mark_tr.unwrap_or(0.0)).clamp(0.0, 1.0);
-                rgba(c, a)
-            }),
-        };
-        if st.smallcaps && !st.upper {
-            let mut cur = String::new();
-            let mut cur_lower = false;
-            for ch in t.chars() {
-                let is_l = ch.is_lowercase();
-                if !cur.is_empty() && is_l != cur_lower {
-                    let sz = if cur_lower { st.size.map(|v| v * 0.72) } else { st.size };
-                    out.push(mk_run(if cur_lower { cur.to_uppercase() } else { std::mem::take(&mut cur) }, sz));
-                    cur.clear();
+
+        fn emit_text(&self, raw: &str, out: &mut Vec<Run>) {
+            if raw.is_empty() {
+                return;
+            }
+            let decoded = unescape(raw);
+            if self.smallcaps && !self.uppercase {
+                let mut chunk = String::new();
+                let mut chunk_is_lower = false;
+                for ch in decoded.chars() {
+                    let lower = ch.is_lowercase();
+                    if !chunk.is_empty() && lower != chunk_is_lower {
+                        let sz = if chunk_is_lower { self.size.map(|v| v * 0.72) } else { self.size };
+                        let text = if chunk_is_lower {
+                            chunk.to_uppercase()
+                        } else {
+                            std::mem::take(&mut chunk)
+                        };
+                        out.push(self.build_run(text, sz));
+                        chunk.clear();
+                    }
+                    chunk_is_lower = lower;
+                    chunk.push(ch);
                 }
-                cur_lower = is_l;
-                cur.push(ch);
+                if !chunk.is_empty() {
+                    let sz = if chunk_is_lower { self.size.map(|v| v * 0.72) } else { self.size };
+                    let text = if chunk_is_lower { chunk.to_uppercase() } else { chunk };
+                    out.push(self.build_run(text, sz));
+                }
+            } else {
+                let text = if self.uppercase { decoded.to_uppercase() } else { decoded };
+                out.push(self.build_run(text, self.size));
             }
-            if !cur.is_empty() {
-                let sz = if cur_lower { st.size.map(|v| v * 0.72) } else { st.size };
-                out.push(mk_run(if cur_lower { cur.to_uppercase() } else { cur }, sz));
-            }
-        } else {
-            out.push(mk_run(if st.upper { t.to_uppercase() } else { t }, st.size));
         }
-    };
-    while let Some(lt) = rest.find('<') {
+    }
+
+    let mut state = StyleState::default();
+    let mut history: Vec<(String, StyleState)> = Vec::new();
+    let mut comment_depth: usize = 0;
+    let mut runs: Vec<Run> = Vec::new();
+    let mut cursor = src;
+
+    while let Some(open_idx) = cursor.find('<') {
         if comment_depth == 0 {
-            push(&mut out, &rest[..lt], &st);
+            state.emit_text(&cursor[..open_idx], &mut runs);
         }
-        let Some(gt) = rest[lt..].find('>') else {
+        let Some(rel_close) = cursor[open_idx..].find('>') else {
             if comment_depth == 0 {
-                push(&mut out, &rest[lt..], &st);
+                state.emit_text(&cursor[open_idx..], &mut runs);
             }
-            return out;
+            return runs;
         };
-        let tag = &rest[lt + 1..lt + gt];
-        rest = &rest[lt + gt + 1..];
-        let lower = tag.trim().to_ascii_lowercase();
-        let self_closing = tag.trim_end().ends_with('/');
+        let raw_tag = &cursor[open_idx + 1..open_idx + rel_close];
+        cursor = &cursor[open_idx + rel_close + 1..];
+
+        let lowered = raw_tag.trim().to_ascii_lowercase();
+        let is_self_closing = raw_tag.trim_end().ends_with('/');
+
         if comment_depth > 0 {
-            if let Some(name) = lower.strip_prefix('/') {
-                if name.trim() == "comment" {
+            if let Some(close_name) = lowered.strip_prefix('/') {
+                if close_name.trim() == "comment" {
                     comment_depth -= 1;
                 }
             } else {
-                let name = lower
+                let open_name = lowered
                     .split_whitespace()
                     .next()
                     .unwrap_or("")
                     .trim_end_matches('/');
-                if name == "comment" && !self_closing {
+                if open_name == "comment" && !is_self_closing {
                     comment_depth += 1;
                 }
             }
             continue;
         }
-        if lower == "br" || lower == "br/" || lower == "br /" {
-            push(&mut out, "\n", &st);
+
+        if matches!(lowered.as_str(), "br" | "br/" | "br /") {
+            state.emit_text("\n", &mut runs);
             continue;
         }
-        if let Some(name) = lower.strip_prefix('/') {
-            if let Some(pos) = stack.iter().rposition(|(n, _)| n == name.trim()) {
-                st = stack[pos].1.clone();
-                stack.truncate(pos);
+
+        if let Some(close_name) = lowered.strip_prefix('/') {
+            let target = close_name.trim();
+            if let Some(pos) = history.iter().rposition(|(name, _)| name == target) {
+                state = history[pos].1.clone();
+                history.truncate(pos);
             }
             continue;
         }
-        let name = lower
+
+        let tag_name = lowered
             .split_whitespace()
             .next()
             .unwrap_or("")
             .trim_end_matches('/')
             .to_string();
-        if name == "comment" {
-            if !self_closing {
+        if tag_name == "comment" {
+            if !is_self_closing {
                 comment_depth += 1;
             }
             continue;
         }
-        let prev = st.clone();
-        match name.as_str() {
-            "b" => st.b = true,
-            "i" => st.i = true,
-            "u" => st.u = true,
-            "s" => st.s = true,
-            "uppercase" | "uc" => st.upper = true,
-            "smallcaps" | "sc" => st.smallcaps = true,
+
+        let saved = state.clone();
+        let recognized = match tag_name.as_str() {
+            "b" => {
+                state.bold = true;
+                true
+            }
+            "i" => {
+                state.italic = true;
+                true
+            }
+            "u" => {
+                state.underline = true;
+                true
+            }
+            "s" => {
+                state.strike = true;
+                true
+            }
+            "uppercase" | "uc" => {
+                state.uppercase = true;
+                true
+            }
+            "smallcaps" | "sc" => {
+                state.smallcaps = true;
+                true
+            }
             "font" => {
-                if let Some(c) = attr(tag, "color").and_then(|c| parse_color(&c)) {
-                    st.color = Some(c);
+                if let Some(c) = attr(raw_tag, "color").and_then(|v| parse_color(&v)) {
+                    state.color = Some(c);
                 }
-                if let Some(s) = attr(tag, "size").and_then(|s| s.parse().ok()) {
-                    st.size = Some(s);
+                if let Some(sz) = attr(raw_tag, "size").and_then(|v| v.parse().ok()) {
+                    state.size = Some(sz);
                 }
-                if let Some(t) = attr(tag, "transparency").and_then(|s| s.parse().ok()) {
-                    st.tr = Some(t);
+                if let Some(tr) = attr(raw_tag, "transparency").and_then(|v| v.parse().ok()) {
+                    state.transparency = Some(tr);
                 }
-                if attr(tag, "weight").is_some_and(|w| {
+                if attr(raw_tag, "weight").is_some_and(|w| {
                     w.eq_ignore_ascii_case("bold") || w.parse::<u32>().is_ok_and(|n| n >= 600)
                 }) {
-                    st.b = true;
+                    state.bold = true;
                 }
+                true
             }
             "stroke" => {
-                if let Some(c) = attr(tag, "color").and_then(|c| parse_color(&c)) {
-                    st.stroke_color = Some(c);
+                if let Some(c) = attr(raw_tag, "color").and_then(|v| parse_color(&v)) {
+                    state.stroke_color = Some(c);
                 }
-                if let Some(th) = attr(tag, "thickness").and_then(|s| s.parse::<f32>().ok()) {
-                    st.stroke_thickness = Some(th.max(0.0));
+                if let Some(th) = attr(raw_tag, "thickness").and_then(|v| v.parse::<f32>().ok()) {
+                    state.stroke_thickness = Some(th.max(0.0));
                 }
-                if let Some(t) = attr(tag, "transparency").and_then(|s| s.parse::<f32>().ok()) {
-                    st.stroke_tr = Some(t.clamp(0.0, 1.0));
+                if let Some(tr) = attr(raw_tag, "transparency").and_then(|v| v.parse::<f32>().ok()) {
+                    state.stroke_transparency = Some(tr.clamp(0.0, 1.0));
                 }
+                true
             }
             "mark" => {
-                if let Some(c) = attr(tag, "color").and_then(|c| parse_color(&c)) {
-                    st.mark_color = Some(c);
-                } else if st.mark_color.is_none() {
-                    st.mark_color = Some([1.0, 1.0, 0.0]);
+                if let Some(c) = attr(raw_tag, "color").and_then(|v| parse_color(&v)) {
+                    state.mark_color = Some(c);
+                } else if state.mark_color.is_none() {
+                    state.mark_color = Some([1.0, 1.0, 0.0]);
                 }
-                if let Some(t) = attr(tag, "transparency").and_then(|s| s.parse::<f32>().ok()) {
-                    st.mark_tr = Some(t.clamp(0.0, 1.0));
+                if let Some(tr) = attr(raw_tag, "transparency").and_then(|v| v.parse::<f32>().ok()) {
+                    state.mark_transparency = Some(tr.clamp(0.0, 1.0));
                 }
+                true
             }
-            _ => {
-                // Not a tag Roblox knows: shown as text.
-                push(&mut out, &format!("<{tag}>"), &st);
-                continue;
-            }
+            _ => false,
+        };
+
+        if !recognized {
+            state.emit_text(&format!("<{raw_tag}>"), &mut runs);
+            continue;
         }
-        if self_closing {
-            st = prev;
+        if is_self_closing {
+            state = saved;
         } else {
-            stack.push((name, prev));
+            history.push((tag_name, saved));
         }
     }
+
     if comment_depth == 0 {
-        push(&mut out, rest, &st);
+        state.emit_text(cursor, &mut runs);
     }
-    out
+    runs
 }
 
 #[cfg(test)]

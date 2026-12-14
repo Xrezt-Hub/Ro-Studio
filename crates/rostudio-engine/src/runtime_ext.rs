@@ -1828,21 +1828,50 @@ fn params_filter(v: &Value) -> Filter {
     }
 }
 
-/// Positive margin expansion from OverlapParams.Tolerance (0.0 when omitted or <= 0).
-fn overlap_tolerance(v: &Value) -> f32 {
-    if let Value::UserData(u) = v {
-        if let Ok(p) = u.borrow::<crate::ltypes::LOverlapParams>() {
-            return if p.0.tolerance.is_finite() {
-                p.0.tolerance.max(0.0)
-            } else {
-                0.0
-            };
+/// Extracts a non-negative finite `Tolerance` margin from an `OverlapParams` value.
+fn extract_overlap_tolerance(params: &Value) -> f32 {
+    let raw = match params {
+        Value::UserData(ud) => match ud.borrow::<crate::ltypes::LOverlapParams>() {
+            Ok(op) => op.0.tolerance,
+            Err(_) => num(&ud_value(params, "Tolerance")).unwrap_or(0.0) as f32,
+        },
+        _ => num(&ud_value(params, "Tolerance")).unwrap_or(0.0) as f32,
+    };
+    if raw.is_finite() && raw > 0.0 {
+        raw
+    } else {
+        0.0
+    }
+}
+
+/// Collects queryable `BasePart` descendants belonging directly to a `WorldModel` root
+/// (excluding nested `WorldModel` subtrees and `Terrain`).
+fn collect_world_model_parts(
+    d: &Document,
+    root: Ref,
+    skip_part: Option<Ref>,
+    filter: Option<&Filter>,
+) -> Vec<QPart> {
+    let mut parts = Vec::new();
+    for inst in d.dom.descendants_of(root) {
+        let r = inst.referent();
+        if skip_part == Some(r)
+            || inst.class == "Terrain"
+            || !doc::is_a(&inst.class, "BasePart")
+            || query_root(d, r) != Some(root)
+        {
+            continue;
+        }
+        if let Some(f) = filter {
+            if !f.passes(d, r) {
+                continue;
+            }
+        }
+        if let Some(qp) = world_root_part(d, r, &inst.class) {
+            parts.push(qp);
         }
     }
-    num(&ud_value(v, "Tolerance"))
-        .filter(|n| n.is_finite())
-        .map(|n| (n as f32).max(0.0))
-        .unwrap_or(0.0)
+    parts
 }
 
 /// Closest hit along origin + dir (dir's length is the range): (part, point, normal, distance).
@@ -2182,17 +2211,8 @@ fn cast_swept_once(
     } else {
         let w = world(lua)?;
         let d = w.d();
-        for i in d.dom.descendants_of(root) {
-            let r = i.referent();
-            if i.class == "Terrain"
-                || !doc::is_a(&i.class, "BasePart")
-                || query_root(d, r) != Some(root)
-            {
-                continue;
-            }
-            if let Some(p) = world_root_part(d, r, &i.class) {
-                test(&p, d, &mut best);
-            }
+        for part in collect_world_model_parts(d, root, None, None) {
+            test(&part, d, &mut best);
         }
     }
     Ok(best.map(|(t, p, shape_normal, touch)| {
@@ -2391,48 +2411,65 @@ fn overlap(
     Ok(keep)
 }
 
+/// Separating-Axis Theorem intersection test between two oriented bounding boxes.
 fn obb_intersects(
-    pa: Vec3,
-    ra: glam::Mat3,
-    ha: Vec3,
-    pb: Vec3,
-    rb: glam::Mat3,
-    hb: Vec3,
+    center_a: Vec3,
+    rot_a: glam::Mat3,
+    half_a: Vec3,
+    center_b: Vec3,
+    rot_b: glam::Mat3,
+    half_b: Vec3,
 ) -> bool {
-    let t_world = pb - pa;
-    let t = Vec3::new(t_world.dot(ra.x_axis), t_world.dot(ra.y_axis), t_world.dot(ra.z_axis));
-    let r00 = ra.x_axis.dot(rb.x_axis);
-    let r01 = ra.x_axis.dot(rb.y_axis);
-    let r02 = ra.x_axis.dot(rb.z_axis);
-    let r10 = ra.y_axis.dot(rb.x_axis);
-    let r11 = ra.y_axis.dot(rb.y_axis);
-    let r12 = ra.y_axis.dot(rb.z_axis);
-    let r20 = ra.z_axis.dot(rb.x_axis);
-    let r21 = ra.z_axis.dot(rb.y_axis);
-    let r22 = ra.z_axis.dot(rb.z_axis);
-    let eps = 1e-5;
-    let a00 = r00.abs() + eps; let a01 = r01.abs() + eps; let a02 = r02.abs() + eps;
-    let a10 = r10.abs() + eps; let a11 = r11.abs() + eps; let a12 = r12.abs() + eps;
-    let a20 = r20.abs() + eps; let a21 = r21.abs() + eps; let a22 = r22.abs() + eps;
+    const PARALLEL_EPS: f32 = 1e-5;
+    let axes_a = [rot_a.x_axis, rot_a.y_axis, rot_a.z_axis];
+    let axes_b = [rot_b.x_axis, rot_b.y_axis, rot_b.z_axis];
+    let delta = center_b - center_a;
+    let t = [delta.dot(axes_a[0]), delta.dot(axes_a[1]), delta.dot(axes_a[2])];
+    let ea = [half_a.x, half_a.y, half_a.z];
+    let eb = [half_b.x, half_b.y, half_b.z];
 
-    // A's local axes
-    if t.x.abs() > ha.x + hb.x * a00 + hb.y * a01 + hb.z * a02 { return false; }
-    if t.y.abs() > ha.y + hb.x * a10 + hb.y * a11 + hb.z * a12 { return false; }
-    if t.z.abs() > ha.z + hb.x * a20 + hb.y * a21 + hb.z * a22 { return false; }
-    // B's local axes
-    if (t.x * r00 + t.y * r10 + t.z * r20).abs() > ha.x * a00 + ha.y * a10 + ha.z * a20 + hb.x { return false; }
-    if (t.x * r01 + t.y * r11 + t.z * r21).abs() > ha.x * a01 + ha.y * a11 + ha.z * a21 + hb.y { return false; }
-    if (t.x * r02 + t.y * r12 + t.z * r22).abs() > ha.x * a02 + ha.y * a12 + ha.z * a22 + hb.z { return false; }
-    // 9 cross-product axes
-    if (t.z * r10 - t.y * r20).abs() > ha.y * a20 + ha.z * a10 + hb.y * a02 + hb.z * a01 { return false; }
-    if (t.z * r11 - t.y * r21).abs() > ha.y * a21 + ha.z * a11 + hb.x * a02 + hb.z * a00 { return false; }
-    if (t.z * r12 - t.y * r22).abs() > ha.y * a22 + ha.z * a12 + hb.x * a01 + hb.y * a00 { return false; }
-    if (t.x * r20 - t.z * r00).abs() > ha.x * a20 + ha.z * a00 + hb.y * a12 + hb.z * a11 { return false; }
-    if (t.x * r21 - t.z * r01).abs() > ha.x * a21 + ha.z * a01 + hb.x * a12 + hb.z * a10 { return false; }
-    if (t.x * r22 - t.z * r02).abs() > ha.x * a22 + ha.z * a02 + hb.x * a11 + hb.y * a10 { return false; }
-    if (t.y * r00 - t.x * r10).abs() > ha.x * a10 + ha.y * a00 + hb.y * a22 + hb.z * a21 { return false; }
-    if (t.y * r01 - t.x * r11).abs() > ha.x * a11 + ha.y * a01 + hb.x * a22 + hb.z * a20 { return false; }
-    if (t.y * r02 - t.x * r12).abs() > ha.x * a12 + ha.y * a02 + hb.x * a21 + hb.y * a20 { return false; }
+    let mut r = [[0.0f32; 3]; 3];
+    let mut abs_r = [[0.0f32; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            let dot = axes_a[i].dot(axes_b[j]);
+            r[i][j] = dot;
+            abs_r[i][j] = dot.abs() + PARALLEL_EPS;
+        }
+    }
+
+    // 3 face normals of box A
+    for i in 0..3 {
+        let proj_b = eb[0] * abs_r[i][0] + eb[1] * abs_r[i][1] + eb[2] * abs_r[i][2];
+        if t[i].abs() > ea[i] + proj_b {
+            return false;
+        }
+    }
+
+    // 3 face normals of box B
+    for j in 0..3 {
+        let dist = (t[0] * r[0][j] + t[1] * r[1][j] + t[2] * r[2][j]).abs();
+        let proj_a = ea[0] * abs_r[0][j] + ea[1] * abs_r[1][j] + ea[2] * abs_r[2][j];
+        if dist > proj_a + eb[j] {
+            return false;
+        }
+    }
+
+    // 9 cross-product axes (Ai x Bj)
+    for i in 0..3 {
+        let i1 = (i + 1) % 3;
+        let i2 = (i + 2) % 3;
+        for j in 0..3 {
+            let j1 = (j + 1) % 3;
+            let j2 = (j + 2) % 3;
+            let dist = (t[i2] * r[i1][j] - t[i1] * r[i2][j]).abs();
+            let ra = ea[i1] * abs_r[i2][j] + ea[i2] * abs_r[i1][j];
+            let rb = eb[j1] * abs_r[i][j2] + eb[j2] * abs_r[i][j1];
+            if dist > ra + rb {
+                return false;
+            }
+        }
+    }
     true
 }
 
@@ -2455,22 +2492,7 @@ fn overlap_once(
         }
     } else {
         let w = world(lua)?;
-        let d = w.d();
-        let list: Vec<QPart> = d
-            .dom
-            .descendants_of(root)
-            .filter_map(|i| {
-                let r = i.referent();
-                if i.class == "Terrain"
-                    || !doc::is_a(&i.class, "BasePart")
-                    || query_root(d, r) != Some(root)
-                {
-                    return None;
-                }
-                world_root_part(d, r, &i.class)
-            })
-            .collect();
-        std::rc::Rc::new(list)
+        std::rc::Rc::new(collect_world_model_parts(w.d(), root, None, None))
     };
     let w = world(lua)?;
     let d = w.d();
@@ -2507,47 +2529,46 @@ fn overlap_once(
     Ok(out)
 }
 
-fn parts_in_part(lua: &Lua, root: Ref, p: Ref, params: &Value) -> mlua::Result<Vec<Ref>> {
-    let tol = overlap_tolerance(params);
+fn parts_in_part(lua: &Lua, root: Ref, probe_part: Ref, params: &Value) -> mlua::Result<Vec<Ref>> {
+    let margin = extract_overlap_tolerance(params);
     let filter = match params {
         Value::Nil => Filter::none(),
-        _ => params_filter_groups(lua, params),
+        other => params_filter_groups(lua, other),
     };
-    let max = num(&ud_value(params, "MaxParts"))
+    let limit = num(&ud_value(params, "MaxParts"))
         .filter(|n| *n > 0.0)
         .map(|n| n as usize)
         .unwrap_or(usize::MAX);
-    parts_in_part_with(lua, root, p, &filter, tol, max, false)
+    query_parts_overlapping_part(lua, root, probe_part, &filter, margin, limit, false)
 }
 
-fn parts_in_part_with(
+fn query_parts_overlapping_part(
     lua: &Lua,
     root: Ref,
-    p: Ref,
+    probe_part: Ref,
     filter: &Filter,
-    tol: f32,
-    max: usize,
-    require_can_touch: bool,
+    margin: f32,
+    limit: usize,
+    enforce_can_touch: bool,
 ) -> mlua::Result<Vec<Ref>> {
-    let xf = part_xform(lua, p)?;
-    let size = part_size(lua, p)?;
-    let (probe_kind, is_workspace) = {
+    let probe_xf = part_xform(lua, probe_part)?;
+    let expanded_size = part_size(lua, probe_part)? + Vec3::splat(margin * 2.0);
+    let (probe_shape, in_workspace) = {
         let w = world(lua)?;
         let d = w.d();
-        let class = d
-            .class_of(p)
+        let cls = d
+            .class_of(probe_part)
             .filter(|c| doc::is_a(c, "BasePart"))
             .ok_or_else(|| rt_err("GetPartsInPart: BasePart expected"))?;
         (
-            rostudio_physics::query_shapes::kind_of(d, p, &class),
+            rostudio_physics::query_shapes::kind_of(d, probe_part, &cls),
             d.workspace() == Some(root),
         )
     };
-    let probe_size = size + Vec3::splat(tol * 2.0);
-    let (lo, hi) = part_aabb(&QPart {
-        r: p,
-        xf,
-        size: probe_size,
+    let (broad_lo, broad_hi) = part_aabb(&QPart {
+        r: probe_part,
+        xf: probe_xf,
+        size: expanded_size,
         collide: true,
         query: true,
         mesh: false,
@@ -2555,73 +2576,81 @@ fn parts_in_part_with(
         cvx: 0,
         initial: Vec3::ONE,
     });
-    let near = if is_workspace {
-        let refs = overlap(lua, root, lo, hi, None, None, filter, usize::MAX)?;
+    let candidates: Vec<QPart> = if in_workspace {
+        let hit_refs = overlap(lua, root, broad_lo, broad_hi, None, None, filter, usize::MAX)?;
         let cache = lua.app_data_ref::<QueryCache>();
-        refs.into_iter()
+        hit_refs
+            .into_iter()
             .filter_map(|r| {
                 let c = cache.as_ref()?;
-                c.index.get(&r).and_then(|i| c.parts.get(*i)).copied()
+                c.index.get(&r).and_then(|&idx| c.parts.get(idx)).copied()
             })
-            .collect::<Vec<_>>()
+            .collect()
     } else {
         let w = world(lua)?;
-        let d = w.d();
-        d.dom
-            .descendants_of(root)
-            .filter_map(|i| {
-                let r = i.referent();
-                if r == p
-                    || i.class == "Terrain"
-                    || !doc::is_a(&i.class, "BasePart")
-                    || !filter.passes(d, r)
-                {
-                    return None;
-                }
-                let q = world_root_part(d, r, &i.class)?;
-                let (qlo, qhi) = part_aabb(&q);
-                ((filter.brute_force_all_slow || q.query || q.collide)
-                    && qlo.cmple(hi).all()
-                    && qhi.cmpge(lo).all())
-                .then_some(q)
+        collect_world_model_parts(w.d(), root, Some(probe_part), Some(filter))
+            .into_iter()
+            .filter(|cand| {
+                let (clo, chi) = part_aabb(cand);
+                (filter.brute_force_all_slow || cand.query || cand.collide)
+                    && clo.cmple(broad_hi).all()
+                    && chi.cmpge(broad_lo).all()
             })
             .collect()
     };
+
     let w = world(lua)?;
     let d = w.d();
-    Ok(near
-        .into_iter()
-        .filter(|q| {
-            if q.r == p
-                || query_root(d, q.r) != Some(root)
-                || (filter.respect_collide && !q.collide)
-                || (require_can_touch && matches!(d.prop(q.r, "CanTouch"), Some(Variant::Bool(false))))
-            {
-                return false;
+    let mut hits = Vec::new();
+    for cand in candidates {
+        if hits.len() >= limit {
+            break;
+        }
+        if cand.r == probe_part || query_root(d, cand.r) != Some(root) {
+            continue;
+        }
+        if filter.respect_collide && !cand.collide {
+            continue;
+        }
+        if enforce_can_touch && matches!(d.prop(cand.r, "CanTouch"), Some(Variant::Bool(false))) {
+            continue;
+        }
+        let intersects = if cand.mesh {
+            let mesh_id = if d.class_of(cand.r).is_some_and(|c| doc::is_a(&c, "PartOperation")) {
+                rostudio_core::mesh::union_mesh(d, cand.r).map(|m| m.id)
+            } else {
+                rostudio_render::scene::content_string(d.prop(cand.r, "MeshId"))
+            };
+            match mesh_id.and_then(|id| rostudio_core::mesh_bvh::for_mesh(&id)) {
+                Some(bvh) => rostudio_physics::query_shapes::obb_mesh_bvh(
+                    &probe_xf,
+                    expanded_size,
+                    &cand.xf,
+                    cand.size,
+                    &bvh,
+                ),
+                None => rostudio_physics::query_shapes::obb_obb(
+                    &probe_xf,
+                    expanded_size,
+                    &cand.xf,
+                    cand.size,
+                ),
             }
-            if q.mesh {
-                let id = if d
-                    .class_of(q.r)
-                    .is_some_and(|c| doc::is_a(&c, "PartOperation"))
-                {
-                    rostudio_core::mesh::union_mesh(d, q.r).map(|m| m.id)
-                } else {
-                    rostudio_render::scene::content_string(d.prop(q.r, "MeshId"))
-                };
-                return match id.and_then(|id| rostudio_core::mesh_bvh::for_mesh(&id)) {
-                    Some(bvh) => rostudio_physics::query_shapes::obb_mesh_bvh(
-                        &xf, probe_size, &q.xf, q.size, &bvh,
-                    ),
-                    None => rostudio_physics::query_shapes::obb_obb(&xf, probe_size, &q.xf, q.size),
-                };
-            }
+        } else {
             rostudio_physics::query_shapes::part_part(
-                &xf, probe_size, probe_kind, &q.xf, q.size, q.shape,
+                &probe_xf,
+                expanded_size,
+                probe_shape,
+                &cand.xf,
+                cand.size,
+                cand.shape,
             )
-        })
-        .take(max)
-        .map(|q| q.r)
-        .collect())
+        };
+        if intersects {
+            hits.push(cand.r);
+        }
+    }
+    Ok(hits)
 }
 
 /// Workspace.Terrain with its voxels and their world bounds (studs), read
@@ -4173,24 +4202,20 @@ pub fn load_fbx(lua: &Lua, id: u64, bytes: &[u8]) -> mlua::Result<Ref> {
             }
         }
     };
-    let mut has_mesh_in_subtree = vec![false; nodes.len()];
-    let mut has_bone_in_subtree = vec![false; nodes.len()];
-    for i in (0..nodes.len()).rev() {
-        if nodes[i].mesh.as_ref().is_some_and(|g| !g.positions.is_empty()) {
-            has_mesh_in_subtree[i] = true;
-        }
-        if nodes[i].is_bone {
-            has_bone_in_subtree[i] = true;
-        }
-        if let Some(p) = nodes[i].parent {
-            if p < nodes.len() {
-                if has_mesh_in_subtree[i] {
-                    has_mesh_in_subtree[p] = true;
-                }
-                if has_bone_in_subtree[i] {
-                    has_bone_in_subtree[p] = true;
-                }
-            }
+    #[derive(Clone, Copy, Default)]
+    struct NodeSubtreeFlags {
+        contains_mesh: bool,
+        contains_bone: bool,
+    }
+    let mut subtree_flags = vec![NodeSubtreeFlags::default(); nodes.len()];
+    for idx in (0..nodes.len()).rev() {
+        let mut flags = subtree_flags[idx];
+        flags.contains_mesh |= nodes[idx].mesh.as_ref().is_some_and(|g| !g.positions.is_empty());
+        flags.contains_bone |= nodes[idx].is_bone;
+        subtree_flags[idx] = flags;
+        if let Some(parent_idx) = nodes[idx].parent.filter(|&p| p < nodes.len()) {
+            subtree_flags[parent_idx].contains_mesh |= flags.contains_mesh;
+            subtree_flags[parent_idx].contains_bone |= flags.contains_bone;
         }
     }
     let mut w = world(lua)?;
@@ -4277,7 +4302,11 @@ pub fn load_fbx(lua: &Lua, id: u64, bytes: &[u8]) -> mlua::Result<Ref> {
                 }
                 Some(part_ref)
             }
-            None if n.is_bone || (!has_mesh_in_subtree[i] && has_bone_in_subtree[i]) => None,
+            None if n.is_bone
+                || (!subtree_flags[i].contains_mesh && subtree_flags[i].contains_bone) =>
+            {
+                None
+            }
             None => Some(dom.insert(
                 parent,
                 InstanceBuilder::new("Model").with_name(n.name.clone()),
@@ -4317,9 +4346,8 @@ pub struct AbsBox {
 /// reads its host's box right after scripts move it; it got last frame's).
 /// A listener connected to a GUI object never laid out yet (not drawn, its
 /// box never read; Fusion / Roact connect OnChange "AbsoluteSize" as they
-/// build): its box is still the zero one, so the first layout is a change it
-/// hears (Studio: Argon's error box sizes itself from that change and shows
-/// its three lines, checks/plugins/ref/corpus/screens/argon-load-popup.jpg).
+/// build): its box is still the zero one, so the first layout is observed as
+/// an initial size/position change by listeners.
 /// A read (abs_now through a script) lays it out and replaces the zero box.
 pub(crate) fn seed_unlaid(w: &mut World, r: Ref) {
     let Some(class) = w.d().class_of(r) else { return };
@@ -5099,39 +5127,41 @@ pub fn fire_layout_changes(lua: &Lua) -> mlua::Result<()> {
             }
         }
 
-        let text_objs: Vec<Ref> = w
+        let watched_text: Vec<Ref> = w
             .gui_listening
             .iter()
             .copied()
-            .filter(|r| {
+            .filter(|&r| {
                 matches!(
-                    w.d().class_of(*r).as_deref(),
+                    w.d().class_of(r).as_deref(),
                     Some("TextLabel" | "TextButton" | "TextBox")
                 )
             })
             .collect();
-        for r in text_objs {
-            let seeded_empty = w
-                .text_seen
-                .get(&r)
-                .is_some_and(|&(tb, fits)| tb == [0.0; 2] && !fits);
-            if seeded_empty && layer_collector(&w, r).is_none() {
+        for r in watched_text {
+            let is_unlaid_seed = matches!(w.text_seen.get(&r), Some(&([0.0, 0.0], false)));
+            if is_unlaid_seed && layer_collector(&w, r).is_none() {
                 continue;
             }
-            let measured = match w.input.gui_layout.get(&r).copied().and_then(|b| b.text.map(|tb| (tb, b.text_fits))) {
-                Some(cached) => cached,
+            let current = match w
+                .input
+                .gui_layout
+                .get(&r)
+                .and_then(|entry| entry.text.map(|tb| (tb, entry.text_fits)))
+            {
+                Some(from_layout) => from_layout,
                 None => {
-                    let box_now = abs_now(&mut w, r);
-                    let bounds = crate::gui::text_bounds_now(w.d(), r, box_now.size, 1.0).unwrap_or([0.0; 2]);
-                    let fits = bounds[0] <= box_now.size[0] + 0.5 && bounds[1] <= box_now.size[1] + 0.5;
-                    (bounds, fits)
+                    let rect = abs_now(&mut w, r);
+                    let tb = crate::gui::text_bounds_now(w.d(), r, rect.size, 1.0).unwrap_or([0.0; 2]);
+                    let fits = tb[0] <= rect.size[0] + 0.5 && tb[1] <= rect.size[1] + 0.5;
+                    (tb, fits)
                 }
             };
-            if let Some(prev) = w.text_seen.insert(r, measured) {
-                if prev.0 != measured.0 {
+            if let Some((prev_bounds, prev_fits)) = w.text_seen.insert(r, current) {
+                if prev_bounds != current.0 {
                     fires.push((r, "TextBounds"));
                 }
-                if prev.1 != measured.1 {
+                if prev_fits != current.1 {
                     fires.push((r, "TextFits"));
                 }
             }
@@ -5778,10 +5808,15 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
                 Some(t) => inst_value(lua, t)?,
                 None => Value::Nil,
             },
-            "TargetFilter" => match inp.mouse_target_filter {
-                Some(tf) if world(lua).is_ok_and(|w| w.d().exists(tf)) => inst_value(lua, tf)?,
-                _ => Value::Nil,
-            },
+            "TargetFilter" => {
+                let live_ref = inp
+                    .mouse_target_filter
+                    .filter(|&target| world(lua).is_ok_and(|w| w.d().exists(target)));
+                match live_ref {
+                    Some(target) => inst_value(lua, target)?,
+                    None => Value::Nil,
+                }
+            }
             "Origin" => cframe_value(
                 lua,
                 Xform {
@@ -5990,16 +6025,18 @@ pub(crate) fn clock_hours(lua: &Lua, r: Ref) -> mlua::Result<f32> {
 /// Write-side hooks: returns true when handled here.
 pub fn newindex(lua: &Lua, r: Ref, class: &str, key: &str, value: &Value) -> mlua::Result<bool> {
     if key == "TargetFilter" && doc::is_a(class, "Mouse") {
-        let tf = match value {
+        let next_filter = match value {
             Value::Nil => None,
-            v => Some(
-                opt_inst(v)
-                    .ok_or_else(|| rt_err("Unable to assign property TargetFilter. Instance expected"))?,
+            other => Some(
+                opt_inst(other).ok_or_else(|| {
+                    rt_err("Unable to assign property TargetFilter. Instance expected")
+                })?,
             ),
         };
+        let prop_str = Value::String(lua.create_string("TargetFilter")?);
         let mut w = world(lua)?;
-        w.input.mouse_target_filter = tf;
-        w.fire(r, "Changed", vec![Value::String(lua.create_string("TargetFilter")?)]);
+        w.input.mouse_target_filter = next_filter;
+        w.fire(r, "Changed", vec![prop_str]);
         w.fire(r, "Changed:TargetFilter", vec![]);
         return Ok(true);
     }
@@ -6135,6 +6172,164 @@ pub fn newindex(lua: &Lua, r: Ref, class: &str, key: &str, value: &Value) -> mlu
 }
 
 /// Engine methods from METHODS; None when `name` isn't one of them.
+const BUILTIN_SET_CORE_KEYS: &[&str] = &[
+    "ResetButtonCallback",
+    "DevConsoleVisible",
+    "SendNotification",
+    "PointsNotificationsActive",
+    "BadgesNotificationsActive",
+    "AvatarContextMenuEnabled",
+    "AvatarContextMenuTarget",
+    "PromptSendFriendRequest",
+    "PromptUnfriend",
+    "PromptBlockPlayer",
+    "PromptUnblockPlayer",
+    "CoreGuiChatConnections",
+];
+
+fn is_builtin_set_core_key(key: &str) -> bool {
+    BUILTIN_SET_CORE_KEYS.contains(&key)
+}
+
+fn set_core_registry_table(lua: &Lua, create: bool) -> mlua::Result<Option<Table>> {
+    const REG_KEY: &str = "__rs_set_core_store";
+    match lua.named_registry_value::<Table>(REG_KEY) {
+        Ok(tbl) => Ok(Some(tbl)),
+        Err(_) if create => {
+            let tbl = lua.create_table()?;
+            lua.set_named_registry_value(REG_KEY, tbl.clone())?;
+            Ok(Some(tbl))
+        }
+        Err(_) => Ok(None),
+    }
+}
+
+fn find_touching_parts(lua: &Lua, part: Ref) -> mlua::Result<Vec<Ref>> {
+    let listening_touched = crate::runtime::hears(lua, part, "Touched");
+    let query_plan = {
+        let w = world(lua)?;
+        let d = w.d();
+        query_root(d, part).and_then(|root| {
+            let has_transmitter = d.dom.get_by_ref(part).is_some_and(|inst| {
+                inst.children().iter().any(|&child| {
+                    d.dom.get_by_ref(child).is_some_and(|ch| {
+                        ch.class == "TouchTransmitter" || ch.name == "TouchInterest"
+                    })
+                })
+            });
+            let touch_interest = listening_touched || has_transmitter;
+            let collidable = !matches!(d.prop(part, "CanCollide"), Some(Variant::Bool(false)));
+            if !touch_interest && !collidable {
+                return None;
+            }
+            let group_name = match d.prop(part, "CollisionGroup") {
+                Some(Variant::String(g)) if !g.is_empty() => g,
+                _ => "Default".to_string(),
+            };
+            let mut skip_groups = HashSet::new();
+            if let Ok(groups) = w.groups.lock() {
+                skip_groups.extend(groups.uncollidable_with(&group_name));
+            }
+            let filter = Filter {
+                respect_collide: !touch_interest,
+                brute_force_all_slow: true,
+                skip_groups,
+                ..Filter::none()
+            };
+            Some((root, filter, touch_interest))
+        })
+    };
+    match query_plan {
+        Some((root, filter, touch_interest)) => {
+            query_parts_overlapping_part(lua, root, part, &filter, 0.0, usize::MAX, touch_interest)
+        }
+        None => Ok(Vec::new()),
+    }
+}
+
+fn apply_avatar_look_to_description(
+    dom: &mut rbx_dom_weak::WeakDom,
+    desc_ref: Ref,
+    look: &crate::avatar::AvatarLook,
+) {
+    let Some(inst) = dom.get_by_ref_mut(desc_ref) else {
+        return;
+    };
+    let to_color3 = |rgb: [u8; 3]| {
+        Variant::Color3(rbx_types::Color3::new(
+            f32::from(rgb[0]) / 255.0,
+            f32::from(rgb[1]) / 255.0,
+            f32::from(rgb[2]) / 255.0,
+        ))
+    };
+    let c = look.colors;
+    for (prop, rgb) in [
+        ("HeadColor", c.head),
+        ("TorsoColor", c.torso),
+        ("LeftArmColor", c.left_arm),
+        ("RightArmColor", c.right_arm),
+        ("LeftLegColor", c.left_leg),
+        ("RightLegColor", c.right_leg),
+    ] {
+        inst.properties.insert(ustr(prop), to_color3(rgb));
+    }
+    let s = look.scales;
+    for (prop, val) in [
+        ("HeightScale", s.height),
+        ("WidthScale", s.width),
+        ("DepthScale", s.depth),
+        ("HeadScale", s.head),
+        ("BodyTypeScale", s.body_type),
+        ("ProportionScale", s.proportion),
+    ] {
+        inst.properties.insert(ustr(prop), Variant::Float32(val));
+    }
+    for (anim_prop, asset_id, _) in &look.animations {
+        inst.properties
+            .insert(ustr(anim_prop), Variant::Int64(*asset_id as i64));
+    }
+    for (prop, opt_id) in [
+        ("Shirt", look.shirt_id),
+        ("Pants", look.pants_id),
+        ("GraphicTShirt", look.tshirt_id),
+        ("Face", look.face_id),
+        ("Head", look.head_id),
+    ] {
+        if let Some(id) = opt_id {
+            inst.properties.insert(ustr(prop), Variant::Int64(id as i64));
+        }
+    }
+    for (part_prop, asset_id) in &look.body_part_ids {
+        inst.properties
+            .insert(ustr(part_prop), Variant::Int64(*asset_id as i64));
+    }
+    let mut grouped_accessories: std::collections::HashMap<&'static str, Vec<String>> =
+        std::collections::HashMap::new();
+    for (slot, asset_id) in &look.accessory_ids {
+        let target_prop = match slot.as_str() {
+            "Hat" => Some("HatAccessory"),
+            "HairAccessory" => Some("HairAccessory"),
+            "FaceAccessory" => Some("FaceAccessory"),
+            "NeckAccessory" => Some("NeckAccessory"),
+            "ShoulderAccessory" => Some("ShouldersAccessory"),
+            "FrontAccessory" => Some("FrontAccessory"),
+            "BackAccessory" => Some("BackAccessory"),
+            "WaistAccessory" => Some("WaistAccessory"),
+            _ => None,
+        };
+        if let Some(prop) = target_prop {
+            grouped_accessories
+                .entry(prop)
+                .or_default()
+                .push(asset_id.to_string());
+        }
+    }
+    for (prop, ids) in grouped_accessories {
+        inst.properties
+            .insert(ustr(prop), Variant::String(ids.join(",")));
+    }
+}
+
 pub fn call(
     lua: &Lua,
     name: &str,
@@ -6183,66 +6378,44 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             if world(lua)?.side != Side::Client {
                 return Err(rt_err("StarterGui:SetCore must be called from a local script."));
             }
-            let Value::String(k) = arg(args, 1) else {
-                return Err(rt_err("StarterGui:SetCore: parameterName string expected"));
+            let key_name = match arg(args, 1) {
+                Value::String(s) => s.to_str()?.to_string(),
+                _ => return Err(rt_err("StarterGui:SetCore: parameterName string expected")),
             };
-            let ks = k.to_str()?.to_string();
-            let val = arg(args, 2);
-            if ks == "TopbarEnabled" {
-                let on = matches!(val, Value::Boolean(true));
+            let payload = arg(args, 2);
+            if key_name == "TopbarEnabled" {
+                let enabled = matches!(payload, Value::Boolean(true));
                 let mut w = world(lua)?;
-                if w.topbar_off != !on {
-                    w.topbar_off = !on;
+                if w.topbar_off == enabled {
+                    w.topbar_off = !enabled;
                     w.abs_all = true;
                 }
-                drop(w);
             }
-            if let Ok(f) = lua.globals().get::<Function>("__rs_core_set_core") {
-                if f.call::<bool>((ks.clone(), val.clone()))? {
+            if let Ok(handler) = lua.globals().get::<Function>("__rs_core_set_core") {
+                if handler.call::<bool>((key_name.clone(), payload.clone()))? {
                     return none();
                 }
             }
-            if ks == "TopbarEnabled" {
-                let on = matches!(val, Value::Boolean(true));
-                if let Ok(f) = lua.globals().get::<Function>("__rs_pc_set_core") {
-                    let _ = f.call::<()>((ks, Value::Boolean(on)));
-                }
-                return none();
-            }
-            if ks.starts_with("Chat") {
-                if let Ok(f) = lua.globals().get::<Function>("__rs_pc_set_core") {
-                    let _ = f.call::<()>((ks, val));
-                }
-                return none();
-            }
-            // Built-in StarterGui SetCore keys stored in a per-Lua registry table
-            const BUILTIN_SET_CORE: &[&str] = &[
-                "ResetButtonCallback",
-                "DevConsoleVisible",
-                "SendNotification",
-                "PointsNotificationsActive",
-                "BadgesNotificationsActive",
-                "AvatarContextMenuEnabled",
-                "AvatarContextMenuTarget",
-                "PromptSendFriendRequest",
-                "PromptUnfriend",
-                "PromptBlockPlayer",
-                "PromptUnblockPlayer",
-                "CoreGuiChatConnections",
-            ];
-            if BUILTIN_SET_CORE.contains(&ks.as_str()) {
-                let store: Table = match lua.named_registry_value::<Table>("__rs_set_core_store") {
-                    Ok(t) => t,
-                    Err(_) => {
-                        let t = lua.create_table()?;
-                        lua.set_named_registry_value("__rs_set_core_store", t.clone())?;
-                        t
-                    }
+            if key_name == "TopbarEnabled" || key_name.starts_with("Chat") {
+                let forwarded = if key_name == "TopbarEnabled" {
+                    Value::Boolean(matches!(payload, Value::Boolean(true)))
+                } else {
+                    payload
                 };
-                store.set(ks, val)?;
+                if let Ok(pc_handler) = lua.globals().get::<Function>("__rs_pc_set_core") {
+                    let _ = pc_handler.call::<()>((key_name, forwarded));
+                }
                 return none();
             }
-            Err(rt_err(format!("SetCore: {ks} has not been registered by the CoreScripts")))
+            if is_builtin_set_core_key(&key_name) {
+                let store = set_core_registry_table(lua, true)?
+                    .expect("set_core_registry_table(create=true) always returns Some");
+                store.set(key_name, payload)?;
+                return none();
+            }
+            Err(rt_err(format!(
+                "SetCore: {key_name} has not been registered by the CoreScripts"
+            )))
         }
         "GetModelCFrame" => {
             let xf = model_pivot(&*world(lua)?, this);
@@ -6281,50 +6454,8 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
         }
         "GetScale" => one(Value::Number(1.0)),
         "GetTouchingParts" => {
-            let has_touched_conn = crate::runtime::hears(lua, this, "Touched");
-            let setup = {
-                let w = world(lua)?;
-                let d = w.d();
-                if let Some(root) = query_root(d, this) {
-                    let has_touch_child = d.dom.get_by_ref(this).is_some_and(|inst| {
-                        inst.children().iter().any(|&c| {
-                            d.dom.get_by_ref(c).is_some_and(|ch| {
-                                ch.class == "TouchTransmitter" || ch.name == "TouchInterest"
-                            })
-                        })
-                    });
-                    let has_touch_interest = has_touched_conn || has_touch_child;
-                    let can_collide = !matches!(d.prop(this, "CanCollide"), Some(Variant::Bool(false)));
-                    if !has_touch_interest && !can_collide {
-                        None
-                    } else {
-                        let group = match d.prop(this, "CollisionGroup") {
-                            Some(Variant::String(g)) if !g.is_empty() => g,
-                            _ => "Default".to_string(),
-                        };
-                        let mut skip_groups = HashSet::new();
-                        if let Ok(g) = w.groups.lock() {
-                            skip_groups.extend(g.uncollidable_with(&group));
-                        }
-                        let filter = Filter {
-                            respect_collide: !has_touch_interest,
-                            brute_force_all_slow: true,
-                            skip_groups,
-                            ..Filter::none()
-                        };
-                        Some((root, filter, has_touch_interest))
-                    }
-                } else {
-                    None
-                }
-            };
-            let parts = match setup {
-                Some((root, filter, has_touch_interest)) => {
-                    parts_in_part_with(lua, root, this, &filter, 0.0, usize::MAX, has_touch_interest)?
-                }
-                None => Vec::new(),
-            };
-            one(Value::Table(list(lua, parts)?))
+            let touching = find_touching_parts(lua, this)?;
+            one(Value::Table(list(lua, touching)?))
         }
         "GetConnectedParts" | "GetRootPart" => {
             if name == "GetRootPart" {
@@ -6697,7 +6828,7 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
                 .ok_or_else(|| rt_err("GetPartBoundsInBox: CFrame expected"))?;
             let size = vec3_arg(args, 2, "GetPartBoundsInBox")?;
             let params = arg(args, 3);
-            let tol = overlap_tolerance(&params);
+            let tol = extract_overlap_tolerance(&params);
             let h = size * 0.5 + Vec3::splat(tol);
             let r = cf.0.rot;
             let ext = r.x_axis.abs() * h.x + r.y_axis.abs() * h.y + r.z_axis.abs() * h.z;
@@ -6715,7 +6846,7 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
         "GetPartBoundsInRadius" => {
             let c = vec3_arg(args, 1, "GetPartBoundsInRadius")?;
             let params = arg(args, 3);
-            let tol = overlap_tolerance(&params);
+            let tol = extract_overlap_tolerance(&params);
             let r = (num(&arg(args, 2)).unwrap_or(0.0) as f32 + tol).max(0.0);
             let filter = match params {
                 Value::Nil => Filter::none(),
@@ -7166,68 +7297,69 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             ))
         }
         "IsMouseButtonPressed" => {
-            let btn = match arg(args, 1) {
-                Value::UserData(ref u) => u.borrow::<LEnumItem>().ok().map(|e| e.name.clone()),
-                Value::String(ref s) => s.to_str().ok().map(|t| t.to_string()),
+            let button_name = match arg(args, 1) {
+                Value::UserData(ud) => ud.borrow::<LEnumItem>().ok().map(|item| item.name.clone()),
+                Value::String(s) => s.to_str().ok().map(|txt| txt.to_string()),
                 _ => None,
             };
-            let pressed = match btn {
-                Some(name) => lua
-                    .globals()
-                    .get::<Function>("__rs_is_mouse_button_pressed")
-                    .and_then(|f| f.call::<bool>(name))
-                    .unwrap_or(false),
-                None => false,
-            };
-            one(Value::Boolean(pressed))
+            let down = button_name
+                .and_then(|btn| {
+                    lua.globals()
+                        .get::<Function>("__rs_is_mouse_button_pressed")
+                        .ok()
+                        .and_then(|cb| cb.call::<bool>(btn).ok())
+                })
+                .unwrap_or(false);
+            one(Value::Boolean(down))
         }
         "GetKeysPressed" => {
-            let keys_down: Vec<String> = world(lua)?.keys_down.iter().cloned().collect();
-            let tbl = if let Ok(f) = lua.globals().get::<Function>("__rs_get_keys_pressed") {
-                f.call::<Table>(lua.create_sequence_from(keys_down)?)?
-            } else {
-                lua.create_table()?
+            let active_keys: Vec<String> = world(lua)?.keys_down.iter().cloned().collect();
+            let result_tbl = match lua.globals().get::<Function>("__rs_get_keys_pressed") {
+                Ok(cb) => cb.call::<Table>(lua.create_sequence_from(active_keys)?)?,
+                Err(_) => lua.create_table()?,
             };
-            one(Value::Table(tbl))
+            one(Value::Table(result_tbl))
         }
         "GetCore" => {
             if world(lua)?.side != Side::Client {
                 return Err(rt_err("StarterGui:GetCore must be called from a local script."));
             }
-            let Value::String(k) = arg(args, 1) else {
-                return Err(rt_err("StarterGui:GetCore: parameterName string expected"));
+            let key_name = match arg(args, 1) {
+                Value::String(s) => s.to_str()?.to_string(),
+                _ => return Err(rt_err("StarterGui:GetCore: parameterName string expected")),
             };
-            let ks = k.to_str()?.to_string();
-            if let Ok(f) = lua.globals().get::<Function>("__rs_core_get_core") {
-                let (found, v): (bool, Value) = f.call(ks.clone())?;
-                if found {
-                    return one(v);
+            if let Ok(core_get) = lua.globals().get::<Function>("__rs_core_get_core") {
+                let (matched, val): (bool, Value) = core_get.call(key_name.clone())?;
+                if matched {
+                    return one(val);
                 }
             }
-            if ks == "TopbarEnabled" {
+            if key_name == "TopbarEnabled" {
                 return one(Value::Boolean(!world(lua)?.topbar_off));
             }
-            if ks.starts_with("Chat") {
-                if let Ok(f) = lua.globals().get::<Function>("__rs_pc_get_core") {
-                    if let Ok(v) = f.call::<Value>(ks.clone()) {
-                        return one(v);
+            if key_name.starts_with("Chat") {
+                if let Ok(pc_get) = lua.globals().get::<Function>("__rs_pc_get_core") {
+                    if let Ok(val) = pc_get.call::<Value>(key_name.clone()) {
+                        return one(val);
                     }
                 }
             }
-            if let Ok(store) = lua.named_registry_value::<Table>("__rs_set_core_store") {
-                if let Ok(v) = store.get::<Value>(ks.as_str()) {
-                    if !matches!(v, Value::Nil) {
-                        return one(v);
+            if let Some(store) = set_core_registry_table(lua, false)? {
+                if let Ok(val) = store.get::<Value>(key_name.as_str()) {
+                    if !val.is_nil() {
+                        return one(val);
                     }
                 }
             }
-            match ks.as_str() {
-                "ResetButtonCallback" => return one(Value::Boolean(true)),
-                "DevConsoleVisible" => return one(Value::Boolean(false)),
-                "PointsNotificationsActive" | "BadgesNotificationsActive" => return one(Value::Boolean(true)),
-                _ => {}
+            match key_name.as_str() {
+                "ResetButtonCallback"
+                | "PointsNotificationsActive"
+                | "BadgesNotificationsActive" => one(Value::Boolean(true)),
+                "DevConsoleVisible" => one(Value::Boolean(false)),
+                _ => Err(rt_err(format!(
+                    "GetCore: {key_name} has not been registered by the CoreScripts"
+                ))),
             }
-            Err(rt_err(format!("GetCore: {ks} has not been registered by the CoreScripts")))
         }
         "RemoveDefaultLoadingScreen" => none(),
         "RegisterKeyframeSequence" | "RegisterActiveKeyframeSequence" => {
@@ -7329,74 +7461,16 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue, domains: u16)
             one(inst_value(lua, r)?)
         }
         "GetHumanoidDescriptionFromUserId" | "GetHumanoidDescriptionFromOutfitId" => {
-            let r = create_any(lua, "HumanoidDescription")?;
-            // The signed-in person's own user id: their avatar, as a
-            // signed-in Studio fetches it (body colours, scales; the model
-            // made from it is dressed). Others / offline: a blank description
-            // (black body), as the offline Studio answers.
-            let uid = num(&arg(args, 1)).unwrap_or(-1.0);
+            let desc_ref = create_any(lua, "HumanoidDescription")?;
+            let requested_uid = num(&arg(args, 1)).unwrap_or(-1.0);
             if name == "GetHumanoidDescriptionFromUserId" {
                 let mut w = world(lua)?;
-                if let Some(look) = w.avatar.clone().filter(|l| l.user_id as f64 == uid) {
-                    let c = look.colors;
-                    let d = w.dm();
-                    if let Some(i) = d.dom.get_by_ref_mut(r) {
-                        let col = |v: [u8; 3]| Variant::Color3(rbx_types::Color3::new(v[0] as f32 / 255.0, v[1] as f32 / 255.0, v[2] as f32 / 255.0));
-                        for (k, v) in [("HeadColor", c.head), ("TorsoColor", c.torso), ("LeftArmColor", c.left_arm),
-                            ("RightArmColor", c.right_arm), ("LeftLegColor", c.left_leg), ("RightLegColor", c.right_leg)] {
-                            i.properties.insert(ustr(k), col(v));
-                        }
-                        let sc = look.scales;
-                        for (k, v) in [("HeightScale", sc.height), ("WidthScale", sc.width), ("DepthScale", sc.depth), ("HeadScale", sc.head),
-                            ("BodyTypeScale", sc.body_type), ("ProportionScale", sc.proportion)] {
-                            i.properties.insert(ustr(k), Variant::Float32(v));
-                        }
-                        // Worn animation packages (IdleAnimation … MoodAnimation).
-                        for (kind, id, _) in &look.animations {
-                            i.properties.insert(ustr(kind), Variant::Int64(*id as i64));
-                        }
-                        // Clothing, face, head, and body part asset ids.
-                        for (k, id) in [
-                            ("Shirt", look.shirt_id),
-                            ("Pants", look.pants_id),
-                            ("GraphicTShirt", look.tshirt_id),
-                            ("Face", look.face_id),
-                            ("Head", look.head_id),
-                        ] {
-                            if let Some(id) = id {
-                                i.properties.insert(ustr(k), Variant::Int64(id as i64));
-                            }
-                        }
-                        for (kind, id) in &look.body_part_ids {
-                            i.properties.insert(ustr(kind), Variant::Int64(*id as i64));
-                        }
-                        // Rigid accessory comma-separated id strings (HatAccessory, BackAccessory, ...).
-                        let mut acc_by_prop: std::collections::HashMap<&'static str, Vec<String>> =
-                            std::collections::HashMap::new();
-                        for (kind, id) in &look.accessory_ids {
-                            let prop = match kind.as_str() {
-                                "Hat" => Some("HatAccessory"),
-                                "HairAccessory" => Some("HairAccessory"),
-                                "FaceAccessory" => Some("FaceAccessory"),
-                                "NeckAccessory" => Some("NeckAccessory"),
-                                "ShoulderAccessory" => Some("ShouldersAccessory"),
-                                "FrontAccessory" => Some("FrontAccessory"),
-                                "BackAccessory" => Some("BackAccessory"),
-                                "WaistAccessory" => Some("WaistAccessory"),
-                                _ => None,
-                            };
-                            if let Some(p) = prop {
-                                acc_by_prop.entry(p).or_default().push(id.to_string());
-                            }
-                        }
-                        for (prop, ids) in acc_by_prop {
-                            i.properties.insert(ustr(prop), Variant::String(ids.join(",")));
-                        }
-                    }
-                    w.avatar_descs.insert(r);
+                if let Some(look) = w.avatar.clone().filter(|a| a.user_id as f64 == requested_uid) {
+                    apply_avatar_look_to_description(&mut w.dm().dom, desc_ref, &look);
+                    w.avatar_descs.insert(desc_ref);
                 }
             }
-            one(inst_value(lua, r)?)
+            one(inst_value(lua, desc_ref)?)
         }
         "CreateHumanoidModelFromDescription" | "CreateHumanoidModelFromUserId" => {
             let r15 = match arg(args, 2) {
@@ -8782,128 +8856,161 @@ end
     }
 
     #[test]
-    fn get_touching_parts_parity() {
+    fn clean_room_obb_sat_and_touching_parts_rules() {
+        let eye = glam::Mat3::IDENTITY;
+        let rot45 = glam::Mat3::from_rotation_y(std::f32::consts::FRAC_PI_4);
+        assert!(obb_intersects(Vec3::ZERO, eye, Vec3::splat(1.0), Vec3::new(1.5, 0.0, 0.0), eye, Vec3::splat(1.0)));
+        assert!(!obb_intersects(Vec3::ZERO, eye, Vec3::splat(1.0), Vec3::new(2.2, 0.0, 0.0), eye, Vec3::splat(1.0)));
+        assert!(obb_intersects(Vec3::ZERO, rot45, Vec3::splat(1.0), Vec3::new(2.2, 0.0, 0.0), eye, Vec3::splat(1.0)));
+        assert!(!obb_intersects(Vec3::ZERO, rot45, Vec3::splat(1.0), Vec3::new(2.6, 0.0, 0.0), eye, Vec3::splat(1.0)));
+
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(Document::new_place(), RunMode::Play));
         rt.bind_globals().unwrap();
         rt.lua.load(r#"
-            local ps = game:GetService("PhysicsService")
-            ps:RegisterCollisionGroup("GroupA")
-            ps:RegisterCollisionGroup("GroupB")
-            ps:CollisionGroupSetCollidable("GroupA", "GroupB", false)
+            local physics = game:GetService("PhysicsService")
+            physics:RegisterCollisionGroup("AlphaTeam")
+            physics:RegisterCollisionGroup("BetaTeam")
+            physics:CollisionGroupSetCollidable("AlphaTeam", "BetaTeam", false)
 
-            -- Part outside Workspace/WorldModel returns {}
-            local orphan = Instance.new("Part")
-            orphan.Position = Vector3.new(120, 50, 0)
-            local wsTarget = Instance.new("Part", workspace)
-            wsTarget.Position = Vector3.new(120, 50, 0)
-            assert(#orphan:GetTouchingParts() == 0, "unparented part must return {}")
+            local detached = Instance.new("Part")
+            detached.CFrame = CFrame.new(80, 30, 0)
+            local anchor = Instance.new("Part", workspace)
+            anchor.CFrame = CFrame.new(80, 30, 0)
+            assert(#detached:GetTouchingParts() == 0, "detached part should not touch anything")
 
-            -- CanCollide = false without Touched listener returns {}
-            local probe = Instance.new("Part", workspace)
-            probe.Position = Vector3.new(120, 50, 0)
-            probe.CanCollide = false
-            assert(#probe:GetTouchingParts() == 0, "non-collidable part without Touched must return {}")
+            local sensor = Instance.new("Part", workspace)
+            sensor.CFrame = CFrame.new(80, 30, 0)
+            sensor.CanCollide = false
+            assert(#sensor:GetTouchingParts() == 0, "non-collidable sensor without Touched listener should return empty")
 
-            -- Non-collidable candidate with CanTouch = true vs false
-            local noCollideTouch = Instance.new("Part", workspace)
-            noCollideTouch.Position = Vector3.new(120, 50, 0)
-            noCollideTouch.CanCollide = false
-            noCollideTouch.CanTouch = true
+            local touchable = Instance.new("Part", workspace)
+            touchable.CFrame = CFrame.new(80, 30, 0)
+            touchable.CanCollide = false
+            touchable.CanTouch = true
 
-            local noTouch = Instance.new("Part", workspace)
-            noTouch.Position = Vector3.new(120, 50, 0)
-            noTouch.CanCollide = true
-            noTouch.CanTouch = false
+            local ignored = Instance.new("Part", workspace)
+            ignored.CFrame = CFrame.new(80, 30, 0)
+            ignored.CanCollide = true
+            ignored.CanTouch = false
 
-            -- With Touched listener, CanCollide = false probe finds CanTouch = true parts and skips CanTouch = false
-            local conn = probe.Touched:Connect(function() end)
-            local hits = probe:GetTouchingParts()
-            local hasWs, hasNc, hasNoTouch = false, false, false
-            for _, h in ipairs(hits) do
-                if h == wsTarget then hasWs = true end
-                if h == noCollideTouch then hasNc = true end
-                if h == noTouch then hasNoTouch = true end
+            local sub = sensor.Touched:Connect(function() end)
+            local found = {}
+            for _, p in ipairs(sensor:GetTouchingParts()) do
+                found[p] = true
             end
-            assert(hasWs and hasNc and not hasNoTouch, "Touched listener should include CanTouch=true and exclude CanTouch=false")
-            conn:Disconnect()
+            assert(found[anchor] and found[touchable] and not found[ignored], "Touched listener should filter by CanTouch")
+            sub:Disconnect()
 
-            -- CollisionGroup uncollidable parts are excluded
-            local gA = Instance.new("Part", workspace)
-            gA.Position = Vector3.new(220, 50, 0)
-            gA.CollisionGroup = "GroupA"
-            local gB = Instance.new("Part", workspace)
-            gB.Position = Vector3.new(220, 50, 0)
-            gB.CollisionGroup = "GroupB"
-            assert(#gA:GetTouchingParts() == 0, "uncollidable collision groups must not touch")
+            local a = Instance.new("Part", workspace)
+            a.CFrame = CFrame.new(160, 30, 0)
+            a.CollisionGroup = "AlphaTeam"
+            local b = Instance.new("Part", workspace)
+            b.CFrame = CFrame.new(160, 30, 0)
+            b.CollisionGroup = "BetaTeam"
+            assert(#a:GetTouchingParts() == 0, "non-colliding groups must be excluded")
         "#).exec().unwrap();
     }
 
     #[test]
-    fn world_model_spatial_queries_isolated() {
+    fn clean_room_world_model_isolation_and_overlap_tolerance() {
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(Document::new_place(), RunMode::Play));
         rt.bind_globals().unwrap();
         rt.lua.load(r#"
-            local wm = Instance.new("WorldModel", game:GetService("ReplicatedStorage"))
-            local inWm = Instance.new("Part", wm)
-            inWm.Name = "InWM"
-            inWm.Size = Vector3.new(4, 4, 4)
-            inWm.CFrame = CFrame.new(300, 10, 0)
+            local storage = game:GetService("ReplicatedStorage")
+            local wm = Instance.new("WorldModel", storage)
 
-            local inWs = Instance.new("Part", workspace)
-            inWs.Name = "InWS"
-            inWs.Size = Vector3.new(4, 4, 4)
-            inWs.CFrame = CFrame.new(300, 10, 0)
+            local inner = Instance.new("Part", wm)
+            inner.Name = "WorldModelBox"
+            inner.Size = Vector3.new(4, 4, 4)
+            inner.CFrame = CFrame.new(250, 12, 0)
 
-            -- WorldModel:Raycast hits only its own part, not Workspace parts or Terrain
-            local hit = wm:Raycast(Vector3.new(300, 20, 0), Vector3.new(0, -20, 0))
-            assert(hit ~= nil and hit.Instance == inWm, "WorldModel:Raycast should hit InWM")
+            local outer = Instance.new("Part", workspace)
+            outer.Name = "WorkspaceBox"
+            outer.Size = Vector3.new(4, 4, 4)
+            outer.CFrame = CFrame.new(250, 12, 0)
 
-            local miss = wm:Raycast(Vector3.new(0, 50, 0), Vector3.new(0, -100, 0))
-            assert(miss == nil, "WorldModel:Raycast must not hit Workspace Baseplate/Terrain")
+            local r = wm:Raycast(Vector3.new(250, 22, 0), Vector3.new(0, -20, 0))
+            assert(r ~= nil and r.Instance == inner, "WorldModel raycast should stay isolated to WorldModel")
 
-            local sHit = wm:Spherecast(Vector3.new(300, 20, 0), 0.5, Vector3.new(0, -20, 0))
-            assert(sHit ~= nil and sHit.Instance == inWm, "WorldModel:Spherecast should hit InWM")
+            local empty = wm:Raycast(Vector3.new(0, 40, 0), Vector3.new(0, -80, 0))
+            assert(empty == nil, "WorldModel raycast should ignore Workspace geometry")
 
-            local boxHits = wm:GetPartBoundsInBox(CFrame.new(300, 10, 0), Vector3.new(6, 6, 6))
-            assert(#boxHits == 1 and boxHits[1] == inWm, "WorldModel:GetPartBoundsInBox should only return InWM")
+            local s = wm:Spherecast(Vector3.new(250, 22, 0), 0.5, Vector3.new(0, -20, 0))
+            assert(s ~= nil and s.Instance == inner, "WorldModel spherecast should hit only inner part")
 
-            local radHits = wm:GetPartBoundsInRadius(Vector3.new(300, 10, 0), 3)
-            assert(#radHits == 1 and radHits[1] == inWm, "WorldModel:GetPartBoundsInRadius should only return InWM")
+            local boxed = wm:GetPartBoundsInBox(CFrame.new(250, 12, 0), Vector3.new(5, 5, 5))
+            assert(#boxed == 1 and boxed[1] == inner, "WorldModel box overlap should return only inner part")
+
+            local radial = wm:GetPartBoundsInRadius(Vector3.new(250, 12, 0), 3)
+            assert(#radial == 1 and radial[1] == inner, "WorldModel radius overlap should return only inner part")
+
+            local probe = Instance.new("Part", wm)
+            probe.Size = Vector3.new(2, 2, 2)
+            probe.CFrame = CFrame.new(253.2, 12, 0)
+            assert(#wm:GetPartsInPart(probe) == 0, "adjacent separated part should not overlap with zero tolerance")
+
+            local params = OverlapParams.new()
+            params.Tolerance = 0.5
+            local tolHits = wm:GetPartsInPart(probe, params)
+            assert(#tolHits == 1 and tolHits[1] == inner, "positive Tolerance should expand overlap bounds")
         "#).exec().unwrap();
     }
 
     #[test]
-    fn get_player_by_user_id_nil_and_class_check() {
+    fn clean_room_mouse_target_filter_set_core_and_user_input() {
         let mut d = Document::new_place();
         let players = d.find_child(d.dom.root_ref(), "Players").unwrap();
         d.dom.insert(
             players,
             InstanceBuilder::new("Player")
-                .with_name("Player1")
-                .with_property("UserId", -1_i64),
+                .with_name("LocalHero")
+                .with_property("UserId", -7_i64),
         );
         d.dom.insert(
             players,
             InstanceBuilder::new("Folder")
-                .with_name("FakePlayer")
-                .with_property("UserId", 42_i64),
+                .with_name("Impostor")
+                .with_property("UserId", 99_i64),
         );
         let rt = Runtime::new().unwrap();
         rt.enter(World::new(d, RunMode::Play));
         rt.bind_globals().unwrap();
         rt.lua.load(r#"
             local Players = game:GetService("Players")
-            assert(Players:GetPlayerByUserId(nil) == nil, "GetPlayerByUserId(nil) must return nil")
-            assert(Players:GetPlayerByUserId("not-a-number") == nil, "invalid string must return nil")
-            assert(Players:GetPlayerByUserId(0 / 0) == nil, "NaN must return nil")
-            assert(Players:GetPlayerByUserId(42) == nil, "non-Player child with UserId must not match")
-            local p1 = Players:GetPlayerByUserId(-1)
-            assert(p1 ~= nil and p1.Name == "Player1", "explicit -1 should still match Player1")
+            assert(Players:GetPlayerByUserId(nil) == nil)
+            assert(Players:GetPlayerByUserId("abc") == nil)
+            assert(Players:GetPlayerByUserId(0 / 0) == nil)
+            assert(Players:GetPlayerByUserId(99) == nil, "non-Player child must be ignored")
+            local hero = Players:GetPlayerByUserId(-7)
+            assert(hero ~= nil and hero.Name == "LocalHero")
+
+            local mouse = hero:GetMouse()
+            local folder = Instance.new("Folder", workspace)
+            mouse.TargetFilter = folder
+            assert(mouse.TargetFilter == folder, "TargetFilter should store assigned Instance")
+            mouse.TargetFilter = nil
+            assert(mouse.TargetFilter == nil, "TargetFilter should clear on nil")
+            local badOk = pcall(function()
+                mouse.TargetFilter = 123
+            end)
+            assert(not badOk, "non-Instance TargetFilter assignment should error")
+
+            local StarterGui = game:GetService("StarterGui")
+            StarterGui:SetCore("DevConsoleVisible", true)
+            assert(StarterGui:GetCore("DevConsoleVisible") == true)
+            local badCore = pcall(function()
+                StarterGui:GetCore("DefinitelyNotABuiltinKey")
+            end)
+            assert(not badCore, "unknown SetCore/GetCore key should error")
+
+            local UIS = game:GetService("UserInputService")
+            assert(UIS:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) == false)
+            local keys = UIS:GetKeysPressed()
+            assert(type(keys) == "table" and #keys == 0)
         "#).exec().unwrap();
     }
-
     #[test]
     fn rename_invalidates_layout_only_when_sort_order_is_name() {
         // Direct mark_layout_roots checks across all four layout controllers.

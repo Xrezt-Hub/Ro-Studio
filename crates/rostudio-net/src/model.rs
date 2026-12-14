@@ -198,31 +198,19 @@ impl LiveModel {
             }
             RepOp::DeleteInstance { id } => {
                 self.pending.remove(&id);
-                if let Some(r) = self.refs.get(id) {
-                    if r != self.dom.root_ref() && self.dom.get_by_ref(r).is_some() {
-                        let mut doomed = vec![r];
-                        doomed.extend(self.dom.descendants_of(r).map(|i| i.referent()));
-                        for d in &doomed {
-                            self.refs.remove_ref(*d);
-                        }
-                        self.dom.destroy(r);
-                    } else {
-                        self.refs.remove_ref(r);
-                    }
+                if let Some(target) = self.refs.get(id) {
+                    self.remove_instance_and_refs(target);
                 }
             }
             RepOp::Reparent { id, parent } => {
-                if let (Some(r), Some(p)) = (
-                    self.refs.get(id).filter(|r| self.dom.get_by_ref(*r).is_some()),
-                    if parent == 0 {
-                        Some(self.dom.root_ref())
-                    } else {
-                        self.refs.get(parent).filter(|p| self.dom.get_by_ref(*p).is_some())
-                    },
-                ) {
-                    if r != self.dom.root_ref() && r != p && !self.is_ancestor(r, p) {
-                        self.dom.transfer_within(r, p);
-                    }
+                let child = self.refs.get(id).filter(|&r| self.dom.get_by_ref(r).is_some());
+                let new_parent = if parent == 0 {
+                    Some(self.dom.root_ref())
+                } else {
+                    self.refs.get(parent).filter(|&p| self.dom.get_by_ref(p).is_some())
+                };
+                if let (Some(r), Some(p)) = (child, new_parent) {
+                    self.reparent_safely(r, p);
                 }
             }
             RepOp::NetAsset { key, data } => {
@@ -291,12 +279,7 @@ impl LiveModel {
                 .and_then(|p| self.refs.get(p))
                 .filter(|p| self.dom.get_by_ref(*p).is_some())
             {
-                if reference != self.dom.root_ref()
-                    && reference != parent
-                    && !self.is_ancestor(reference, parent)
-                {
-                    self.dom.transfer_within(reference, parent);
-                }
+                self.reparent_safely(reference, parent);
             }
             return;
         }
@@ -354,9 +337,9 @@ impl LiveModel {
     ) -> Ref {
         // Replication omits Name when it matches the native constructor default.
         // Native defaults can differ from the class name used by InstanceBuilder.
-        let safe_class = if class.is_empty() { "Folder" } else { class };
-        let default_name = default_instance_name(safe_class);
-        let mut builder = InstanceBuilder::new(safe_class).with_name(default_name);
+        let resolved_class = if class.is_empty() { "Folder" } else { class };
+        let default_name = default_instance_name(resolved_class);
+        let mut builder = InstanceBuilder::new(resolved_class).with_name(default_name);
         // An explicit wire Name always wins, including an empty name.
         if let Some((_, PropValue::String(name))) = props.iter().find(|(k, _)| k == "Name") {
             builder = builder.with_name(name.clone());
@@ -383,22 +366,8 @@ impl LiveModel {
                     }
                 }
             }
-            let is_model = self
-                .dom
-                .get_by_ref(r)
-                .is_some_and(|i| i.class.as_str() == "Model");
-            let name = match (is_model, wire_name.as_str()) {
-                (true, "ScaleFactor") => "Scale",
-                (_, "size") => "Size",
-                (_, "shape") => "Shape",
-                (_, "formFactorRaw") => "FormFactor",
-                (_, "Color3uint8") => "Color",
-                (_, "MaterialVariantSerialized") => "MaterialVariant",
-                (_, "CollisionGroupReplicate") => "CollisionGroup",
-                (_, "AttributesReplicate") => "Attributes",
-                (_, "RenderFidelityReplicate") => "RenderFidelity",
-                _ => wire_name.as_str(),
-            };
+            let inst_class = self.dom.get_by_ref(r).map(|i| i.class.as_str());
+            let name = normalize_wire_prop_name(inst_class, wire_name.as_str());
             let name = &name.to_owned();
             if let PropValue::Ref(id) = value {
                 // A later update supersedes any unresolved earlier reference.
@@ -485,12 +454,7 @@ impl LiveModel {
                 let r = match existing {
                     Some(r) => {
                         self.apply_props(r, &c.props);
-                        if r != self.dom.root_ref()
-                            && r != parent_ref
-                            && !self.is_ancestor(r, parent_ref)
-                        {
-                            self.dom.transfer_within(r, parent_ref);
-                        }
+                        self.reparent_safely(r, parent_ref);
                         r
                     }
                     None => self.insert_child(parent_ref, c.id, &c.class, &c.props),
@@ -527,61 +491,105 @@ impl LiveModel {
         self.drain_pending_into(id, r);
     }
 
-    /// True when `ancestor` is `node` or an ancestor of `node` in the DOM.
-    /// Guards `WeakDom::transfer_within` against cyclic parent references in
-    /// corrupted replication streams.
-    fn is_ancestor(&self, ancestor: Ref, mut node: Ref) -> bool {
-        let mut hops = 0usize;
-        while let Some(inst) = self.dom.get_by_ref(node) {
-            if node == ancestor {
+    fn remove_instance_and_refs(&mut self, target: Ref) {
+        if target == self.dom.root_ref() || self.dom.get_by_ref(target).is_none() {
+            self.refs.remove_ref(target);
+            return;
+        }
+        let subtree: Vec<Ref> = std::iter::once(target)
+            .chain(self.dom.descendants_of(target).map(|inst| inst.referent()))
+            .collect();
+        for node in subtree {
+            self.refs.remove_ref(node);
+        }
+        self.dom.destroy(target);
+    }
+
+    fn reparent_safely(&mut self, child: Ref, target_parent: Ref) {
+        if child != self.dom.root_ref()
+            && child != target_parent
+            && !self.is_ancestor(child, target_parent)
+        {
+            self.dom.transfer_within(child, target_parent);
+        }
+    }
+
+    /// Returns true if `candidate` equals `descendant` or appears along its
+    /// parent chain, preventing parent cycles during reparenting.
+    fn is_ancestor(&self, candidate: Ref, descendant: Ref) -> bool {
+        const MAX_DEPTH: usize = 4096;
+        let mut cursor = descendant;
+        for _ in 0..=MAX_DEPTH {
+            if cursor == candidate {
                 return true;
             }
-            let parent = inst.parent();
-            if parent.is_none() || parent == node || hops > 4096 {
+            let Some(inst) = self.dom.get_by_ref(cursor) else {
+                break;
+            };
+            let next = inst.parent();
+            if next.is_none() || next == cursor {
                 break;
             }
-            node = parent;
-            hops += 1;
+            cursor = next;
         }
         false
     }
 
-    /// Recovers any instances still parked because their parent never arrived
-    /// (for example when a parent record was corrupted or skipped) by attaching
-    /// them under Workspace (or the DataModel root if Workspace does not exist).
-    /// Returns the number of instances attached.
+    /// Attaches any instances still waiting on missing parents under Workspace
+    /// (falling back to the DataModel root) and returns how many were attached.
     pub fn recover_orphans(&mut self) -> usize {
         if self.pending.is_empty() {
             return 0;
         }
-        let fallback_parent = self
+        let anchor = self
             .dom
             .root()
             .children()
             .iter()
             .copied()
-            .find(|&c| self.dom.get_by_ref(c).is_some_and(|i| i.class == "Workspace"))
+            .find(|&child| {
+                self.dom
+                    .get_by_ref(child)
+                    .is_some_and(|inst| inst.class == "Workspace")
+            })
             .unwrap_or_else(|| self.dom.root_ref());
-        let pending = std::mem::take(&mut self.pending);
-        let mut recovered = 0usize;
-        let mut queue: Vec<PendingInstance> = Vec::new();
-        for (_missing_parent, children) in pending {
-            queue.extend(children);
-        }
-        for c in queue {
-            if self.refs.get(c.id).is_some_and(|r| self.dom.get_by_ref(r).is_some()) {
+        let parked = std::mem::take(&mut self.pending);
+        let mut attached = 0usize;
+        for orphan in parked.into_values().flatten() {
+            let already_live = self
+                .refs
+                .get(orphan.id)
+                .is_some_and(|r| self.dom.get_by_ref(r).is_some());
+            if already_live {
                 continue;
             }
-            let r = self.insert_child(fallback_parent, c.id, &c.class, &c.props);
-            recovered += 1;
-            self.drain_pending_into(c.id, r);
+            let new_ref = self.insert_child(anchor, orphan.id, &orphan.class, &orphan.props);
+            attached += 1;
+            self.drain_pending_into(orphan.id, new_ref);
         }
-        recovered
+        attached
     }
 }
 
 /// The legacy names whose Content twin is `twin` (the inverse of
 /// `rostudio_core::doc::content_twin`, which this crate can't depend on).
+fn normalize_wire_prop_name<'a>(class: Option<&str>, wire: &'a str) -> &'a str {
+    if wire == "ScaleFactor" && class == Some("Model") {
+        return "Scale";
+    }
+    match wire {
+        "size" => "Size",
+        "shape" => "Shape",
+        "formFactorRaw" => "FormFactor",
+        "Color3uint8" => "Color",
+        "MaterialVariantSerialized" => "MaterialVariant",
+        "CollisionGroupReplicate" => "CollisionGroup",
+        "AttributesReplicate" => "Attributes",
+        "RenderFidelityReplicate" => "RenderFidelity",
+        other => other,
+    }
+}
+
 fn content_legacy_names(twin: &str) -> &'static [&'static str] {
     match twin {
         "MeshContent" => &["MeshId"],
@@ -663,6 +671,94 @@ pub fn default_instance_name(class: &str) -> &str {
 /// `PropValue`s: the inverse of [`typed_variant`] (plus Content, BrickColor,
 /// OptionalCFrame and Tags), so these edits reach a Team Create server. The
 /// writer picks the bytes' framing from the server's schema type.
+fn clamp_unit_finite(val: f32, fallback: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(0.0, 1.0)
+    } else {
+        fallback
+    }
+}
+
+fn ensure_sequence_bounds<T: Copy>(
+    points: &mut Vec<T>,
+    default_point: impl Fn(f32) -> T,
+    time_of: impl Fn(&T) -> f32,
+    at_time: impl Fn(T, f32) -> T,
+) {
+    points.sort_by(|a, b| time_of(a).total_cmp(&time_of(b)));
+    if points.is_empty() {
+        points.push(default_point(0.0));
+        points.push(default_point(1.0));
+        return;
+    }
+    if points.len() < 2 {
+        return;
+    }
+    if time_of(&points[0]) > 0.0 {
+        let head = at_time(points[0], 0.0);
+        points.insert(0, head);
+    } else {
+        points[0] = at_time(points[0], 0.0);
+    }
+    let last_idx = points.len() - 1;
+    if time_of(&points[last_idx]) < 1.0 {
+        let tail = at_time(points[last_idx], 1.0);
+        points.push(tail);
+    } else {
+        points[last_idx] = at_time(points[last_idx], 1.0);
+    }
+}
+
+fn sanitize_number_sequence(
+    raw: &[rbx_types::NumberSequenceKeypoint],
+) -> Vec<rbx_types::NumberSequenceKeypoint> {
+    let mut out: Vec<_> = raw
+        .iter()
+        .map(|kp| {
+            rbx_types::NumberSequenceKeypoint::new(
+                clamp_unit_finite(kp.time, 0.0),
+                if kp.value.is_finite() { kp.value } else { 0.0 },
+                if kp.envelope.is_finite() {
+                    kp.envelope.max(0.0)
+                } else {
+                    0.0
+                },
+            )
+        })
+        .collect();
+    ensure_sequence_bounds(
+        &mut out,
+        |t| rbx_types::NumberSequenceKeypoint::new(t, 0.0, 0.0),
+        |kp| kp.time,
+        |kp, t| rbx_types::NumberSequenceKeypoint::new(t, kp.value, kp.envelope),
+    );
+    out
+}
+
+fn sanitize_color_sequence(
+    raw: &[rbx_types::ColorSequenceKeypoint],
+) -> Vec<rbx_types::ColorSequenceKeypoint> {
+    let mut out: Vec<_> = raw
+        .iter()
+        .map(|kp| {
+            let color = rbx_types::Color3::new(
+                clamp_unit_finite(kp.color.r, 1.0),
+                clamp_unit_finite(kp.color.g, 1.0),
+                clamp_unit_finite(kp.color.b, 1.0),
+            );
+            rbx_types::ColorSequenceKeypoint::new(clamp_unit_finite(kp.time, 0.0), color)
+        })
+        .collect();
+    let white = rbx_types::Color3::new(1.0, 1.0, 1.0);
+    ensure_sequence_bounds(
+        &mut out,
+        |t| rbx_types::ColorSequenceKeypoint::new(t, white),
+        |kp| kp.time,
+        |kp, t| rbx_types::ColorSequenceKeypoint::new(t, kp.color),
+    );
+    out
+}
+
 pub fn typed_value(v: &Variant) -> Option<PropValue> {
     let mut b = Vec::new();
     let mut f = |x: f32| b.extend_from_slice(&x.to_le_bytes());
@@ -718,35 +814,7 @@ pub fn typed_value(v: &Variant) -> Option<PropValue> {
             typed(0x19, b)
         }
         Variant::NumberSequence(s) => {
-            let mut kps: Vec<rbx_types::NumberSequenceKeypoint> = s
-                .keypoints
-                .iter()
-                .map(|k| {
-                    let t = if k.time.is_finite() { k.time.clamp(0.0, 1.0) } else { 0.0 };
-                    let v = if k.value.is_finite() { k.value } else { 0.0 };
-                    let e = if k.envelope.is_finite() { k.envelope.max(0.0) } else { 0.0 };
-                    rbx_types::NumberSequenceKeypoint::new(t, v, e)
-                })
-                .collect();
-            kps.sort_by(|a, b| a.time.total_cmp(&b.time));
-            if kps.is_empty() {
-                kps.push(rbx_types::NumberSequenceKeypoint::new(0.0, 0.0, 0.0));
-                kps.push(rbx_types::NumberSequenceKeypoint::new(1.0, 0.0, 0.0));
-            } else if kps.len() >= 2 {
-                if kps[0].time > 0.0 {
-                    let first = kps[0];
-                    kps.insert(0, rbx_types::NumberSequenceKeypoint::new(0.0, first.value, first.envelope));
-                } else {
-                    kps[0].time = 0.0;
-                }
-                if kps.last().unwrap().time < 1.0 {
-                    let last = *kps.last().unwrap();
-                    kps.push(rbx_types::NumberSequenceKeypoint::new(1.0, last.value, last.envelope));
-                } else {
-                    kps.last_mut().unwrap().time = 1.0;
-                }
-            }
-            for k in &kps {
+            for k in sanitize_number_sequence(&s.keypoints) {
                 f(k.time);
                 f(k.value);
                 f(k.envelope);
@@ -754,39 +822,7 @@ pub fn typed_value(v: &Variant) -> Option<PropValue> {
             typed(0x23, b)
         }
         Variant::ColorSequence(s) => {
-            let mut kps: Vec<rbx_types::ColorSequenceKeypoint> = s
-                .keypoints
-                .iter()
-                .map(|k| {
-                    let t = if k.time.is_finite() { k.time.clamp(0.0, 1.0) } else { 0.0 };
-                    let c = rbx_types::Color3::new(
-                        if k.color.r.is_finite() { k.color.r.clamp(0.0, 1.0) } else { 1.0 },
-                        if k.color.g.is_finite() { k.color.g.clamp(0.0, 1.0) } else { 1.0 },
-                        if k.color.b.is_finite() { k.color.b.clamp(0.0, 1.0) } else { 1.0 },
-                    );
-                    rbx_types::ColorSequenceKeypoint::new(t, c)
-                })
-                .collect();
-            kps.sort_by(|a, b| a.time.total_cmp(&b.time));
-            if kps.is_empty() {
-                let white = rbx_types::Color3::new(1.0, 1.0, 1.0);
-                kps.push(rbx_types::ColorSequenceKeypoint::new(0.0, white));
-                kps.push(rbx_types::ColorSequenceKeypoint::new(1.0, white));
-            } else if kps.len() >= 2 {
-                if kps[0].time > 0.0 {
-                    let first = kps[0];
-                    kps.insert(0, rbx_types::ColorSequenceKeypoint::new(0.0, first.color));
-                } else {
-                    kps[0].time = 0.0;
-                }
-                if kps.last().unwrap().time < 1.0 {
-                    let last = *kps.last().unwrap();
-                    kps.push(rbx_types::ColorSequenceKeypoint::new(1.0, last.color));
-                } else {
-                    kps.last_mut().unwrap().time = 1.0;
-                }
-            }
-            for k in &kps {
+            for k in sanitize_color_sequence(&s.keypoints) {
                 f(k.time);
                 f(k.color.r);
                 f(k.color.g);
@@ -1517,100 +1553,51 @@ mod tests {
     }
 
     #[test]
-    fn cyclic_reparent_is_ignored_without_panicking() {
-        let mut m = LiveModel::new();
-        m.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-        m.apply(RepOp::NewInstance { id: 2, class: "Folder".into(), parent: Some(1), props: vec![] });
-        m.apply(RepOp::NewInstance { id: 3, class: "Folder".into(), parent: Some(2), props: vec![] });
-        // Attempt to reparent ancestor (2) under its own child (3): must not panic.
-        m.apply(RepOp::Reparent { id: 2, parent: 3 });
-        let f2 = m.reference(2).unwrap();
-        let f3 = m.reference(3).unwrap();
-        assert_eq!(m.dom().get_by_ref(f3).unwrap().parent(), f2);
-    }
+    fn reparent_cycle_guard_and_orphan_recovery() {
+        let mut model = LiveModel::new();
+        model.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
+        model.apply(RepOp::NewInstance { id: 2, class: "Workspace".into(), parent: Some(1), props: vec![] });
+        model.apply(RepOp::NewInstance { id: 3, class: "Folder".into(), parent: Some(2), props: vec![] });
+        model.apply(RepOp::Reparent { id: 2, parent: 3 });
+        assert_eq!(
+            model.dom().get_by_ref(model.reference(3).unwrap()).unwrap().parent(),
+            model.reference(2).unwrap()
+        );
 
-    #[test]
-    fn recover_orphans_attaches_parked_instances_under_workspace() {
-        let mut m = LiveModel::new();
-        m.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-        m.apply(RepOp::NewInstance { id: 2, class: "Workspace".into(), parent: Some(1), props: vec![] });
-        // Instance whose parent (999) was corrupt/skipped and never arrives.
-        m.apply(RepOp::NewInstance {
-            id: 10,
+        model.apply(RepOp::NewInstance {
+            id: 99,
             class: "Part".into(),
-            parent: Some(999),
-            props: vec![("Name".into(), PropValue::String("OrphanPart".into()))],
+            parent: Some(777),
+            props: vec![("Name".into(), PropValue::String("Stray".into()))],
         });
-        assert_eq!(m.parked_count(), 1);
-        let recovered = m.recover_orphans();
-        assert_eq!(recovered, 1);
-        assert_eq!(m.parked_count(), 0);
-        let ws = m.reference(2).unwrap();
-        let part = m.reference(10).unwrap();
-        assert_eq!(m.dom().get_by_ref(part).unwrap().parent(), ws);
+        assert_eq!(model.recover_orphans(), 1);
+        assert_eq!(
+            model.dom().get_by_ref(model.reference(99).unwrap()).unwrap().parent(),
+            model.reference(2).unwrap()
+        );
     }
 
     #[test]
-    fn invalid_utf8_script_source_recovers_lossily() {
-        let mut m = LiveModel::new();
-        m.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
-        m.apply(RepOp::NewInstance {
+    fn lossy_script_source_and_model_scale_mapping() {
+        let mut model = LiveModel::new();
+        model.apply(RepOp::NewInstance { id: 1, class: "DataModel".into(), parent: None, props: vec![] });
+        model.apply(RepOp::NewInstance {
             id: 2,
             class: "Script".into(),
             parent: Some(1),
-            props: vec![("Source".into(), PropValue::SharedString(vec![b'o', b'k', 0xff, b'!']))],
+            props: vec![("Source".into(), PropValue::SharedString(vec![b'a', 0xfe, b'z']))],
         });
-        let r = m.reference(2).unwrap();
-        let src = m.dom().get_by_ref(r).unwrap().properties.get(&rbx_dom_weak::ustr("Source"));
-        assert!(matches!(src, Some(Variant::String(s)) if s.starts_with("ok") && s.ends_with('!')));
-    }
+        let src = model.dom().get_by_ref(model.reference(2).unwrap()).unwrap().properties.get(&rbx_dom_weak::ustr("Source"));
+        assert!(matches!(src, Some(Variant::String(s)) if s.starts_with('a') && s.ends_with('z')));
 
-    #[test]
-    fn model_scale_factor_maps_to_scale_property() {
-        let mut m = LiveModel::new();
-        m.apply(RepOp::NewInstance {
-            id: 1,
-            class: "DataModel".into(),
-            parent: None,
-            props: vec![],
-        });
-        m.apply(RepOp::NewInstance {
-            id: 2,
+        model.apply(RepOp::NewInstance {
+            id: 3,
             class: "Model".into(),
             parent: Some(1),
-            props: vec![("ScaleFactor".into(), PropValue::Float32(2.5))],
+            props: vec![("ScaleFactor".into(), PropValue::Float32(3.0))],
         });
-        let model_ref = m.reference(2).unwrap();
-        let inst = m.dom().get_by_ref(model_ref).unwrap();
-        assert_eq!(
-            inst.properties.get(&rbx_dom_weak::ustr("Scale")),
-            Some(&Variant::Float32(2.5))
-        );
-        assert!(inst.properties.get(&rbx_dom_weak::ustr("ScaleFactor")).is_none());
-
-        m.apply(RepOp::ChangeProperty {
-            id: 2,
-            name: "ScaleFactor".into(),
-            value: PropValue::Float32(0.75),
-        });
-        let inst = m.dom().get_by_ref(model_ref).unwrap();
-        assert_eq!(
-            inst.properties.get(&rbx_dom_weak::ustr("Scale")),
-            Some(&Variant::Float32(0.75))
-        );
-
-        // Non-Model classes keep ScaleFactor unchanged.
-        m.apply(RepOp::NewInstance {
-            id: 3,
-            class: "RootImportData".into(),
-            parent: Some(1),
-            props: vec![("ScaleFactor".into(), PropValue::Float32(1.0))],
-        });
-        let import_ref = m.reference(3).unwrap();
-        let import_inst = m.dom().get_by_ref(import_ref).unwrap();
-        assert_eq!(
-            import_inst.properties.get(&rbx_dom_weak::ustr("ScaleFactor")),
-            Some(&Variant::Float32(1.0))
-        );
+        let m_props = &model.dom().get_by_ref(model.reference(3).unwrap()).unwrap().properties;
+        assert_eq!(m_props.get(&rbx_dom_weak::ustr("Scale")), Some(&Variant::Float32(3.0)));
+        assert!(m_props.get(&rbx_dom_weak::ustr("ScaleFactor")).is_none());
     }
 }

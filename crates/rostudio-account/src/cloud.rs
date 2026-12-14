@@ -337,12 +337,27 @@ fn error_message(text: &str) -> Option<String> {
 
 const BASEPLATE_TEMPLATE_ID: u64 = 95206881;
 
-const METADATA_PATCH_BACKOFF_MS: [u64; 4] = [500, 1000, 1500, 2000];
+const PLACE_PATCH_DELAYS_MS: [u64; 4] = [500, 1000, 1500, 2000];
 
-fn is_transient_patch_status(status: Option<u16>) -> bool {
-    status.is_none() || matches!(status, Some(403 | 404 | 429) | Some(500..=599))
+const FULL_PLACE_CONFIG_KEYS: [&str; 6] = [
+    "name",
+    "description",
+    "maxPlayerCount",
+    "allowCopying",
+    "socialSlotType",
+    "customSocialSlotsCount",
+];
+
+fn is_retryable_metadata_status(status: Option<u16>) -> bool {
+    match status {
+        None => true,
+        Some(403 | 404 | 429) => true,
+        Some(code) if (500..=599).contains(&code) => true,
+        _ => false,
+    }
 }
 
+/// Returns true when a place name looks like Roblox's default placeholder title.
 pub fn is_placeholder_place_name(name: &str) -> bool {
     let trimmed = name.trim();
     trimmed.is_empty()
@@ -351,30 +366,31 @@ pub fn is_placeholder_place_name(name: &str) -> bool {
         || trimmed.contains("\u{2019}s Place")
 }
 
-fn write_json_with_retry(
+fn send_json_with_backoff(
     session: &Session,
     method: &str,
     url: &str,
     action: &str,
     payload: &Value,
 ) -> std::result::Result<String, (Option<u16>, Error)> {
-    let mut last_err = None;
-    for attempt in 0..=METADATA_PATCH_BACKOFF_MS.len() {
+    for (idx, delay_ms) in PLACE_PATCH_DELAYS_MS.iter().copied().enumerate() {
         match write_json_status(session, method, url, action, payload) {
-            Ok(text) => return Ok(text),
+            Ok(body) => return Ok(body),
             Err((status, err)) => {
-                if is_transient_patch_status(status) && attempt < METADATA_PATCH_BACKOFF_MS.len() {
-                    std::thread::sleep(Duration::from_millis(METADATA_PATCH_BACKOFF_MS[attempt]));
-                    continue;
+                if !is_retryable_metadata_status(status) {
+                    return Err((status, err));
                 }
-                last_err = Some((status, err));
-                break;
+                std::thread::sleep(Duration::from_millis(delay_ms));
+                let _ = idx;
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| (None, Error::new(format!("{action} failed")))))
+    write_json_status(session, method, url, action, payload)
 }
 
+/// Applies a partial metadata patch to a place via develop v2 PATCH, falling
+/// back to a read-merge-write v2 PATCH on HTTP 400/500 and a v1 POST when
+/// only `name`/`description` are being updated.
 fn patch_place_metadata(
     session: &Session,
     ep: &Endpoints,
@@ -385,83 +401,97 @@ fn patch_place_metadata(
     if patch.is_empty() {
         return Ok(());
     }
-    let mut normalized = patch.clone();
-    if let Some(name_val) = normalized.get("name") {
-        let trimmed = name_val.as_str().map(str::trim).unwrap_or("");
+
+    let mut clean_patch = patch.clone();
+    if let Some(raw_name) = clean_patch.get("name") {
+        let trimmed = raw_name.as_str().map(str::trim).unwrap_or("");
         if trimmed.is_empty() {
             return Err(Error::new("Enter a name for the place"));
         }
-        normalized.insert("name".into(), Value::String(trimmed.to_string()));
+        clean_patch.insert("name".to_owned(), Value::String(trimmed.to_owned()));
     }
-    let patch_url = format!("{}/v2/places/{place_id}", ep.develop);
-    let patch_value = Value::Object(normalized.clone());
 
-    let (first_status, first_err) = match write_json_with_retry(session, "PATCH", &patch_url, action, &patch_value) {
-        Ok(_) => return Ok(()),
-        Err(e) => e,
-    };
+    let v2_endpoint = format!("{}/v2/places/{place_id}", ep.develop);
+    let patch_obj = Value::Object(clean_patch.clone());
+    let (primary_status, primary_err) =
+        match send_json_with_backoff(session, "PATCH", &v2_endpoint, action, &patch_obj) {
+            Ok(_) => return Ok(()),
+            Err(failure) => failure,
+        };
 
-    let mut existing_obj: Option<serde_json::Map<String, Value>> = None;
+    let mut fetched_existing: Option<serde_json::Map<String, Value>> = None;
 
-    // If a partial v2 PATCH was rejected with HTTP 400 or 500, read the current place
-    // configuration, merge our updated fields into it, and resend a full v2 PATCH.
-    if matches!(first_status, Some(400 | 500)) {
-        if let Ok((200, text)) = session.get(&patch_url) {
-            if let Some(Value::Object(existing)) = json(&text) {
-                let mut merged = serde_json::Map::new();
-                for key in [
-                    "name",
-                    "description",
-                    "maxPlayerCount",
-                    "allowCopying",
-                    "socialSlotType",
-                    "customSocialSlotsCount",
-                ] {
-                    if let Some(val) = existing.get(key) {
-                        if !val.is_null() {
-                            merged.insert(key.to_string(), val.clone());
-                        }
+    if matches!(primary_status, Some(400 | 500)) {
+        if let Ok((200, raw)) = session.get(&v2_endpoint) {
+            if let Some(Value::Object(current)) = json(&raw) {
+                let mut combined = serde_json::Map::new();
+                for key in FULL_PLACE_CONFIG_KEYS {
+                    if let Some(val) = current.get(key).filter(|v| !v.is_null()) {
+                        combined.insert(key.to_owned(), val.clone());
                     }
                 }
-                for (k, v) in &normalized {
-                    merged.insert(k.clone(), v.clone());
+                for (k, v) in &clean_patch {
+                    combined.insert(k.clone(), v.clone());
                 }
-                if let Some(name_str) = merged.get("name").and_then(Value::as_str).map(str::trim) {
-                    if !name_str.is_empty() {
-                        merged.insert("name".into(), Value::String(name_str.to_string()));
-                    }
+                if let Some(trimmed) = combined
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
+                    combined.insert("name".to_owned(), Value::String(trimmed.to_owned()));
                 }
-                existing_obj = Some(existing);
-                if write_json_status(session, "PATCH", &patch_url, action, &Value::Object(merged)).is_ok() {
+                fetched_existing = Some(current);
+                if write_json_status(
+                    session,
+                    "PATCH",
+                    &v2_endpoint,
+                    action,
+                    &Value::Object(combined),
+                )
+                .is_ok()
+                {
                     return Ok(());
                 }
             }
         }
     }
 
-    // Final fallback: develop v1 POST when the patch only updates name/description.
-    if normalized.keys().all(|k| k == "name" || k == "description") {
-        let v1_name = normalized
+    let name_desc_only = clean_patch
+        .keys()
+        .all(|k| k == "name" || k == "description");
+    if name_desc_only {
+        let resolved_name = clean_patch
             .get("name")
             .and_then(Value::as_str)
-            .or_else(|| existing_obj.as_ref().and_then(|o| o.get("name")).and_then(Value::as_str))
+            .or_else(|| {
+                fetched_existing
+                    .as_ref()
+                    .and_then(|obj| obj.get("name"))
+                    .and_then(Value::as_str)
+            })
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let v1_desc = normalized
+        let resolved_desc = clean_patch
             .get("description")
             .and_then(Value::as_str)
-            .or_else(|| existing_obj.as_ref().and_then(|o| o.get("description")).and_then(Value::as_str))
+            .or_else(|| {
+                fetched_existing
+                    .as_ref()
+                    .and_then(|obj| obj.get("description"))
+                    .and_then(Value::as_str)
+            })
             .unwrap_or("");
-        if let Some(name) = v1_name {
-            let v1_url = format!("{}/v1/places/{place_id}", ep.develop);
-            let v1_payload = json!({ "name": name, "description": v1_desc });
-            if write_json_status(session, "POST", &v1_url, action, &v1_payload).is_ok() {
+        if let Some(name) = resolved_name {
+            let v1_endpoint = format!("{}/v1/places/{place_id}", ep.develop);
+            let v1_body = json!({ "name": name, "description": resolved_desc });
+            if write_json_status(session, "POST", &v1_endpoint, action, &v1_body).is_ok() {
                 return Ok(());
             }
         }
     }
 
-    Err(first_err)
+    Err(primary_err)
 }
 
 pub(crate) fn create_experience(
@@ -471,46 +501,46 @@ pub(crate) fn create_experience(
     description: &str,
     group: Option<u64>,
 ) -> Result<(u64, u64)> {
-    let name = name.trim();
-    if name.is_empty() {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
         return Err(Error::new("Enter a name for the experience"));
     }
 
-    let mut url = format!("{}/universes/v1/universes/create", ep.apis);
-    if let Some(group) = group {
-        url.push_str(&format!("?groupId={group}"));
+    let mut create_url = format!("{}/universes/v1/universes/create", ep.apis);
+    if let Some(gid) = group {
+        create_url.push_str(&format!("?groupId={gid}"));
     }
-    let text = write_json(
+    let body = write_json(
         session,
         "POST",
-        &url,
+        &create_url,
         "Create experience",
         json!({ "templatePlaceId": BASEPLATE_TEMPLATE_ID }),
     )?;
-    let reply = json(&text).unwrap_or_default();
+    let reply = json(&body).unwrap_or_default();
     let universe = created_id(&reply, "universeId", "Create experience")?;
-    let place = created_id(&reply, "rootPlaceId", &format!("Create experience {universe}"))?;
+    let root_place = created_id(&reply, "rootPlaceId", &format!("Create experience {universe}"))?;
 
-    let universe_url = format!("{}/v2/universes/{universe}/configuration", ep.develop);
-    let universe_action =
-        format!("Experience {universe} (start place {place}) was created, but setting its name and description");
-    let universe_payload = json!({ "name": name, "description": description });
-    write_json_with_retry(session, "PATCH", &universe_url, &universe_action, &universe_payload)
+    let cfg_url = format!("{}/v2/universes/{universe}/configuration", ep.develop);
+    let cfg_action = format!(
+        "Experience {universe} (start place {root_place}) was created, but setting its name and description"
+    );
+    let cfg_payload = json!({ "name": trimmed, "description": description });
+    send_json_with_backoff(session, "PATCH", &cfg_url, &cfg_action, &cfg_payload)
         .map_err(|(_, e)| e)?;
 
-    // Also rename the root place immediately (best-effort) so it does not stay
-    // stuck as "Baseplate" or "<user>'s Place: <number>".
-    let mut root_patch = serde_json::Map::new();
-    root_patch.insert("name".into(), json!(name));
+    // Best-effort rename of the root place so it mirrors the experience name.
+    let mut root_fields = serde_json::Map::new();
+    root_fields.insert("name".to_owned(), json!(trimmed));
     if !description.trim().is_empty() {
-        root_patch.insert("description".into(), json!(description));
+        root_fields.insert("description".to_owned(), json!(description));
     }
-    let root_action = format!("Experience {universe} root place {place} rename");
-    if let Err(err) = patch_place_metadata(session, ep, place, &root_action, &root_patch) {
+    let rename_label = format!("Experience {universe} root place {root_place} rename");
+    if let Err(err) = patch_place_metadata(session, ep, root_place, &rename_label, &root_fields) {
         eprintln!("[rostudio-account] {err}");
     }
 
-    Ok((universe, place))
+    Ok((universe, root_place))
 }
 
 pub(crate) fn create_place(
@@ -519,11 +549,11 @@ pub(crate) fn create_place(
     universe: u64,
     name: &str,
 ) -> Result<u64> {
-    let outcome = create_place_with_description(session, ep, universe, name, "")?;
-    if let Some(warn) = outcome.patch_warning {
-        return Err(Error::new(warn));
+    let result = create_place_with_description(session, ep, universe, name, "")?;
+    if let Some(warning) = result.patch_warning {
+        return Err(Error::new(warning));
     }
-    Ok(outcome.place_id)
+    Ok(result.place_id)
 }
 
 fn create_place_with_description(
@@ -533,36 +563,37 @@ fn create_place_with_description(
     name: &str,
     description: &str,
 ) -> Result<CreatePlaceOutcome> {
-    let name = name.trim();
-    if name.is_empty() {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
         return Err(Error::new("Enter a name for the place"));
     }
     if universe == 0 {
         return Err(Error::new("Select an experience for the new place"));
     }
 
-    let text = write_json(
+    let endpoint = format!("{}/universes/v1/user/universes/{universe}/places", ep.apis);
+    let raw = write_json(
         session,
         "POST",
-        &format!("{}/universes/v1/user/universes/{universe}/places", ep.apis),
+        &endpoint,
         "Create place",
         json!({ "templatePlaceId": BASEPLATE_TEMPLATE_ID }),
     )?;
-    let reply = json(&text).unwrap_or_default();
-    let place = created_id(&reply, "placeId", "Create place")?;
+    let reply = json(&raw).unwrap_or_default();
+    let place_id = created_id(&reply, "placeId", "Create place")?;
 
-    let mut patch = serde_json::Map::new();
-    patch.insert("name".into(), json!(name));
+    let mut fields = serde_json::Map::new();
+    fields.insert("name".to_owned(), json!(trimmed));
     if !description.trim().is_empty() {
-        patch.insert("description".into(), json!(description));
+        fields.insert("description".to_owned(), json!(description));
     }
-    let patch_action = format!("Place {place} was created in experience {universe}, but setting its name");
-    let patch_warning = patch_place_metadata(session, ep, place, &patch_action, &patch)
+    let action = format!("Place {place_id} was created in experience {universe}, but setting its name");
+    let patch_warning = patch_place_metadata(session, ep, place_id, &action, &fields)
         .err()
         .map(|e| e.0);
 
     Ok(CreatePlaceOutcome {
-        place_id: place,
+        place_id,
         patch_warning,
     })
 }
@@ -572,7 +603,11 @@ fn created_id(reply: &Value, field: &str, action: &str) -> Result<u64> {
         .get(field)
         .and_then(Value::as_u64)
         .filter(|&id| id != 0)
-        .ok_or_else(|| Error::new(format!("{action} succeeded but Roblox did not return a valid {field}")))
+        .ok_or_else(|| {
+            Error::new(format!(
+                "{action} succeeded but Roblox did not return a valid {field}"
+            ))
+        })
 }
 
 fn write_json_status(
@@ -582,12 +617,18 @@ fn write_json_status(
     action: &str,
     payload: &Value,
 ) -> std::result::Result<String, (Option<u16>, Error)> {
+    let serialized = payload.to_string();
     let (status, text) = session
-        .send_csrf(method, url, "application/json", payload.to_string().as_bytes())
+        .send_csrf(method, url, "application/json", serialized.as_bytes())
         .map_err(|e| (None, Error::new(format!("{action} failed: {e}"))))?;
     if !(200..300).contains(&status) {
-        let why = error_message(&text).map(|m| format!(": {m}")).unwrap_or_default();
-        return Err((Some(status), Error::new(format!("{action} returned HTTP {status}{why}"))));
+        let suffix = error_message(&text)
+            .map(|msg| format!(": {msg}"))
+            .unwrap_or_default();
+        return Err((
+            Some(status),
+            Error::new(format!("{action} returned HTTP {status}{suffix}")),
+        ));
     }
     Ok(text)
 }
@@ -836,18 +877,19 @@ impl CloudApi {
             .collect())
     }
 
-    /// Creates a new subplace in `universe_id`, then patches its name and optional description.
-    /// Returns the created `place_id` even if the metadata PATCH fails after retries.
+    /// Creates a subplace in `universe_id` and patches its name/description,
+    /// returning the new `place_id` even if the follow-up metadata PATCH warns.
     pub fn create_place(&self, universe_id: u64, name: &str, description: &str) -> Result<u64> {
-        let outcome = create_place_with_description(&self.session, &self.ep, universe_id, name, description)?;
-        if let Some(warn) = outcome.patch_warning {
-            eprintln!("[rostudio-account] {warn}");
+        let outcome =
+            create_place_with_description(&self.session, &self.ep, universe_id, name, description)?;
+        if let Some(warning) = outcome.patch_warning {
+            eprintln!("[rostudio-account] {warning}");
         }
         Ok(outcome.place_id)
     }
 
-    /// Creates a new subplace in `universe_id` and returns both the created `place_id`
-    /// and any non-fatal warning if the follow-up metadata PATCH failed after retries.
+    /// Creates a subplace in `universe_id` and returns both the new `place_id`
+    /// and any non-fatal warning from the follow-up metadata PATCH.
     pub fn create_place_with_outcome(
         &self,
         universe_id: u64,
@@ -857,53 +899,64 @@ impl CloudApi {
         create_place_with_description(&self.session, &self.ep, universe_id, name, description)
     }
 
-    /// Fetches place configuration from develop `v2/places/{place_id}`.
+    /// Reads place configuration from develop `GET /v2/places/{place_id}`.
     pub fn get_place_config(&self, place_id: u64) -> Result<PlaceConfig> {
         if place_id == 0 {
             return Err(Error::new("Invalid place ID"));
         }
-        let url = format!("{}/v2/places/{place_id}", self.ep.develop);
-        let v = self.get_json(&url, "develop.roblox.com/v2/places/{id}")?;
+        let endpoint = format!("{}/v2/places/{place_id}", self.ep.develop);
+        let obj = self.get_json(&endpoint, "develop.roblox.com/v2/places/{id}")?;
         Ok(PlaceConfig {
-            id: v.get("id").and_then(|x| x.as_u64()).unwrap_or(place_id),
-            universe_id: v.get("universeId").and_then(|x| x.as_u64()).unwrap_or(0),
-            name: v.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            description: v.get("description").and_then(|x| x.as_str()).unwrap_or("").to_string(),
-            max_player_count: v
+            id: obj.get("id").and_then(Value::as_u64).unwrap_or(place_id),
+            universe_id: obj.get("universeId").and_then(Value::as_u64).unwrap_or(0),
+            name: obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            description: obj
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            max_player_count: obj
                 .get("maxPlayerCount")
-                .and_then(|x| x.as_u64())
+                .and_then(Value::as_u64)
                 .map(|n| n as u32)
                 .unwrap_or(50),
-            allow_copying: v.get("allowCopying").and_then(|x| x.as_bool()).unwrap_or(false),
+            allow_copying: obj
+                .get("allowCopying")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
         })
     }
 
-    /// Updates place configuration via develop `PATCH v2/places/{place_id}`.
+    /// Updates selected place fields via develop `PATCH /v2/places/{place_id}`.
     pub fn update_place(&self, place_id: u64, patch: &PlaceUpdate) -> Result<()> {
         if place_id == 0 {
             return Err(Error::new("Invalid place ID"));
         }
-        let mut body = serde_json::Map::new();
-        if let Some(name) = &patch.name {
-            let trimmed = name.trim();
+        let mut fields = serde_json::Map::new();
+        if let Some(raw_name) = &patch.name {
+            let trimmed = raw_name.trim();
             if trimmed.is_empty() {
                 return Err(Error::new("Enter a name for the place"));
             }
-            body.insert("name".into(), json!(trimmed));
+            fields.insert("name".to_owned(), json!(trimmed));
         }
-        if let Some(description) = &patch.description {
-            body.insert("description".into(), json!(description));
+        if let Some(desc) = &patch.description {
+            fields.insert("description".to_owned(), json!(desc));
         }
-        if let Some(max_players) = patch.max_player_count {
-            if !(1..=700).contains(&max_players) {
+        if let Some(cap) = patch.max_player_count {
+            if !(1..=700).contains(&cap) {
                 return Err(Error::new("Max players must be between 1 and 700"));
             }
-            body.insert("maxPlayerCount".into(), json!(max_players));
+            fields.insert("maxPlayerCount".to_owned(), json!(cap));
         }
-        if let Some(allow_copying) = patch.allow_copying {
-            body.insert("allowCopying".into(), json!(allow_copying));
+        if let Some(copying) = patch.allow_copying {
+            fields.insert("allowCopying".to_owned(), json!(copying));
         }
-        if body.is_empty() {
+        if fields.is_empty() {
             return Ok(());
         }
         patch_place_metadata(
@@ -911,7 +964,7 @@ impl CloudApi {
             &self.ep,
             place_id,
             &format!("Update place {place_id}"),
-            &body,
+            &fields,
         )
     }
 
@@ -1178,268 +1231,175 @@ impl CloudApi {
         st
     }
 
-    /// Enables or disables Team Create for a universe via Develop API v1
-    /// (`PATCH /v1/universes/{universeId}/teamcreate`).
+    /// Toggles Team Create on or off for `universe_id` via develop v1
+    /// (`PATCH /v1/universes/{id}/teamcreate`, falling back to `POST`).
     pub fn set_team_create(&self, universe_id: u64, enabled: bool) -> Result<bool> {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let url = format!("{}/v1/universes/{universe_id}/teamcreate", self.ep.develop);
-        let body = serde_json::json!({ "isEnabled": enabled }).to_string();
-        let (mut status, mut text) = self
+        let endpoint = format!("{}/v1/universes/{universe_id}/teamcreate", self.ep.develop);
+        let payload = serde_json::json!({ "isEnabled": enabled }).to_string();
+        let (mut code, mut body) = self
             .session
-            .send_csrf("PATCH", &url, "application/json", body.as_bytes())?;
-        if matches!(status, 404 | 405 | 501) {
-            if let Ok((st2, t2)) = self
+            .send_csrf("PATCH", &endpoint, "application/json", payload.as_bytes())?;
+        if matches!(code, 404 | 405 | 501) {
+            if let Ok((alt_code, alt_body)) = self
                 .session
-                .send_csrf("POST", &url, "application/json", body.as_bytes())
+                .send_csrf("POST", &endpoint, "application/json", payload.as_bytes())
             {
-                status = st2;
-                text = t2;
+                code = alt_code;
+                body = alt_body;
             }
         }
-        if (200..300).contains(&status) {
+        if (200..300).contains(&code) {
             Ok(enabled)
         } else {
-            let msg = parse_roblox_error_msg(&text)
-                .unwrap_or_else(|| format!("HTTP {status}: {}", text.trim()));
-            Err(Error(format!("Could not update Team Create: {msg}")))
+            let reason = extract_user_facing_error(&body)
+                .unwrap_or_else(|| format!("HTTP {code}: {}", body.trim()));
+            Err(Error(format!("Could not update Team Create: {reason}")))
         }
     }
 
-    /// Lists collaborators / permissions on a universe (`GET /v2/universes/{universeId}/permissions`).
+    /// Lists collaborators and permission grants on `universe_id`.
     pub fn list_collaborators(&self, universe_id: u64) -> Result<Vec<UniverseCollaborator>> {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let url = format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop);
-        let rows = match self.develop_pages(&url, "universe permissions") {
-            Ok(r) => r,
+        let endpoint = format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop);
+        let entries = match self.develop_pages(&endpoint, "universe permissions") {
+            Ok(pages) => pages,
             Err(_) => self
-                .get_json(&url, "universe permissions")?
+                .get_json(&endpoint, "universe permissions")?
                 .get("data")
-                .and_then(|d| d.as_array())
+                .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
         };
-        let mut out = Vec::new();
-        for item in &rows {
-            let get_str = |keys: &[&str]| -> String {
-                for k in keys {
-                    if let Some(val) = item.get(*k) {
-                        if let Some(s) = val.as_str() {
-                            if !s.is_empty() {
-                                return s.to_string();
-                            }
-                        } else if let Some(n) = val.as_u64() {
-                            return n.to_string();
-                        }
-                    }
-                }
-                String::new()
-            };
-            let subject_type = {
-                let s = get_str(&["subjectType", "SubjectType"]);
-                if s.is_empty() {
-                    if item.get("rolesetId").is_some() {
-                        "Roleset".to_string()
-                    } else if item.get("groupId").is_some() {
-                        "Group".to_string()
-                    } else {
-                        "User".to_string()
-                    }
-                } else {
-                    s
-                }
-            };
-            let id_str = if subject_type.eq_ignore_ascii_case("Roleset") {
-                get_str(&["rolesetId", "subjectId", "SubjectId", "groupId", "userId"])
-            } else if subject_type.eq_ignore_ascii_case("Group") {
-                get_str(&["groupId", "subjectId", "SubjectId", "rolesetId", "userId"])
-            } else {
-                get_str(&["userId", "subjectId", "SubjectId", "groupId", "rolesetId"])
-            };
-            let subject_id = id_str.parse::<u64>().unwrap_or(0);
-            let name = {
-                let s = get_str(&[
-                    "userName",
-                    "username",
-                    "subjectName",
-                    "SubjectName",
-                    "groupName",
-                    "rolesetName",
-                    "name",
-                ]);
-                if s.is_empty() {
-                    format!("{subject_type} #{subject_id}")
-                } else {
-                    s
-                }
-            };
-            let action = {
-                let s = get_str(&["action", "Action"]);
-                if s.is_empty() { "Play".to_string() } else { s }
-            };
-            if subject_id != 0 {
-                out.push(UniverseCollaborator {
-                    subject_type,
-                    subject_id,
-                    name,
-                    action,
-                });
-            }
-        }
-        Ok(out)
+        Ok(entries
+            .iter()
+            .filter_map(parse_collaborator_entry)
+            .collect())
     }
 
-    /// Resolves a Roblox username or numeric User ID to `(user_id, username)`.
+    /// Resolves a Roblox username (with optional leading `@`) or numeric ID to `(user_id, username)`.
     pub fn resolve_user(&self, query: &str) -> Result<(u64, String)> {
-        let q = query.trim().trim_start_matches('@');
-        if q.is_empty() {
+        let cleaned = query.trim().trim_start_matches('@');
+        if cleaned.is_empty() {
             return Err(Error::new("Enter a Roblox username or User ID"));
         }
-        if let Ok(uid) = q.parse::<u64>() {
-            let url = format!("https://users.roblox.com/v1/users/{uid}");
-            if let Ok(v) = self.get_json(&url, "user lookup") {
-                if let Some(name) = v.get("name").and_then(|s| s.as_str()) {
-                    return Ok((uid, name.to_string()));
-                }
-            }
-            return Ok((uid, format!("User {uid}")));
+        if let Ok(uid) = cleaned.parse::<u64>() {
+            let endpoint = format!("https://users.roblox.com/v1/users/{uid}");
+            let name = self
+                .get_json(&endpoint, "user lookup")
+                .ok()
+                .and_then(|v| v.get("name").and_then(Value::as_str).map(str::to_owned))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| format!("User {uid}"));
+            return Ok((uid, name));
         }
-        let body = serde_json::json!({
-            "usernames": [q],
+
+        let payload = serde_json::json!({
+            "usernames": [cleaned],
             "excludeBannedUsers": true
         })
         .to_string();
-        let (status, text) = self.session.post_csrf(
+        let (code, body) = self.session.post_csrf(
             "https://users.roblox.com/v1/usernames/users",
             "application/json",
-            body.as_bytes(),
+            payload.as_bytes(),
         )?;
-        if !(200..300).contains(&status) {
-            let msg = parse_roblox_error_msg(&text).unwrap_or_else(|| format!("HTTP {status}"));
-            return Err(Error(format!("User lookup failed: {msg}")));
+        if !(200..300).contains(&code) {
+            let reason =
+                extract_user_facing_error(&body).unwrap_or_else(|| format!("HTTP {code}"));
+            return Err(Error(format!("User lookup failed: {reason}")));
         }
-        let v: Value = serde_json::from_str(&text)
+        let parsed: Value = serde_json::from_str(&body)
             .map_err(|_| Error::new("Invalid response from Roblox Users API"))?;
-        let first = v
+        let record = parsed
             .get("data")
-            .and_then(|d| d.as_array())
-            .and_then(|a| a.first())
-            .ok_or_else(|| Error(format!("Roblox user '{q}' not found")))?;
-        let uid = first
+            .and_then(Value::as_array)
+            .and_then(|arr| arr.first())
+            .ok_or_else(|| Error(format!("Roblox user '{cleaned}' not found")))?;
+        let uid = record
             .get("id")
-            .and_then(|i| i.as_u64())
-            .ok_or_else(|| Error(format!("Roblox user '{q}' missing ID")))?;
-        let name = first
+            .and_then(Value::as_u64)
+            .ok_or_else(|| Error(format!("Roblox user '{cleaned}' missing ID")))?;
+        let name = record
             .get("name")
-            .and_then(|s| s.as_str())
-            .unwrap_or(q)
-            .to_string();
+            .and_then(Value::as_str)
+            .unwrap_or(cleaned)
+            .to_owned();
         Ok((uid, name))
     }
 
-    /// Fetches the signed-in user's Roblox friends list for instant collaborator autocomplete.
+    /// Returns the authenticated user's Roblox friends list for collaborator autocomplete.
     pub fn list_friends(&self, my_user_id: u64) -> Result<Vec<UserSearchHit>> {
         if my_user_id == 0 {
             return Ok(Vec::new());
         }
-        let url = format!("https://friends.roblox.com/v1/users/{my_user_id}/friends");
-        let v = self.get_json(&url, "friends list")?;
-        let mut out = Vec::new();
-        if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
-            for item in arr {
-                let Some(id) = item.get("id").and_then(|i| i.as_u64()) else {
-                    continue;
-                };
-                let username = item
-                    .get("name")
-                    .and_then(|s| s.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                if username.is_empty() {
-                    continue;
-                }
-                let display_name = item
-                    .get("displayName")
-                    .and_then(|s| s.as_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or(&username)
-                    .to_string();
-                out.push(UserSearchHit {
-                    id,
-                    username,
-                    display_name,
-                    is_friend: true,
-                });
-            }
-        }
-        Ok(out)
+        let endpoint = format!("https://friends.roblox.com/v1/users/{my_user_id}/friends");
+        let parsed = self.get_json(&endpoint, "friends list")?;
+        let hits = parsed
+            .get("data")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|node| parse_user_search_hit(node, None, |_| true))
+            .collect();
+        Ok(hits)
     }
 
-    /// Searches Roblox users by keyword (live autocomplete) + exact username match fallback.
+    /// Searches Roblox users by numeric ID, exact username, or keyword prefix,
+    /// prioritizing friends in the returned top-8 slice.
     pub fn search_users(
         &self,
         keyword: &str,
         friend_ids: &std::collections::HashSet<u64>,
     ) -> Result<Vec<UserSearchHit>> {
-        let q = keyword.trim().trim_start_matches('@');
-        if q.len() < 2 {
+        let cleaned = keyword.trim().trim_start_matches('@');
+        if cleaned.len() < 2 {
             return Ok(Vec::new());
         }
-        let mut out: Vec<UserSearchHit> = Vec::new();
-        let mut seen = std::collections::HashSet::new();
 
-        // Exact numeric ID lookup
-        if let Ok(uid) = q.parse::<u64>() {
-            if let Ok((id, username)) = self.resolve_user(q) {
-                seen.insert(id);
-                out.push(UserSearchHit {
-                    id,
-                    display_name: username.clone(),
-                    username,
-                    is_friend: friend_ids.contains(&id),
+        let mut results = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+
+        if cleaned.parse::<u64>().is_ok() {
+            if let Ok((uid, uname)) = self.resolve_user(cleaned) {
+                seen_ids.insert(uid);
+                results.push(UserSearchHit {
+                    id: uid,
+                    display_name: uname.clone(),
+                    username: uname,
+                    is_friend: friend_ids.contains(&uid),
                 });
             }
-            return Ok(out);
+            return Ok(results);
         }
 
-        // Exact username match first (so exact match always appears at top)
-        if !q.contains(' ') {
-            let body = serde_json::json!({
-                "usernames": [q],
+        if !cleaned.contains(' ') {
+            let exact_body = serde_json::json!({
+                "usernames": [cleaned],
                 "excludeBannedUsers": true
             })
             .to_string();
             if let Ok((200..=299, text)) = self.session.post_csrf(
                 "https://users.roblox.com/v1/usernames/users",
                 "application/json",
-                body.as_bytes(),
+                exact_body.as_bytes(),
             ) {
-                if let Ok(v) = serde_json::from_str::<Value>(&text) {
-                    if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
-                        for item in arr {
-                            if let Some(id) = item.get("id").and_then(|i| i.as_u64()) {
-                                let username = item
-                                    .get("name")
-                                    .and_then(|s| s.as_str())
-                                    .unwrap_or(q)
-                                    .to_string();
-                                let display_name = item
-                                    .get("displayName")
-                                    .and_then(|s| s.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&username)
-                                    .to_string();
-                                if seen.insert(id) {
-                                    out.push(UserSearchHit {
-                                        id,
-                                        username,
-                                        display_name,
-                                        is_friend: friend_ids.contains(&id),
-                                    });
-                                }
+                if let Ok(parsed) = serde_json::from_str::<Value>(&text) {
+                    for node in parsed
+                        .get("data")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(hit) = parse_user_search_hit(node, Some(cleaned), |id| {
+                            friend_ids.contains(&id)
+                        }) {
+                            if seen_ids.insert(hit.id) {
+                                results.push(hit);
                             }
                         }
                     }
@@ -1447,56 +1407,80 @@ impl CloudApi {
             }
         }
 
-        // Keyword search (live player detection)
-        let mut encoded = String::with_capacity(q.len() * 3);
-        for b in q.bytes() {
-            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-                encoded.push(b as char);
-            } else {
-                encoded.push_str(&format!("%{b:02X}"));
-            }
-        }
-        let url = format!("https://users.roblox.com/v1/users/search?keyword={encoded}&limit=10");
-        if let Ok(v) = self.get_json(&url, "user search") {
-            if let Some(arr) = v.get("data").and_then(|d| d.as_array()) {
-                for item in arr {
-                    let Some(id) = item.get("id").and_then(|i| i.as_u64()) else {
-                        continue;
-                    };
-                    if !seen.insert(id) {
-                        continue;
+        let search_url = format!(
+            "https://users.roblox.com/v1/users/search?keyword={}&limit=10",
+            url_encode_query(cleaned)
+        );
+        if let Ok(parsed) = self.get_json(&search_url, "user search") {
+            for node in parsed
+                .get("data")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(hit) =
+                    parse_user_search_hit(node, None, |id| friend_ids.contains(&id))
+                {
+                    if seen_ids.insert(hit.id) {
+                        results.push(hit);
                     }
-                    let username = item
-                        .get("name")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("")
-                        .to_string();
-                    if username.is_empty() {
-                        continue;
-                    }
-                    let display_name = item
-                        .get("displayName")
-                        .and_then(|s| s.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&username)
-                        .to_string();
-                    out.push(UserSearchHit {
-                        id,
-                        username,
-                        display_name,
-                        is_friend: friend_ids.contains(&id),
-                    });
                 }
             }
         }
 
-        // Sort friends first while preserving search relevance order
-        out.sort_by_key(|u| !u.is_friend);
-        out.truncate(8);
-        Ok(out)
+        results.sort_by_key(|hit| !hit.is_friend);
+        results.truncate(8);
+        Ok(results)
     }
 
-    /// Invites a Roblox user (by username or User ID) to a universe with `"Edit"` or `"Play"` access.
+    /// Sends a permission mutation (`POST` or `DELETE`) against
+    /// `/v2/universes/{universe_id}/permissions_batched`, falling back to
+    /// `/v2/universes/{universe_id}/permissions`.
+    fn mutate_universe_permission(
+        &self,
+        universe_id: u64,
+        method: &str,
+        subject_type: &str,
+        subject_id: u64,
+        action: &str,
+        stop_on_non_404: bool,
+    ) -> std::result::Result<(), String> {
+        let payload = serde_json::json!([{
+            "subjectType": subject_type,
+            "subjectId": subject_id.to_string(),
+            "action": action,
+        }])
+        .to_string();
+        let candidates = [
+            format!(
+                "{}/v2/universes/{universe_id}/permissions_batched",
+                self.ep.develop
+            ),
+            format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop),
+        ];
+        let mut last_err = String::new();
+        for url in &candidates {
+            match self
+                .session
+                .send_csrf(method, url, "application/json", payload.as_bytes())
+            {
+                Ok((code, _)) if (200..300).contains(&code) => return Ok(()),
+                Ok((code, text)) => {
+                    last_err = extract_user_facing_error(&text)
+                        .unwrap_or_else(|| format!("HTTP {code}: {}", text.trim()));
+                    if stop_on_non_404 && !matches!(code, 404 | 405 | 501) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_err = e.to_string();
+                }
+            }
+        }
+        Err(last_err)
+    }
+
+    /// Invites a Roblox user (by username or User ID) to `universe_id` with `"Edit"` or `"Play"` access.
     pub fn invite_collaborator(
         &self,
         universe_id: u64,
@@ -1507,55 +1491,30 @@ impl CloudApi {
             return Err(Error::new("Missing universe ID"));
         }
         let (user_id, username) = self.resolve_user(username_or_id)?;
-        let body = serde_json::json!([{
-            "subjectType": "User",
-            "subjectId": user_id.to_string(),
-            "action": action,
-        }])
-        .to_string();
-
-        // Try permissions_batched first (current Studio endpoint), then fall back to /permissions
-        let urls = [
-            format!("{}/v2/universes/{universe_id}/permissions_batched", self.ep.develop),
-            format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop),
-        ];
-        let mut last_err = String::new();
-        for url in &urls {
-            match self
-                .session
-                .send_csrf("POST", url, "application/json", body.as_bytes())
-            {
-                Ok((status, _text)) if (200..300).contains(&status) => {
-                    return Ok(UniverseCollaborator {
-                        subject_type: "User".into(),
-                        subject_id: user_id,
-                        name: username,
-                        action: action.into(),
-                    });
-                }
-                Ok((status, text)) => {
-                    let msg = parse_roblox_error_msg(&text)
-                        .unwrap_or_else(|| format!("HTTP {status}: {}", text.trim()));
-                    last_err = msg;
-                    if !matches!(status, 404 | 405 | 501) {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    last_err = e.to_string();
+        match self.mutate_universe_permission(universe_id, "POST", "User", user_id, action, true) {
+            Ok(()) => Ok(UniverseCollaborator {
+                subject_type: "User".to_owned(),
+                subject_id: user_id,
+                name: username,
+                action: action.to_owned(),
+            }),
+            Err(reason) => {
+                let is_edit_restriction = action.eq_ignore_ascii_case("Edit")
+                    && (reason.contains("PermissionResolution")
+                        || reason.contains("cannot be granted to this subject"));
+                if is_edit_restriction {
+                    Err(Error(format!(
+                        "Roblox blocked Edit access for {username} (on personal games, they must be on your Roblox Friends list and age-eligible — try Play access or add them as a friend first)."
+                    )))
+                } else {
+                    Err(Error(format!("Could not invite {username}: {reason}")))
                 }
             }
         }
-
-        if (last_err.contains("PermissionResolution") || last_err.contains("cannot be granted to this subject")) && action.eq_ignore_ascii_case("Edit") {
-            Err(Error(format!(
-                "Roblox blocked Edit access for {username} (on personal games, they must be on your Roblox Friends list and age-eligible — try Play access or add them as a friend first)."
-            )))
-        } else {
-            Err(Error(format!("Could not invite {username}: {last_err}")))
-        }
     }
 
+    /// Changes an existing collaborator's permission action by granting `new_action`
+    /// and revoking `old_action`.
     pub fn update_collaborator_role(
         &self,
         universe_id: u64,
@@ -1570,46 +1529,20 @@ impl CloudApi {
         if old_action.eq_ignore_ascii_case(new_action) {
             return Ok(());
         }
-        let body = serde_json::json!([{
-            "subjectType": subject_type,
-            "subjectId": subject_id.to_string(),
-            "action": new_action,
-        }])
-        .to_string();
-        let urls = [
-            format!("{}/v2/universes/{universe_id}/permissions_batched", self.ep.develop),
-            format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop),
-        ];
-        let mut granted = false;
-        let mut last_err = String::new();
-        for url in &urls {
-            match self
-                .session
-                .send_csrf("POST", url, "application/json", body.as_bytes())
-            {
-                Ok((status, _)) if (200..300).contains(&status) => {
-                    granted = true;
-                    break;
-                }
-                Ok((status, text)) => {
-                    last_err = parse_roblox_error_msg(&text)
-                        .unwrap_or_else(|| format!("HTTP {status}: {}", text.trim()));
-                    if !matches!(status, 404 | 405 | 501) {
-                        break;
-                    }
-                }
-                Err(e) => {
-                    last_err = e.to_string();
-                }
-            }
-        }
-        if !granted {
-            return Err(Error(format!("Could not update collaborator role: {last_err}")));
-        }
+        self.mutate_universe_permission(
+            universe_id,
+            "POST",
+            subject_type,
+            subject_id,
+            new_action,
+            true,
+        )
+        .map_err(|reason| Error(format!("Could not update collaborator role: {reason}")))?;
         self.remove_collaborator(universe_id, subject_type, subject_id, old_action)
     }
 
-    /// Removes a collaborator's permission from a universe.
+    /// Revokes a collaborator's permission from `universe_id`, falling back to
+    /// the Team Create memberships endpoint for user `Edit` removals.
     pub fn remove_collaborator(
         &self,
         universe_id: u64,
@@ -1620,52 +1553,35 @@ impl CloudApi {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let body = serde_json::json!([{
-            "subjectType": subject_type,
-            "subjectId": subject_id.to_string(),
-            "action": action,
-        }])
-        .to_string();
-
-        // Try permissions_batched first (current Studio endpoint), then fall back to /permissions
-        let urls = [
-            format!("{}/v2/universes/{universe_id}/permissions_batched", self.ep.develop),
-            format!("{}/v2/universes/{universe_id}/permissions", self.ep.develop),
-        ];
-        let mut last_err = String::new();
-        for url in &urls {
-            match self
-                .session
-                .send_csrf("DELETE", url, "application/json", body.as_bytes())
-            {
-                Ok((status, _text)) if (200..300).contains(&status) => {
-                    return Ok(());
-                }
-                Ok((status, text)) => {
-                    last_err = parse_roblox_error_msg(&text)
-                        .unwrap_or_else(|| format!("HTTP {status}: {}", text.trim()));
-                }
-                Err(e) => {
-                    last_err = e.to_string();
-                }
-            }
-        }
+        let err = match self.mutate_universe_permission(
+            universe_id,
+            "DELETE",
+            subject_type,
+            subject_id,
+            action,
+            false,
+        ) {
+            Ok(()) => return Ok(()),
+            Err(reason) => reason,
+        };
         if subject_type == "User" && action.eq_ignore_ascii_case("Edit") {
-            let fb_url = format!(
+            let legacy_url = format!(
                 "{}/v1/universes/{universe_id}/teamcreate/memberships",
                 self.ep.develop
             );
-            let fb_body = serde_json::json!({ "userId": subject_id }).to_string();
-            if let Ok((st2, _)) = self
-                .session
-                .send_csrf("DELETE", &fb_url, "application/json", fb_body.as_bytes())
-            {
-                if (200..300).contains(&st2) {
+            let legacy_body = serde_json::json!({ "userId": subject_id }).to_string();
+            if let Ok((code, _)) = self.session.send_csrf(
+                "DELETE",
+                &legacy_url,
+                "application/json",
+                legacy_body.as_bytes(),
+            ) {
+                if (200..300).contains(&code) {
                     return Ok(());
                 }
             }
         }
-        Err(Error(format!("Could not remove collaborator: {last_err}")))
+        Err(Error(format!("Could not remove collaborator: {err}")))
     }
 
     /// Saves (Saved) or publishes (Published) the place as a new version.
@@ -1695,120 +1611,137 @@ impl CloudApi {
         &self,
         universe_id: u64,
         action: &str,
-        mut payload: serde_json::Map<String, Value>,
+        mut fields: serde_json::Map<String, Value>,
     ) -> Result<()> {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let url = format!("{}/v2/universes/{universe_id}/configuration", self.ep.develop);
-        let added_engine_settings = payload.contains_key("universeAvatarType")
-            && !payload.contains_key("engineAvatarSettings");
-        if added_engine_settings {
-            payload.insert("engineAvatarSettings".into(), Value::String("{}".into()));
+        let endpoint = format!("{}/v2/universes/{universe_id}/configuration", self.ep.develop);
+        let injected_engine_avatar = fields.contains_key("universeAvatarType")
+            && !fields.contains_key("engineAvatarSettings");
+        if injected_engine_avatar {
+            fields.insert(
+                "engineAvatarSettings".to_owned(),
+                Value::String("{}".to_owned()),
+            );
         }
-        let send = |body: &serde_json::Map<String, Value>| -> Result<(u16, String)> {
-            let body_json = Value::Object(body.clone()).to_string();
+
+        let dispatch = |map: &serde_json::Map<String, Value>| -> Result<(u16, String)> {
+            let raw = Value::Object(map.clone()).to_string();
             self.session
-                .send_csrf("PATCH", &url, "application/json", body_json.as_bytes())
+                .send_csrf("PATCH", &endpoint, "application/json", raw.as_bytes())
                 .map_err(|e| Error::new(format!("{action} failed: {e}")))
         };
-        let (status, text) = send(&payload)?;
-        if (200..300).contains(&status) {
+
+        let (code, body) = dispatch(&fields)?;
+        if (200..300).contains(&code) {
             return Ok(());
         }
-        if added_engine_settings
-            && status == 400
-            && text.to_ascii_lowercase().contains("engineavatarsettings")
+        if injected_engine_avatar
+            && code == 400
+            && body.to_ascii_lowercase().contains("engineavatarsettings")
         {
-            payload.remove("engineAvatarSettings");
-            let (retry_status, retry_text) = send(&payload)?;
-            if (200..300).contains(&retry_status) {
+            fields.remove("engineAvatarSettings");
+            let (retry_code, retry_body) = dispatch(&fields)?;
+            if (200..300).contains(&retry_code) {
                 return Ok(());
             }
-            let why = error_message(&retry_text).map(|m| format!(": {m}")).unwrap_or_default();
-            return Err(Error::new(format!("{action} returned HTTP {retry_status}{why}")));
+            let suffix = error_message(&retry_body)
+                .map(|m| format!(": {m}"))
+                .unwrap_or_default();
+            return Err(Error::new(format!(
+                "{action} returned HTTP {retry_code}{suffix}"
+            )));
         }
-        let why = error_message(&text).map(|m| format!(": {m}")).unwrap_or_default();
-        Err(Error::new(format!("{action} returned HTTP {status}{why}")))
+        let suffix = error_message(&body)
+            .map(|m| format!(": {m}"))
+            .unwrap_or_default();
+        Err(Error::new(format!("{action} returned HTTP {code}{suffix}")))
     }
 
-    /// Updates the experience's live avatar rig setting (`MorphToR6`, `MorphToR15`, or `PlayerChoice`)
-    /// via `PATCH /v2/universes/{universe_id}/configuration` so published places match
-    /// `StarterPlayer.GameSettingsAvatar` on Roblox.
-    ///
-    /// Sends a minimal payload with `"engineAvatarSettings": "{}"` to clear stale server-side
-    /// avatar settings, automatically retrying without `"engineAvatarSettings"` if Roblox
-    /// returns HTTP 400 mentioning that field.
+    /// Updates the universe's avatar rig setting (`0` = R6, `1` = R15, `2` = PlayerChoice)
+    /// via `PATCH /v2/universes/{universe_id}/configuration`.
     pub fn set_universe_avatar_type(&self, universe_id: u64, game_avatar_type: u32) -> Result<()> {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let avatar_type = match game_avatar_type {
+        let wire_mode = match game_avatar_type {
             0 => "MorphToR6",
             1 => "MorphToR15",
             2 => "PlayerChoice",
             _ => return Ok(()),
         };
-        let mut payload = serde_json::Map::new();
-        payload.insert("universeAvatarType".into(), Value::String(avatar_type.into()));
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "universeAvatarType".to_owned(),
+            Value::String(wire_mode.to_owned()),
+        );
         self.patch_universe_config_map(
             universe_id,
-            &format!("Sync universe {universe_id} avatar type ({avatar_type})"),
-            payload,
+            &format!("Sync universe {universe_id} avatar type ({wire_mode})"),
+            fields,
         )
     }
 
-    /// Reads the experience's configuration (`GET {develop}/v1/universes/{universe_id}/configuration`),
-    /// merging `permissions` from `v2` when omitted by `v1` (e.g. `IsThirdPartyPurchaseAllowed`).
+    /// Fetches universe configuration from develop v1 and backfills `permissions`
+    /// from develop v2 when omitted by v1.
     pub fn get_universe_config(&self, universe_id: u64) -> Result<serde_json::Value> {
-        let mut cfg = self.get_json(
+        let mut config = self.get_json(
             &format!("{}/v1/universes/{universe_id}/configuration", self.ep.develop),
             "universe configuration",
         )?;
-        if cfg.get("permissions").is_none() {
-            if let Ok(v2) = self.get_json(
-                &format!("{}/v2/universes/{universe_id}/configuration", self.ep.develop),
-                "universe configuration v2",
-            ) {
-                if let (Some(dst), Some(perms)) = (cfg.as_object_mut(), v2.get("permissions").cloned()) {
-                    dst.insert("permissions".into(), perms);
+        if config.get("permissions").is_none() {
+            let v2_url = format!("{}/v2/universes/{universe_id}/configuration", self.ep.develop);
+            if let Ok(v2_cfg) = self.get_json(&v2_url, "universe configuration v2") {
+                if let (Some(obj), Some(perms)) =
+                    (config.as_object_mut(), v2_cfg.get("permissions").cloned())
+                {
+                    obj.insert("permissions".to_owned(), perms);
                 }
             }
         }
-        Ok(cfg)
+        Ok(config)
     }
 
-    /// Updates the experience's configuration by sending ONLY the fields present in `patch`
-    /// to `PATCH {develop}/v2/universes/{universe_id}/configuration`. When `patch` includes
-    /// `"universeAvatarType"`, also clears `"engineAvatarSettings"` (with automatic HTTP 400 fallback).
+    /// Patches only the supplied universe configuration fields via develop v2.
     pub fn patch_universe_config(&self, universe_id: u64, patch: serde_json::Value) -> Result<()> {
         if universe_id == 0 {
             return Err(Error::new("Missing universe ID"));
         }
-        let mut payload = match patch {
-            Value::Object(updates) => updates,
+        let mut fields = match patch {
+            Value::Object(map) => map,
             _ => serde_json::Map::new(),
         };
-        if let Some(name_val) = payload.get("name") {
-            let trimmed = name_val.as_str().map(str::trim).unwrap_or("");
+        if let Some(raw_name) = fields.get("name") {
+            let trimmed = raw_name.as_str().map(str::trim).unwrap_or("");
             if trimmed.is_empty() {
                 return Err(Error::new("Enter a name for the experience"));
             }
-            payload.insert("name".into(), Value::String(trimmed.to_string()));
+            fields.insert("name".to_owned(), Value::String(trimmed.to_owned()));
         }
         self.patch_universe_config_map(
             universe_id,
             &format!("Update universe {universe_id} configuration"),
-            payload,
+            fields,
         )
     }
 
-    /// Reverts a place to a historical version by downloading that version's
-    /// bytes and uploading them as a new published version. Returns the new
-    /// published version number.
-    pub fn revert_place_version(&self, universe_id: u64, place_id: u64, version: u64) -> Result<u64> {
+    /// Downloads historical place version `version` and re-uploads it as a new
+    /// published version, returning the newly published version number.
+    pub fn revert_place_version(
+        &self,
+        universe_id: u64,
+        place_id: u64,
+        version: u64,
+    ) -> Result<u64> {
         let (bytes, _) = self.download(place_id, Some(version))?;
-        self.upload_place(universe_id, place_id, &bytes, is_xml(&bytes), VersionType::Published)
+        self.upload_place(
+            universe_id,
+            place_id,
+            &bytes,
+            is_xml(&bytes),
+            VersionType::Published,
+        )
     }
 
     /// Uploads to an explicitly selected destination, with the requested
@@ -1941,12 +1874,59 @@ fn upload_asset_with_data(
     mime: &str,
     bytes: &[u8],
 ) -> Result<u64> {
-    // Roblox's /assets/user-auth/v1/assets endpoint does not accept "Image" as
-    // an assetType (it returns HTTP 400); image textures must be uploaded as
-    // "Decal" and then unwrapped to their underlying Image asset ID.
-    let is_image_upload =
+    if asset_type.eq_ignore_ascii_case("Mesh") {
+        return upload_mesh_legacy_at(
+            session,
+            data_base,
+            display_name,
+            description,
+            group_id,
+            bytes,
+        );
+    }
+
+    let cookie = session.cookie();
+    let redact_err = |detail: String| {
+        if cookie.appears_in(&detail) || session.cookie().appears_in(&detail) {
+            Error::new("Asset upload failed")
+        } else {
+            let preview: String = detail.chars().take(300).collect();
+            Error::new(format!("Asset upload: {preview}"))
+        }
+    };
+
+    if asset_type == "Model"
+        && matches!(
+            mime,
+            "model/x-rbxm" | "model/x-rbxmx" | "application/octet-stream"
+        )
+    {
+        match upload_model_legacy_at(
+            session,
+            data_base,
+            display_name,
+            description,
+            group_id,
+            bytes,
+        ) {
+            Ok(id) => return Ok(id),
+            Err(err) => {
+                let reason = if cookie.appears_in(&err.0) || session.cookie().appears_in(&err.0) {
+                    "redacted"
+                } else {
+                    err.0.as_str()
+                };
+                eprintln!(
+                    "[rostudio-account] Warn: legacy Upload.ashx model upload failed ({reason}); falling back to Open Cloud v1"
+                );
+            }
+        }
+    }
+
+    // Open Cloud user-auth rejects assetType "Image"; upload as "Decal" and unwrap the inner Image ID.
+    let unwrap_decal =
         asset_type.eq_ignore_ascii_case("Image") || asset_type.eq_ignore_ascii_case("Decal");
-    let wire_asset_type = if asset_type.eq_ignore_ascii_case("Image") {
+    let wire_type = if asset_type.eq_ignore_ascii_case("Image") {
         "Decal"
     } else {
         asset_type
@@ -1955,8 +1935,8 @@ fn upload_asset_with_data(
         Some(gid) => serde_json::json!({ "groupId": gid.to_string() }),
         None => serde_json::json!({ "userId": session.profile.id.to_string() }),
     };
-    let request = serde_json::json!({
-        "assetType": wire_asset_type,
+    let metadata = serde_json::json!({
+        "assetType": wire_type,
         "displayName": display_name,
         "description": description,
         "creationContext": {
@@ -1964,79 +1944,67 @@ fn upload_asset_with_data(
             "expectedPrice": 0,
         },
     });
-    let (content_type, body) = asset_upload::multipart(&request, filename, mime, bytes);
-    let cookie = session.cookie();
-    let error = |detail: String| {
-        if cookie.appears_in(&detail) || session.cookie().appears_in(&detail) {
-            Error::new("Asset upload failed")
-        } else {
-            let detail: String = detail.chars().take(300).collect();
-            Error::new(format!("Asset upload: {detail}"))
+    let (content_type, body) = asset_upload::multipart(&metadata, filename, mime, bytes);
+
+    let check_http = |code: u16, reply: String| {
+        if (200..300).contains(&code) {
+            return Ok(reply);
         }
+        let reason = error_message(&reply).unwrap_or(reply);
+        Err(redact_err(format!("HTTP {code}: {}", reason.trim())))
     };
-    let check_reply = |status, body: String| {
-        if (200..300).contains(&status) {
-            return Ok(body);
-        }
-        let detail = error_message(&body).unwrap_or(body);
-        Err(error(format!("HTTP {status}: {}", detail.trim())))
-    };
-    // Uploading `assetType: "Model"` via Open Cloud v1 always creates a Package
-    // (which regular accounts cannot distribute on Creator Store). For `.rbxm`/`.rbxmx`
-    // models/kits, try `Data/Upload.ashx?type=Model` first so it publishes as a standard
-    // distributable Model, falling back to v1 if needed.
-    if asset_type.eq_ignore_ascii_case("Mesh") {
-        return upload_mesh_legacy_at(session, data_base, display_name, description, group_id, bytes);
-    }
-    if asset_type == "Model" && matches!(mime, "model/x-rbxm" | "model/x-rbxmx" | "application/octet-stream") {
-        match upload_model_legacy_at(session, data_base, display_name, description, group_id, bytes) {
-            Ok(id) => return Ok(id),
-            Err(legacy_err) => {
-                let reason = if cookie.appears_in(&legacy_err.0) || session.cookie().appears_in(&legacy_err.0) {
-                    "redacted"
-                } else {
-                    legacy_err.0.as_str()
-                };
-                eprintln!(
-                    "[rostudio-account] Warn: legacy Upload.ashx model upload failed ({reason}); falling back to Open Cloud v1"
-                );
-            }
-        }
-    }
-    let url = format!("{apis}{ASSETS_PATH}");
-    let (status, text) = session
-        .send_csrf_with_timeout("POST", &url, &content_type, &body, Some(Duration::from_secs(120)))
-        .map_err(|e| error(e.0))?;
+
+    let endpoint = format!("{apis}{ASSETS_PATH}");
+    let (status, reply_text) = session
+        .send_csrf_with_timeout(
+            "POST",
+            &endpoint,
+            &content_type,
+            &body,
+            Some(Duration::from_secs(120)),
+        )
+        .map_err(|e| redact_err(e.0))?;
+
     if asset_type == "Animation" && (400..500).contains(&status) && status != 401 {
-        return upload_animation_legacy_at(session, data_base, display_name, description, group_id, bytes)
-            .or_else(|legacy_err| {
-                let detail = error_message(&text).unwrap_or(text);
-                let primary_short: String = detail.trim().chars().take(140).collect();
-                Err(error(format!(
-                    "HTTP {status}: {primary_short} (legacy fallback failed: {})",
-                    legacy_err.0
-                )))
-            });
+        return upload_animation_legacy_at(
+            session,
+            data_base,
+            display_name,
+            description,
+            group_id,
+            bytes,
+        )
+        .or_else(|fallback_err| {
+            let reason = error_message(&reply_text).unwrap_or(reply_text);
+            let short: String = reason.trim().chars().take(140).collect();
+            Err(redact_err(format!(
+                "HTTP {status}: {short} (legacy fallback failed: {})",
+                fallback_err.0
+            )))
+        });
     }
-    let initial = check_reply(status, text)?;
-    let operation = asset_upload::wait_for_operation(
+
+    let initial = check_http(status, reply_text)?;
+    let completed = asset_upload::wait_for_operation(
         &initial,
         &format!("{apis}{OPERATIONS_PATH}"),
-        |url| {
-            let (status, body) = session
-                .get_with_timeout(url, Some(Duration::from_secs(20)))
-                .map_err(|e| error(e.0))?;
-            check_reply(status, body)
+        |poll_url| {
+            let (st, poll_body) = session
+                .get_with_timeout(poll_url, Some(Duration::from_secs(20)))
+                .map_err(|e| redact_err(e.0))?;
+            check_http(st, poll_body)
         },
-        error,
+        redact_err,
     )?;
-    let asset_id = operation
+
+    let asset_id = completed
         .pointer("/response/assetId")
-        .or_else(|| operation.pointer("/response/id"))
+        .or_else(|| completed.pointer("/response/id"))
         .and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok()))
-        .filter(|v| *v > 0)
+        .filter(|&id| id > 0)
         .ok_or_else(|| Error::new("Asset upload: completed operation has no valid assetId"))?;
-    if is_image_upload {
+
+    if unwrap_decal {
         if let Ok(image_id) = resolve_decal_image_id_at(session, assetdelivery_base, asset_id) {
             if image_id > 0 {
                 return Ok(image_id);
@@ -2046,59 +2014,60 @@ fn upload_asset_with_data(
     Ok(asset_id)
 }
 
-/// Extracts the underlying Roblox Image asset ID from a Roblox Decal XML or
-/// binary asset payload (handling optional gzip compression and UTF-8 BOM).
-/// Returns `None` when `bytes` are already raw image bytes (PNG/JPEG/WebP/GIF/BMP)
-/// or contain no inner image asset URI.
+fn is_raw_image_header(data: &[u8]) -> bool {
+    data.starts_with(b"\x89PNG\r\n\x1a\n")
+        || (data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
+        || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP")
+        || data.starts_with(b"GIF8")
+        || data.starts_with(b"BM")
+}
+
+/// Extracts the inner Image asset ID from a Decal XML or binary RBXM payload
+/// (inflating gzip and stripping any UTF-8 BOM). Returns `None` if `bytes`
+/// already represent raw image data or contain no image reference.
 pub fn extract_image_id_from_decal_bytes(bytes: &[u8]) -> Option<u64> {
-    let owned;
-    let data: &[u8] = if bytes.starts_with(&[0x1f, 0x8b]) {
+    let inflated;
+    let payload: &[u8] = if bytes.starts_with(&[0x1f, 0x8b]) {
         use std::io::Read;
-        let mut dec = flate2::read::GzDecoder::new(bytes);
         let mut out = Vec::new();
-        if dec.read_to_end(&mut out).is_ok() && !out.is_empty() {
-            owned = out;
-            &owned
+        if flate2::read::GzDecoder::new(bytes)
+            .read_to_end(&mut out)
+            .is_ok()
+            && !out.is_empty()
+        {
+            inflated = out;
+            &inflated
         } else {
             bytes
         }
     } else {
         bytes
     };
-    let data = data.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(data);
-    // Raw image payloads are already Image assets, not Decal wrappers.
-    let is_raw_image = data.starts_with(b"\x89PNG\r\n\x1a\n")
-        || (data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF)
-        || (data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP")
-        || data.starts_with(b"GIF8")
-        || data.starts_with(b"BM");
-    if is_raw_image {
+
+    let payload = payload.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(payload);
+    if is_raw_image_header(payload) {
         return None;
     }
 
-    let text = String::from_utf8_lossy(data);
-    // 1. Prefer explicit XML <url>...</url> and <uri>...</uri> elements.
-    for (open, close) in [("<url>", "</url>"), ("<uri>", "</uri>")] {
-        let mut rest = text.as_ref();
-        while let Some(idx) = rest.find(open) {
-            let after = &rest[idx + open.len()..];
-            if let Some(end) = after.find(close) {
-                let inner = after[..end].trim();
-                if let Some(id) = parse_asset_id_from_uri(inner) {
-                    return Some(id);
-                }
-                rest = &after[end + close.len()..];
-            } else {
+    let text = String::from_utf8_lossy(payload);
+    for (open_tag, close_tag) in [("<url>", "</url>"), ("<uri>", "</uri>")] {
+        let mut cursor = text.as_ref();
+        while let Some(start) = cursor.find(open_tag) {
+            let after = &cursor[start + open_tag.len()..];
+            let Some(end) = after.find(close_tag) else {
                 break;
+            };
+            if let Some(id) = parse_asset_uri_id(after[..end].trim()) {
+                return Some(id);
             }
+            cursor = &after[end + close_tag.len()..];
         }
     }
 
-    // 2. Fallback scan (handles binary RBXM Decal assets or non-standard XML).
-    find_asset_id_in_text(&text)
+    scan_text_for_asset_id(&text)
 }
 
-fn parse_asset_id_from_uri(uri: &str) -> Option<u64> {
+fn parse_asset_uri_id(uri: &str) -> Option<u64> {
     let trimmed = uri.trim();
     if trimmed.is_empty() {
         return None;
@@ -2108,38 +2077,38 @@ fn parse_asset_id_from_uri(uri: &str) -> Option<u64> {
             return Some(id);
         }
     }
-    find_asset_id_in_text(trimmed)
+    scan_text_for_asset_id(trimmed)
 }
 
-fn find_asset_id_in_text(text: &str) -> Option<u64> {
-    let lower = text.to_ascii_lowercase();
-    let parse_leading_u64 = |s: &str| -> Option<u64> {
-        let digits: String = s.chars().take_while(|c| c.is_ascii_digit()).collect();
+fn scan_text_for_asset_id(text: &str) -> Option<u64> {
+    let lowered = text.to_ascii_lowercase();
+    let leading_id = |slice: &str| -> Option<u64> {
+        let digits: String = slice.chars().take_while(|c| c.is_ascii_digit()).collect();
         digits.parse::<u64>().ok().filter(|&id| id > 0)
     };
 
-    if let Some(pos) = lower.find("rbxassetid://") {
-        if let Some(id) = parse_leading_u64(&lower[pos + "rbxassetid://".len()..]) {
+    if let Some(idx) = lowered.find("rbxassetid://") {
+        if let Some(id) = leading_id(&lowered[idx + "rbxassetid://".len()..]) {
             return Some(id);
         }
     }
+
     for marker in ["asset/?", "asset?"] {
-        let mut search = lower.as_str();
-        while let Some(pos) = search.find(marker) {
-            let query = &search[pos + marker.len()..];
-            let query_end = query
+        let mut rest = lowered.as_str();
+        while let Some(idx) = rest.find(marker) {
+            let tail = &rest[idx + marker.len()..];
+            let end = tail
                 .find(|c: char| c.is_whitespace() || matches!(c, '<' | '"' | '\'' | '\0'))
-                .unwrap_or(query.len());
-            let q = &query[..query_end];
-            let normalized = q.replace("&amp;", "&");
-            for param in normalized.split('&') {
-                if let Some(val) = param.strip_prefix("id=") {
-                    if let Some(id) = parse_leading_u64(val) {
+                .unwrap_or(tail.len());
+            let query = tail[..end].replace("&amp;", "&");
+            for pair in query.split('&') {
+                if let Some(val) = pair.strip_prefix("id=") {
+                    if let Some(id) = leading_id(val) {
                         return Some(id);
                     }
                 }
             }
-            search = &query[query_end..];
+            rest = &tail[end..];
         }
     }
     None
@@ -2150,71 +2119,90 @@ fn resolve_decal_image_id_at(
     assetdelivery_base: &str,
     decal_asset_id: u64,
 ) -> Result<u64> {
-    let url = format!("{assetdelivery_base}/v2/assetId/{decal_asset_id}");
-    let mut last_err = None;
+    let descriptor_url = format!("{assetdelivery_base}/v2/assetId/{decal_asset_id}");
+    let mut last_failure: Option<Error> = None;
+
     for attempt in 0..3 {
         if attempt > 0 {
             std::thread::sleep(Duration::from_millis(300 * attempt as u64));
         }
-        let (status, text) = match session.get_with_timeout(&url, Some(Duration::from_secs(15))) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
+        let (code, body) = match session.get_with_timeout(&descriptor_url, Some(Duration::from_secs(15))) {
+            Ok(pair) => pair,
+            Err(err) => {
+                last_failure = Some(err);
                 continue;
             }
         };
-        if !(200..300).contains(&status) {
-            last_err = Some(Error::new(format!(
-                "Decal {decal_asset_id} resolution returned HTTP {status}"
+        if !(200..300).contains(&code) {
+            last_failure = Some(Error::new(format!(
+                "Decal {decal_asset_id} resolution returned HTTP {code}"
             )));
-            if matches!(status, 404 | 409 | 429) || status >= 500 {
+            if matches!(code, 404 | 409 | 429) || code >= 500 {
                 continue;
             }
             break;
         }
-        let Some(v) = json(&text) else {
-            last_err = Some(Error::new(format!(
+        let Some(parsed) = json(&body) else {
+            last_failure = Some(Error::new(format!(
                 "Decal {decal_asset_id} resolution returned non-JSON"
             )));
             continue;
         };
-        let Some(location) = v.pointer("/locations/0/location").and_then(Value::as_str) else {
-            last_err = Some(Error::new(format!(
+        let Some(cdn_url) = parsed.pointer("/locations/0/location").and_then(Value::as_str) else {
+            last_failure = Some(Error::new(format!(
                 "Decal {decal_asset_id} resolution returned no download location"
             )));
             continue;
         };
-        let (dl_status, bytes) = match session.fetch_bytes(location, false) {
-            Ok(v) => v,
-            Err(e) => {
-                last_err = Some(e);
+        let (dl_code, payload) = match session.fetch_bytes(cdn_url, false) {
+            Ok(pair) => pair,
+            Err(err) => {
+                last_failure = Some(err);
                 continue;
             }
         };
-        if !(200..300).contains(&dl_status) {
-            last_err = Some(Error::new(format!(
-                "Decal {decal_asset_id} CDN fetch returned HTTP {dl_status}"
+        if !(200..300).contains(&dl_code) {
+            last_failure = Some(Error::new(format!(
+                "Decal {decal_asset_id} CDN fetch returned HTTP {dl_code}"
             )));
             continue;
         }
-        if let Some(image_id) = extract_image_id_from_decal_bytes(&bytes) {
-            return Ok(image_id);
-        }
-        return Ok(decal_asset_id);
+        return Ok(extract_image_id_from_decal_bytes(&payload).unwrap_or(decal_asset_id));
     }
-    Err(last_err.unwrap_or_else(|| Error::new(format!("Could not resolve Decal {decal_asset_id}"))))
+
+    Err(last_failure
+        .unwrap_or_else(|| Error::new(format!("Could not resolve Decal {decal_asset_id}"))))
 }
 
-fn url_encode_query(s: &str) -> String {
-    let mut encoded = String::with_capacity(s.len() * 3);
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            encoded.push(b as char);
+fn url_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
         } else {
-            encoded.push_str(&format!("%{b:02X}"));
+            out.push_str(&format!("%{byte:02X}"));
         }
     }
-    encoded
+    out
+}
+
+fn parse_legacy_upload_id(body: &str) -> Option<u64> {
+    let trimmed = body.trim();
+    if let Ok(id) = trimmed.parse::<u64>() {
+        if id > 0 {
+            return Some(id);
+        }
+    }
+    let parsed = serde_json::from_str::<Value>(trimmed).ok()?;
+    parsed
+        .as_u64()
+        .or_else(|| {
+            ["AssetId", "assetId", "id"].iter().find_map(|key| {
+                let node = parsed.get(*key)?;
+                node.as_u64().or_else(|| node.as_str()?.parse().ok())
+            })
+        })
+        .filter(|&id| id > 0)
 }
 
 /// Legacy fallback for uploading Animation assets via `data.roblox.com/Data/Upload.ashx`.
@@ -2241,53 +2229,54 @@ fn upload_legacy_asset_at(
     data_base: &str,
     legacy_type: &str,
     allow_comments: bool,
+    user_agent: Option<&str>,
     display_name: &str,
     description: &str,
     group_id: Option<u64>,
     bytes: &[u8],
 ) -> Result<u64> {
-    let comments = if allow_comments { "True" } else { "False" };
+    let cookie = session.cookie();
+    let wrap_err = |detail: String| {
+        if cookie.appears_in(&detail) || session.cookie().appears_in(&detail) {
+            Error::new(format!("{legacy_type} legacy upload failed"))
+        } else {
+            let preview: String = detail.chars().take(300).collect();
+            Error::new(format!("{legacy_type} legacy upload: {preview}"))
+        }
+    };
+
+    let comments_flag = if allow_comments { "True" } else { "False" };
     let mut url = format!(
-        "{data_base}/Data/Upload.ashx?assetid=0&type={legacy_type}&name={}&description={}&ispublic=False&allowComments={comments}",
+        "{data_base}/Data/Upload.ashx?assetid=0&type={legacy_type}&name={}&description={}&ispublic=False&allowComments={comments_flag}",
         url_encode_query(display_name),
         url_encode_query(description),
     );
     if let Some(gid) = group_id {
         url.push_str(&format!("&groupId={gid}"));
     }
-    let (status, text) = session
+
+    let (code, body) = session
         .send_csrf_with_timeout_and_user_agent(
             "POST",
             &url,
             "application/octet-stream",
             bytes,
             Some(Duration::from_secs(120)),
-            Some(crate::session::ROBLOX_WININET_USER_AGENT),
+            user_agent,
         )
-        .map_err(|e| Error::new(format!("{legacy_type} legacy upload failed: {}", e.0)))?;
-    if !(200..300).contains(&status) {
-        let detail = error_message(&text).unwrap_or(text);
-        return Err(Error::new(format!("{legacy_type} legacy upload HTTP {status}: {}", detail.trim())));
+        .map_err(|e| wrap_err(e.0))?;
+
+    if !(200..300).contains(&code) {
+        let reason = error_message(&body).unwrap_or(body);
+        return Err(wrap_err(format!("HTTP {code}: {}", reason.trim())));
     }
-    let trimmed = text.trim();
-    if let Ok(id) = trimmed.parse::<u64>() {
-        if id > 0 {
-            return Ok(id);
-        }
-    }
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(id) = v
-            .get("AssetId")
-            .or_else(|| v.get("assetId"))
-            .or_else(|| v.get("id"))
-            .and_then(|x| x.as_u64().or_else(|| x.as_str()?.parse().ok()))
-        {
-            if id > 0 {
-                return Ok(id);
-            }
-        }
-    }
-    Err(Error::new(format!("{legacy_type} legacy upload returned no valid assetId")))
+
+    parse_legacy_upload_id(&body).ok_or_else(|| {
+        wrap_err(format!(
+            "returned no valid assetId: {}",
+            body.trim().chars().take(120).collect::<String>()
+        ))
+    })
 }
 
 fn upload_model_legacy_at(
@@ -2303,6 +2292,7 @@ fn upload_model_legacy_at(
         data_base,
         "Model",
         true,
+        Some(crate::session::ROBLOX_WININET_USER_AGENT),
         display_name,
         description,
         group_id,
@@ -2323,6 +2313,7 @@ fn upload_mesh_legacy_at(
         data_base,
         "Mesh",
         false,
+        Some(crate::session::ROBLOX_WININET_USER_AGENT),
         display_name,
         description,
         group_id,
@@ -2338,61 +2329,17 @@ fn upload_animation_legacy_at(
     group_id: Option<u64>,
     bytes: &[u8],
 ) -> Result<u64> {
-    let cookie = session.cookie();
-    let error = |detail: String| {
-        if cookie.appears_in(&detail) || session.cookie().appears_in(&detail) {
-            Error::new("Legacy animation upload failed")
-        } else {
-            let detail: String = detail.chars().take(300).collect();
-            Error::new(format!("Legacy animation upload: {detail}"))
-        }
-    };
-    let mut url = format!(
-        "{data_base}/Data/Upload.ashx?assetid=0&type=Animation&name={}&description={}&ispublic=False&allowComments=False",
-        url_encode_query(display_name),
-        url_encode_query(description),
-    );
-    if let Some(gid) = group_id {
-        url.push_str(&format!("&groupId={gid}"));
-    }
-    let (status, body) = session
-        .send_csrf_with_timeout(
-            "POST",
-            &url,
-            "application/octet-stream",
-            bytes,
-            Some(Duration::from_secs(120)),
-        )
-        .map_err(|e| error(e.0))?;
-    if !(200..300).contains(&status) {
-        let detail = error_message(&body).unwrap_or(body);
-        return Err(error(format!("HTTP {status}: {}", detail.trim())));
-    }
-    let trimmed = body.trim();
-    let asset_id = trimmed
-        .parse::<u64>()
-        .ok()
-        .or_else(|| {
-            serde_json::from_str::<Value>(trimmed).ok().and_then(|v| {
-                v.as_u64()
-                    .or_else(|| {
-                        v.get("assetId")
-                            .and_then(|x| x.as_u64().or_else(|| x.as_str()?.parse().ok()))
-                    })
-                    .or_else(|| {
-                        v.get("id")
-                            .and_then(|x| x.as_u64().or_else(|| x.as_str()?.parse().ok()))
-                    })
-            })
-        })
-        .filter(|&id| id > 0)
-        .ok_or_else(|| {
-            error(format!(
-                "unexpected response: {}",
-                trimmed.chars().take(120).collect::<String>()
-            ))
-        })?;
-    Ok(asset_id)
+    upload_legacy_asset_at(
+        session,
+        data_base,
+        "Animation",
+        false,
+        None,
+        display_name,
+        description,
+        group_id,
+        bytes,
+    )
 }
 
 pub(crate) fn upload_place(
@@ -2447,7 +2394,7 @@ pub(crate) fn upload_place(
             apis,
             "PATCH",
             &format!("{url}:multipartUpload"),
-            &request,
+            request,
             mime,
             bytes,
             error,
@@ -2701,8 +2648,8 @@ impl PlaceCache {
         Ok(())
     }
 
-    /// Updates cached place and/or experience names in `recent.json` (preserving
-    /// existing order and `opened_at`) and in any matching cached `origin.json`.
+    /// Updates cached place and/or experience names in `recent.json` (keeping
+    /// existing order and timestamps) and in any matching cached `origin.json`.
     pub fn update_name(
         &self,
         place_id: u64,
@@ -2716,192 +2663,290 @@ impl PlaceCache {
             return Ok(());
         }
 
-        let mut origin_ids_to_sync = Vec::new();
-        if place_id > 0 {
-            origin_ids_to_sync.push(place_id);
-        }
-
-        let mut list = self.recent();
-        let mut recent_changed = false;
-        for entry in &mut list {
-            let mut entry_changed = false;
-            if let Some(exp) = exp_name {
-                if universe_id > 0 && entry.origin.universe_id == universe_id {
-                    if entry.origin.experience != exp {
-                        entry.origin.experience = exp.to_string();
-                        entry_changed = true;
-                    }
-                    if place_name.is_none()
-                        && entry.origin.root_place_id > 0
-                        && entry.origin.place_id == entry.origin.root_place_id
-                        && entry.origin.name != exp
-                    {
-                        entry.origin.name = exp.to_string();
-                        entry_changed = true;
-                    }
-                }
-            }
-            if let Some(name) = place_name {
-                if place_id > 0 && entry.origin.place_id == place_id && entry.origin.name != name {
-                    entry.origin.name = name.to_string();
-                    entry_changed = true;
-                }
-            }
-            if entry_changed {
-                recent_changed = true;
-                if entry.origin.place_id > 0 && !origin_ids_to_sync.contains(&entry.origin.place_id) {
-                    origin_ids_to_sync.push(entry.origin.place_id);
-                }
-            }
-        }
-
-        if recent_changed {
-            std::fs::create_dir_all(&self.root)?;
-            std::fs::write(self.recent_path(), serde_json::to_string_pretty(&list)?)?;
-        }
-
-        for pid in origin_ids_to_sync {
-            let origin_path = self.dir(pid).join("origin.json");
-            let Ok(text) = std::fs::read_to_string(&origin_path) else {
-                continue;
-            };
-            let Ok(mut origin) = serde_json::from_str::<CloudOrigin>(&text) else {
-                continue;
-            };
-            let mut changed = false;
+        let apply_to_origin = |origin: &mut CloudOrigin| -> bool {
+            let mut modified = false;
             if let Some(exp) = exp_name {
                 if universe_id > 0 && origin.universe_id == universe_id {
                     if origin.experience != exp {
-                        origin.experience = exp.to_string();
-                        changed = true;
+                        origin.experience = exp.to_owned();
+                        modified = true;
                     }
                     if place_name.is_none()
                         && origin.root_place_id > 0
                         && origin.place_id == origin.root_place_id
                         && origin.name != exp
                     {
-                        origin.name = exp.to_string();
-                        changed = true;
+                        origin.name = exp.to_owned();
+                        modified = true;
                     }
                 }
             }
-            if let Some(name) = place_name {
-                if place_id > 0 && origin.place_id == place_id && origin.name != name {
-                    origin.name = name.to_string();
-                    changed = true;
+            if let Some(pname) = place_name {
+                if place_id > 0 && origin.place_id == place_id && origin.name != pname {
+                    origin.name = pname.to_owned();
+                    modified = true;
                 }
             }
-            if changed {
-                let _ = std::fs::write(&origin_path, serde_json::to_string_pretty(&origin)?);
+            modified
+        };
+
+        let mut places_to_update = Vec::new();
+        if place_id > 0 {
+            places_to_update.push(place_id);
+        }
+
+        let mut recent = self.recent();
+        let mut recent_dirty = false;
+        for item in &mut recent {
+            if apply_to_origin(&mut item.origin) {
+                recent_dirty = true;
+                if item.origin.place_id > 0 && !places_to_update.contains(&item.origin.place_id) {
+                    places_to_update.push(item.origin.place_id);
+                }
+            }
+        }
+
+        if recent_dirty {
+            std::fs::create_dir_all(&self.root)?;
+            std::fs::write(self.recent_path(), serde_json::to_string_pretty(&recent)?)?;
+        }
+
+        for pid in places_to_update {
+            let origin_file = self.dir(pid).join("origin.json");
+            let Ok(raw) = std::fs::read_to_string(&origin_file) else {
+                continue;
+            };
+            let Ok(mut origin) = serde_json::from_str::<CloudOrigin>(&raw) else {
+                continue;
+            };
+            if apply_to_origin(&mut origin) {
+                let _ = std::fs::write(&origin_file, serde_json::to_string_pretty(&origin)?);
             }
         }
 
         Ok(())
     }
 
-    /// Syncs cached `recent.json` and matching `origin.json` entries from a freshly
-    /// fetched list of [`Experience`] records (preserving order and `opened_at`).
-    /// Backfills missing `root_place_id` values on legacy entries and updates root-place
-    /// names whenever the authoritative experience name is non-placeholder.
+    /// Synchronizes cached `recent.json` and matching `origin.json` entries
+    /// against freshly fetched [`Experience`] records, backfilling missing
+    /// `root_place_id` values and replacing placeholder root-place titles.
     pub fn sync_experience_names(&self, experiences: &[Experience]) -> Result<bool> {
-        use std::collections::HashMap;
-        let by_universe: HashMap<u64, (&str, Option<u64>)> = experiences
+        let lookup: std::collections::HashMap<u64, (&str, Option<u64>)> = experiences
             .iter()
-            .filter_map(|e| {
-                let name = e.name.trim();
-                if e.id == 0 || name.is_empty() {
-                    None
-                } else {
-                    Some((e.id, (name, e.root_place_id)))
-                }
+            .filter_map(|exp| {
+                let title = exp.name.trim();
+                (exp.id > 0 && !title.is_empty()).then_some((exp.id, (title, exp.root_place_id)))
             })
             .collect();
-        if by_universe.is_empty() {
+        if lookup.is_empty() {
             return Ok(false);
         }
 
-        let mut list = self.recent();
-        let mut recent_changed = false;
-        let mut synced_place_ids: Vec<(u64, String, Option<String>, Option<u64>)> = Vec::new();
+        let mut recent = self.recent();
+        let mut any_changed = false;
+        let mut synced_origins: Vec<(u64, String, Option<String>, Option<u64>)> = Vec::new();
 
-        for entry in &mut list {
-            let Some(&(exp_name, root_place_id)) = by_universe.get(&entry.origin.universe_id) else {
+        for item in &mut recent {
+            let Some(&(exp_title, root_id)) = lookup.get(&item.origin.universe_id) else {
                 continue;
             };
-            let mut entry_changed = false;
-            if entry.origin.root_place_id == 0 {
-                if let Some(rid) = root_place_id.filter(|&r| r > 0) {
-                    entry.origin.root_place_id = rid;
-                    entry_changed = true;
+            let mut item_changed = false;
+            if item.origin.root_place_id == 0 {
+                if let Some(rid) = root_id.filter(|&id| id > 0) {
+                    item.origin.root_place_id = rid;
+                    item_changed = true;
                 }
             }
-            if entry.origin.experience != exp_name {
-                entry.origin.experience = exp_name.to_string();
-                entry_changed = true;
+            if item.origin.experience != exp_title {
+                item.origin.experience = exp_title.to_owned();
+                item_changed = true;
             }
-            let is_root = (entry.origin.root_place_id > 0
-                && entry.origin.place_id == entry.origin.root_place_id)
-                || root_place_id == Some(entry.origin.place_id);
-            let mut new_place_name = None;
+            let is_root = (item.origin.root_place_id > 0
+                && item.origin.place_id == item.origin.root_place_id)
+                || root_id == Some(item.origin.place_id);
+            let mut updated_place_title = None;
             if is_root
-                && !is_placeholder_place_name(exp_name)
-                && is_placeholder_place_name(&entry.origin.name)
-                && entry.origin.name != exp_name
+                && !is_placeholder_place_name(exp_title)
+                && is_placeholder_place_name(&item.origin.name)
+                && item.origin.name != exp_title
             {
-                entry.origin.name = exp_name.to_string();
-                new_place_name = Some(exp_name.to_string());
-                entry_changed = true;
+                item.origin.name = exp_title.to_owned();
+                updated_place_title = Some(exp_title.to_owned());
+                item_changed = true;
             }
-            if entry_changed {
-                recent_changed = true;
-                if entry.origin.place_id > 0 {
-                    synced_place_ids.push((
-                        entry.origin.place_id,
-                        exp_name.to_string(),
-                        new_place_name,
-                        root_place_id.filter(|&r| r > 0),
+            if item_changed {
+                any_changed = true;
+                if item.origin.place_id > 0 {
+                    synced_origins.push((
+                        item.origin.place_id,
+                        exp_title.to_owned(),
+                        updated_place_title,
+                        root_id.filter(|&id| id > 0),
                     ));
                 }
             }
         }
 
-        if recent_changed {
+        if any_changed {
             std::fs::create_dir_all(&self.root)?;
-            std::fs::write(self.recent_path(), serde_json::to_string_pretty(&list)?)?;
+            std::fs::write(self.recent_path(), serde_json::to_string_pretty(&recent)?)?;
         }
 
-        for (pid, exp_name, new_place_name, root_place_id) in synced_place_ids {
-            let origin_path = self.dir(pid).join("origin.json");
-            let Ok(text) = std::fs::read_to_string(&origin_path) else {
+        for (pid, exp_title, place_title, root_id) in synced_origins {
+            let origin_file = self.dir(pid).join("origin.json");
+            let Ok(raw) = std::fs::read_to_string(&origin_file) else {
                 continue;
             };
-            let Ok(mut origin) = serde_json::from_str::<CloudOrigin>(&text) else {
+            let Ok(mut origin) = serde_json::from_str::<CloudOrigin>(&raw) else {
                 continue;
             };
-            let mut changed = false;
+            let mut dirty = false;
             if origin.root_place_id == 0 {
-                if let Some(rid) = root_place_id {
+                if let Some(rid) = root_id {
                     origin.root_place_id = rid;
-                    changed = true;
+                    dirty = true;
                 }
             }
-            if origin.experience != exp_name {
-                origin.experience = exp_name;
-                changed = true;
+            if origin.experience != exp_title {
+                origin.experience = exp_title;
+                dirty = true;
             }
-            if let Some(pname) = new_place_name {
-                if origin.name != pname {
-                    origin.name = pname;
-                    changed = true;
+            if let Some(title) = place_title {
+                if origin.name != title {
+                    origin.name = title;
+                    dirty = true;
                 }
             }
-            if changed {
-                let _ = std::fs::write(&origin_path, serde_json::to_string_pretty(&origin)?);
+            if dirty {
+                let _ = std::fs::write(&origin_file, serde_json::to_string_pretty(&origin)?);
             }
         }
 
-        Ok(recent_changed)
+        Ok(any_changed)
     }
+}
+
+/// Parses a single universe permission row into a `UniverseCollaborator`.
+fn parse_collaborator_entry(node: &Value) -> Option<UniverseCollaborator> {
+    let pick_str = |keys: &[&str]| -> String {
+        for key in keys {
+            if let Some(val) = node.get(*key) {
+                if let Some(s) = val.as_str().filter(|s| !s.is_empty()) {
+                    return s.to_owned();
+                }
+                if let Some(n) = val.as_u64() {
+                    return n.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    let subject_type = {
+        let raw = pick_str(&["subjectType", "SubjectType"]);
+        if !raw.is_empty() {
+            raw
+        } else if node.get("rolesetId").is_some() {
+            "Roleset".to_owned()
+        } else if node.get("groupId").is_some() {
+            "Group".to_owned()
+        } else {
+            "User".to_owned()
+        }
+    };
+
+    let id_keys: &[&str] = if subject_type.eq_ignore_ascii_case("Roleset") {
+        &["rolesetId", "subjectId", "SubjectId", "groupId", "userId"]
+    } else if subject_type.eq_ignore_ascii_case("Group") {
+        &["groupId", "subjectId", "SubjectId", "rolesetId", "userId"]
+    } else {
+        &["userId", "subjectId", "SubjectId", "groupId", "rolesetId"]
+    };
+    let subject_id = pick_str(id_keys).parse::<u64>().unwrap_or(0);
+    if subject_id == 0 {
+        return None;
+    }
+
+    let name = {
+        let raw = pick_str(&[
+            "userName",
+            "username",
+            "subjectName",
+            "SubjectName",
+            "groupName",
+            "rolesetName",
+            "name",
+        ]);
+        if raw.is_empty() {
+            format!("{subject_type} #{subject_id}")
+        } else {
+            raw
+        }
+    };
+
+    let action = {
+        let raw = pick_str(&["action", "Action"]);
+        if raw.is_empty() {
+            "Play".to_owned()
+        } else {
+            raw
+        }
+    };
+
+    Some(UniverseCollaborator {
+        subject_type,
+        subject_id,
+        name,
+        action,
+    })
+}
+
+fn parse_user_search_hit(
+    node: &Value,
+    fallback_username: Option<&str>,
+    is_friend: impl Fn(u64) -> bool,
+) -> Option<UserSearchHit> {
+    let id = node.get("id").and_then(Value::as_u64)?;
+    let username = node
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or(fallback_username)?
+        .to_owned();
+    let display_name = node
+        .get("displayName")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&username)
+        .to_owned();
+    Some(UserSearchHit {
+        id,
+        username,
+        display_name,
+        is_friend: is_friend(id),
+    })
+}
+
+fn extract_user_facing_error(body: &str) -> Option<String> {
+    let parsed: Value = serde_json::from_str(body).ok()?;
+    if let Some(first) = parsed
+        .get("errors")
+        .and_then(Value::as_array)
+        .and_then(|arr| arr.first())
+    {
+        if let Some(msg) = first
+            .get("userFacingMessage")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .or_else(|| first.get("message").and_then(Value::as_str))
+        {
+            return Some(msg.to_owned());
+        }
+    }
+    parsed
+        .get("message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
 }
 
 #[cfg(test)]
@@ -4384,20 +4429,3 @@ mod live {
     }
 }
 
-fn parse_roblox_error_msg(text: &str) -> Option<String> {
-    let v: Value = serde_json::from_str(text).ok()?;
-    if let Some(msg) = v
-        .get("errors")
-        .and_then(|e| e.as_array())
-        .and_then(|a| a.first())
-        .and_then(|e| {
-            e.get("userFacingMessage")
-                .and_then(|m| m.as_str())
-                .filter(|s| !s.is_empty())
-                .or_else(|| e.get("message").and_then(|m| m.as_str()))
-        })
-    {
-        return Some(msg.to_string());
-    }
-    v.get("message").and_then(|m| m.as_str()).map(str::to_string)
-}

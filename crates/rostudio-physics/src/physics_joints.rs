@@ -127,22 +127,11 @@ impl Physics {
         }
         let Some(ws) = doc.workspace() else { return };
         if self.studio.is_some() && self.live_joints.is_empty() {
-            let mut seat_sig: u64 = 0;
-            for (&model, hb) in &self.hums.by_model {
-                if let Some((seat_part, Some(_))) = hb.seat {
-                    use std::hash::{Hash, Hasher};
-                    let mut h = rustc_hash::FxHasher::default();
-                    model.hash(&mut h);
-                    seat_part.hash(&mut h);
-                    hb.parts.len().hash(&mut h);
-                    seat_sig ^= h.finish();
-                }
-            }
-            let nc_sig = (self.dyn_version, self.world.bodies.len(), self.world.colliders.len(), seat_sig);
-            if !self.no_collide_dirty && self.no_collide_sig == nc_sig {
+            let fingerprint = self.no_collide_fingerprint();
+            if !self.no_collide_dirty && self.no_collide_sig == fingerprint {
                 return;
             }
-            self.no_collide_sig = nc_sig;
+            self.no_collide_sig = fingerprint;
             self.no_collide_dirty = false;
         }
         let cons: Vec<Ref> = self.joint_cons.iter().copied().collect();
@@ -186,21 +175,20 @@ impl Physics {
                 }
                 continue;
             }
-            let enabled = if self.studio.is_none() && self.hums.client_driven_joints.contains(&r) {
+            let is_client_owned = self.studio.is_none() && self.hums.client_driven_joints.contains(&r);
+            let is_active = if is_client_owned {
                 self.hums.owned_rapier_joints.contains_key(&r)
             } else {
                 bool_prop(doc, r, "Enabled", true)
             };
-            if !enabled {
+            if !is_active {
                 continue;
             }
-            let Some((data, b0, b1, sig)) = self
-                .hums
-                .owned_rapier_joints
-                .get(&r)
-                .cloned()
-                .or_else(|| self.joint_data(doc, r, &class))
-            else {
+            let resolved = match self.hums.owned_rapier_joints.get(&r) {
+                Some(override_joint) => Some(override_joint.clone()),
+                None => self.joint_data(doc, r, &class),
+            };
+            let Some((data, b0, b1, sig)) = resolved else {
                 continue;
             };
             keep.insert(r);
@@ -553,36 +541,70 @@ pub(super) struct SjCache {
 }
 
 impl Physics {
+    /// Computes a lightweight fingerprint for the Studio no-collide fast-path guard.
+    fn no_collide_fingerprint(&self) -> (u64, usize, usize, u64) {
+        use std::hash::{Hash, Hasher};
+        let mut seat_xor = 0u64;
+        for (&model_ref, state) in &self.hums.by_model {
+            if let Some((seat_ref, Some(_))) = state.seat {
+                let mut hasher = rustc_hash::FxHasher::default();
+                model_ref.hash(&mut hasher);
+                seat_ref.hash(&mut hasher);
+                state.parts.len().hash(&mut hasher);
+                seat_xor ^= hasher.finish();
+            }
+        }
+        (self.dyn_version, self.world.bodies.len(), self.world.colliders.len(), seat_xor)
+    }
+
+    /// Returns true when the cached Studio joint set is completely unchanged and can skip resync.
+    fn can_skip_studio_sync(&self, sig: (u64, usize, usize), marks: &doc::Marks) -> bool {
+        let (Some(cache), doc::Marks::Some(mark_list)) = (&self.sj_cache, marks) else {
+            return false;
+        };
+        if cache.sig != sig
+            || cache.had_extras
+            || !mark_list.is_empty()
+            || !cache.volatile.is_empty()
+            || !self.hums.owned_movers.is_empty()
+            || !self.hums.foreign_descs.is_empty()
+        {
+            return false;
+        }
+        let all_tracked_known = self
+            .joint_cons
+            .iter()
+            .chain(self.ropes.iter())
+            .chain(self.movers.keys())
+            .all(|r| cache.known.contains(r));
+        if !all_tracked_known {
+            return false;
+        }
+        let no_removed_refs = cache.refs.iter().all(|r| {
+            self.joint_cons.contains(r) || self.ropes.contains(r) || self.movers.contains_key(r)
+        });
+        if !no_removed_refs {
+            return false;
+        }
+        let has_dynamic_seat = self.hums.by_model.values().any(|state| {
+            let Some((seat_part, Some(_))) = state.seat else {
+                return false;
+            };
+            self.body_of(seat_part)
+                .and_then(|handle| self.world.bodies.get(handle))
+                .is_some_and(|body| body.is_dynamic())
+        });
+        !has_dynamic_seat
+    }
+
     pub(super) fn studio_constraints(&mut self, doc: &Document, marks: doc::Marks) {
         if self.studio.is_none() {
             return;
         }
         let Some(ws) = doc.workspace() else { return };
         let sig = (self.dyn_version, self.world.bodies.len(), self.world.colliders.len());
-        if let (Some(c), doc::Marks::Some(ms)) = (&self.sj_cache, &marks) {
-            if c.sig == sig
-                && !c.had_extras
-                && ms.is_empty()
-                && c.volatile.is_empty()
-                && self.hums.owned_movers.is_empty()
-                && self.hums.foreign_descs.is_empty()
-                && self
-                    .joint_cons
-                    .iter()
-                    .chain(self.ropes.iter())
-                    .chain(self.movers.keys())
-                    .all(|r| c.known.contains(r))
-                && c.refs.iter().all(|r| {
-                    self.joint_cons.contains(r)
-                        || self.ropes.contains(r)
-                        || self.movers.contains_key(r)
-                })
-                && !self.hums.by_model.values().any(|hb| {
-                    matches!(hb.seat, Some((seat_part, Some(_))) if self.body_of(seat_part).and_then(|sb| self.world.bodies.get(sb)).is_some_and(|b| b.is_dynamic()))
-                })
-            {
-                return;
-            }
+        if self.can_skip_studio_sync(sig, &marks) {
+            return;
         }
         let mut seen: HashSet<Ref> = HashSet::default();
         let mut refs: Vec<Ref> = self.joint_cons.iter().chain(self.ropes.iter()).chain(self.movers.keys()).copied().filter(|r| seen.insert(*r)).collect();
@@ -807,7 +829,7 @@ impl Physics {
             "AngularVelocity" => a1.is_none(),
             _ => false,
         };
-        let uses_a1_frame = match class.as_str() {
+        let needs_a1_ref_frame = match class.as_str() {
             "VectorForce" | "Torque" => e("RelativeTo", 0) == 1,
             "LinearVelocity" => e("RelativeTo", 2) == 1,
             "AlignPosition" => one && e("ForceRelativeTo", 2) == 1,
@@ -855,10 +877,12 @@ impl Physics {
         let ea = if legacy { Some(mover_end().unwrap_or(solver_joints::End::WORLD)) } else { end(self, a0) };
         let eb = if legacy {
             Some(solver_joints::End::WORLD)
-        } else if one {
-            Some(if uses_a1_frame { end(self, a1).unwrap_or(solver_joints::End::WORLD) } else { solver_joints::End::WORLD })
-        } else {
+        } else if !one {
             end(self, a1)
+        } else if needs_a1_ref_frame {
+            Some(end(self, a1).unwrap_or(solver_joints::End::WORLD))
+        } else {
+            Some(solver_joints::End::WORLD)
         };
         if ea.is_none() || eb.is_none() {
             enabled = false;
@@ -1021,18 +1045,37 @@ impl Physics {
             },
             // I.15 [J2]: the per-step update (vt slot 78) — BodyVelocity Studio (connector =
             // Velocity, = clampF(MaxForce)), BodyForce Studio (F = Force, world)
-            "BodyVelocity" => SClass::BodyVelocity { velocity: v("Velocity"), max_force: vec3_of(doc.prop(r, "MaxForce")).filter(|v| !v.is_nan()).unwrap_or(Vec3::splat(4000.0)).abs(), p: n("P", 1250.0) },
+            "BodyVelocity" => {
+                let max_force = vec3_of(doc.prop(r, "MaxForce"))
+                    .filter(|val| !val.is_nan())
+                    .unwrap_or(Vec3::splat(4000.0))
+                    .abs();
+                SClass::BodyVelocity { velocity: v("Velocity"), max_force, p: n("P", 1250.0) }
+            }
             "BodyForce" => SClass::BodyForce { force: v("Force") },
             // [J3] slot 78: BodyThrust Studio, BodyAngularVelocity Studio, BodyPosition Studio
             "BodyGyro" => SClass::BodyGyro {
                 cframe: Mat3::from_quat(rot_prop(doc, r, "CFrame")),
-                max_torque: vec3_of(doc.prop(r, "MaxTorque")).unwrap_or(Vec3::new(400000.0, 400000.0, 400000.0)),
+                max_torque: vec3_of(doc.prop(r, "MaxTorque")).unwrap_or(Vec3::splat(400000.0)),
                 p: n("P", 3000.0),
                 d: n("D", 500.0),
             },
             "BodyThrust" => SClass::BodyThrust { force: v("Force"), location: v("Location") },
-            "BodyAngularVelocity" => SClass::BodyAngularVelocity { ang_vel: vec3_of(doc.prop(r, "AngularVelocity")).unwrap_or(Vec3::new(0.0, 2.0, 0.0)), max_torque: vec3_of(doc.prop(r, "MaxTorque")).unwrap_or(Vec3::new(4000.0, 4000.0, 4000.0)), p: n("P", 1250.0) },
-            "BodyPosition" => SClass::BodyPosition { position: vec3_of(doc.prop(r, "Position")).filter(|v| !v.is_nan()).unwrap_or(Vec3::new(0.0, 50.0, 0.0)), max_force: vec3_of(doc.prop(r, "MaxForce")).filter(|v| !v.is_nan()).unwrap_or(Vec3::new(4000.0, 4000.0, 4000.0)).abs(), p: n("P", 10000.0), d: n("D", 1250.0) },
+            "BodyAngularVelocity" => SClass::BodyAngularVelocity {
+                ang_vel: vec3_of(doc.prop(r, "AngularVelocity")).unwrap_or(Vec3::new(0.0, 2.0, 0.0)),
+                max_torque: vec3_of(doc.prop(r, "MaxTorque")).unwrap_or(Vec3::splat(4000.0)),
+                p: n("P", 1250.0),
+            },
+            "BodyPosition" => {
+                let position = vec3_of(doc.prop(r, "Position"))
+                    .filter(|val| !val.is_nan())
+                    .unwrap_or(Vec3::new(0.0, 50.0, 0.0));
+                let max_force = vec3_of(doc.prop(r, "MaxForce"))
+                    .filter(|val| !val.is_nan())
+                    .unwrap_or(Vec3::splat(4000.0))
+                    .abs();
+                SClass::BodyPosition { position, max_force, p: n("P", 10000.0), d: n("D", 1250.0) }
+            }
             c if c.starts_with("Body") || c == "RocketPropulsion" => {
                 if c == "RocketPropulsion" {
                     uncovered_once(&UNCOVERED_ROCKET, "RocketPropulsion");

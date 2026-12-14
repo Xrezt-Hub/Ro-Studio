@@ -125,41 +125,38 @@ impl Editor {
                 }
             }
         }
-        // Keep StudioService:GetStudioUserId() current before plugins start or
-        // tick: live session id, falling back to the cached signed-in profile
-        // only while the session check is still in flight, else 0 when signed out.
-        let uid = self.game.account.user_id().unwrap_or_else(|| {
-            if matches!(self.game.account.state, crate::account_ui::SessionState::Checking(_))
-                && std::env::var_os("ROSTUDIO_NO_SESSION").is_none()
+        // Sync StudioService:GetStudioUserId() with the active account session.
+        // While auth verification is in flight, reuse the cached user ID once;
+        // if a different non-zero account signs in, reload active user plugins.
+        let active_uid = match self.game.account.user_id() {
+            Some(id) => id,
+            None if matches!(self.game.account.state, crate::account_ui::SessionState::Checking(_))
+                && std::env::var_os("ROSTUDIO_NO_SESSION").is_none() =>
             {
-                static CACHED_FALLBACK_UID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-                *CACHED_FALLBACK_UID.get_or_init(crate::plugin_store::current_user_id)
-            } else {
-                0
+                static PENDING_SESSION_UID: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+                *PENDING_SESSION_UID.get_or_init(crate::plugin_store::current_user_id)
             }
-        });
-        super::settings::set_user_id(uid);
-        static LAST_APPLIED_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let prev_uid = LAST_APPLIED_UID.swap(uid, std::sync::atomic::Ordering::Relaxed);
-        if uid != 0 && prev_uid != 0 && prev_uid != uid {
-            let reload_ids: Vec<super::PluginId> = self
+            None => 0,
+        };
+        super::settings::set_user_id(active_uid);
+        static LAST_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let prior_uid = LAST_UID.swap(active_uid, std::sync::atomic::Ordering::Relaxed);
+        if active_uid != 0 && prior_uid != 0 && active_uid != prior_uid {
+            let to_reload: Vec<super::PluginId> = self
                 .plugins
                 .loaded()
                 .into_iter()
-                .filter(|p| {
-                    p.running
-                        && matches!(
-                            p.source,
-                            super::PluginSource::File(_)
-                                | super::PluginSource::Cloud { .. }
-                                | super::PluginSource::Nested { .. }
-                                | super::PluginSource::Tree { .. }
+                .filter(|info| {
+                    info.running
+                        && !matches!(
+                            info.source,
+                            super::PluginSource::BuiltIn(_) | super::PluginSource::Bundled(_)
                         )
                 })
-                .map(|p| p.id)
+                .map(|info| info.id)
                 .collect();
-            for id in reload_ids {
-                self.plugins.reload(id);
+            for plugin_id in to_reload {
+                self.plugins.reload(plugin_id);
             }
         }
         if self.plugins.is_idle() || self.place_loading() {

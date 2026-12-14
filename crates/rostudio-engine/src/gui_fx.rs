@@ -161,29 +161,71 @@ impl Gui {
     }
 }
 
-/// A rounded rectangle's outline with `n` segments per corner whatever
-/// the radius (so two outlines of different radii pair up point by point).
+/// Samples a 4-corner rounded rectangle perimeter with a fixed subdivision count
+/// `n` per quadrant so concentric rings share identical vertex topology.
 fn rounded_n(rect: Rect, radii: [f32; 4], n: usize) -> Vec<Pos2> {
-    let rect = if rect.width() < 0.0 || rect.height() < 0.0 {
-        let c = rect.center();
-        Rect::from_center_size(c, egui::vec2(rect.width().max(0.0), rect.height().max(0.0)))
+    let safe_rect = if rect.width() < 0.0 || rect.height() < 0.0 {
+        Rect::from_center_size(
+            rect.center(),
+            egui::vec2(rect.width().max(0.0), rect.height().max(0.0)),
+        )
     } else {
         rect
     };
-    let r = clamp_radii(rect, radii);
-    let mut pts = Vec::with_capacity(4 * (n + 1));
-    for (c, rad, start) in [
-        (Pos2::new(rect.left() + r[0], rect.top() + r[0]), r[0], 180.0f32),
-        (Pos2::new(rect.right() - r[1], rect.top() + r[1]), r[1], 270.0),
-        (Pos2::new(rect.right() - r[2], rect.bottom() - r[2]), r[2], 0.0),
-        (Pos2::new(rect.left() + r[3], rect.bottom() - r[3]), r[3], 90.0),
-    ] {
-        for k in 0..=n {
-            let a = (start + 90.0 * k as f32 / n as f32).to_radians();
-            pts.push(Pos2::new(c.x + rad * a.cos(), c.y + rad * a.sin()));
+    let clamped = clamp_radii(safe_rect, radii);
+    let mut outline = Vec::with_capacity(4 * (n + 1));
+    let quadrants = [
+        (Pos2::new(safe_rect.left() + clamped[0], safe_rect.top() + clamped[0]), clamped[0], std::f32::consts::PI),
+        (Pos2::new(safe_rect.right() - clamped[1], safe_rect.top() + clamped[1]), clamped[1], 1.5 * std::f32::consts::PI),
+        (Pos2::new(safe_rect.right() - clamped[2], safe_rect.bottom() - clamped[2]), clamped[2], 0.0),
+        (Pos2::new(safe_rect.left() + clamped[3], safe_rect.bottom() - clamped[3]), clamped[3], std::f32::consts::FRAC_PI_2),
+    ];
+    let step_angle = std::f32::consts::FRAC_PI_2 / n.max(1) as f32;
+    for (center, radius, base_angle) in quadrants {
+        for idx in 0..=n {
+            let theta = base_angle + step_angle * idx as f32;
+            let (sin_t, cos_t) = theta.sin_cos();
+            outline.push(Pos2::new(center.x + radius * cos_t, center.y + radius * sin_t));
         }
     }
-    pts
+    outline
+}
+
+/// Appends triangulated quad strips connecting consecutive closed rings of equal vertex count.
+fn append_shadow_rings(
+    mesh: &mut Mesh,
+    rings: &[(Vec<Pos2>, f32)],
+    shade: &impl Fn(Pos2, f32) -> Color32,
+) {
+    if rings.len() < 2 || rings[0].0.is_empty() {
+        return;
+    }
+    let ring_len = rings[0].0.len() as u32;
+    let base_vertex = mesh.vertices.len() as u32;
+    for (pts, alpha) in rings {
+        for &pos in pts {
+            mesh.vertices.push(Vertex {
+                pos,
+                uv: egui::epaint::WHITE_UV,
+                color: shade(pos, *alpha),
+            });
+        }
+    }
+    for band in 0..(rings.len() as u32 - 1) {
+        let inner_off = base_vertex + band * ring_len;
+        let outer_off = inner_off + ring_len;
+        for i in 0..ring_len {
+            let next = (i + 1) % ring_len;
+            mesh.indices.extend_from_slice(&[
+                inner_off + i,
+                outer_off + i,
+                outer_off + next,
+                inner_off + i,
+                outer_off + next,
+                inner_off + next,
+            ]);
+        }
+    }
 }
 
 impl Walk<'_, '_> {
@@ -358,154 +400,127 @@ impl Walk<'_, '_> {
         }
     }
 
-    /// The UIShadow children of `host` (Enabled, Mode Shape, not Inset;
-    /// in ZIndex order): a drop shadow of the object's box behind its
-    /// background, with the box's UICorner — moved by Offset (scale of the
-    /// box's size), grown by Spread (each side), its edge softened over
-    /// BlurRadius (scale of the box's shorter side), in Color at
-    /// 1 - Transparency. ShowBehindParent false leaves out the part under
-    /// the box (its own outline, Offset ignored). Not drawn: Inset, Text
-    /// mode, a UIGradient under the shadow.
+    /// Renders outer `UIShadow` children (`Inset = false`, `Mode = Shape`) behind `host`.
     pub(super) fn shadow(&mut self, host: Ref, rect: Rect, corner: [f32; 4], me: &Down) {
         self.shadow_pass(host, rect, corner, me, false);
     }
 
-    /// Inset `UIShadow` children (`Inset = true`, `Mode = Shape`): drawn on top of
-    /// the host's background/image and inside its box, honoring Offset and Spread.
+    /// Renders inset `UIShadow` children (`Inset = true`, `Mode = Shape`) inside `host`.
     pub(super) fn shadow_inset(&mut self, host: Ref, rect: Rect, corner: [f32; 4], me: &Down) {
         self.shadow_pass(host, rect, corner, me, true);
     }
 
     fn shadow_pass(&mut self, host: Ref, rect: Rect, corner: [f32; 4], me: &Down, want_inset: bool) {
-        let d = self.input.doc;
+        let doc = self.input.doc;
         if rect.width() <= 0.0 || rect.height() <= 0.0 {
             return;
         }
-        let mut shadows: Vec<Ref> = children(d, host)
+        let mut active_shadows: Vec<Ref> = children(doc, host)
             .into_iter()
-            .filter(|c| d.class_of(*c).is_some_and(|k| k == "UIShadow"))
-            .filter(|c| boolp(d, *c, "Enabled", true) && boolp(d, *c, "Inset", false) == want_inset)
-            .filter(|c| enum_u32(d.prop(*c, "Mode")).unwrap_or(0) == 0)
+            .filter(|&child| {
+                doc.class_of(child).as_deref() == Some("UIShadow")
+                    && boolp(doc, child, "Enabled", true)
+                    && boolp(doc, child, "Inset", false) == want_inset
+                    && enum_u32(doc.prop(child, "Mode")).unwrap_or(0) == 0
+            })
             .collect();
-        if shadows.is_empty() {
+        if active_shadows.is_empty() {
             return;
         }
-        shadows.sort_by_key(|c| num(d, *c, "ZIndex", 0.0) as i32);
-        let short = rect.width().min(rect.height());
-        for sh in shadows {
-            let a = (1.0 - num(d, sh, "Transparency", 0.5)).clamp(0.0, 1.0) * me.alpha;
-            if a <= 0.0 {
+        active_shadows.sort_by_key(|&c| num(doc, c, "ZIndex", 0.0) as i32);
+
+        let short_side = rect.width().min(rect.height());
+        let corner_segs: usize = if cfg!(target_os = "android") { 4 } else { 6 };
+        let band_steps: usize = if cfg!(target_os = "android") { 3 } else { 6 };
+
+        for sh in active_shadows {
+            let opacity = (1.0 - num(doc, sh, "Transparency", 0.5)).clamp(0.0, 1.0) * me.alpha;
+            if opacity <= 0.0 {
                 continue;
             }
-            let c = color(d, sh, "Color", [0.0, 0.0, 0.0]);
-            let ct = [c[0] * me.tint[0], c[1] * me.tint[1], c[2] * me.tint[2]];
-            let br = udim(d, sh, "BlurRadius");
-            let blur = (br[0] * short + br[1] * me.scale).max(0.0);
-            let o = udim2(d, sh, "Offset");
-            let offset = egui::vec2(o[0] * rect.width() + o[1] * me.scale, o[2] * rect.height() + o[3] * me.scale);
-            let sp = udim2(d, sh, "Spread");
-            let spread = egui::vec2(sp[0] * rect.width() + sp[1] * me.scale, sp[2] * rect.height() + sp[3] * me.scale);
-            let base = rect.translate(offset).expand2(spread);
-            if base.width() <= 0.0 || base.height() <= 0.0 {
+            let raw_col = color(doc, sh, "Color", [0.0, 0.0, 0.0]);
+            let tinted_col = [
+                raw_col[0] * me.tint[0],
+                raw_col[1] * me.tint[1],
+                raw_col[2] * me.tint[2],
+            ];
+            let br_udim = udim(doc, sh, "BlurRadius");
+            let blur_px = (br_udim[0] * short_side + br_udim[1] * me.scale).max(0.0);
+            let off_udim = udim2(doc, sh, "Offset");
+            let offset_px = egui::vec2(
+                off_udim[0] * rect.width() + off_udim[1] * me.scale,
+                off_udim[2] * rect.height() + off_udim[3] * me.scale,
+            );
+            let sp_udim = udim2(doc, sh, "Spread");
+            let spread_px = egui::vec2(
+                sp_udim[0] * rect.width() + sp_udim[1] * me.scale,
+                sp_udim[2] * rect.height() + sp_udim[3] * me.scale,
+            );
+            let base_rect = rect.translate(offset_px).expand2(spread_px);
+            if base_rect.width() <= 0.0 || base_rect.height() <= 0.0 {
                 continue;
             }
-            let inset = boolp(d, sh, "Inset", false);
-            let grad = child_of_class(d, sh, "UIGradient")
-                .filter(|g| boolp(d, *g, "Enabled", true))
-                .map(|g| GradLut::new(d, g, base));
-            let color_at = |p: Pos2, alpha: f32| -> Color32 {
-                let base_c = rgba(ct, alpha);
+
+            let grad = child_of_class(doc, sh, "UIGradient")
+                .filter(|&g| boolp(doc, g, "Enabled", true))
+                .map(|g| GradLut::new(doc, g, base_rect));
+            let shade = |pt: Pos2, alpha: f32| -> Color32 {
+                let col = rgba(tinted_col, alpha);
                 match &grad {
-                    Some(gl) => gl.tint(p, base_c),
-                    None => base_c,
+                    Some(lut) => lut.tint(pt, col),
+                    None => col,
                 }
             };
-            let half = blur * 0.5;
+
             let mut mesh = Mesh::default();
-            if inset {
-                // Inner shadow: fades inward from rect's perimeter toward an offset/spread inner cutout.
-                let depth = (blur + spread.x.max(spread.y).max(0.0)).max(1.0);
-                let steps = if cfg!(target_os = "android") { 3usize } else { 6usize };
-                let segs = if cfg!(target_os = "android") { 4usize } else { 6usize };
-                let polys: Vec<(Vec<Pos2>, f32)> = (0..=steps)
-                    .map(|k| {
-                        let t = k as f32 / steps as f32;
-                        let inset_d = depth * t;
-                        let r_in = rect
-                            .shrink(inset_d)
-                            .translate(offset * t)
-                            .intersect(rect);
-                        let alpha = a * (1.0 - t) * (1.0 - t);
-                        (rounded_n(r_in, corner.map(|cv| (cv - inset_d).max(0.0)), segs), alpha)
+            if want_inset {
+                let inset_depth = (blur_px + spread_px.x.max(spread_px.y).max(0.0)).max(1.0);
+                let rings: Vec<(Vec<Pos2>, f32)> = (0..=band_steps)
+                    .map(|step| {
+                        let frac = step as f32 / band_steps as f32;
+                        let shrink = inset_depth * frac;
+                        let inner = rect.shrink(shrink).translate(offset_px * frac).intersect(rect);
+                        let falloff = opacity * (1.0 - frac) * (1.0 - frac);
+                        let inner_radii = corner.map(|r| (r - shrink).max(0.0));
+                        (rounded_n(inner, inner_radii, corner_segs), falloff)
                     })
                     .collect();
-                let n = polys[0].0.len() as u32;
-                let v0 = mesh.vertices.len() as u32;
-                for (pts, alpha) in &polys {
-                    for p in pts {
-                        mesh.vertices.push(Vertex {
-                            pos: *p,
-                            uv: egui::epaint::WHITE_UV,
-                            color: color_at(*p, *alpha),
-                        });
-                    }
-                }
-                for k in 0..steps as u32 {
-                    let (ia, ib) = (v0 + k * n, v0 + (k + 1) * n);
-                    for i in 0..n {
-                        let j = (i + 1) % n;
-                        mesh.indices.extend_from_slice(&[ia + i, ib + i, ib + j, ia + i, ib + j, ia + j]);
-                    }
-                }
+                append_shadow_rings(&mut mesh, &rings, &shade);
             } else {
-                let show_behind = boolp(d, sh, "ShowBehindParent", true);
-                let fade = |e: f32| -> f32 {
-                    if half <= 0.0 {
-                        return if e <= 0.0 { 1.0 } else { 0.0 };
+                let show_behind = boolp(doc, sh, "ShowBehindParent", true);
+                let half_blur = blur_px * 0.5;
+                let smooth_falloff = |dist: f32| -> f32 {
+                    if half_blur <= 0.0 {
+                        return if dist <= 0.0 { 1.0 } else { 0.0 };
                     }
-                    let t = ((e + half) / (2.0 * half)).clamp(0.0, 1.0);
+                    let t = ((dist + half_blur) / (2.0 * half_blur)).clamp(0.0, 1.0);
                     1.0 - t * t * (3.0 - 2.0 * t)
                 };
-                // Clamp inward shrink so small boxes with large BlurRadius never invert geometry.
-                let min_shrink = -(base.width().min(base.height()) * 0.5);
-                let start = if show_behind {
-                    (-half).max(min_shrink)
+                let min_expand = -(base_rect.width().min(base_rect.height()) * 0.5);
+                let min_spread = spread_px.x.min(spread_px.y);
+                let inner_edge = if show_behind {
+                    (-half_blur).max(min_expand)
                 } else {
-                    (-spread.x.min(spread.y)).max(-half).max(min_shrink)
+                    (-min_spread).max(-half_blur).max(min_expand)
                 };
-                let end = half.max(start);
-                let segs = if cfg!(target_os = "android") { 4usize } else { 6usize };
-                let ring = |e: f32| rounded_n(base.expand(e), corner.map(|cv| (cv + spread.x.min(spread.y) + e).max(0.0)), segs);
+                let outer_edge = half_blur.max(inner_edge);
+                let build_ring = |expand: f32| {
+                    let r_out = corner.map(|r| (r + min_spread + expand).max(0.0));
+                    rounded_n(base_rect.expand(expand), r_out, corner_segs)
+                };
                 if show_behind {
-                    let alpha_s = a * fade(start);
-                    mesh.append(fill_mesh(&ring(start), &|p| color_at(p, alpha_s)));
+                    let core_alpha = opacity * smooth_falloff(inner_edge);
+                    mesh.append(fill_mesh(&build_ring(inner_edge), &|pt| shade(pt, core_alpha)));
                 }
-                if end > start {
-                    let steps = if cfg!(target_os = "android") { 3 } else { 6 };
-                    let polys: Vec<(Vec<Pos2>, f32)> = (0..=steps)
-                        .map(|k| {
-                            let e = start + (end - start) * k as f32 / steps as f32;
-                            (ring(e), a * fade(e))
+                if outer_edge > inner_edge {
+                    let span = outer_edge - inner_edge;
+                    let rings: Vec<(Vec<Pos2>, f32)> = (0..=band_steps)
+                        .map(|step| {
+                            let expand = inner_edge + span * (step as f32 / band_steps as f32);
+                            (build_ring(expand), opacity * smooth_falloff(expand))
                         })
                         .collect();
-                    let n = polys[0].0.len() as u32;
-                    let v0 = mesh.vertices.len() as u32;
-                    for (pts, alpha) in &polys {
-                        for p in pts {
-                            mesh.vertices.push(Vertex {
-                                pos: *p,
-                                uv: egui::epaint::WHITE_UV,
-                                color: color_at(*p, *alpha),
-                            });
-                        }
-                    }
-                    for k in 0..steps as u32 {
-                        let (ia, ib) = (v0 + k * n, v0 + (k + 1) * n);
-                        for i in 0..n {
-                            let j = (i + 1) % n;
-                            mesh.indices.extend_from_slice(&[ia + i, ib + i, ib + j, ia + i, ib + j, ia + j]);
-                        }
-                    }
+                    append_shadow_rings(&mut mesh, &rings, &shade);
                 }
             }
             if !mesh.vertices.is_empty() {
