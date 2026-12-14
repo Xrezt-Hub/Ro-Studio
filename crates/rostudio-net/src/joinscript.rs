@@ -101,25 +101,36 @@ pub struct NetStackConfig {
     pub cert_hashes: Vec<String>,
 }
 
-/// Percent-decoding for the URL-encoded join-script fields.
+fn decode_hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// Percent-decoding for URL-encoded join-script fields using byte-level hex parsing
+/// so multibyte UTF-8 sequences adjacent to `%` never trigger slice panics.
 pub fn url_decode(s: &str) -> String {
-    let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
-    let mut i = 0;
-    while i < b.len() {
-        if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(hex) = std::str::from_utf8(&b[i + 1..i + 3]) {
-                if let Ok(v) = u8::from_str_radix(hex, 16) {
-                    out.push(v);
-                    i += 3;
-                    continue;
-                }
+    let bytes = s.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' && idx + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                decode_hex_nibble(bytes[idx + 1]),
+                decode_hex_nibble(bytes[idx + 2]),
+            ) {
+                decoded.push((hi << 4) | lo);
+                idx += 3;
+                continue;
             }
         }
-        out.push(b[i]);
-        i += 1;
+        decoded.push(bytes[idx]);
+        idx += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8_lossy(&decoded).into_owned()
 }
 
 impl NetStackConfig {

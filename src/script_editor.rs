@@ -81,161 +81,164 @@ const GLOBALS: &[&str] = &[
 
 use crate::luau_intellisense::{AcContext, AcItem, AcKind};
 
+#[inline]
 fn is_ident_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+#[inline]
 fn is_ident_start(c: char) -> bool {
     c.is_ascii_alphabetic() || c == '_'
 }
 
-/// Scrapes declared local variables, function names, and loop/parameter
-/// identifiers from Luau source text.
+#[inline]
+fn is_valid_luau_ident(word: &str) -> bool {
+    let mut chars = word.chars();
+    chars.next().is_some_and(is_ident_start) && chars.all(is_ident_char)
+}
+
+/// Converts a 0-based character index to a byte offset if `char_idx <= char_len`.
+fn char_to_byte_idx(s: &str, char_idx: usize) -> Option<usize> {
+    if char_idx == 0 {
+        return Some(0);
+    }
+    let mut seen = 0usize;
+    for (byte_idx, _) in s.char_indices() {
+        if seen == char_idx {
+            return Some(byte_idx);
+        }
+        seen += 1;
+    }
+    (seen == char_idx).then_some(s.len())
+}
+
+/// Converts a 0-based character index to a byte offset, clamped to `s.len()`.
+fn char_to_byte_clamped(s: &str, char_idx: usize) -> usize {
+    s.char_indices().nth(char_idx).map_or(s.len(), |(bi, _)| bi)
+}
+
+/// Extracts comma-separated Luau identifier bindings (stripping optional `: Type` suffixes).
+fn collect_typed_bindings(list: &str, emit: &mut impl FnMut(&str)) {
+    for entry in list.split(',') {
+        let ident = entry.split(':').next().unwrap_or("").trim();
+        if is_valid_luau_ident(ident) {
+            emit(ident);
+        }
+    }
+}
+
+/// Extracts parameter names from the text immediately following an opening `(`.
+fn collect_paren_params(after_open: &str, emit: &mut impl FnMut(&str)) {
+    if let Some(close_idx) = after_open.find(')') {
+        collect_typed_bindings(&after_open[..close_idx], emit);
+    }
+}
+
+/// Scans `code` for any anonymous `function(...)` or `function (...)` callbacks
+/// and collects their parameter names.
+fn collect_anonymous_fn_params(mut code: &str, emit: &mut impl FnMut(&str)) {
+    while let Some(pos) = code.find("function") {
+        let after_kw = &code[pos + "function".len()..];
+        let trimmed = after_kw.trim_start_matches([' ', '\t']);
+        if let Some(after_paren) = trimmed.strip_prefix('(') {
+            collect_paren_params(after_paren, emit);
+        }
+        code = after_kw;
+    }
+}
+
+/// Collects locally declared variables, functions, loop counters, and callback
+/// parameters from Luau source text for dynamic autocomplete suggestions.
 fn scrape_dynamic_identifiers(src: &str) -> Vec<String> {
-    let mut found = Vec::new();
+    let mut names = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut push = |name: &str| {
-        if name.len() >= 2
-            && !KEYWORDS.contains(&name)
-            && !GLOBALS.contains(&name)
-            && seen.insert(name.to_string())
+    let mut emit = |ident: &str| {
+        if ident.len() >= 2
+            && !KEYWORDS.contains(&ident)
+            && !GLOBALS.contains(&ident)
+            && seen.insert(ident.to_owned())
         {
-            found.push(name.to_string());
+            names.push(ident.to_owned());
         }
     };
 
+    const FN_PREFIXES: &[&str] = &["export function ", "local function ", "function "];
+    const COND_BIND_PREFIXES: &[&str] = &[
+        "if local ",
+        "if const ",
+        "elseif local ",
+        "elseif const ",
+        "while local ",
+        "while const ",
+    ];
+    const DECL_PREFIXES: &[&str] = &["export local ", "export const ", "local ", "const "];
+
     for raw_line in src.lines() {
-        let line = strip_line_comment(raw_line).trim();
-        if line.is_empty() {
+        let code = strip_line_comment(raw_line).trim();
+        if code.is_empty() {
             continue;
         }
-        // `export function foo(a, b)`, `local function foo(a, b)`, `function foo(a, b)`, `function Mod:Bar(a)`
-        if let Some(rest) = line
-            .strip_prefix("export function ")
-            .or_else(|| line.strip_prefix("local function "))
-            .or_else(|| line.strip_prefix("function "))
-        {
+
+        if let Some(rest) = FN_PREFIXES.iter().find_map(|p| code.strip_prefix(p)) {
             let rest = rest.trim_start();
-            let name_end = rest
-                .find(|c: char| !is_ident_char(c) && c != '.' && c != ':')
-                .unwrap_or(rest.len());
-            let full = &rest[..name_end];
-            // Record the final identifier segment (and the base if plain).
-            for seg in full.split(|c| c == '.' || c == ':') {
-                if seg.chars().next().is_some_and(is_ident_start) {
-                    push(seg);
+            let (name_part, param_part) = match rest.find('(') {
+                Some(open) => (&rest[..open], Some(&rest[open + 1..])),
+                None => (rest, None),
+            };
+            let qualified = name_part.trim();
+            for segment in qualified.split(['.', ':']) {
+                let seg = segment.trim();
+                if is_valid_luau_ident(seg) {
+                    emit(seg);
                 }
             }
-            if let Some(open) = rest.find('(') {
-                if let Some(close) = rest[open + 1..].find(')') {
-                    let params = &rest[open + 1..open + 1 + close];
-                    for p in params.split(',') {
-                        let p = p.split(':').next().unwrap_or("").trim();
-                        if p.chars().next().is_some_and(is_ident_start)
-                            && p.chars().all(is_ident_char)
-                        {
-                            push(p);
-                        }
-                    }
-                }
+            if let Some(params) = param_part {
+                collect_paren_params(params, &mut emit);
             }
             continue;
         }
-        // `if local x = ... then`, `elseif local x = ... then`, `if const x = ... then`,
-        // `elseif const x = ... then`, `while local x = ... do`, `while const x = ... do`
-        if let Some(rest) = line
-            .strip_prefix("if local ")
-            .or_else(|| line.strip_prefix("if const "))
-            .or_else(|| line.strip_prefix("elseif local "))
-            .or_else(|| line.strip_prefix("elseif const "))
-            .or_else(|| line.strip_prefix("while local "))
-            .or_else(|| line.strip_prefix("while const "))
-        {
+
+        if let Some(rest) = COND_BIND_PREFIXES.iter().find_map(|p| code.strip_prefix(p)) {
             let lhs = rest.split('=').next().unwrap_or(rest);
-            for var in lhs.split(',') {
-                let name = var.split(':').next().unwrap_or("").trim();
-                if name.chars().next().is_some_and(is_ident_start)
-                    && name.chars().all(is_ident_char)
-                {
-                    push(name);
-                }
-            }
+            collect_typed_bindings(lhs, &mut emit);
             continue;
         }
-        // `export local a = ...`, `export const A = ...`, `local a, b = ...`, `const a, b = ...`
-        if let Some(rest) = line
-            .strip_prefix("export local ")
-            .or_else(|| line.strip_prefix("export const "))
-            .or_else(|| line.strip_prefix("local "))
-            .or_else(|| line.strip_prefix("const "))
-        {
-            let lhs = rest.split('=').next().unwrap_or(rest);
-            for var in lhs.split(',') {
-                let name = var.split(':').next().unwrap_or("").trim();
-                if name.chars().next().is_some_and(is_ident_start)
-                    && name.chars().all(is_ident_char)
-                {
-                    push(name);
-                }
-            }
-            // Also scrape inline `if local x = ... then` / `if const x = ... then` expressions on RHS.
-            if let Some((_, rhs)) = rest.split_once('=') {
-                let rhs = rhs.trim();
-                if let Some(cond_rest) = rhs
+
+        if let Some(rest) = DECL_PREFIXES.iter().find_map(|p| code.strip_prefix(p)) {
+            let (lhs, rhs) = match rest.split_once('=') {
+                Some((l, r)) => (l, Some(r.trim())),
+                None => (rest, None),
+            };
+            collect_typed_bindings(lhs, &mut emit);
+            if let Some(rhs_code) = rhs {
+                if let Some(inner) = rhs_code
                     .strip_prefix("if local ")
-                    .or_else(|| rhs.strip_prefix("if const "))
+                    .or_else(|| rhs_code.strip_prefix("if const "))
                 {
-                    let inner_lhs = cond_rest.split('=').next().unwrap_or(cond_rest);
-                    for var in inner_lhs.split(',') {
-                        let name = var.split(':').next().unwrap_or("").trim();
-                        if name.chars().next().is_some_and(is_ident_start)
-                            && name.chars().all(is_ident_char)
-                        {
-                            push(name);
-                        }
-                    }
+                    let inner_lhs = inner.split('=').next().unwrap_or(inner);
+                    collect_typed_bindings(inner_lhs, &mut emit);
                 }
+                collect_anonymous_fn_params(rhs_code, &mut emit);
             }
             continue;
         }
-        // Anonymous `function(a, b)` callbacks (e.g. `:Connect(function(player, id)`)
-        if let Some(fn_pos) = line.find("function(").or_else(|| line.find("function (")) {
-            let after_fn = &line[fn_pos..];
-            if let Some(open) = after_fn.find('(') {
-                if let Some(close) = after_fn[open + 1..].find(')') {
-                    let params = &after_fn[open + 1..open + 1 + close];
-                    for p in params.split(',') {
-                        let p = p.split(':').next().unwrap_or("").trim();
-                        if p.chars().next().is_some_and(is_ident_start)
-                            && p.chars().all(is_ident_char)
-                        {
-                            push(p);
-                        }
-                    }
-                }
-            }
-        }
-        // `for i, v in ...` or `for i = 1, 10 do`
-        if let Some(rest) = line.strip_prefix("for ") {
-            let lhs = rest
+
+        if let Some(rest) = code.strip_prefix("for ") {
+            let vars = rest
                 .split(" in ")
                 .next()
                 .and_then(|s| s.split('=').next())
                 .unwrap_or("");
-            for var in lhs.split(',') {
-                let name = var.split(':').next().unwrap_or("").trim();
-                if name.chars().next().is_some_and(is_ident_start)
-                    && name.chars().all(is_ident_char)
-                {
-                    push(name);
-                }
-            }
+            collect_typed_bindings(vars, &mut emit);
         }
+
+        collect_anonymous_fn_params(code, &mut emit);
     }
-    found
+
+    names
 }
 
-/// Builds ranked 1:1 Roblox Studio Luau IntelliSense completions for `src` at `cursor`.
+/// Builds ranked Luau IntelliSense completions for `src` at character offset `cursor`.
 fn build_completions_with_doc(
     src: &str,
     cursor: usize,
@@ -243,14 +246,14 @@ fn build_completions_with_doc(
     script_ref: Option<Ref>,
     plugin_items: &[(String, String)],
 ) -> Option<(AcContext, Vec<AcItem>)> {
-    let dynamic = scrape_dynamic_identifiers(src);
+    let dynamic_idents = scrape_dynamic_identifiers(src);
     crate::luau_intellisense::build_completions(
         src,
         cursor,
         doc,
         script_ref,
         plugin_items,
-        &dynamic,
+        &dynamic_idents,
     )
 }
 
@@ -265,347 +268,362 @@ fn build_completions(
 
 // ------------------------------------------------------------------ auto-closing & smart blocks
 
-/// Strips a trailing single-line `-- ...` comment outside of string literals.
+const DELIM_PAIRS: &[(char, char)] = &[
+    ('(', ')'),
+    ('[', ']'),
+    ('{', '}'),
+    ('"', '"'),
+    ('\'', '\''),
+];
+
+/// Returns the portion of `line` before any single-line `--` comment outside string literals.
 fn strip_line_comment(line: &str) -> &str {
+    enum Quote {
+        None,
+        Active(u8),
+    }
+
     let bytes = line.as_bytes();
-    let mut i = 0;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' {
-                i += 2;
-                continue;
+    let mut state = Quote::None;
+    let mut idx = 0usize;
+    while idx < bytes.len() {
+        let b = bytes[idx];
+        match state {
+            Quote::Active(delim) => {
+                if b == b'\\' {
+                    idx += 2;
+                    continue;
+                }
+                if b == delim {
+                    state = Quote::None;
+                }
+                idx += 1;
             }
-            if b == q {
-                quote = None;
+            Quote::None => {
+                if matches!(b, b'"' | b'\'' | b'`') {
+                    state = Quote::Active(b);
+                    idx += 1;
+                } else if b == b'-' && bytes.get(idx + 1) == Some(&b'-') {
+                    return &line[..idx];
+                } else {
+                    idx += 1;
+                }
             }
-            i += 1;
-            continue;
         }
-        if b == b'"' || b == b'\'' || b == b'`' {
-            quote = Some(b);
-            i += 1;
-            continue;
-        }
-        if b == b'-' && bytes.get(i + 1) == Some(&b'-') {
-            return &line[..i];
-        }
-        i += 1;
     }
     line
 }
 
-fn ends_with_keyword(s: &str, kw: &str) -> bool {
-    if !s.ends_with(kw) {
-        return false;
+fn starts_with_keyword(s: &str, kw: &str) -> bool {
+    match s.strip_prefix(kw) {
+        Some(rest) => rest.chars().next().is_none_or(|c| !is_ident_char(c)),
+        None => false,
     }
-    let prefix_len = s.len() - kw.len();
-    if prefix_len == 0 {
-        return true;
-    }
-    s[..prefix_len]
-        .chars()
-        .next_back()
-        .is_none_or(|c| !is_ident_char(c))
 }
 
-/// Checks if `line` (a single line before Enter) opens a Luau block and returns
-/// the corresponding closing keyword (`"end"` or `"until "`).
+fn ends_with_keyword(s: &str, kw: &str) -> bool {
+    match s.strip_suffix(kw) {
+        Some(prefix) => prefix.chars().next_back().is_none_or(|c| !is_ident_char(c)),
+        None => false,
+    }
+}
+
+/// Determines whether `raw_line` opens a new Luau block and returns its expected closer.
 fn line_block_closer(raw_line: &str) -> Option<&'static str> {
-    let trimmed = strip_line_comment(raw_line).trim();
-    if trimmed.is_empty() {
+    let code = strip_line_comment(raw_line).trim();
+    if code.is_empty() || starts_with_keyword(code, "elseif") {
         return None;
     }
-    // `elseif ... then` continues an existing `if` block; do not insert another `end`.
-    if trimmed.starts_with("elseif")
-        && trimmed
-            .as_bytes()
-            .get(6)
-            .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-    {
-        return None;
-    }
-    if ends_with_keyword(trimmed, "repeat") {
+    if ends_with_keyword(code, "repeat") {
         return Some("until ");
     }
-    if ends_with_keyword(trimmed, "then") || ends_with_keyword(trimmed, "do") {
+    if ends_with_keyword(code, "then") || ends_with_keyword(code, "do") {
         return Some("end");
     }
-    // Function header ending with `)` (or return type annotation like `): number`) without `end` on the same line.
-    if !ends_with_keyword(trimmed, "end") {
-        let tokens = tokenize(trimmed);
-        let has_fn = tokens
-            .iter()
-            .any(|(r, t)| *t == Tok::Keyword && &trimmed[r.clone()] == "function");
-        let has_end = tokens
-            .iter()
-            .any(|(r, t)| *t == Tok::Keyword && &trimmed[r.clone()] == "end");
-        if has_fn && !has_end && trimmed.contains('(') && trimmed.contains(')') {
+    if !ends_with_keyword(code, "end") && code.contains('(') && code.contains(')') {
+        let mut saw_function = false;
+        let mut saw_end = false;
+        for (span, kind) in tokenize(code) {
+            if kind == Tok::Keyword {
+                match &code[span] {
+                    "function" => saw_function = true,
+                    "end" => saw_end = true,
+                    _ => {}
+                }
+            }
+        }
+        if saw_function && !saw_end {
             return Some("end");
         }
     }
     None
 }
 
-/// Computes `(end_balance, repeat_balance)` across the whole Luau script.
-/// Positive means there are more unclosed openers than closers.
+/// Computes net unclosed `(end_blocks, repeat_blocks)` across `src`.
+/// Positive values indicate more block openers than closers.
 fn block_balance(src: &str) -> (isize, isize) {
-    let mut end_bal: isize = 0;
-    let mut repeat_bal: isize = 0;
-    let mut prev_sig: Option<(Tok, &str)> = None;
-    for (range, tok) in tokenize(src) {
-        let text = &src[range];
-        if tok == Tok::Comment || (tok == Tok::Plain && text.trim().is_empty()) {
+    let mut end_delta: isize = 0;
+    let mut repeat_delta: isize = 0;
+    let mut last_sig: Option<(Tok, &str)> = None;
+
+    for (span, kind) in tokenize(src) {
+        let lexeme = &src[span];
+        if kind == Tok::Comment || (kind == Tok::Plain && lexeme.trim().is_empty()) {
             continue;
         }
-        if tok == Tok::Keyword {
-            match text {
-                // In Luau: `if ... then`, `for ... do`, `while ... do`, bare `do`,
-                // and `function ...` each close with `end`. Counting `do` covers
-                // `for`, `while`, and bare `do` without double-counting.
-                // Skip `if` expressions (preceded by `=`, `(`, `,`, `{`, `return`, `and`, `or`, `not`, etc.).
+        if kind == Tok::Keyword {
+            match lexeme {
                 "if" => {
-                    let is_if_expr = matches!(
-                        prev_sig,
+                    let expr_context = matches!(
+                        last_sig,
                         Some((Tok::Op, "=" | "(" | "," | "{" | "[" | "+" | "-" | "*" | "/" | ".."))
                             | Some((Tok::Keyword, "return" | "and" | "or" | "not"))
                     );
-                    if !is_if_expr {
-                        end_bal += 1;
+                    if !expr_context {
+                        end_delta += 1;
                     }
                 }
-                "do" | "function" => end_bal += 1,
-                "end" => end_bal -= 1,
-                "repeat" => repeat_bal += 1,
-                "until" => repeat_bal -= 1,
+                "do" | "function" => end_delta += 1,
+                "end" => end_delta -= 1,
+                "repeat" => repeat_delta += 1,
+                "until" => repeat_delta -= 1,
                 _ => {}
             }
         }
-        prev_sig = Some((tok, text));
+        last_sig = Some((kind, lexeme));
     }
-    (end_bal, repeat_bal)
+
+    (end_delta, repeat_delta)
 }
 
 fn matching_closer(open: char) -> Option<char> {
-    match open {
-        '(' => Some(')'),
-        '[' => Some(']'),
-        '{' => Some('}'),
-        '"' => Some('"'),
-        '\'' => Some('\''),
-        _ => None,
-    }
+    DELIM_PAIRS
+        .iter()
+        .find_map(|&(o, c)| (o == open).then_some(c))
 }
 
 fn is_closing_pair_char(c: char) -> bool {
-    matches!(c, ')' | ']' | '}' | '"' | '\'')
+    DELIM_PAIRS.iter().any(|&(_, close)| close == c)
 }
 
-/// Checks if `raw_line` continues an existing block and should indent the next
-/// line without inserting a new closing keyword (`else`, `elseif ... then`).
+/// Returns true when `raw_line` continues an existing block (`else`, `elseif ... then`)
+/// and should indent the next line one level deeper without adding a closing keyword.
 fn line_opens_indent(raw_line: &str) -> bool {
-    let trimmed = strip_line_comment(raw_line).trim();
-    if trimmed.is_empty() {
+    let code = strip_line_comment(raw_line).trim();
+    if code.is_empty() {
         return false;
     }
-    if ends_with_keyword(trimmed, "else") {
-        return true;
-    }
-    if trimmed.starts_with("elseif")
-        && trimmed
-            .as_bytes()
-            .get(6)
-            .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-        && ends_with_keyword(trimmed, "then")
-    {
-        return true;
-    }
-    false
+    ends_with_keyword(code, "else")
+        || (starts_with_keyword(code, "elseif") && ends_with_keyword(code, "then"))
+}
+
+fn insert_at_byte(
+    text: &str,
+    byte_pos: usize,
+    cursor_chars: usize,
+    insertion: &str,
+    cursor_advance_chars: usize,
+) -> (String, usize) {
+    let mut out = String::with_capacity(text.len() + insertion.len());
+    out.push_str(&text[..byte_pos]);
+    out.push_str(insertion);
+    out.push_str(&text[byte_pos..]);
+    (out, cursor_chars + cursor_advance_chars)
 }
 
 /// Applies smart newline auto-indentation and Luau block/bracket auto-closing
-/// when a manual newline (`\n`) was just inserted ending at `new_cursor`.
+/// after a manual newline (`\n`) ending at `new_cursor`.
 ///
-/// Works for both single-char desktop `Key::Enter` and Android IME commits
-/// (e.g. composing word + `\n` or replacing a selection with `\n` in one frame)
-/// while rejecting multi-line pastes and backspaces.
+/// Supports both single-char desktop Enter and multi-char Android IME commits
+/// while ignoring multi-line pastes and backspaces.
 fn apply_newline_auto_indent(
     prev_text: &str,
     new_text: &str,
     new_cursor: usize,
 ) -> Option<(String, usize)> {
-    let prev_chars: Vec<char> = prev_text.chars().collect();
-    let mut new_chars: Vec<char> = new_text.chars().collect();
-
-    if new_cursor == 0 || new_cursor > new_chars.len() || new_chars[new_cursor - 1] != '\n' {
+    if new_cursor == 0 {
+        return None;
+    }
+    let cursor_byte = char_to_byte_idx(new_text, new_cursor)?;
+    if cursor_byte == 0 || new_text.as_bytes()[cursor_byte - 1] != b'\n' {
         return None;
     }
 
-    // Verify that the suffix after `new_cursor` is unchanged and that the edit
-    // inserted a short single-newline chunk ending right at `new_cursor`.
-    let tail_len = new_chars.len() - new_cursor;
-    if prev_chars.len() < tail_len
-        || prev_chars[prev_chars.len() - tail_len..] != new_chars[new_cursor..]
-    {
+    // Confirm the suffix after the cursor is identical and identify the inserted chunk.
+    let tail = &new_text[cursor_byte..];
+    let prev_head = prev_text.strip_suffix(tail)?;
+    let new_head = &new_text[..cursor_byte];
+    let common_bytes = prev_head
+        .char_indices()
+        .zip(new_head.char_indices())
+        .take_while(|((_, a), (_, b))| a == b)
+        .last()
+        .map_or(0, |((bi, ch), _)| bi + ch.len_utf8());
+
+    let inserted = &new_head[common_bytes..];
+    if inserted.is_empty() {
         return None;
     }
-    let max_prefix = new_cursor.min(prev_chars.len() - tail_len);
-    let prefix = prev_chars
-        .iter()
-        .zip(new_chars.iter())
-        .take(max_prefix)
-        .take_while(|(a, b)| a == b)
+    if inserted.chars().count() > 32 || inserted[..inserted.len() - 1].contains('\n') {
+        return None;
+    }
+
+    let line_end_byte = cursor_byte - 1;
+    let line_start_byte = new_text[..line_end_byte]
+        .rfind('\n')
+        .map_or(0, |pos| pos + 1);
+    let prev_line = &new_text[line_start_byte..line_end_byte];
+    let indent_len = prev_line
+        .bytes()
+        .take_while(|&b| b == b' ' || b == b'\t')
         .count();
-    if prefix >= new_cursor {
-        // Nothing new was inserted before `new_cursor` (e.g. Backspace landed after `\n`).
-        return None;
-    }
-    let inserted = &new_chars[prefix..new_cursor];
-    // Reject multi-line pastes or large single-line pastes ending in `\n`.
-    if inserted.len() > 32 || inserted[..inserted.len() - 1].contains(&'\n') {
-        return None;
-    }
+    let base_indent = &prev_line[..indent_len];
+    let step = if base_indent.contains('\t') { "\t" } else { "    " };
+    let deeper_indent = format!("{base_indent}{step}");
+    let deeper_chars = deeper_indent.chars().count();
+    let next_ch = tail.chars().next();
 
-    let line_end = new_cursor - 1;
-    let mut line_start = line_end;
-    while line_start > 0 && new_chars[line_start - 1] != '\n' {
-        line_start -= 1;
-    }
-    let prev_line: String = new_chars[line_start..line_end].iter().collect();
-    let parent_indent: String = prev_line
-        .chars()
-        .take_while(|c| *c == ' ' || *c == '\t')
-        .collect();
-    let indent_unit = if parent_indent.contains('\t') { "\t" } else { "    " };
-    let middle_indent = format!("{parent_indent}{indent_unit}");
-    let next_ch = new_chars.get(new_cursor).copied();
-
-    // 1. Opening bracket (`{`, `(`, `[`): split pair if closing bracket is right after cursor,
-    //    otherwise indent the new line one level deeper.
-    let last_code_char = strip_line_comment(&prev_line).trim_end().chars().last();
-    if let Some(open @ ('{' | '(' | '[')) = last_code_char {
+    // 1. Opening bracket at end of previous line (`{`, `(`, `[`).
+    if let Some(open @ ('{' | '(' | '[')) =
+        strip_line_comment(prev_line).trim_end().chars().next_back()
+    {
         if next_ch == matching_closer(open) {
-            let insert_str = format!("{middle_indent}\n{parent_indent}");
-            let cursor_offset = middle_indent.chars().count();
-            let insert_chars: Vec<char> = insert_str.chars().collect();
-            new_chars.splice(new_cursor..new_cursor, insert_chars);
-            return Some((new_chars.into_iter().collect(), new_cursor + cursor_offset));
+            let snippet = format!("{deeper_indent}\n{base_indent}");
+            return Some(insert_at_byte(new_text, cursor_byte, new_cursor, &snippet, deeper_chars));
         }
-        let cursor_offset = middle_indent.chars().count();
-        let insert_chars: Vec<char> = middle_indent.chars().collect();
-        new_chars.splice(new_cursor..new_cursor, insert_chars);
-        return Some((new_chars.into_iter().collect(), new_cursor + cursor_offset));
+        return Some(insert_at_byte(
+            new_text,
+            cursor_byte,
+            new_cursor,
+            &deeper_indent,
+            deeper_chars,
+        ));
     }
 
-    // 2. Luau block opener (`then`, `do`, `function(...)`, `repeat`):
-    //    insert closer + indent when unbalanced, or indent one level deeper when already balanced.
-    if let Some(closer) = line_block_closer(&prev_line) {
+    // 2. Luau block opener (`then`, `do`, `function(...)`, `repeat`).
+    if let Some(closer) = line_block_closer(prev_line) {
         let (end_bal, repeat_bal) = block_balance(new_text);
-        let unbalanced = match closer {
-            "until " => repeat_bal > 0,
-            _ => end_bal > 0,
+        let needs_closer = if closer == "until " {
+            repeat_bal > 0
+        } else {
+            end_bal > 0
         };
-        let cursor_offset = middle_indent.chars().count();
-        if unbalanced {
-            let insert_str = format!("{middle_indent}\n{parent_indent}{closer}");
-            let insert_chars: Vec<char> = insert_str.chars().collect();
-            new_chars.splice(new_cursor..new_cursor, insert_chars);
-            return Some((new_chars.into_iter().collect(), new_cursor + cursor_offset));
+        if needs_closer {
+            let snippet = format!("{deeper_indent}\n{base_indent}{closer}");
+            return Some(insert_at_byte(new_text, cursor_byte, new_cursor, &snippet, deeper_chars));
         }
-        let insert_chars: Vec<char> = middle_indent.chars().collect();
-        new_chars.splice(new_cursor..new_cursor, insert_chars);
-        return Some((new_chars.into_iter().collect(), new_cursor + cursor_offset));
+        return Some(insert_at_byte(
+            new_text,
+            cursor_byte,
+            new_cursor,
+            &deeper_indent,
+            deeper_chars,
+        ));
     }
 
-    // 3. Block continuation opener (`else`, `elseif ... then`): indent one level deeper.
-    if line_opens_indent(&prev_line) {
-        let cursor_offset = middle_indent.chars().count();
-        let insert_chars: Vec<char> = middle_indent.chars().collect();
-        new_chars.splice(new_cursor..new_cursor, insert_chars);
-        return Some((new_chars.into_iter().collect(), new_cursor + cursor_offset));
+    // 3. Block continuation (`else`, `elseif ... then`).
+    if line_opens_indent(prev_line) {
+        return Some(insert_at_byte(
+            new_text,
+            cursor_byte,
+            new_cursor,
+            &deeper_indent,
+            deeper_chars,
+        ));
     }
 
-    // 4. Preserve parent indentation on normal Enter if indented.
-    if !parent_indent.is_empty() {
-        let indent_chars: Vec<char> = parent_indent.chars().collect();
-        let len = indent_chars.len();
-        new_chars.splice(new_cursor..new_cursor, indent_chars);
-        return Some((new_chars.into_iter().collect(), new_cursor + len));
+    // 4. Preserve existing indentation on regular Enter.
+    if !base_indent.is_empty() {
+        let base_chars = base_indent.chars().count();
+        return Some(insert_at_byte(
+            new_text,
+            cursor_byte,
+            new_cursor,
+            base_indent,
+            base_chars,
+        ));
     }
 
     None
 }
 
-/// Applies auto-closing brackets/quotes, smart skip-over, smart backspace on
-/// empty pairs, and smart Luau block auto-close / auto-indent on Enter by
-/// diffing the text before and after a single `TextEdit` frame.
-///
-/// Returns `Some((updated_text, new_cursor_char_index))` if a transform applied.
+/// Applies auto-closing pairs, closing-delimiter skip-over, empty-pair backspace,
+/// and smart Luau newline auto-indent/block-close by comparing pre- and post-edit state.
 fn apply_auto_edit(
     prev_text: &str,
     prev_cursor: usize,
     new_text: &str,
     new_cursor: usize,
 ) -> Option<(String, usize)> {
-    let prev_chars: Vec<char> = prev_text.chars().collect();
-    let mut new_chars: Vec<char> = new_text.chars().collect();
+    let prev_len = prev_text.chars().count();
+    let new_len = new_text.chars().count();
 
-    // Case 1: Single character inserted at `prev_cursor` (`new_cursor == prev_cursor + 1`).
-    if new_chars.len() == prev_chars.len() + 1 && new_cursor == prev_cursor + 1 && new_cursor >= 1 {
-        let ch = new_chars[new_cursor - 1];
-        let next_ch = new_chars.get(new_cursor).copied();
-        let prev_ch = if new_cursor >= 2 {
-            Some(new_chars[new_cursor - 2])
-        } else {
-            None
-        };
+    // Case 1: Single character inserted right at `prev_cursor`.
+    if new_len == prev_len + 1 && new_cursor == prev_cursor + 1 && new_cursor >= 1 {
+        let cur_byte = char_to_byte_idx(new_text, new_cursor)?;
+        let before_cur = &new_text[..cur_byte];
+        let after_cur = &new_text[cur_byte..];
+        let typed_ch = before_cur.chars().next_back()?;
+        let typed_start = cur_byte - typed_ch.len_utf8();
+        let prev_ch = new_text[..typed_start].chars().next_back();
+        let next_ch = after_cur.chars().next();
 
-        // 1a. Smart skip-over: typing a closing char right before an identical closing char.
-        if is_closing_pair_char(ch) && next_ch == Some(ch) {
-            // For quotes, avoid skipping if escaped (`\"`).
-            if !(matches!(ch, '"' | '\'') && prev_ch == Some('\\')) {
-                new_chars.remove(new_cursor - 1);
-                return Some((new_chars.into_iter().collect(), new_cursor));
+        // 1a. Skip over an existing identical closing delimiter.
+        if is_closing_pair_char(typed_ch) && next_ch == Some(typed_ch) {
+            let escaped_quote = matches!(typed_ch, '"' | '\'') && prev_ch == Some('\\');
+            if !escaped_quote {
+                let mut out = String::with_capacity(new_text.len() - typed_ch.len_utf8());
+                out.push_str(&new_text[..typed_start]);
+                out.push_str(after_cur);
+                return Some((out, new_cursor));
             }
         }
 
-        // 1b. Auto-closing opening bracket or quote.
-        if let Some(close) = matching_closer(ch) {
-            let is_quote = matches!(ch, '"' | '\'');
-            let skip_quote = is_quote
-                && (prev_ch.is_some_and(|c| c == '\\' || is_ident_char(c))
-                    || next_ch.is_some_and(is_ident_char));
-            let skip_bracket = !is_quote && next_ch.is_some_and(is_ident_char);
-            if !skip_quote && !skip_bracket {
-                new_chars.insert(new_cursor, close);
-                return Some((new_chars.into_iter().collect(), new_cursor));
+        // 1b. Auto-close opening delimiter or quote.
+        if let Some(closer) = matching_closer(typed_ch) {
+            let is_quote = matches!(typed_ch, '"' | '\'');
+            let suppress = if is_quote {
+                prev_ch.is_some_and(|c| c == '\\' || is_ident_char(c))
+                    || next_ch.is_some_and(is_ident_char)
+            } else {
+                next_ch.is_some_and(is_ident_char)
+            };
+            if !suppress {
+                let mut buf = [0u8; 4];
+                let closer_str = closer.encode_utf8(&mut buf);
+                return Some(insert_at_byte(new_text, cur_byte, new_cursor, closer_str, 0));
             }
         }
 
-        // 1c. Smart Luau block auto-close & auto-indent on Enter (`\n`).
-        if ch == '\n' {
+        // 1c. Enter key newline auto-indent & block closing.
+        if typed_ch == '\n' {
             return apply_newline_auto_indent(prev_text, new_text, new_cursor);
         }
     }
 
-    // Case 2: Smart backspace deleting an empty pair `()`, `[]`, `{}`, `""`, `''`.
-    if new_chars.len() + 1 == prev_chars.len()
-        && prev_cursor == new_cursor + 1
-        && new_cursor < prev_chars.len()
-    {
-        let deleted = prev_chars[new_cursor];
-        if let Some(expected_close) = matching_closer(deleted) {
-            if new_chars.get(new_cursor).copied() == Some(expected_close) {
-                new_chars.remove(new_cursor);
-                return Some((new_chars.into_iter().collect(), new_cursor));
+    // Case 2: Single backspace deleting the opening char of an empty delimiter pair.
+    if new_len + 1 == prev_len && prev_cursor == new_cursor + 1 && new_cursor < prev_len {
+        let prev_del_byte = char_to_byte_idx(prev_text, new_cursor)?;
+        let deleted_ch = prev_text[prev_del_byte..].chars().next()?;
+        if let Some(expected_closer) = matching_closer(deleted_ch) {
+            let new_cur_byte = char_to_byte_idx(new_text, new_cursor)?;
+            if new_text[new_cur_byte..].chars().next() == Some(expected_closer) {
+                let closer_len = expected_closer.len_utf8();
+                let mut out = String::with_capacity(new_text.len() - closer_len);
+                out.push_str(&new_text[..new_cur_byte]);
+                out.push_str(&new_text[new_cur_byte + closer_len..]);
+                return Some((out, new_cursor));
             }
         }
     }
 
-    // Case 3: Multi-character / Android IME commit ending with a single newline (`\n`).
-    if new_cursor >= 1 && new_chars.get(new_cursor - 1) == Some(&'\n') {
-        return apply_newline_auto_indent(prev_text, new_text, new_cursor);
+    // Case 3: Multi-char or Android IME commit ending with `\n`.
+    if new_cursor >= 1 {
+        if let Some(cur_byte) = char_to_byte_idx(new_text, new_cursor) {
+            if cur_byte > 0 && new_text.as_bytes()[cur_byte - 1] == b'\n' {
+                return apply_newline_auto_indent(prev_text, new_text, new_cursor);
+            }
+        }
     }
 
     None
@@ -628,11 +646,68 @@ enum Tok {
 }
 
 const LUAU_TYPE_NAMES: &[&str] = &[
-    "number", "string", "boolean", "table", "any", "unknown", "never", "thread", "buffer",
-    "Vector3", "Vector2", "CFrame", "Color3", "UDim2", "UDim", "Instance", "BasePart",
-    "Model", "Player", "Script", "LocalScript", "ModuleScript", "EnumItem",
-    "RBXScriptSignal", "RBXScriptConnection",
+    // Primitive & built-in Luau types
+    "number",
+    "string",
+    "boolean",
+    "table",
+    "any",
+    "unknown",
+    "never",
+    "thread",
+    "buffer",
+    // Core Roblox engine types
+    "Vector3",
+    "Vector2",
+    "CFrame",
+    "Color3",
+    "UDim2",
+    "UDim",
+    "Instance",
+    "BasePart",
+    "Model",
+    "Player",
+    "Script",
+    "LocalScript",
+    "ModuleScript",
+    "EnumItem",
+    "RBXScriptSignal",
+    "RBXScriptConnection",
 ];
+
+fn is_luau_directive(comment_body: &str) -> bool {
+    let Some(after_bang) = comment_body.strip_prefix('!') else {
+        return false;
+    };
+    let head = after_bang
+        .trim_start()
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    matches!(
+        head,
+        "strict" | "nonstrict" | "nocheck" | "native" | "nolint" | "optimize"
+    )
+}
+
+fn is_contextual_export(after_word: &str) -> bool {
+    let rest = after_word.trim_start_matches([' ', '\t']);
+    let end = rest
+        .find(|c: char| !is_ident_char(c))
+        .unwrap_or(rest.len());
+    matches!(&rest[..end], "local" | "const" | "function" | "type")
+}
+
+fn is_type_annotation_position(before_word: &str, after_word: &str) -> bool {
+    let prev = before_word.trim_end_matches([' ', '\t']);
+    let next = after_word.trim_start_matches([' ', '\t']);
+    let after_type_sep = prev.ends_with(':')
+        || prev.ends_with("->")
+        || prev.ends_with('|')
+        || prev.ends_with('&');
+    let looks_like_value_use = next.starts_with('(') || next.starts_with('.');
+    after_type_sep && !looks_like_value_use
+}
 
 /// Splits Luau source into coloured spans (byte ranges).
 fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
@@ -665,25 +740,18 @@ fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
         let c = b[i];
         let start = i;
         if c == b'-' && b.get(i + 1) == Some(&b'-') {
-            let is_long = long_bracket(i + 2);
-            i = is_long
+            let long_end = long_bracket(i + 2);
+            i = long_end
                 .unwrap_or_else(|| src[i..].find('\n').map(|p| i + p).unwrap_or(src.len()));
-            let is_directive = is_long.is_none()
-                && b.get(start + 2) == Some(&b'!')
-                && {
-                    let dir_word = src[start + 3..i]
-                        .trim_start()
-                        .split_whitespace()
-                        .next()
-                        .unwrap_or("");
-                    matches!(
-                        dir_word,
-                        "strict" | "nonstrict" | "nocheck" | "native" | "nolint" | "optimize"
-                    )
-                };
-            out.push((start..i, if is_directive { Tok::Directive } else { Tok::Comment }));
+            let tok = if long_end.is_none() && is_luau_directive(&src[start + 2..i]) {
+                Tok::Directive
+            } else {
+                Tok::Comment
+            };
+            out.push((start..i, tok));
         } else if c == b'@'
-            && b.get(i + 1).is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
+            && b.get(i + 1)
+                .is_some_and(|ch| ch.is_ascii_alphabetic() || *ch == b'_')
         {
             i += 1;
             while i < b.len() && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
@@ -712,27 +780,15 @@ fn tokenize(src: &str) -> Vec<(std::ops::Range<usize>, Tok)> {
                 i += 1;
             }
             let word = &src[start..i];
-            let after_dot = start > 0 && (b[start - 1] == b'.' || b[start - 1] == b':');
-            let is_export_kw = word == "export" && !after_dot && {
-                let rest = src[i..].trim_start_matches([' ', '\t']);
-                let next_end = rest
-                    .find(|c: char| !is_ident_char(c))
-                    .unwrap_or(rest.len());
-                matches!(&rest[..next_end], "local" | "const" | "function" | "type")
-            };
-            let is_type_pos = !after_dot && LUAU_TYPE_NAMES.contains(&word) && {
-                let before = src[..start].trim_end_matches([' ', '\t']);
-                let after = src[i..].trim_start_matches([' ', '\t']);
-                let preceded_by_type_op = before.ends_with(':')
-                    || before.ends_with("->")
-                    || before.ends_with('|')
-                    || before.ends_with('&');
-                let followed_by_call = after.starts_with('(') || after.starts_with('.');
-                preceded_by_type_op && !followed_by_call
-            };
-            let t = if KEYWORDS.contains(&word) || is_export_kw {
+            let after_dot = start > 0 && matches!(b[start - 1], b'.' | b':');
+            let t = if KEYWORDS.contains(&word)
+                || (word == "export" && !after_dot && is_contextual_export(&src[i..]))
+            {
                 Tok::Keyword
-            } else if is_type_pos {
+            } else if !after_dot
+                && LUAU_TYPE_NAMES.contains(&word)
+                && is_type_annotation_position(&src[..start], &src[i..])
+            {
                 Tok::Type
             } else if GLOBALS.contains(&word) && !after_dot {
                 Tok::Global
@@ -768,90 +824,83 @@ fn line_range(src: &str, line: usize) -> Option<std::ops::Range<usize>> {
 }
 
 /// Finds all non-overlapping occurrences of `query` in `text`, returning
-/// `(byte_range, char_range)` pairs. Safe for arbitrary UTF-8.
+/// `(byte_range, char_range)` pairs for arbitrary UTF-8 input.
 pub(crate) fn find_matches_in_text(
     text: &str,
     query: &str,
     match_case: bool,
 ) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
-    if query.is_empty() {
+    if query.is_empty() || text.is_empty() {
         return Vec::new();
     }
-    if match_case {
-        let mut out = Vec::new();
-        let mut cur_byte = 0usize;
-        let mut cur_char = 0usize;
-        let q_chars = query.chars().count();
-        for (b_start, m) in text.match_indices(query) {
-            cur_char += text[cur_byte..b_start].chars().count();
-            cur_byte = b_start;
-            let b_end = b_start + m.len();
-            out.push((b_start..b_end, cur_char..cur_char + q_chars));
-        }
-        return out;
-    }
-    if query.is_ascii() {
-        let mut out = Vec::new();
-        let tb = text.as_bytes();
-        let qb = query.as_bytes();
-        let qlen = qb.len();
-        if qlen > tb.len() {
-            return out;
-        }
-        let mut i = 0usize;
-        let mut cur_byte = 0usize;
-        let mut cur_char = 0usize;
-        while i + qlen <= tb.len() {
-            if tb[i..i + qlen].eq_ignore_ascii_case(qb) {
-                cur_char += text[cur_byte..i].chars().count();
-                cur_byte = i;
-                out.push((i..i + qlen, cur_char..cur_char + qlen));
-                i += qlen;
+
+    // Collect non-overlapping byte ranges first, then map to char ranges in one sweep.
+    let byte_ranges: Vec<std::ops::Range<usize>> = if match_case {
+        text.match_indices(query)
+            .map(|(start, slice)| start..start + slice.len())
+            .collect()
+    } else if query.is_ascii() {
+        let haystack = text.as_bytes();
+        let needle = query.as_bytes();
+        let qlen = needle.len();
+        let mut hits = Vec::new();
+        let mut pos = 0usize;
+        while pos + qlen <= haystack.len() {
+            if haystack[pos..pos + qlen].eq_ignore_ascii_case(needle) {
+                hits.push(pos..pos + qlen);
+                pos += qlen;
             } else {
-                i += 1;
+                pos += 1;
+            }
+        }
+        hits
+    } else {
+        let needle: Vec<char> = query.to_lowercase().chars().collect();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        let indexed: Vec<(usize, char)> = text.char_indices().collect();
+        let mut out = Vec::new();
+        let mut start_ci = 0usize;
+        while start_ci < indexed.len() {
+            let mut ni = 0usize;
+            let mut cur_ci = start_ci;
+            'scan: while cur_ci < indexed.len() && ni < needle.len() {
+                for lc in indexed[cur_ci].1.to_lowercase() {
+                    if ni >= needle.len() || lc != needle[ni] {
+                        ni = 0;
+                        break 'scan;
+                    }
+                    ni += 1;
+                }
+                cur_ci += 1;
+            }
+            if ni == needle.len() && cur_ci > start_ci {
+                let b0 = indexed[start_ci].0;
+                let b1 = indexed.get(cur_ci).map_or(text.len(), |&(b, _)| b);
+                out.push((b0..b1, start_ci..cur_ci));
+                start_ci = cur_ci;
+            } else {
+                start_ci += 1;
             }
         }
         return out;
+    };
+
+    let mut results = Vec::with_capacity(byte_ranges.len());
+    let mut prev_byte = 0usize;
+    let mut prev_char = 0usize;
+    for br in byte_ranges {
+        let start_char = prev_char + text[prev_byte..br.start].chars().count();
+        let len_chars = text[br.start..br.end].chars().count();
+        prev_byte = br.end;
+        prev_char = start_char + len_chars;
+        results.push((br, start_char..prev_char));
     }
-    let q_lower: Vec<char> = query.to_lowercase().chars().collect();
-    if q_lower.is_empty() {
-        return Vec::new();
-    }
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
-    let text_len = text.len();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < chars.len() {
-        let mut qi = 0usize;
-        let mut j = i;
-        while j < chars.len() && qi < q_lower.len() {
-            let mut ok = true;
-            for lc in chars[j].1.to_lowercase() {
-                if qi < q_lower.len() && lc == q_lower[qi] {
-                    qi += 1;
-                } else {
-                    ok = false;
-                    break;
-                }
-            }
-            if !ok {
-                break;
-            }
-            j += 1;
-        }
-        if qi == q_lower.len() && j > i {
-            let b_start = chars[i].0;
-            let b_end = if j < chars.len() { chars[j].0 } else { text_len };
-            out.push((b_start..b_end, i..j));
-            i = j;
-        } else {
-            i += 1;
-        }
-    }
-    out
+    results
 }
 
-/// Replaces all non-overlapping occurrences of `query` with `replacement` in `text`.
+/// Replaces all non-overlapping matches of `query` in `text` with `replacement`.
 /// Returns `(updated_text, replacement_count)`.
 pub(crate) fn replace_all_in_text(
     text: &str,
@@ -859,143 +908,183 @@ pub(crate) fn replace_all_in_text(
     replacement: &str,
     match_case: bool,
 ) -> (String, usize) {
-    let matches = find_matches_in_text(text, query, match_case);
-    if matches.is_empty() {
-        return (text.to_string(), 0);
+    let hits = find_matches_in_text(text, query, match_case);
+    if hits.is_empty() {
+        return (text.to_owned(), 0);
     }
-    let count = matches.len();
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0usize;
-    for (b_range, _) in matches {
-        out.push_str(&text[last..b_range.start]);
-        out.push_str(replacement);
-        last = b_range.end;
+    let count = hits.len();
+    let mut rebuilt = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    for (br, _) in hits {
+        rebuilt.push_str(&text[cursor..br.start]);
+        rebuilt.push_str(replacement);
+        cursor = br.end;
     }
-    out.push_str(&text[last..]);
-    (out, count)
+    rebuilt.push_str(&text[cursor..]);
+    (rebuilt, count)
 }
 
-/// Toggles `-- ` Luau line comments on the current line or all lines spanned by
-/// `sel_start..=sel_end` (character indices). Returns `(new_text, new_lo, new_hi)`.
+/// Toggles `-- ` Luau line comments across all lines covered by character range
+/// `sel_start..=sel_end`, returning `(updated_text, mapped_lo, mapped_hi)`.
 fn toggle_comment_lines(text: &str, sel_start: usize, sel_end: usize) -> (String, usize, usize) {
     let total_chars = text.chars().count();
     let lo = sel_start.min(sel_end).min(total_chars);
     let hi = sel_start.max(sel_end).min(total_chars);
 
-    let lines: Vec<&str> = text.split('\n').collect();
-    let mut line_starts: Vec<usize> = Vec::with_capacity(lines.len());
-    let mut acc = 0usize;
-    for l in &lines {
-        line_starts.push(acc);
-        acc += l.chars().count() + 1;
+    let raw_lines: Vec<&str> = text.split('\n').collect();
+    let mut starts = Vec::with_capacity(raw_lines.len());
+    let mut offset = 0usize;
+    for line in &raw_lines {
+        starts.push(offset);
+        offset += line.chars().count() + 1;
     }
 
-    let find_line = |ci: usize| -> usize {
-        match line_starts.binary_search(&ci) {
-            Ok(idx) => idx,
-            Err(idx) => idx.saturating_sub(1),
-        }
+    let line_of_char = |ci: usize| -> usize {
+        starts
+            .binary_search(&ci)
+            .unwrap_or_else(|next| next.saturating_sub(1))
     };
 
-    let start_line = find_line(lo);
-    let mut end_line = find_line(hi);
-    if hi > lo && end_line > start_line && hi == line_starts[end_line] {
-        end_line -= 1;
+    let first_ln = line_of_char(lo);
+    let mut last_ln = line_of_char(hi);
+    if hi > lo && last_ln > first_ln && hi == starts[last_ln] {
+        last_ln -= 1;
     }
 
-    let single_line = start_line == end_line;
-    let has_non_empty = (start_line..=end_line).any(|i| !lines[i].trim().is_empty());
+    let is_single = first_ln == last_ln;
+    let any_nonblank = (first_ln..=last_ln).any(|i| !raw_lines[i].trim().is_empty());
+    let should_uncomment = (first_ln..=last_ln)
+        .filter(|&i| !any_nonblank || !raw_lines[i].trim().is_empty())
+        .all(|i| raw_lines[i].trim_start().starts_with("--"));
 
-    let all_commented = (start_line..=end_line)
-        .filter(|&i| !has_non_empty || !lines[i].trim().is_empty())
-        .all(|i| lines[i].trim_start().starts_with("--"));
-
-    let min_indent: usize = if !all_commented && has_non_empty {
-        (start_line..=end_line)
-            .filter(|&i| !lines[i].trim().is_empty())
-            .map(|i| lines[i].bytes().take_while(|&b| b == b' ' || b == b'\t').count())
+    let shared_indent = if !should_uncomment && any_nonblank {
+        (first_ln..=last_ln)
+            .filter(|&i| !raw_lines[i].trim().is_empty())
+            .map(|i| {
+                raw_lines[i]
+                    .bytes()
+                    .take_while(|&b| b == b' ' || b == b'\t')
+                    .count()
+            })
             .min()
             .unwrap_or(0)
     } else {
         0
     };
 
-    let mut new_lines: Vec<String> = Vec::with_capacity(lines.len());
-    let mut edits: Vec<(usize, isize)> = Vec::with_capacity(lines.len());
+    let mut updated_lines = Vec::with_capacity(raw_lines.len());
+    let mut line_edits: Vec<(usize, isize)> = Vec::with_capacity(raw_lines.len());
 
-    for (i, &line) in lines.iter().enumerate() {
-        if i < start_line || i > end_line {
-            new_lines.push(line.to_string());
-            edits.push((0, 0));
+    for (idx, &line) in raw_lines.iter().enumerate() {
+        if idx < first_ln || idx > last_ln {
+            updated_lines.push(line.to_owned());
+            line_edits.push((0, 0));
             continue;
         }
-        if all_commented {
-            let indent = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
-            let rest = &line[indent..];
-            if let Some(after) = rest.strip_prefix("-- ") {
-                new_lines.push(format!("{}{}", &line[..indent], after));
-                edits.push((indent, -3));
-            } else if let Some(after) = rest.strip_prefix("--") {
-                new_lines.push(format!("{}{}", &line[..indent], after));
-                edits.push((indent, -2));
+        if should_uncomment {
+            let lead = line.bytes().take_while(|&b| b == b' ' || b == b'\t').count();
+            let rest = &line[lead..];
+            if let Some(stripped) = rest.strip_prefix("-- ") {
+                updated_lines.push(format!("{}{}", &line[..lead], stripped));
+                line_edits.push((lead, -3));
+            } else if let Some(stripped) = rest.strip_prefix("--") {
+                updated_lines.push(format!("{}{}", &line[..lead], stripped));
+                line_edits.push((lead, -2));
             } else {
-                new_lines.push(line.to_string());
-                edits.push((0, 0));
+                updated_lines.push(line.to_owned());
+                line_edits.push((0, 0));
             }
-        } else if single_line || !line.trim().is_empty() {
-            let col = min_indent.min(line.len());
-            let mut s = String::with_capacity(line.len() + 3);
-            s.push_str(&line[..col]);
-            s.push_str("-- ");
-            s.push_str(&line[col..]);
-            new_lines.push(s);
-            edits.push((col, 3));
+        } else if is_single || !line.trim().is_empty() {
+            let col = shared_indent.min(line.len());
+            let mut buf = String::with_capacity(line.len() + 3);
+            buf.push_str(&line[..col]);
+            buf.push_str("-- ");
+            buf.push_str(&line[col..]);
+            updated_lines.push(buf);
+            line_edits.push((col, 3));
         } else {
-            new_lines.push(line.to_string());
-            edits.push((0, 0));
+            updated_lines.push(line.to_owned());
+            line_edits.push((0, 0));
         }
     }
 
-    let new_text = new_lines.join("\n");
-    let new_total = new_text.chars().count();
+    let result_text = updated_lines.join("\n");
+    let result_chars = result_text.chars().count();
 
-    let map_pos = |pos: usize| -> usize {
-        let ln = find_line(pos);
-        let delta_before: isize = edits[..ln].iter().map(|&(_, d)| d).sum();
-        let (edit_col, line_delta) = edits[ln];
-        let col = pos.saturating_sub(line_starts[ln]);
-        let line_adj = if line_delta > 0 {
-            if col >= edit_col { line_delta } else { 0 }
-        } else if line_delta < 0 {
-            let removed = (-line_delta) as usize;
-            if col >= edit_col + removed {
-                line_delta
-            } else if col > edit_col {
-                -((col - edit_col) as isize)
+    let remap = |char_pos: usize| -> usize {
+        let ln = line_of_char(char_pos);
+        let prior_delta: isize = line_edits[..ln].iter().map(|&(_, d)| d).sum();
+        let (col_edit, delta) = line_edits[ln];
+        let col = char_pos.saturating_sub(starts[ln]);
+        let local_shift = if delta > 0 {
+            if col >= col_edit { delta } else { 0 }
+        } else if delta < 0 {
+            let removed = (-delta) as usize;
+            if col >= col_edit + removed {
+                delta
+            } else if col > col_edit {
+                -((col - col_edit) as isize)
             } else {
                 0
             }
         } else {
             0
         };
-        let mapped = (pos as isize + delta_before + line_adj).max(0) as usize;
-        mapped.min(new_total)
+        ((char_pos as isize + prior_delta + local_shift).max(0) as usize).min(result_chars)
     };
 
-    let new_lo = map_pos(lo);
-    let new_hi = map_pos(hi);
-    (new_text, new_lo, new_hi)
+    (result_text, remap(lo), remap(hi))
 }
 
-/// 1-based line number of `byte_idx` in `text`.
+/// Returns the 1-based line number containing `byte_idx` in `text`.
 fn line_of_byte(text: &str, byte_idx: usize) -> usize {
-    let end = byte_idx.min(text.len());
-    text.as_bytes()[..end].iter().filter(|&&b| b == b'\n').count() + 1
+    let clamped = byte_idx.min(text.len());
+    text.as_bytes()[..clamped]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
+        + 1
 }
 
 /// A highlighted layout job; the error line gets a red wavy-looking underline.
 pub fn highlight(src: &str, error_line: Option<usize>, font: FontId) -> LayoutJob {
     highlight_with_matches(src, error_line, font, &[], None)
+}
+
+fn syntax_token_color(
+    tok: Tok,
+    pal: &crate::studio_ui::theme::ThemePalette,
+    sc: &crate::studio_settings::ScriptColors,
+    use_light_syntax: bool,
+    type_col: Color32,
+) -> Color32 {
+    if use_light_syntax {
+        match tok {
+            Tok::Plain => pal.text,
+            Tok::Keyword => Color32::from_rgb(180, 45, 110),
+            Tok::Global => pal.accent,
+            Tok::Str => Color32::from_rgb(24, 128, 72),
+            Tok::Num => Color32::from_rgb(176, 98, 16),
+            Tok::Comment => pal.text_dim,
+            Tok::Op => pal.text_muted,
+            Tok::Directive => Color32::from_rgb(138, 43, 180),
+            Tok::Attribute => Color32::from_rgb(176, 108, 12),
+            Tok::Type => Color32::from_rgb(16, 124, 148),
+        }
+    } else {
+        match tok {
+            Tok::Plain => sc.text,
+            Tok::Keyword => sc.keyword,
+            Tok::Global => sc.builtin,
+            Tok::Str => sc.string,
+            Tok::Num => sc.number,
+            Tok::Comment => sc.comment,
+            Tok::Op => sc.operator,
+            Tok::Directive => Color32::from_rgb(198, 120, 221),
+            Tok::Attribute => Color32::from_rgb(229, 192, 123),
+            Tok::Type => type_col,
+        }
+    }
 }
 
 fn highlight_with_matches(
@@ -1006,119 +1095,104 @@ fn highlight_with_matches(
     active_match: Option<usize>,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
-    let err = error_line.and_then(|l| line_range(src, l));
-    // Studio Settings > Script Editor > Theme (with automatic light-theme legibility when at schema defaults).
+    let err_span = error_line.and_then(|l| line_range(src, l));
     let pal = crate::studio_ui::theme::current();
     let sc = crate::studio_settings::script_colors();
+    let type_col =
+        crate::studio_settings::color("Studio", "TypeColor", Color32::from_rgb(82, 139, 255));
     let default_dark_bg = Color32::from_rgb(32, 34, 39);
     let default_dark_text = Color32::from_rgb(188, 190, 200);
-    let use_light_syntax = pal.is_light && sc.background == default_dark_bg && sc.text == default_dark_text;
-    let mut m_cursor = 0usize;
-    for (range, tok) in tokenize(src) {
-        let type_col = crate::studio_settings::color("Studio", "TypeColor", Color32::from_rgb(82, 139, 255));
-        let color = if use_light_syntax {
-            match tok {
-                Tok::Plain => pal.text,
-                Tok::Keyword => Color32::from_rgb(180, 45, 110),
-                Tok::Global => pal.accent,
-                Tok::Str => Color32::from_rgb(24, 128, 72),
-                Tok::Num => Color32::from_rgb(176, 98, 16),
-                Tok::Comment => pal.text_dim,
-                Tok::Op => pal.text_muted,
-                Tok::Directive => Color32::from_rgb(138, 43, 180),
-                Tok::Attribute => Color32::from_rgb(176, 108, 12),
-                Tok::Type => Color32::from_rgb(16, 124, 148),
-            }
-        } else {
-            match tok {
-                Tok::Plain => sc.text,
-                Tok::Keyword => sc.keyword,
-                Tok::Global => sc.builtin,
-                Tok::Str => sc.string,
-                Tok::Num => sc.number,
-                Tok::Comment => sc.comment,
-                Tok::Op => sc.operator,
-                Tok::Directive => Color32::from_rgb(198, 120, 221),
-                Tok::Attribute => Color32::from_rgb(229, 192, 123),
-                Tok::Type => type_col,
-            }
-        };
-        while m_cursor < matches.len() && matches[m_cursor].end <= range.start {
-            m_cursor += 1;
+    let use_light_syntax =
+        pal.is_light && sc.background == default_dark_bg && sc.text == default_dark_text;
+
+    let active_bg = Color32::from_rgba_unmultiplied(
+        pal.warning.r(),
+        pal.warning.g(),
+        pal.warning.b(),
+        if pal.is_light { 135 } else { 115 },
+    );
+    let inactive_bg = Color32::from_rgba_unmultiplied(
+        pal.warning.r(),
+        pal.warning.g(),
+        pal.warning.b(),
+        if pal.is_light { 70 } else { 55 },
+    );
+    let err_bg = pal.danger.linear_multiply(0.14);
+
+    let mut match_head = 0usize;
+    let mut splits: Vec<usize> = Vec::with_capacity(8);
+
+    for (span, tok) in tokenize(src) {
+        let fg = syntax_token_color(tok, &pal, &sc, use_light_syntax, type_col);
+
+        while match_head < matches.len() && matches[match_head].end <= span.start {
+            match_head += 1;
         }
-        // Split the token where it crosses into / out of the error line or find matches.
-        let mut cuts = vec![range.start, range.end];
-        if let Some(e) = &err {
-            for p in [e.start, e.end] {
-                if p > range.start && p < range.end {
-                    cuts.push(p);
-                }
+
+        splits.clear();
+        splits.push(span.start);
+        splits.push(span.end);
+        if let Some(ref err) = err_span {
+            if err.start > span.start && err.start < span.end {
+                splits.push(err.start);
+            }
+            if err.end > span.start && err.end < span.end {
+                splits.push(err.end);
             }
         }
-        let mut mi = m_cursor;
-        while mi < matches.len() && matches[mi].start < range.end {
-            let m = &matches[mi];
-            for p in [m.start, m.end] {
-                if p > range.start && p < range.end {
-                    cuts.push(p);
-                }
+        for m in &matches[match_head..] {
+            if m.start >= span.end {
+                break;
             }
-            mi += 1;
+            if m.start > span.start && m.start < span.end {
+                splits.push(m.start);
+            }
+            if m.end > span.start && m.end < span.end {
+                splits.push(m.end);
+            }
         }
-        cuts.sort_unstable();
-        cuts.dedup();
-        for w in cuts.windows(2) {
-            let (a, z) = (w[0], w[1]);
+        splits.sort_unstable();
+        splits.dedup();
+
+        for seg in splits.windows(2) {
+            let (a, z) = (seg[0], seg[1]);
             if a == z {
                 continue;
             }
-            let on_err = err
+            let in_err = err_span
                 .as_ref()
-                .is_some_and(|e| a >= e.start && z <= e.end && e.start != e.end);
-            let mut match_bg: Option<Color32> = None;
-            let mut mj = m_cursor;
-            while mj < matches.len() && matches[mj].start < z {
-                let m = &matches[mj];
-                if a >= m.start && z <= m.end && m.start != m.end {
-                    match_bg = Some(if active_match == Some(mj) {
-                        Color32::from_rgba_unmultiplied(
-                            pal.warning.r(),
-                            pal.warning.g(),
-                            pal.warning.b(),
-                            if pal.is_light { 135 } else { 115 },
-                        )
-                    } else {
-                        Color32::from_rgba_unmultiplied(
-                            pal.warning.r(),
-                            pal.warning.g(),
-                            pal.warning.b(),
-                            if pal.is_light { 70 } else { 55 },
-                        )
-                    });
+                .is_some_and(|e| e.start != e.end && a >= e.start && z <= e.end);
+            let mut bg = if in_err { err_bg } else { Color32::TRANSPARENT };
+            for (offset, m) in matches[match_head..].iter().enumerate() {
+                if m.start >= z {
                     break;
                 }
-                mj += 1;
-            }
-            let background = match_bg.unwrap_or_else(|| {
-                if on_err {
-                    pal.danger.linear_multiply(0.14)
-                } else {
-                    Color32::TRANSPARENT
+                if m.start != m.end && a >= m.start && z <= m.end {
+                    let idx = match_head + offset;
+                    bg = if active_match == Some(idx) {
+                        active_bg
+                    } else {
+                        inactive_bg
+                    };
+                    break;
                 }
-            });
-            let fmt = TextFormat {
-                font_id: font.clone(),
-                color,
-                italics: tok == Tok::Comment,
-                underline: if on_err {
-                    Stroke::new(1.5, pal.danger)
-                } else {
-                    Stroke::NONE
+            }
+            job.append(
+                &src[a..z],
+                0.0,
+                TextFormat {
+                    font_id: font.clone(),
+                    color: fg,
+                    italics: tok == Tok::Comment,
+                    underline: if in_err {
+                        Stroke::new(1.5, pal.danger)
+                    } else {
+                        Stroke::NONE
+                    },
+                    background: bg,
+                    ..Default::default()
                 },
-                background,
-                ..Default::default()
-            };
-            job.append(&src[a..z], 0.0, fmt);
+            );
         }
     }
     job
@@ -1131,40 +1205,39 @@ struct AutocompleteState {
     open: bool,
     items: Vec<AcItem>,
     selected: usize,
-    /// True once the user explicitly navigates suggestions via arrow keys.
+    /// True once the user explicitly moves selection with arrow keys.
     user_navigated: bool,
-    /// True when the typed token already exactly matches a locally defined identifier.
+    /// True when the typed token already matches a local identifier verbatim.
     exact_local_match: bool,
     replace_start: usize,
-    /// Cursor index at which the popup was opened/updated.
+    /// Character cursor position for which `items` were computed.
     cursor: usize,
-    /// Screen position for the popup anchor (bottom-left and top-left of caret).
+    /// Caret anchor coordinates for popup placement.
     caret_bottom: Option<egui::Pos2>,
     caret_top: Option<egui::Pos2>,
-    /// Consecutive Backspace presses/deletions.
+    /// Consecutive backspace edit count.
     consecutive_backspaces: u8,
-    /// Suppresses on-type autocomplete after 2 consecutive backspaces until
-    /// the user types a non-whitespace identifier char or moves to a new word/line.
+    /// Suppresses automatic popup opening after 2+ consecutive backspaces until
+    /// an identifier char is typed or the caret moves to a new word/line.
     suppressed_by_backspace: bool,
     suppressed_line: Option<usize>,
     suppressed_word_start: Option<usize>,
 }
 
 impl AutocompleteState {
+    fn clear_suppression(&mut self) {
+        self.suppressed_by_backspace = false;
+        self.suppressed_line = None;
+        self.suppressed_word_start = None;
+    }
+
     fn cursor_line_and_word_start(text: &str, cursor: usize) -> (usize, usize) {
-        let chars: Vec<char> = text.chars().collect();
-        let cur = cursor.min(chars.len());
-        let mut line = 0usize;
-        for &c in &chars[..cur] {
-            if c == '\n' {
-                line += 1;
-            }
-        }
-        let mut ws = cur;
-        while ws > 0 && is_ident_char(chars[ws - 1]) {
-            ws -= 1;
-        }
-        (line, ws)
+        let byte_pos = char_to_byte_clamped(text, cursor);
+        let prefix = &text[..byte_pos];
+        let line = prefix.as_bytes().iter().filter(|&&b| b == b'\n').count();
+        let cur_chars = prefix.chars().count();
+        let ident_tail = prefix.chars().rev().take_while(|&c| is_ident_char(c)).count();
+        (line, cur_chars - ident_tail)
     }
 
     fn is_backspace_edit(
@@ -1174,26 +1247,35 @@ impl AutocompleteState {
         new_cursor: Option<usize>,
         backspace_key_pressed: bool,
     ) -> bool {
-        let prev_chars: Vec<char> = prev_text.chars().collect();
-        let new_chars: Vec<char> = new_text.chars().collect();
-        if backspace_key_pressed && new_chars.len() <= prev_chars.len() {
+        if backspace_key_pressed && new_text.len() <= prev_text.len() {
             return true;
         }
-        if let (Some(pc), Some(nc)) = (prev_cursor, new_cursor) {
-            if nc < pc
-                && new_chars.len() < prev_chars.len()
-                && pc <= prev_chars.len()
-                && nc <= new_chars.len()
-                && prev_chars[..nc] == new_chars[..nc]
-            {
-                let suffix_normal = prev_chars[pc..] == new_chars[nc..];
-                let suffix_smart_pair = pc + 1 <= prev_chars.len() && prev_chars[pc + 1..] == new_chars[nc..];
-                if suffix_normal || suffix_smart_pair {
-                    return true;
-                }
-            }
+        let (Some(pc), Some(nc)) = (prev_cursor, new_cursor) else {
+            return false;
+        };
+        if nc >= pc || new_text.len() >= prev_text.len() {
+            return false;
         }
-        false
+        let (Some(prev_pc_b), Some(prev_nc_b), Some(new_nc_b)) = (
+            char_to_byte_idx(prev_text, pc),
+            char_to_byte_idx(prev_text, nc),
+            char_to_byte_idx(new_text, nc),
+        ) else {
+            return false;
+        };
+        if prev_text[..prev_nc_b] != new_text[..new_nc_b] {
+            return false;
+        }
+        let new_tail = &new_text[new_nc_b..];
+        let prev_tail = &prev_text[prev_pc_b..];
+        if prev_tail == new_tail {
+            return true;
+        }
+        // Smart-pair backspace also removes the immediately following closing delimiter.
+        prev_tail
+            .chars()
+            .next()
+            .is_some_and(|ch| &prev_tail[ch.len_utf8()..] == new_tail)
     }
 
     fn record_edit(
@@ -1204,7 +1286,13 @@ impl AutocompleteState {
         new_cursor: Option<usize>,
         backspace_key_pressed: bool,
     ) {
-        if Self::is_backspace_edit(prev_text, prev_cursor, new_text, new_cursor, backspace_key_pressed) {
+        if Self::is_backspace_edit(
+            prev_text,
+            prev_cursor,
+            new_text,
+            new_cursor,
+            backspace_key_pressed,
+        ) {
             self.consecutive_backspaces = self.consecutive_backspaces.saturating_add(1);
             if self.consecutive_backspaces >= 2 {
                 self.suppressed_by_backspace = true;
@@ -1220,21 +1308,22 @@ impl AutocompleteState {
             }
             return;
         }
+
         self.consecutive_backspaces = 0;
         if self.suppressed_by_backspace {
-            let chars: Vec<char> = new_text.chars().collect();
-            let typed_ident = new_cursor.is_some_and(|cur| {
-                let c = cur.min(chars.len());
-                c > 0 && is_ident_char(chars[c - 1])
-            });
-            let moved_word_or_line = new_cursor.is_some_and(|cur| {
+            let lift = new_cursor.is_some_and(|cur| {
+                let byte_pos = char_to_byte_clamped(new_text, cur);
+                let typed_ident = new_text[..byte_pos]
+                    .chars()
+                    .next_back()
+                    .is_some_and(is_ident_char);
                 let (line, ws) = Self::cursor_line_and_word_start(new_text, cur);
-                self.suppressed_line != Some(line) || self.suppressed_word_start != Some(ws)
+                typed_ident
+                    || self.suppressed_line != Some(line)
+                    || self.suppressed_word_start != Some(ws)
             });
-            if typed_ident || moved_word_or_line {
-                self.suppressed_by_backspace = false;
-                self.suppressed_line = None;
-                self.suppressed_word_start = None;
+            if lift {
+                self.clear_suppression();
             }
         }
     }
@@ -1246,9 +1335,7 @@ impl AutocompleteState {
         if self.suppressed_by_backspace {
             let (line, ws) = Self::cursor_line_and_word_start(text, cursor);
             if self.suppressed_line != Some(line) || self.suppressed_word_start != Some(ws) {
-                self.suppressed_by_backspace = false;
-                self.suppressed_line = None;
-                self.suppressed_word_start = None;
+                self.clear_suppression();
             }
         }
     }
@@ -1265,20 +1352,21 @@ impl AutocompleteState {
         items: Vec<AcItem>,
         dynamic_locals: &[String],
     ) {
-        let chars: Vec<char> = text.chars().collect();
-        let end = cur.min(chars.len());
-        let start = ac_ctx.replace_start.min(end);
-        let typed: String = chars[start..end].iter().collect();
-        let exact_local = !typed.is_empty()
-            && (dynamic_locals.iter().any(|ident| ident == &typed)
-                || items.iter().any(|it| it.kind == AcKind::Local && it.insert == typed));
+        let end_b = char_to_byte_clamped(text, cur);
+        let start_b = char_to_byte_clamped(text, ac_ctx.replace_start).min(end_b);
+        let typed = &text[start_b..end_b];
+        let is_exact_local = !typed.is_empty()
+            && (dynamic_locals.iter().any(|ident| ident == typed)
+                || items
+                    .iter()
+                    .any(|it| it.kind == AcKind::Local && it.insert == typed));
         self.open = true;
         self.replace_start = ac_ctx.replace_start;
         self.cursor = cur;
         self.items = items;
         self.selected = 0;
         self.user_navigated = false;
-        self.exact_local_match = exact_local;
+        self.exact_local_match = is_exact_local;
     }
 }
 
@@ -1294,11 +1382,37 @@ struct FindReplaceState {
     focus_replace: bool,
 }
 
+impl FindReplaceState {
+    fn open_find_bar(&mut self) {
+        self.open = true;
+        self.show_replace = false;
+        self.focus_find = true;
+    }
+
+    fn open_replace_bar(&mut self) {
+        self.open = true;
+        self.show_replace = true;
+        if self.query.is_empty() {
+            self.focus_find = true;
+        } else {
+            self.focus_replace = true;
+        }
+    }
+}
+
 #[derive(Default, Clone)]
 struct GotoLineState {
     open: bool,
     input: String,
     focus_input: bool,
+}
+
+impl GotoLineState {
+    fn open_bar(&mut self) {
+        self.open = true;
+        self.input.clear();
+        self.focus_input = true;
+    }
 }
 
 pub struct ScriptBuf {
@@ -1383,9 +1497,7 @@ impl ScriptTabs {
     /// Opens the in-editor Find bar for script `r`.
     pub fn open_find(&mut self, r: Ref) {
         if let Some(buf) = self.bufs.get_mut(&r) {
-            buf.find.open = true;
-            buf.find.show_replace = false;
-            buf.find.focus_find = true;
+            buf.find.open_find_bar();
             buf.goto_bar.open = false;
         }
     }
@@ -1393,13 +1505,7 @@ impl ScriptTabs {
     /// Opens the in-editor Find & Replace bar for script `r`.
     pub fn open_replace(&mut self, r: Ref) {
         if let Some(buf) = self.bufs.get_mut(&r) {
-            buf.find.open = true;
-            buf.find.show_replace = true;
-            if buf.find.query.is_empty() {
-                buf.find.focus_find = true;
-            } else {
-                buf.find.focus_replace = true;
-            }
+            buf.find.open_replace_bar();
             buf.goto_bar.open = false;
         }
     }
@@ -1407,9 +1513,7 @@ impl ScriptTabs {
     /// Opens the in-editor Go to Line bar for script `r`.
     pub fn open_goto_line(&mut self, r: Ref) {
         if let Some(buf) = self.bufs.get_mut(&r) {
-            buf.goto_bar.open = true;
-            buf.goto_bar.input.clear();
-            buf.goto_bar.focus_input = true;
+            buf.goto_bar.open_bar();
         }
     }
 
@@ -1836,15 +1940,16 @@ impl Editor {
         }
     }
 
-    /// Saves the current buffer/source of script `r` from Playtest mode back
-    /// into the Edit DataModel (`play_saved_doc`), matching by `Ref` or
-    /// hierarchical path (including StarterPlayerScripts / StarterGui /
-    /// StarterPack / StarterCharacterScripts runtime clones).
+    /// Persists edits made to script `r` during Playtest back into the saved
+    /// Edit DataModel (`play_saved_doc`), matching by `Ref` or hierarchical path
+    /// (including StarterPlayerScripts / StarterGui / StarterPack /
+    /// StarterCharacterScripts runtime clones).
     pub fn save_playtest_script_to_edit(&mut self, r: Ref) -> bool {
         if self.game.play.is_none() {
             return false;
         }
-        let text = self
+
+        let source_text = self
             .scripts
             .bufs
             .get(&r)
@@ -1854,51 +1959,59 @@ impl Editor {
                 _ => None,
             })
             .or_else(|| {
-                self.game.play_saved_doc().and_then(|d| match d.prop(r, "Source") {
-                    Some(Variant::String(s)) => Some(s),
-                    _ => None,
-                })
+                self.game
+                    .play_saved_doc()
+                    .and_then(|d| match d.prop(r, "Source") {
+                        Some(Variant::String(s)) => Some(s),
+                        _ => None,
+                    })
             });
-        let Some(text) = text else {
-            let msg = "Could not read script source to save to Edit mode".to_string();
+
+        let Some(source_text) = source_text else {
+            let msg = "Could not read script source to save to Edit mode".to_owned();
             self.scripts.save_toast = Some((msg.clone(), true, Instant::now()));
             self.warn(msg);
             return false;
         };
 
-        // Keep live Playtest doc in sync with buffer if present.
+        // Sync live Playtest DataModel with the active editor buffer if needed.
         if self.game.doc.dom.get_by_ref(r).is_some() {
-            let cur_live = match self.game.doc.prop(r, "Source") {
-                Some(Variant::String(s)) => Some(s),
-                _ => None,
-            };
-            if cur_live.as_deref() != Some(text.as_str()) {
+            let live_matches = matches!(
+                self.game.doc.prop(r, "Source"),
+                Some(Variant::String(ref cur)) if cur == &source_text
+            );
+            if !live_matches {
                 self.game.doc.set_props(
                     "Edit script",
-                    vec![(r, rbx_dom_weak::ustr("Source"), Variant::String(text.clone()))],
+                    vec![(
+                        r,
+                        rbx_dom_weak::ustr("Source"),
+                        Variant::String(source_text.clone()),
+                    )],
                     Some(format!("source:{r:?}")),
                 );
-                if let Some(b) = self.scripts.bufs.get_mut(&r) {
-                    b.last_doc_source = text.clone();
+                if let Some(buf) = self.scripts.bufs.get_mut(&r) {
+                    buf.last_doc_source = source_text.clone();
                 }
             }
         }
 
         let lookup = ScriptLookupInfo::from_doc(&self.game.doc, r);
-        let res = match self.game.play_saved_doc_mut() {
-            Some(edit_doc) => save_script_source_with_lookup(edit_doc, &lookup, &text),
-            None => Err("Edit DataModel is unavailable".to_string()),
+        let outcome = match self.game.play_saved_doc_mut() {
+            Some(edit_doc) => save_script_source_with_lookup(edit_doc, &lookup, &source_text),
+            None => Err("Edit DataModel is unavailable".to_owned()),
         };
-        match res {
-            Ok((_edit_ref, script_name)) => {
-                let msg = format!("Saved {script_name} to Edit mode");
+
+        match outcome {
+            Ok((_edit_ref, name)) => {
+                let msg = format!("Saved {name} to Edit mode");
                 self.scripts.save_toast = Some((msg.clone(), false, Instant::now()));
                 self.info(msg);
                 true
             }
-            Err(err_msg) => {
-                self.scripts.save_toast = Some((err_msg.clone(), true, Instant::now()));
-                self.warn(err_msg);
+            Err(err) => {
+                self.scripts.save_toast = Some((err.clone(), true, Instant::now()));
+                self.warn(err);
                 false
             }
         }
@@ -4148,41 +4261,43 @@ impl Editor {
     /// Opens the script matching a debugger source path (handling StarterPlayer /
     /// StarterGui / StarterPack runtime clone aliases) and scrolls to `line` (1-based).
     pub fn open_debugger_source(&mut self, source: &str, line: Option<usize>) -> bool {
-        let norm = rostudio_engine::debugger::normalize_source(source);
-        if norm.is_empty() {
+        let target_norm = rostudio_engine::debugger::normalize_source(source);
+        if target_norm.is_empty() {
             return false;
         }
-        let mut exact: Option<Ref> = None;
-        let mut alias: Option<Ref> = None;
+
+        let mut exact_hit: Option<Ref> = None;
+        let mut alias_hit: Option<Ref> = None;
+
         for inst in self.game.doc.dom.descendants() {
-            if !matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript") {
+            if !is_script_class(inst.class.as_str()) {
                 continue;
             }
             let r = inst.referent();
-            let mcp_path = crate::mcp::tree::path(&self.game.doc, r);
-            let full = self.full_name(r);
-            if rostudio_engine::debugger::normalize_source(&mcp_path) == norm
-                || rostudio_engine::debugger::normalize_source(&full) == norm
+            let tree_path = crate::mcp::tree::path(&self.game.doc, r);
+            let dot_path = self.full_name(r);
+            if rostudio_engine::debugger::normalize_source(&tree_path) == target_norm
+                || rostudio_engine::debugger::normalize_source(&dot_path) == target_norm
             {
-                exact = Some(r);
+                exact_hit = Some(r);
                 break;
             }
-            if alias.is_none()
-                && (rostudio_engine::debugger::source_matches(source, &mcp_path)
-                    || rostudio_engine::debugger::source_matches(source, &full))
+            if alias_hit.is_none()
+                && (rostudio_engine::debugger::source_matches(source, &tree_path)
+                    || rostudio_engine::debugger::source_matches(source, &dot_path))
             {
-                alias = Some(r);
+                alias_hit = Some(r);
             }
         }
-        if let Some(r) = exact.or(alias) {
-            self.open_script.push(r);
-            if let Some(l) = line.filter(|&l| l > 0) {
-                self.scripts.goto.insert(r, l);
-            }
-            true
-        } else {
-            false
+
+        let Some(matched_ref) = exact_hit.or(alias_hit) else {
+            return false;
+        };
+        self.open_script.push(matched_ref);
+        if let Some(target_line) = line.filter(|&l| l > 0) {
+            self.scripts.goto.insert(matched_ref, target_line);
         }
+        true
     }
 
     fn full_name(&self, r: Ref) -> String {
@@ -4209,37 +4324,45 @@ pub(crate) fn is_script_class(class: &str) -> bool {
 pub(crate) fn instance_path_in_doc(doc: &rostudio_core::doc::Document, r: Ref) -> Option<String> {
     doc.dom.get_by_ref(r)?;
     let root = doc.dom.root_ref();
-    let mut parts = Vec::new();
+    let mut segments: Vec<&str> = Vec::new();
     let mut cur = r;
-    while let Some(i) = doc.dom.get_by_ref(cur) {
+    while let Some(inst) = doc.dom.get_by_ref(cur) {
         if cur == root {
             break;
         }
-        parts.push(i.name.clone());
-        cur = i.parent();
+        segments.push(inst.name.as_str());
+        cur = inst.parent();
     }
-    parts.reverse();
-    Some(parts.join("."))
+    segments.reverse();
+    Some(segments.join("."))
 }
 
 /// Maps a Playtest script path to candidate Edit DataModel paths, handling
 /// exact paths as well as runtime clones under `Players.<Name>` and `Workspace.<Name>`.
 pub(crate) fn candidate_edit_paths(play_path: &str) -> Vec<String> {
-    let mut out = vec![play_path.to_string()];
-    let parts: Vec<&str> = play_path.split('.').collect();
-    if parts.len() >= 4 && parts[0] == "Players" {
-        let rest = parts[3..].join(".");
-        match parts[2] {
-            "PlayerScripts" => out.push(format!("StarterPlayer.StarterPlayerScripts.{rest}")),
-            "PlayerGui" => out.push(format!("StarterGui.{rest}")),
-            "Backpack" => out.push(format!("StarterPack.{rest}")),
-            _ => {}
+    let mut candidates = vec![play_path.to_owned()];
+
+    if let Some(after_players) = play_path.strip_prefix("Players.") {
+        let mut parts = after_players.splitn(3, '.');
+        let _player_name = parts.next();
+        if let (Some(container), Some(rest)) = (parts.next(), parts.next()) {
+            let mapped = match container {
+                "PlayerScripts" => Some(format!("StarterPlayer.StarterPlayerScripts.{rest}")),
+                "PlayerGui" => Some(format!("StarterGui.{rest}")),
+                "Backpack" => Some(format!("StarterPack.{rest}")),
+                _ => None,
+            };
+            if let Some(path) = mapped {
+                candidates.push(path);
+            }
         }
-    } else if parts.len() >= 3 && parts[0] == "Workspace" {
-        let rest = parts[2..].join(".");
-        out.push(format!("StarterPlayer.StarterCharacterScripts.{rest}"));
+    } else if let Some(after_ws) = play_path.strip_prefix("Workspace.") {
+        if let Some((_, rest)) = after_ws.split_once('.') {
+            candidates.push(format!("StarterPlayer.StarterCharacterScripts.{rest}"));
+        }
     }
-    out
+
+    candidates
 }
 
 #[derive(Clone, Debug)]
@@ -4266,38 +4389,40 @@ fn find_matching_script_by_lookup(
     edit_doc: &rostudio_core::doc::Document,
     lookup: &ScriptLookupInfo,
 ) -> Option<Ref> {
-    // 1. Direct Ref match (preserved Refs or Edit-mode tab Refs).
+    // 1. Direct Ref match when preserved across Playtest/Edit copies.
     if let Some(inst) = edit_doc.dom.get_by_ref(lookup.r) {
-        if is_script_class(inst.class.as_str()) {
-            let class_ok = lookup.class.as_deref().is_none_or(|c| c == inst.class.as_str());
-            let name_ok = lookup.name.as_deref().is_none_or(|n| n == inst.name.as_str());
-            if class_ok && name_ok {
-                return Some(lookup.r);
-            }
+        if is_script_class(inst.class.as_str())
+            && lookup.class.as_deref().is_none_or(|c| c == inst.class.as_str())
+            && lookup.name.as_deref().is_none_or(|n| n == inst.name.as_str())
+        {
+            return Some(lookup.r);
         }
     }
+
     // 2. Hierarchical path match (including Starter* runtime clone remappings).
     let play_path = lookup.path.as_deref()?;
-    for cand in candidate_edit_paths(play_path) {
-        let mut fallback: Option<Ref> = None;
+    for candidate in candidate_edit_paths(play_path) {
+        let mut class_mismatch_fallback: Option<Ref> = None;
         for inst in edit_doc.dom.descendants() {
             if !is_script_class(inst.class.as_str()) {
                 continue;
             }
-            let cand_ref = inst.referent();
-            if instance_path_in_doc(edit_doc, cand_ref).as_deref() == Some(cand.as_str()) {
-                if lookup.class.as_deref() == Some(inst.class.as_str()) {
-                    return Some(cand_ref);
-                }
-                if fallback.is_none() {
-                    fallback = Some(cand_ref);
-                }
+            let r = inst.referent();
+            if instance_path_in_doc(edit_doc, r).as_deref() != Some(candidate.as_str()) {
+                continue;
+            }
+            if lookup.class.as_deref() == Some(inst.class.as_str()) {
+                return Some(r);
+            }
+            if class_mismatch_fallback.is_none() {
+                class_mismatch_fallback = Some(r);
             }
         }
-        if fallback.is_some() {
-            return fallback;
+        if class_mismatch_fallback.is_some() {
+            return class_mismatch_fallback;
         }
     }
+
     None
 }
 
@@ -4319,22 +4444,26 @@ fn save_script_source_with_lookup(
     let Some(edit_ref) = find_matching_script_by_lookup(edit_doc, lookup) else {
         let label = lookup
             .name
-            .clone()
-            .or_else(|| lookup.path.clone())
-            .unwrap_or_else(|| "Script".to_string());
+            .as_deref()
+            .or(lookup.path.as_deref())
+            .unwrap_or("Script");
         return Err(format!("Could not find {label} in Edit mode"));
     };
-    let script_name = edit_doc
+    let name = edit_doc
         .dom
         .get_by_ref(edit_ref)
         .map(|i| i.name.clone())
-        .unwrap_or_else(|| "Script".to_string());
+        .unwrap_or_else(|| "Script".to_owned());
     edit_doc.set_props(
         "Save script from Playtest",
-        vec![(edit_ref, rbx_dom_weak::ustr("Source"), Variant::String(source.to_string()))],
+        vec![(
+            edit_ref,
+            rbx_dom_weak::ustr("Source"),
+            Variant::String(source.to_owned()),
+        )],
         None,
     );
-    Ok((edit_ref, script_name))
+    Ok((edit_ref, name))
 }
 
 /// Saves `source` from a Playtest script `play_ref` back into `edit_doc`,
@@ -4386,6 +4515,12 @@ struct HighlightCacheKey {
     atlas: AtlasStamp,
 }
 
+#[derive(Clone)]
+struct CachedGalley<K> {
+    key: K,
+    galley: Arc<egui::Galley>,
+}
+
 fn fetch_or_build_galley<K>(
     ctx: &egui::Context,
     cache_id: egui::Id,
@@ -4395,44 +4530,54 @@ fn fetch_or_build_galley<K>(
 where
     K: Clone + PartialEq + Send + Sync + 'static,
 {
-    if let Some(hit) = ctx.data(|data| {
-        data.get_temp::<(K, Arc<egui::Galley>)>(cache_id)
-            .and_then(|(stored_key, galley)| (stored_key == key).then_some(galley))
-    }) {
-        return hit;
-    }
-    let fresh = build();
-    ctx.data_mut(|data| {
-        data.insert_temp(cache_id, (key, Arc::clone(&fresh)));
+    let cached = ctx.data(|store| {
+        store
+            .get_temp::<CachedGalley<K>>(cache_id)
+            .filter(|entry| entry.key == key)
+            .map(|entry| entry.galley)
     });
-    fresh
+    if let Some(galley) = cached {
+        return galley;
+    }
+    let built = build();
+    ctx.data_mut(|store| {
+        store.insert_temp(
+            cache_id,
+            CachedGalley {
+                key,
+                galley: Arc::clone(&built),
+            },
+        );
+    });
+    built
 }
 
 fn hash_str(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    s.hash(&mut hasher);
-    hasher.finish()
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
 }
 
 fn hash_pair<A: std::hash::Hash, B: std::hash::Hash>(a: &A, b: &B) -> u64 {
     use std::hash::{Hash, Hasher};
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    a.hash(&mut hasher);
-    b.hash(&mut hasher);
-    hasher.finish()
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    a.hash(&mut h);
+    b.hash(&mut h);
+    h.finish()
 }
 
 fn hovered_line_index(pointer_y: f32, top_y: f32, line_h: f32, total_lines: usize) -> usize {
-    let raw = ((pointer_y - top_y) / line_h.max(1.0)).floor() as isize + 1;
-    raw.clamp(1, total_lines.max(1) as isize) as usize
+    let step = line_h.max(1.0);
+    let idx = ((pointer_y - top_y) / step).floor() as isize + 1;
+    idx.clamp(1, total_lines.max(1) as isize) as usize
 }
 
 fn filter_line_diagnostics<'a>(
     diagnostics: &'a [crate::luau_intellisense::ScriptDiagnostic],
     line: usize,
 ) -> Vec<&'a crate::luau_intellisense::ScriptDiagnostic> {
-    diagnostics.iter().filter(|diag| diag.line == line).collect()
+    diagnostics.iter().filter(|d| d.line == line).collect()
 }
 
 fn render_diagnostic_tooltip_rows(
@@ -4440,22 +4585,21 @@ fn render_diagnostic_tooltip_rows(
     diagnostics: &[&crate::luau_intellisense::ScriptDiagnostic],
     pal: &crate::studio_ui::theme::ThemePalette,
 ) {
-    for diag in diagnostics {
-        let color = if diag.severity == crate::luau_intellisense::ScriptDiagSeverity::Error {
-            pal.danger
-        } else {
-            pal.warning
+    for d in diagnostics {
+        let fg = match d.severity {
+            crate::luau_intellisense::ScriptDiagSeverity::Error => pal.danger,
+            _ => pal.warning,
         };
         ui.label(
-            RichText::new(format!("[{}] {}", diag.code, diag.message))
+            RichText::new(format!("[{}] {}", d.code, d.message))
                 .small()
-                .color(color),
+                .color(fg),
         );
     }
 }
 
 fn monospace_glyph_advance(ui: &egui::Ui, font: &FontId) -> f32 {
-    ui.fonts_mut(|fonts| fonts.glyph_width(font, ' ')).max(6.0)
+    ui.fonts_mut(|f| f.glyph_width(font, ' ')).max(6.0)
 }
 
 /// Maps a 1-based line number and 0-based character column range `[col_start, col_end)`

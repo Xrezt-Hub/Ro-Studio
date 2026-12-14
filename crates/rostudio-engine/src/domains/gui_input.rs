@@ -812,18 +812,15 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     g.set(
         "adorn_interactive",
         lua.create_function(|lua, inst: Value| {
-            const ADORN_POINTER_SIGNALS: [&str; 4] = [
-                "MouseButton1Down",
-                "MouseButton1Up",
-                "MouseEnter",
-                "MouseLeave",
-            ];
-            let Some(target) = opt_inst(&inst) else {
+            let Some(r) = opt_inst(&inst) else {
                 return Ok(false);
             };
-            Ok(ADORN_POINTER_SIGNALS
-                .iter()
-                .any(|&sig| hears(lua, target, sig)))
+            for signal in ["MouseButton1Down", "MouseButton1Up", "MouseEnter", "MouseLeave"] {
+                if hears(lua, r, signal) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })?,
     )?;
     g.set(

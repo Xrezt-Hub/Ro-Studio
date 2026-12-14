@@ -38,18 +38,18 @@ pub(super) fn install(lua: &Lua, rs: &Table) -> mlua::Result<()> {
             inst_value(lua, r)
         })?,
     )?;
-    // The running thread's identity, and a call on a new thread at a given
-    // identity: a StarterGui SetCore/GetCore handler runs as the CoreScript
-    // that registered it (Roblox runs it in the CoreScript's context), not
-    // as the game script calling SetCore — NewChat's CoreGuiChatConnections
-    // handler asks GetEngineFeature, which a LocalScript's thread may not.
-    rs.set("identity", lua.create_function(|lua, ()| Ok(security::current(lua)))?)?;
+    // Wraps a Lua callback so it always executes on a thread bearing the
+    // security identity of the script that registered it (used by StarterGui
+    // SetCore/GetCore handlers registered from CoreScripts).
     rs.set(
-        "call_as",
-        lua.create_function(|lua, (ident, f, args): (u8, Function, MultiValue)| {
-            let th = crate::runtime::domains::assets_cloud::scene::create_thread(lua, f)?;
-            security::set_thread(&th, ident);
-            th.resume::<MultiValue>(args)
+        "bind_identity",
+        lua.create_function(|lua, callback: Function| {
+            let owner_ident = security::current(lua);
+            lua.create_function(move |lua, args: MultiValue| {
+                let thread = crate::runtime::domains::assets_cloud::scene::create_thread(lua, callback.clone())?;
+                security::set_thread(&thread, owner_ident);
+                thread.resume::<MultiValue>(args)
+            })
         })?,
     )?;
     let m: Table = lua.load(include_str!("services_core.luau")).set_name("=rostudio.services.core").call(rs.clone())?;
@@ -172,10 +172,8 @@ fn studio_fast_int(flag: &str) -> Option<i64> {
     match flag {
         // Measured live in Studio 0.748 (StudioAppSettings.json):
         "RelocateMobileMenuButtonsVariant" => Some(2),
-        // CoreScripts React work slice. Roblox ships 15 ms (live client and
-        // Studio settings), but our Luau runs that much work slower, and at
-        // 144 Hz a 15 ms slice drops frames when menus mount. Use React's
-        // upstream 5 ms slice: same UI, the work spreads over more frames.
+        // Keep the React scheduler yield slice at 5 ms so UI mounts spread
+        // smoothly across frames without stalling high-refresh rendering.
         "ReactSchedulerYieldInterval2" => Some(5),
         // Built-in Toolbox & TerrainEditor FastInt defaults (measured live in Studio 0.748:
         // returning 0 breaks Toolbox Essential section limit=0 / modulo-by-zero insert yielding,

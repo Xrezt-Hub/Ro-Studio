@@ -686,19 +686,22 @@ impl Inst {
                     s.l1 = *min_length;
                 }
                 active = 1 | if *limits { 1 << 1 } else { 0 };
-                // §5: the spring arbiter picks conn at insertion and on every re-add
-                // (Stiffness / Damping change, I.8), from K, D and the dynamic parts' reduced mass.
-                let ma = if a.body.is_some() && a.mass > 0.0 { a.mass } else { 0.0 };
-                let mb = if b.body.is_some() && b.mass > 0.0 { b.mass } else { 0.0 };
-                let pick = (*stiffness, *damping, ma, mb);
+                // Compute effective reduced mass over dynamic endpoints only (anchored bodies act as infinite mass).
+                let dyn_mass = |end: &End| if end.body.is_some() && end.mass > 0.0 { end.mass } else { 0.0 };
+                let mass_a = dyn_mass(&a);
+                let mass_b = dyn_mass(&b);
+                let pick = (*stiffness, *damping, mass_a, mass_b);
                 if self.spring_pick != Some(pick) || was & 1 == 0 {
-                    let m = match (ma > 0.0, mb > 0.0) {
-                        (true, true) => ma * mb / (ma + mb),
-                        (true, false) => ma,
-                        (false, true) => mb,
-                        (false, false) => 0.0,
+                    let eff_mass = if mass_a > 0.0 && mass_b > 0.0 {
+                        (mass_a * mass_b) / (mass_a + mass_b)
+                    } else {
+                        mass_a.max(mass_b)
                     };
-                    self.conns[0].max_level = if m > 0.0 { spring_level(*stiffness, *damping, m) } else { 0 };
+                    self.conns[0].max_level = if eff_mass > 0.0 {
+                        spring_level(*stiffness, *damping, eff_mass)
+                    } else {
+                        0
+                    };
                     self.spring_pick = Some(pick);
                 }
             }
@@ -848,13 +851,19 @@ impl Inst {
                     m.max_force = clamp_f(*max_force);
                     m.target = -*line_velocity;
                     m.frame = frame;
-                    let dir = line_direction.normalize_or_zero();
-                    m.axis_a = match frame {
-                        0 => (a.rot * dir).normalize_or_zero(),
-                        2 => dir,
-                        _ => a.x(),
+                    let unit_dir = line_direction.normalize_or_zero();
+                    m.axis_a = if frame == 0 {
+                        (a.rot * unit_dir).normalize_or_zero()
+                    } else if frame == 2 {
+                        unit_dir
+                    } else {
+                        a.x()
                     };
-                    m.axis_b = if frame == 1 { (b.rot * dir).normalize_or_zero() } else { b.x() };
+                    m.axis_b = if frame == 1 {
+                        (b.rot * unit_dir).normalize_or_zero()
+                    } else {
+                        b.x()
+                    };
                     m.p_a = a.pos;
                     m.p_b = b.pos;
                 }
@@ -1065,9 +1074,9 @@ fn servo_off(a: Vec3, b: Vec3, axis: Vec3, target_deg: f32) -> bool {
     let th = a.cross(b).dot(axis).atan2(a.dot(b));
     let t = target_deg * std::f32::consts::PI / 180.0;
     let tw = t - ((t + std::f32::consts::PI) / std::f32::consts::TAU).floor() * std::f32::consts::TAU;
-    let diff = th - tw;
-    let diff_w = diff - ((diff + std::f32::consts::PI) / std::f32::consts::TAU).floor() * std::f32::consts::TAU;
-    deg(diff_w).abs() > DEG
+    let raw_delta = th - tw;
+    let wrapped = raw_delta - ((raw_delta + std::f32::consts::PI) / std::f32::consts::TAU).floor() * std::f32::consts::TAU;
+    deg(wrapped).abs() > DEG
 }
 
 impl Inst {
@@ -1158,11 +1167,11 @@ impl Inst {
                     (r1.x_axis, r1.y_axis)
                 };
                 if *align_type == 4 {
-                    let (_, p0) = world_end(&self.a, body);
-                    let target_pos = if *one_attachment { *look_at_pos } else { world_end(&self.b, body).1 };
-                    let chord = target_pos - p0;
-                    let dir = if chord.length_squared() > 1.0e-12 { chord.normalize() } else { xg };
-                    return deg(angle(r0.x_axis, dir)).abs() > DEG;
+                    let origin = world_end(&self.a, body).1;
+                    let dest = if *one_attachment { *look_at_pos } else { world_end(&self.b, body).1 };
+                    let offset = dest - origin;
+                    let aim_dir = offset.try_normalize().unwrap_or(xg);
+                    return deg(angle(r0.x_axis, aim_dir)).abs() > DEG;
                 }
                 let tx = deg(angle(r0.x_axis, xg)).abs();
                 if *align_type == 3 || (*primary_only && *align_type == 1) {

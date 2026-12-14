@@ -175,12 +175,19 @@ pub fn call(
                 state(lua)?.raw_set(key, copy(lua, value, &mut Vec::new())?)?;
                 return Ok(MultiValue::new());
             }
-            // The arriving player's teleport data, on the client (play_teleport.rs).
+            // Client-side teleport payload stored on the active World.
             "GetLocalPlayerTeleportData" => {
-                let w = world(lua)?;
-                match w.teleport_arrival.as_ref().and_then(|a| a.data()) {
-                    Some(d) if w.side == Side::Client => crate::runtime::ext::from_json(lua, &d)?,
-                    _ => Value::Nil,
+                let client_payload = {
+                    let w = world(lua)?;
+                    if w.side == Side::Client {
+                        w.teleport_arrival.as_ref().and_then(|arrival| arrival.data())
+                    } else {
+                        None
+                    }
+                };
+                match client_payload {
+                    Some(json) => crate::runtime::ext::from_json(lua, &json)?,
+                    None => Value::Nil,
                 }
             }
             "SetTeleportGui" => {

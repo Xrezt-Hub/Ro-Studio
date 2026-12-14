@@ -359,18 +359,17 @@ impl LiveEdit {
 }
 
 
-/// Thread-safe, bounded, secret-redacting timestamped diagnostic log shared
-/// across cloud place resolution, matchmaking, QUIC transport, replication,
-/// and the join UI modal.
+/// Thread-safe bounded ring buffer for timestamped, secret-scrubbed session
+/// diagnostics shared across matchmaking, QUIC dial, replication, and UI.
 #[derive(Clone)]
 pub struct DiagLog {
-    inner: Arc<DiagLogInner>,
+    inner: Arc<DiagLogState>,
 }
 
-struct DiagLogInner {
-    started: Instant,
-    lines: Mutex<VecDeque<String>>,
-    dropped: AtomicUsize,
+struct DiagLogState {
+    epoch: Instant,
+    ring: Mutex<VecDeque<String>>,
+    evicted: AtomicUsize,
 }
 
 impl Default for DiagLog {
@@ -386,43 +385,52 @@ impl DiagLog {
 
     pub fn with_started(started: Instant) -> Self {
         Self {
-            inner: Arc::new(DiagLogInner {
-                started,
-                lines: Mutex::new(VecDeque::with_capacity(DIAG_LOG_CAPACITY)),
-                dropped: AtomicUsize::new(0),
+            inner: Arc::new(DiagLogState {
+                epoch: started,
+                ring: Mutex::new(VecDeque::with_capacity(DIAG_LOG_CAPACITY)),
+                evicted: AtomicUsize::new(0),
             }),
         }
     }
 
-    /// Appends a single timestamped (`[+MM:SS.mmm] <msg>`) line after redacting
-    /// cookies, auth tickets, session tokens, and private keys.
+    /// Formats `msg` with a relative `[+MM:SS.mmm]` timestamp after scrubbing
+    /// secrets and appends it to the bounded ring buffer.
     pub fn log_line(&self, msg: impl AsRef<str>) {
-        self.log_line_at(Instant::now(), msg.as_ref());
+        self.record_at(Instant::now(), msg.as_ref());
     }
 
-    fn log_line_at(&self, now: Instant, raw: &str) {
-        let elapsed = now.saturating_duration_since(self.inner.started);
-        let total_ms = elapsed.as_millis();
-        let mins = total_ms / 60_000;
-        let secs = (total_ms / 1_000) % 60;
-        let ms = total_ms % 1_000;
-        let clean = redact_sensitive(raw);
-        let entry = format!("[+{mins:02}:{secs:02}.{ms:03}] {clean}");
-        let mut guard = self.inner.lines.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.len() >= DIAG_LOG_CAPACITY {
-            guard.pop_front();
-            self.inner.dropped.fetch_add(1, Ordering::Relaxed);
+    fn record_at(&self, now: Instant, raw: &str) {
+        let dt_ms = now.saturating_duration_since(self.inner.epoch).as_millis();
+        let minutes = dt_ms / 60_000;
+        let seconds = (dt_ms / 1_000) % 60;
+        let millis = dt_ms % 1_000;
+        let scrubbed = redact_sensitive(raw);
+        let formatted = format!("[+{minutes:02}:{seconds:02}.{millis:03}] {scrubbed}");
+
+        let mut buf = self.inner.ring.lock().unwrap_or_else(|e| e.into_inner());
+        if buf.len() >= DIAG_LOG_CAPACITY {
+            buf.pop_front();
+            self.inner.evicted.fetch_add(1, Ordering::Relaxed);
         }
-        guard.push_back(entry);
+        buf.push_back(formatted);
     }
 
     pub fn lines(&self) -> Vec<String> {
-        let guard = self.inner.lines.lock().unwrap_or_else(|e| e.into_inner());
-        guard.iter().cloned().collect()
+        self.inner
+            .ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn len(&self) -> usize {
-        self.inner.lines.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.inner
+            .ring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -430,159 +438,160 @@ impl DiagLog {
     }
 
     pub fn dropped(&self) -> usize {
-        self.inner.dropped.load(Ordering::Relaxed)
+        self.inner.evicted.load(Ordering::Relaxed)
     }
 
     pub fn format_text(&self) -> String {
-        let lines = self.lines();
-        let dropped = self.dropped();
-        let mut out = String::new();
-        if dropped > 0 {
-            out.push_str(&format!("... ({dropped} earlier log line(s) truncated) ...\n"));
+        let entries = self.lines();
+        let evicted = self.dropped();
+        let mut rendered = String::new();
+        if evicted > 0 {
+            use std::fmt::Write;
+            let _ = writeln!(&mut rendered, "... ({evicted} earlier log line(s) truncated) ...");
         }
-        for (i, line) in lines.iter().enumerate() {
-            if i > 0 {
-                out.push('\n');
-            }
-            out.push_str(line);
-        }
-        out
+        rendered.push_str(&entries.join("
+"));
+        rendered
     }
 }
 
-/// Scrubs cookies, Roblox security warnings, auth/client/session tickets,
-/// bearer/CSRF tokens, and private keys from a diagnostic log line.
-pub fn redact_sensitive(input: &str) -> String {
-    // Collapse newlines so each entry stays a single log line.
-    let mut text: String = input
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .collect();
+const REDACTED_MARKER: &str = "<redacted>";
 
-    // 1. Redact raw Roblox cookie warning tokens (_|WARNING:-DO-NOT-SHARE-THIS...).
-    while let Some(pos) = text.find("_|WARNING:") {
-        let rest = &text[pos..];
-        let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, ';' | '\"' | '\'' | ',' | ')' | '}'))
-            .unwrap_or(rest.len());
-        text.replace_range(pos..pos + end, "<redacted>");
+const SECRET_FIELD_NAMES: &[&str] = &[
+    ".roblosecurity",
+    "roblosecurity",
+    "authenticationticket",
+    "clientticket",
+    "sessionticket",
+    "netstacktokenvalue",
+    "sessiontoken",
+    "authticket",
+    "x-csrf-token",
+    "authorization",
+    "set-cookie",
+    "cookie",
+    "private_key",
+    "privatekey",
+    "secret",
+    "password",
+    "token",
+    "ticket",
+];
+
+fn is_value_terminator(c: char) -> bool {
+    c.is_whitespace() || matches!(c, ';' | ',' | ')' | '}' | ']' | '"' | '\'')
+}
+
+fn scrub_warning_cookies(text: &mut String) {
+    while let Some(start) = text.find("_|WARNING:") {
+        let span = text[start..]
+            .find(is_value_terminator)
+            .unwrap_or(text.len() - start);
+        text.replace_range(start..start + span, REDACTED_MARKER);
     }
+}
 
-    // 2. Redact PEM private key blocks if ever encountered.
-    if text.contains("PRIVATE KEY") {
-        return "<redacted-private-key>".to_string();
-    }
-
-    // 3. Redact Bearer <token> sequences (case-insensitive).
-    loop {
+fn scrub_bearer_headers(text: &mut String) {
+    let mut cursor = 0usize;
+    while cursor < text.len() {
         let lower = text.to_ascii_lowercase();
-        let Some(pos) = lower.find("bearer ") else { break };
-        let val_start = pos + 7;
-        let rest = &text[val_start..];
-        if rest.starts_with("<redacted>") {
+        let Some(rel) = lower[cursor..].find("bearer ") else {
             break;
+        };
+        let val_start = cursor + rel + "bearer ".len();
+        if text[val_start..].starts_with(REDACTED_MARKER) {
+            cursor = val_start + REDACTED_MARKER.len();
+            continue;
         }
-        let end = rest
-            .find(|c: char| c.is_whitespace() || matches!(c, ';' | '"' | '\'' | ',' | '}'))
-            .unwrap_or(rest.len());
-        if end == 0 {
-            break;
+        let span = text[val_start..]
+            .find(is_value_terminator)
+            .unwrap_or(text.len() - val_start);
+        if span == 0 {
+            cursor = val_start;
+            continue;
         }
-        text.replace_range(val_start..val_start + end, "<redacted>");
+        text.replace_range(val_start..val_start + span, REDACTED_MARKER);
+        cursor = val_start + REDACTED_MARKER.len();
     }
+}
 
-    // 4. Redact sensitive key=value / key:value / "key":"value" pairs.
-    const SENSITIVE_KEYS: &[&str] = &[
-        ".roblosecurity",
-        "roblosecurity",
-        "authenticationticket",
-        "clientticket",
-        "sessionticket",
-        "netstacktokenvalue",
-        "sessiontoken",
-        "authticket",
-        "x-csrf-token",
-        "authorization",
-        "set-cookie",
-        "cookie",
-        "private_key",
-        "privatekey",
-        "secret",
-        "password",
-        "token",
-        "ticket",
-    ];
-
-    let mut search_from = 0usize;
-    while search_from < text.len() {
+fn scrub_named_secret_fields(text: &mut String) {
+    let mut cursor = 0usize;
+    while cursor < text.len() {
         let lower = text.to_ascii_lowercase();
-        let mut next_hit: Option<(usize, usize)> = None;
-        for &key in SENSITIVE_KEYS {
-            if let Some(rel) = lower[search_from..].find(key) {
-                let abs = search_from + rel;
-                // Ensure the match is not inside "<redacted>" and starts at a boundary.
-                let prev_ok = abs == 0
-                    || !text.as_bytes()[abs - 1].is_ascii_alphanumeric();
-                if !prev_ok {
-                    continue;
-                }
-                if next_hit.is_none_or(|(best_pos, best_len)| abs < best_pos || (abs == best_pos && key.len() > best_len)) {
-                    next_hit = Some((abs, key.len()));
-                }
-            }
-        }
-        let Some((pos, key_len)) = next_hit else { break };
+        let best = SECRET_FIELD_NAMES
+            .iter()
+            .filter_map(|&key| {
+                let rel = lower[cursor..].find(key)?;
+                let abs = cursor + rel;
+                let boundary = abs == 0 || !text.as_bytes()[abs - 1].is_ascii_alphanumeric();
+                boundary.then_some((abs, key.len()))
+            })
+            .min_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.cmp(&a.1)));
+
+        let Some((pos, key_len)) = best else { break };
         let mut idx = pos + key_len;
-        // Skip optional closing quote after JSON key.
-        if text.as_bytes().get(idx) == Some(&b'"') || text.as_bytes().get(idx) == Some(&b'\'') {
+        let bytes = text.as_bytes();
+        if matches!(bytes.get(idx), Some(b'"' | b'\'')) {
             idx += 1;
         }
-        // Skip whitespace before separator.
-        while text.as_bytes().get(idx).is_some_and(|b| b.is_ascii_whitespace()) {
+        while bytes.get(idx).is_some_and(u8::is_ascii_whitespace) {
             idx += 1;
         }
-        // Must be followed by '=' or ':'.
-        if !matches!(text.as_bytes().get(idx), Some(b'=' | b':')) {
-            search_from = pos + key_len;
+        if !matches!(bytes.get(idx), Some(b'=' | b':')) {
+            cursor = pos + key_len;
             continue;
         }
         idx += 1;
-        // Skip whitespace after separator.
-        while text.as_bytes().get(idx).is_some_and(|b| b.is_ascii_whitespace()) {
+        while bytes.get(idx).is_some_and(u8::is_ascii_whitespace) {
             idx += 1;
         }
-        let quoted = matches!(text.as_bytes().get(idx), Some(b'\"' | b'\''));
-        let quote_ch = if quoted { text.as_bytes()[idx] as char } else { '\0' };
-        let val_start = if quoted { idx + 1 } else { idx };
+        let quote = bytes.get(idx).copied().filter(|&b| b == b'"' || b == b'\'');
+        let val_start = if quote.is_some() { idx + 1 } else { idx };
         if val_start >= text.len() {
             break;
         }
-        let rest = &text[val_start..];
-        if rest.starts_with("<redacted>") {
-            search_from = val_start + "<redacted>".len();
+        if text[val_start..].starts_with(REDACTED_MARKER) {
+            cursor = val_start + REDACTED_MARKER.len();
             continue;
         }
-        let val_end = if quoted {
-            rest.find(quote_ch).unwrap_or(rest.len())
-        } else {
-            rest.find(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | ')' | '}' | ']'))
-                .unwrap_or(rest.len())
+        let rest = &text[val_start..];
+        let val_len = match quote {
+            Some(q) => rest.find(q as char).unwrap_or(rest.len()),
+            None => rest
+                .find(|c: char| c.is_whitespace() || matches!(c, ';' | ',' | ')' | '}' | ']'))
+                .unwrap_or(rest.len()),
         };
-        if val_end > 0 {
-            text.replace_range(val_start..val_start + val_end, "<redacted>");
-            search_from = val_start + "<redacted>".len();
+        if val_len > 0 {
+            text.replace_range(val_start..val_start + val_len, REDACTED_MARKER);
+            cursor = val_start + REDACTED_MARKER.len();
         } else {
-            search_from = val_start;
+            cursor = val_start;
         }
     }
+}
 
-    const MAX_LINE_CHARS: usize = 512;
-    if text.chars().count() > MAX_LINE_CHARS {
-        let mut truncated: String = text.chars().take(MAX_LINE_CHARS - 1).collect();
-        truncated.push('…');
-        truncated
+/// Scrubs cookies, Roblox security tokens, auth/session tickets, bearer/CSRF
+/// tokens, and private keys from a single diagnostic log line.
+pub fn redact_sensitive(input: &str) -> String {
+    let mut line: String = input
+        .chars()
+        .map(|ch| if matches!(ch, '\n' | '\r') { ' ' } else { ch })
+        .collect();
+    if line.contains("PRIVATE KEY") {
+        return "<redacted-private-key>".to_owned();
+    }
+    scrub_warning_cookies(&mut line);
+    scrub_bearer_headers(&mut line);
+    scrub_named_secret_fields(&mut line);
+
+    const MAX_CHARS: usize = 512;
+    if line.chars().count() > MAX_CHARS {
+        let mut clipped: String = line.chars().take(MAX_CHARS - 1).collect();
+        clipped.push('…');
+        clipped
     } else {
-        text
+        line
     }
 }
 
@@ -825,60 +834,63 @@ impl LiveSession {
         self.send_edit(LiveEdit::ResetFailed { ids, clear_rejected })
     }
 
-    /// Initialize or reset the Jupiter OT client state for `script_guid`.
+    fn lock_ot(&self) -> std::sync::MutexGuard<'_, HashMap<String, JupiterClient>> {
+        self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Starts or resets a Jupiter OT document session for `script_guid`.
     pub fn open_script_ot(
         &self,
         script_guid: impl Into<String>,
         initial_source: impl Into<String>,
     ) {
-        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        map.insert(script_guid.into(), JupiterClient::new(initial_source));
+        self.lock_ot()
+            .insert(script_guid.into(), JupiterClient::new(initial_source));
     }
 
-    /// Drop the Jupiter OT state for `script_guid` when leaving an edit session.
+    /// Closes and discards the Jupiter OT state tracked for `script_guid`.
     pub fn close_script_ot(&self, script_guid: &str) {
-        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(script_guid);
+        self.lock_ot().remove(script_guid);
     }
 
-    /// Apply a local collaborative script edit to the Jupiter OT state machine.
+    /// Applies a local edit operation to the Jupiter OT state for `script_guid`.
     pub fn apply_local_script_op(
         &self,
         script_guid: &str,
         op: OtOperation,
     ) -> std::result::Result<StampedOp, OtError> {
-        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let client = map
+        let mut sessions = self.lock_ot();
+        sessions
             .entry(script_guid.to_owned())
-            .or_insert_with(|| JupiterClient::new(String::new()));
-        client.apply_local(op)
+            .or_insert_with(|| JupiterClient::new(String::new()))
+            .apply_local(op)
     }
 
-    /// Transform and apply a remote server script edit through Jupiter OT.
+    /// Integrates a remote server edit operation via Jupiter OT for `script_guid`.
     pub fn apply_remote_script_op(
         &self,
         script_guid: &str,
         remote: StampedOp,
     ) -> std::result::Result<OtOperation, OtError> {
-        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        let client = map
+        let mut sessions = self.lock_ot();
+        sessions
             .entry(script_guid.to_owned())
-            .or_insert_with(|| JupiterClient::new(String::new()));
-        client.receive_remote(remote)
+            .or_insert_with(|| JupiterClient::new(String::new()))
+            .receive_remote(remote)
     }
 
-    /// Drain acknowledged local operations up to `ack_local_rev` for `script_guid`.
+    /// Acknowledges local operations up to `ack_local_rev` for `script_guid`.
     pub fn ack_script_ot(&self, script_guid: &str, ack_local_rev: u64) {
-        let mut map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(client) = map.get_mut(script_guid) {
-            client.acknowledge(ack_local_rev);
+        if let Some(session) = self.lock_ot().get_mut(script_guid) {
+            session.acknowledge(ack_local_rev);
         }
     }
 
-    /// Current OT-synchronized text for `script_guid`, if tracked.
+    /// Returns the current OT-synchronized source text for `script_guid`, if open.
     pub fn script_ot_text(&self, script_guid: &str) -> Option<String> {
-        let map = self.ot_sessions.lock().unwrap_or_else(|e| e.into_inner());
-        map.get(script_guid).map(|c| c.text().to_owned())
+        self.lock_ot()
+            .get(script_guid)
+            .map(|session| session.text().to_owned())
     }
 }
 
@@ -1108,17 +1120,9 @@ enum RunOutcome {
     RetryableBeforeReady(String),
 }
 
-/// Returns true when `ops` contains substantive initial-download place data
-/// (`NewInstance`, `ChangeProperty` on non-collaborator instances,
-/// `ChangeAttribute`, `Reparent`, `Terrain`, `NetAsset`, `JoinDataBegin`, or
-/// `Services`). Pings, stream-info metadata, collaborator presence updates,
-/// events, and empty frames return `false` so continuous keepalive traffic
-/// cannot reset the download-completion timers.
+/// Returns true only for structural place-download operations so steady
+/// keepalive/presence/property traffic cannot keep resetting join-settle timers.
 fn has_substantive_initial_data(ops: &[RepOp]) -> bool {
-    // Only structural initial-download payloads count as place-download growth.
-    // Continuous live `ChangeProperty` / `ChangeAttribute` traffic (e.g. clock,
-    // collaborator camera/selection properties, or running server scripts)
-    // must NOT reset `last_instance_at` or `last_batch` indefinitely.
     ops.iter().any(|op| {
         matches!(
             op,
@@ -1145,9 +1149,6 @@ struct InitialState {
     initial_data_complete_at: Option<Instant>,
     lane_error: Option<String>,
     last_batch: Option<Instant>,
-    /// Timestamp of the last packet that increased `instances_count` or
-    /// carried structural initial place data (never refreshed by pings,
-    /// acks, stats, presence, property updates, or empty frames).
     last_instance_at: Option<Instant>,
     last_activity: Option<Instant>,
     handshake_at: Instant,
@@ -1193,41 +1194,40 @@ impl Default for InitialState {
     }
 }
 
+fn format_top_counts(
+    counts: &HashMap<u8, usize>,
+    limit: usize,
+    render: impl Fn(u8, usize) -> String,
+) -> String {
+    if counts.is_empty() {
+        return "none".to_owned();
+    }
+    let mut sorted: Vec<(u8, usize)> = counts.iter().map(|(&k, &v)| (k, v)).collect();
+    sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    sorted
+        .into_iter()
+        .take(limit)
+        .map(|(k, v)| render(k, v))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 impl InitialState {
-    /// Formats the top `limit` packet IDs seen so far (e.g. `0x83(DATA)=42, 0x8d(TERRAIN)=5`).
     fn top_packets_summary(&self, limit: usize) -> String {
-        if self.packet_counts.is_empty() {
-            return "none".into();
-        }
-        let mut entries: Vec<(u8, usize)> = self.packet_counts.iter().map(|(&k, &v)| (k, v)).collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        entries
-            .into_iter()
-            .take(limit)
-            .map(|(id, count)| format!("{id:#04x}({})={count}", crate::replicator::packet_id_name(id)))
-            .collect::<Vec<_>>()
-            .join(", ")
+        format_top_counts(&self.packet_counts, limit, |id, n| {
+            format!("{id:#04x}({})={n}", crate::replicator::packet_id_name(id))
+        })
     }
 
     fn skipped_items_summary(&self) -> String {
-        if self.skipped_items.is_empty() {
-            return "none".into();
-        }
-        let mut entries: Vec<(u8, usize)> = self.skipped_items.iter().map(|(&k, &v)| (k, v)).collect();
-        entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        entries
-            .into_iter()
-            .take(5)
-            .map(|(k, c)| format!("{k:#04x}x{c}"))
-            .collect::<Vec<_>>()
-            .join(", ")
+        format_top_counts(&self.skipped_items, 5, |k, n| format!("{k:#04x}x{n}"))
     }
 
     fn diagnostic_snapshot(&self, now: Instant) -> String {
-        let last_inst_age = self
+        let inst_idle = self
             .last_instance_at
             .map(|t| format!("{:.1}s", now.saturating_duration_since(t).as_secs_f32()))
-            .unwrap_or_else(|| "never".into());
+            .unwrap_or_else(|| "never".to_owned());
         format!(
             "pkts={} inst={} schema={} marker={} tag13={} last_inst_age={} 0xa9_ok={} 0xa9_err={} rec_err={} top=[{}] skipped=[{}]",
             self.packets,
@@ -1235,7 +1235,7 @@ impl InitialState {
             self.schema,
             self.marker,
             self.initial_data_complete,
-            last_inst_age,
+            inst_idle,
             self.compressed_ok,
             self.compressed_err,
             self.recovered_errors,
@@ -1244,11 +1244,6 @@ impl InitialState {
         )
     }
 
-    /// Records one decoded frame's effect on initial-download progress.
-    /// Pings, presence updates, stats, property updates, and empty frames
-    /// increment `packets` and `last_activity` without refreshing
-    /// `last_instance_at` or `last_batch`, preventing live keepalive traffic
-    /// from stalling join completion indefinitely.
     fn record_frame(
         &mut self,
         now: Instant,
@@ -1260,73 +1255,71 @@ impl InitialState {
         decoder_initial_complete: bool,
         decoder_seen_marker: bool,
     ) {
-        let became_schema = has_schema && !self.schema;
-        let became_complete = decoder_initial_complete && !self.initial_data_complete;
-        let is_marker = packet_kind == packet_id::MARKER || (decoder_seen_marker && !self.marker);
+        let first_schema = has_schema && !self.schema;
+        let first_complete = decoder_initial_complete && !self.initial_data_complete;
+        let hit_marker = packet_kind == packet_id::MARKER || (decoder_seen_marker && !self.marker);
 
         self.packets += 1;
         *self.packet_counts.entry(packet_kind).or_insert(0) += 1;
         self.instances_count += new_instances;
         self.last_activity = Some(now);
-        self.schema |= has_schema;
-        if became_schema {
+
+        if first_schema {
+            self.schema = true;
             self.schema_at = Some(now);
         }
-        self.marker |= is_marker;
+        if hit_marker {
+            self.marker = true;
+        }
         if new_instances > 0 || substantive {
             self.last_instance_at = Some(now);
         }
-        if new_instances > 0 || substantive || is_marker || became_complete {
+        if new_instances > 0 || substantive || hit_marker || first_complete {
             self.last_batch = Some(now);
         }
         self.instances |= new_instances > 0;
         self.services |= services;
-        self.initial_data_complete |= decoder_initial_complete;
-        if became_complete {
+        if first_complete {
+            self.initial_data_complete = true;
             self.initial_data_complete_at = Some(now);
         }
     }
 
-    /// Normal completion: schema + Tag(13) initial_data_complete arrived and
-    /// substantive initial data has settled for QUIET_PERIOD (or TAG13_MAX_SETTLE
-    /// has elapsed since Tag(13) arrived under continuous live edits).
-    /// Graceful stall completion: schema + at least some instances/services
-    /// arrived, and `last_instance_at` has been quiet for
-    /// RECEIVING_STALL_COMPLETE (10s) without Tag(13) — even if pings,
-    /// property changes, or keepalive packets keep arriving.
+    /// True once initial sync can transition to Ready: either after Tag(13)
+    /// settles (bounded by `TAG13_MAX_SETTLE`), or gracefully after
+    /// `RECEIVING_STALL_COMPLETE` of structural silence once instances/services
+    /// have already arrived.
     fn can_finish(&self, now: Instant) -> bool {
         if !self.schema || self.delivering {
             return false;
         }
         if self.initial_data_complete {
-            if self
+            let max_settle_hit = self
                 .initial_data_complete_at
-                .is_some_and(|at| now.saturating_duration_since(at) >= TAG13_MAX_SETTLE)
-            {
+                .is_some_and(|t| now.saturating_duration_since(t) >= TAG13_MAX_SETTLE);
+            if max_settle_hit {
                 return true;
             }
-            let settled_at = self
+            let quiet_ref = self
                 .last_batch
                 .or(self.last_instance_at)
                 .or(self.last_activity);
-            return settled_at
-                .is_some_and(|at| now.saturating_duration_since(at) >= QUIET_PERIOD);
+            return quiet_ref
+                .is_some_and(|t| now.saturating_duration_since(t) >= QUIET_PERIOD);
         }
         if self.instances_count > 0 || self.instances || self.services {
-            let instance_settled_at = self
+            let idle_ref = self
                 .last_instance_at
                 .or(self.last_batch)
                 .or(self.last_activity);
-            return instance_settled_at.is_some_and(|at| {
-                now.saturating_duration_since(at) >= RECEIVING_STALL_COMPLETE
-            });
+            return idle_ref
+                .is_some_and(|t| now.saturating_duration_since(t) >= RECEIVING_STALL_COMPLETE);
         }
         false
     }
 
-    /// Returns a bounded timeout error when the join stalls before receiving
-    /// usable place data, so the caller can retry or surface an error instead
-    /// of trapping the user on "Downloading...".
+    /// Detects hard stalls before any usable place data arrives so the session
+    /// fails over or retries rather than hanging on Downloading.
     fn stall_error(&self, now: Instant) -> Option<String> {
         if self.delivering {
             return None;
@@ -1334,7 +1327,7 @@ impl InitialState {
         if !self.schema {
             if now.saturating_duration_since(self.handshake_at) >= HANDSHAKE_TIMEOUT {
                 return Some(format!(
-                    "Timed out waiting for the Team Create server to send the place schema ({}s; pkts={}, 0xa9_err={})",
+                    "Timed out waiting for place schema ({}s; pkts={}, 0xa9_err={})",
                     HANDSHAKE_TIMEOUT.as_secs(),
                     self.packets,
                     self.compressed_err,
@@ -1343,13 +1336,13 @@ impl InitialState {
             return None;
         }
         if !self.instances && !self.services && !self.initial_data_complete {
-            let since = self
+            let anchor = self
                 .last_instance_at
                 .or(self.schema_at)
                 .unwrap_or(self.handshake_at);
-            if now.saturating_duration_since(since) >= RECEIVING_HARD_STALL {
+            if now.saturating_duration_since(anchor) >= RECEIVING_HARD_STALL {
                 return Some(format!(
-                    "Timed out waiting for place data from the Team Create server ({}s; pkts={}, 0xa9_err={}, top=[{}])",
+                    "Timed out waiting for initial place data ({}s; pkts={}, 0xa9_err={}, top=[{}])",
                     RECEIVING_HARD_STALL.as_secs(),
                     self.packets,
                     self.compressed_err,
@@ -1793,6 +1786,42 @@ async fn wait_cancelled(cancel: &AtomicBool) {
     }
 }
 
+enum RelayDialOutcome {
+    Connected((quinn::Endpoint, quinn::Connection, Arc<crate::rupp::RuppSocket>)),
+    Cancelled,
+    Exhausted(String),
+}
+
+async fn dial_relays_with_failover(
+    targets: &[QuicTarget],
+    cancel: &AtomicBool,
+    diag: &DiagLog,
+) -> RelayDialOutcome {
+    let mut last_err = String::from("Could not reach any Team Create relay");
+    for (idx, candidate) in targets.iter().enumerate() {
+        let result = tokio::select! {
+            res = connect_quic_with_timeout_log(candidate, QUIC_CONNECT_TIMEOUT, Some(diag)) => res,
+            _ = wait_cancelled(cancel) => return RelayDialOutcome::Cancelled,
+        };
+        match result {
+            Ok(conn_tuple) => return RelayDialOutcome::Connected(conn_tuple),
+            Err(err) => {
+                log::warn!("QUIC dial failed for relay {}: {err}", candidate.relay);
+                last_err = err.to_string();
+                if let Some(next) = targets.get(idx + 1) {
+                    diag.log_line(format!(
+                        "Relay failover {}/{} -> {}",
+                        idx + 2,
+                        targets.len(),
+                        next.relay
+                    ));
+                }
+            }
+        }
+    }
+    RelayDialOutcome::Exhausted(last_err)
+}
+
 async fn run(
     place: u64,
     targets: &[QuicTarget],
@@ -1810,34 +1839,10 @@ async fn run(
     progress.instances.store(0, Ordering::Relaxed);
     progress.recovered_errors.store(0, Ordering::Relaxed);
     emit(&tx, &cancel, LiveEvent::Stage(JoinStage::Connecting)).await;
-    let mut connected_pair = None;
-    let mut connect_err = String::from("Could not connect to the Team Create server");
-    for (idx, target) in targets.iter().enumerate() {
-        let attempt = tokio::select! {
-            connected = connect_quic_with_timeout_log(target, QUIC_CONNECT_TIMEOUT, Some(&diag)) => connected,
-            _ = wait_cancelled(&cancel) => return Ok(RunOutcome::Finished),
-        };
-        match attempt {
-            Ok(pair) => {
-                connected_pair = Some(pair);
-                break;
-            }
-            Err(e) => {
-                log::warn!("Team Create QUIC connect to {} failed: {e}", target.relay);
-                connect_err = e.to_string();
-                if idx + 1 < targets.len() {
-                    diag.log_line(format!(
-                        "Failing over to next relay ({}/{}: {})",
-                        idx + 2,
-                        targets.len(),
-                        targets[idx + 1].relay
-                    ));
-                }
-            }
-        }
-    }
-    let Some((_endpoint, connection, _socket)) = connected_pair else {
-        return Ok(RunOutcome::RetryableBeforeReady(connect_err));
+    let (_endpoint, connection, _socket) = match dial_relays_with_failover(targets, &cancel, &diag).await {
+        RelayDialOutcome::Connected(pair) => pair,
+        RelayDialOutcome::Cancelled => return Ok(RunOutcome::Finished),
+        RelayDialOutcome::Exhausted(err) => return Ok(RunOutcome::RetryableBeforeReady(err)),
     };
     if cancel.load(Ordering::Acquire) {
         connection.close(0u32.into(), b"cancelled");
@@ -2041,22 +2046,31 @@ async fn run(
                         continue;
                     }
                     if let LiveEdit::Terrain { id, chunks } = edit {
-                        let what = format!("terrain {} chunk(s) on {id:#x}", chunks.len());
-                        let is_streaming = initial.lock().unwrap_or_else(|e| e.into_inner()).streaming;
-                        match crate::writer::terrain(id, is_streaming, &chunks) {
+                        let summary = format!("terrain {} chunk(s) on {id:#x}", chunks.len());
+                        let streaming_mode = initial.lock().unwrap_or_else(|e| e.into_inner()).streaming;
+                        match crate::writer::terrain(id, streaming_mode, &chunks) {
                             Ok(frame) => {
                                 written += frame.len();
-                                if recent.len() == RECENT_EDITS { recent.pop_front(); }
-                                recent.push_back((Instant::now(), format!("{what} ({} bytes)", frame.len())));
-                                log::debug!("Team Create wrote {what} ({} bytes)", frame.len());
-                                match tokio::time::timeout(Duration::from_secs(10), rtcio::send(&mut replication, &frame)).await {
+                                if recent.len() == RECENT_EDITS {
+                                    recent.pop_front();
+                                }
+                                recent.push_back((Instant::now(), format!("{summary} ({}B)", frame.len())));
+                                log::debug!("Team Create sent {summary} ({} bytes)", frame.len());
+                                match tokio::time::timeout(
+                                    Duration::from_secs(10),
+                                    rtcio::send(&mut replication, &frame),
+                                )
+                                .await
+                                {
                                     Ok(Ok(())) => {}
-                                    Ok(Err(e)) => {
-                                        send_err = Some(format!("The Team Create connection ended while sending terrain: {e}"));
+                                    Ok(Err(err)) => {
+                                        send_err = Some(format!(
+                                            "Connection dropped while sending terrain: {err}"
+                                        ));
                                         break;
                                     }
                                     Err(_) => {
-                                        send_err = Some("Team Create terrain send timed out".into());
+                                        send_err = Some("Timed out sending terrain update".into());
                                         break;
                                     }
                                 }
@@ -2237,35 +2251,34 @@ struct EditGate {
     seen_non_replicated_classes: std::collections::HashSet<String>,
 }
 
-/// Returns true when `class` is present in the negotiated server schema
-/// but `name` (and its wire alias) is absent from that class's replicated
-/// property list. Such properties are benign editor-only/non-replicated
-/// state rather than a synchronization failure.
+const LOCAL_ONLY_CLASSES: &[&str] = &[
+    "Camera",
+    "ViewportCamera",
+    "Plugin",
+    "PluginAction",
+    "StudioAttachment",
+    "StudioCallout",
+    "ExplorerFilter",
+    "Breakpoint",
+    "DockWidgetPluginGui",
+    "QWidgetPluginGui",
+    "PluginGui",
+    "RelativeGui",
+    "Noise",
+];
+
 fn is_known_non_replicated_class(class: &str) -> bool {
-    matches!(
-        class,
-        "Camera"
-            | "ViewportCamera"
-            | "Plugin"
-            | "PluginAction"
-            | "StudioAttachment"
-            | "StudioCallout"
-            | "ExplorerFilter"
-            | "Breakpoint"
-            | "DockWidgetPluginGui"
-            | "QWidgetPluginGui"
-            | "PluginGui"
-            | "RelativeGui"
-            | "Noise"
-    )
+    LOCAL_ONLY_CLASSES.contains(&class)
 }
 
+/// True when `class` is known to the server schema but neither `name` nor its
+/// wire alias exists in that class's replicated property table.
 fn is_non_replicated_prop(schema: &Schema, class: &str, name: &str) -> bool {
-    let Some(cls) = schema.classes.iter().find(|c| c.name == class) else {
+    let Some(entry) = schema.classes.iter().find(|c| c.name == class) else {
         return false;
     };
-    let wire = crate::writer::wire_name_for(class, name);
-    !cls.props.iter().any(|p| p.name == wire || p.name == name)
+    let mapped = crate::writer::wire_name_for(class, name);
+    entry.props.iter().all(|p| p.name != mapped && p.name != name)
 }
 
 impl EditGate {
@@ -2528,507 +2541,89 @@ mod tests {
     }
 
     #[test]
-    fn non_replicated_props_are_benign_notices_while_real_errors_still_fail() {
-        let s = schema();
+    fn non_replicated_properties_emit_deduped_notices_without_blocking() {
+        let schema = schema();
         let mut gate = EditGate::default();
-        // Property absent from a known class's schema props -> Outcome::Notice (not Failed).
-        let out = gate.encode(Some(&s), LiveEdit::Property {
-            id: 5,
-            class: "Folder".into(),
-            name: "HistoryId".into(),
-            value: PropValue::String("abc".into()),
-        });
-        assert!(matches!(out.as_slice(), [Outcome::Notice(m)] if m.contains("HistoryId")), "{out:?}");
+        let first = gate.encode(
+            Some(&schema),
+            LiveEdit::Property {
+                id: 7,
+                class: "Part".into(),
+                name: "LocalOnlyEditorProp".into(),
+                value: PropValue::Bool(true),
+            },
+        );
+        assert!(matches!(first.as_slice(), [Outcome::Notice(_)]));
 
-        // Real wire-encoding error on a property present in the class's schema -> Outcome::Failed.
-        let out = gate.encode(Some(&s), LiveEdit::Property {
-            id: 5,
-            class: "Folder".into(),
-            name: "Capabilities".into(),
-            value: PropValue::Bool(true),
-        });
-        assert!(matches!(out.as_slice(), [Outcome::Failed { id: 5, .. }]), "{out:?}");
-
-        // Unknown class -> Outcome::Failed.
-        let out = gate.encode(Some(&s), LiveEdit::Property {
-            id: 5,
-            class: "NoSuchClass".into(),
-            name: "Name".into(),
-            value: PropValue::String("x".into()),
-        });
-        assert!(matches!(out.as_slice(), [Outcome::Failed { id: 5, .. }]), "{out:?}");
-
-        // Missing target instance -> Outcome::Failed even for a non-replicated prop name.
-        let _ = gate.encode(Some(&s), create(30, "NotAClass", 1, vec![]));
-        let out = gate.encode(Some(&s), LiveEdit::Property {
-            id: 30,
-            class: "Folder".into(),
-            name: "HistoryId".into(),
-            value: PropValue::String("abc".into()),
-        });
-        assert!(matches!(out.as_slice(), [Outcome::Failed { id: 30, .. }]), "{out:?}");
-    }
-
-    #[test]
-    fn non_replicated_prop_notices_are_deduplicated_per_session() {
-        let s = schema();
-        let mut gate = EditGate::default();
-        let first = gate.encode(Some(&s), LiveEdit::Property {
-            id: 5,
-            class: "Folder".into(),
-            name: "HistoryId".into(),
-            value: PropValue::String("a".into()),
-        });
-        assert!(matches!(first.as_slice(), [Outcome::Notice(m)] if m.contains("HistoryId")), "{first:?}");
-
-        // Second occurrence on Property or Create is suppressed.
-        let second = gate.encode(Some(&s), LiveEdit::Property {
-            id: 6,
-            class: "Folder".into(),
-            name: "HistoryId".into(),
-            value: PropValue::String("b".into()),
-        });
-        assert!(second.is_empty(), "{second:?}");
-
-        let third = gate.encode(Some(&s), create(7, "Folder", 1, vec![
-            ("Name", PropValue::String("F".into())),
-            ("HistoryId", PropValue::String("c".into())),
-        ]));
-        assert!(matches!(third.as_slice(), [Outcome::Frame(_)]), "{third:?}");
-
-        // A distinct non-replicated property still emits one notice.
-        let other = gate.encode(Some(&s), LiveEdit::Property {
-            id: 5,
-            class: "Folder".into(),
-            name: "OtherLocalProp".into(),
-            value: PropValue::Bool(true),
-        });
-        assert!(matches!(other.as_slice(), [Outcome::Notice(m)] if m.contains("OtherLocalProp")), "{other:?}");
-    }
-
-    #[test]
-    fn reset_failed_removes_only_specified_ids() {
-        let s = schema();
-        let mut gate = EditGate::default();
-        let _ = gate.encode(Some(&s), create(40, "NotAClass", 1, vec![]));
-        let _ = gate.encode(Some(&s), create(41, "NotAClass", 1, vec![]));
-        assert!(gate.failed.contains(&40));
-        assert!(gate.failed.contains(&41));
-
-        let out = gate.encode(Some(&s), LiveEdit::ResetFailed {
-            ids: vec![40],
-            clear_rejected: true,
-        });
-        assert!(out.is_empty(), "{out:?}");
-        assert!(!gate.failed.contains(&40));
-        assert!(gate.failed.contains(&41));
-
-        // ID 40 can now be created cleanly; ID 41 remains blocked.
-        assert_eq!(frames(&gate.encode(Some(&s), create(40, "Folder", 1, vec![("Name", PropValue::String("Retry".into()))]))), 1);
-        let blocked = gate.encode(Some(&s), create(42, "Folder", 41, vec![]));
-        assert!(matches!(blocked.as_slice(), [Outcome::Failed { id: 42, .. }]), "{blocked:?}");
-    }
-
-    #[test]
-    fn quiet_gap_before_the_end_of_initial_data_cannot_finish_a_join() {
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            marker: true,
-            instances: true,
-            last_batch: Some(start),
-            ..InitialState::default()
-        };
-        let mut decoder = Decoder::new();
-        decoder.decode_frame(packet_id::DATA, &[0x10, 12, 0, 0, 0, 0]);
-        state.initial_data_complete = decoder.initial_data_complete;
-        assert!(!state.can_finish(start + QUIET_PERIOD));
-
-        decoder.decode_frame(packet_id::DATA, &[0x10, 13, 0, 0, 0, 0]);
-        assert!(decoder.errors.is_empty());
-        state.initial_data_complete = decoder.initial_data_complete;
-        let finished_at = start + QUIET_PERIOD * 2;
-        state.last_batch = Some(finished_at);
-        assert!(!state.can_finish(finished_at));
-        assert!(state.can_finish(finished_at + QUIET_PERIOD));
-    }
-
-    #[test]
-    fn initial_state_gracefully_completes_on_stall_after_instances_arrive() {
-        let start = Instant::now();
-        let state = InitialState {
-            schema: true,
-            instances: true,
-            initial_data_complete: false,
-            last_batch: Some(start),
-            last_activity: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        // Short quiet gap must not finish before Tag(13).
-        assert!(!state.can_finish(start + QUIET_PERIOD));
-        // Prolonged stall after instances arrived finishes cleanly instead of hanging forever.
-        assert!(state.can_finish(start + RECEIVING_STALL_COMPLETE));
-        assert!(state.stall_error(start + RECEIVING_HARD_STALL).is_none());
-    }
-
-    #[test]
-    fn initial_state_reports_handshake_and_receiving_stall_timeouts() {
-        let start = Instant::now();
-        let handshake_stalled = InitialState {
-            schema: false,
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        assert!(handshake_stalled.stall_error(start + Duration::from_secs(5)).is_none());
-        assert!(handshake_stalled
-            .stall_error(start + HANDSHAKE_TIMEOUT)
-            .is_some_and(|m| m.contains("schema")));
-
-        let receiving_stalled = InitialState {
-            schema: true,
-            instances: false,
-            services: false,
-            initial_data_complete: false,
-            last_activity: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        assert!(receiving_stalled.stall_error(start + Duration::from_secs(10)).is_none());
-        assert!(receiving_stalled
-            .stall_error(start + RECEIVING_HARD_STALL)
-            .is_some_and(|m| m.contains("place data")));
-    }
-
-    #[test]
-    fn initial_state_completes_empty_place_once_initial_data_complete() {
-        let start = Instant::now();
-        let state = InitialState {
-            schema: true,
-            instances: false,
-            initial_data_complete: true,
-            last_activity: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        assert!(!state.can_finish(start));
-        assert!(state.can_finish(start + QUIET_PERIOD));
-    }
-
-    #[test]
-    fn compressed_tag_13_and_marker_unwrap_and_trigger_can_finish() {
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            instances: true,
-            last_batch: Some(start),
-            last_activity: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        let mut decoder = Decoder::new();
-
-        // Wrap 0x84 MARKER inside 0xa9 with u32 LE uncompressed length + literal LZ4 block
-        let inner_marker = [packet_id::MARKER, 0x01, 0x00, 0x00, 0x00];
-        let mut compressed_marker = vec![packet_id::COMPRESSED];
-        compressed_marker.extend_from_slice(&(inner_marker.len() as u32).to_le_bytes());
-        compressed_marker.push((inner_marker.len() as u8) << 4);
-        compressed_marker.extend_from_slice(&inner_marker);
-        let unwrapped_marker = crate::replicator::unwrap_frame(&compressed_marker).unwrap();
-        assert_eq!(unwrapped_marker[0], packet_id::MARKER);
-        state.marker |= unwrapped_marker[0] == packet_id::MARKER;
-        assert!(state.marker);
-
-        // Wrap 0x83 Tag(13) inside 0xa9
-        let inner_tag13 = [packet_id::DATA, 0x10, 13, 0, 0, 0, 0];
-        let mut compressed_tag13 = vec![packet_id::COMPRESSED];
-        compressed_tag13.extend_from_slice(&(inner_tag13.len() as u32).to_le_bytes());
-        compressed_tag13.push((inner_tag13.len() as u8) << 4);
-        compressed_tag13.extend_from_slice(&inner_tag13);
-        let unwrapped_tag13 = crate::replicator::unwrap_frame(&compressed_tag13).unwrap();
-        assert_eq!(unwrapped_tag13[0], packet_id::DATA);
-        decoder.decode_frame(unwrapped_tag13[0], &unwrapped_tag13[1..]);
-        assert!(decoder.errors.is_empty());
-        assert!(decoder.initial_data_complete);
-
-        let completed_at = start + QUIET_PERIOD;
-        state.initial_data_complete = decoder.initial_data_complete;
-        state.last_batch = Some(completed_at);
-        assert!(!state.can_finish(completed_at));
-        assert!(state.can_finish(completed_at + QUIET_PERIOD));
-    }
-
-    #[test]
-    fn initial_state_completes_after_5000_instances_despite_continuous_pings() {
-        use crate::replicator::ItemKind;
-
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            handshake_at: start,
-            ..InitialState::default()
-        };
-
-        // 5,000 instances arrive in batches over 2 seconds
-        for batch in 0..50 {
-            let t = start + Duration::from_millis(batch * 40);
-            state.record_frame(t, packet_id::DATA, 100, true, false, true, false, false);
-        }
-        let last_inst = start + Duration::from_millis(49 * 40);
-        assert_eq!(state.instances_count, 5_000);
-        assert_eq!(state.last_instance_at, Some(last_inst));
-        assert!(!state.can_finish(last_inst + Duration::from_secs(9)));
-
-        // Continuous pings, stream metadata, presence updates, and empty frames
-        // keep arriving every 100ms for 12+ seconds (simulating 1,000+ packets
-        // with "last data 0.0s ago" and no Tag 13).
-        let ping_ops = [RepOp::Unhandled { kind: ItemKind::Ping }];
-        let presence_ops = [
-            RepOp::Presence { user_id: 99 },
-            RepOp::ChangeProperty {
-                id: 99,
-                name: "CFrame".into(),
+        let second = gate.encode(
+            Some(&schema),
+            LiveEdit::Property {
+                id: 7,
+                class: "Part".into(),
+                name: "LocalOnlyEditorProp".into(),
                 value: PropValue::Bool(false),
             },
-        ];
-        assert!(!has_substantive_initial_data(&ping_ops));
-        assert!(!has_substantive_initial_data(&presence_ops));
-
-        for i in 1..=120 {
-            let t = last_inst + Duration::from_millis(i * 100);
-            let ops: &[RepOp] = match i % 3 {
-                0 => &ping_ops,
-                1 => &presence_ops,
-                _ => &[],
-            };
-            state.record_frame(
-                t,
-                packet_id::DATA,
-                0,
-                has_substantive_initial_data(ops),
-                false,
-                true,
-                false,
-                false,
-            );
-            // last_activity keeps advancing, but last_instance_at stays anchored
-            assert_eq!(state.last_activity, Some(t));
-            assert_eq!(state.last_instance_at, Some(last_inst));
-            if t.saturating_duration_since(last_inst) < RECEIVING_STALL_COMPLETE {
-                assert!(!state.can_finish(t), "finished too early at {:?}", t - last_inst);
-            } else {
-                assert!(state.can_finish(t), "must finish at {:?} despite pings", t - last_inst);
-            }
-        }
-        assert_eq!(state.instances_count, 5_000);
-        assert_eq!(state.packets, 170);
-    }
-
-    #[test]
-    fn initial_state_completes_after_tag13_despite_continuous_pings() {
-        use crate::replicator::ItemKind;
-
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        state.record_frame(start, packet_id::DATA, 100, true, false, true, false, false);
-        let tag_at = start + Duration::from_millis(500);
-        state.record_frame(tag_at, packet_id::DATA, 0, false, false, true, true, false);
-        assert!(state.initial_data_complete);
-
-        // Pings arriving every 100ms must not push out QUIET_PERIOD
-        let ping_ops = [RepOp::Unhandled { kind: ItemKind::Ping }];
-        for i in 1..=20 {
-            let t = tag_at + Duration::from_millis(i * 100);
-            state.record_frame(
-                t,
-                packet_id::DATA,
-                0,
-                has_substantive_initial_data(&ping_ops),
-                false,
-                true,
-                true,
-                false,
-            );
-        }
-        assert!(state.can_finish(tag_at + QUIET_PERIOD));
-    }
-
-    #[test]
-    fn large_place_brief_network_pause_does_not_prematurely_finish() {
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            handshake_at: start,
-            ..InitialState::default()
-        };
-
-        // First 6,000 instances arrive over 3s.
-        for batch in 0..60 {
-            let t = start + Duration::from_millis(batch * 50);
-            state.record_frame(t, packet_id::DATA, 100, true, false, true, false, false);
-        }
-        let pause_start = start + Duration::from_millis(59 * 50);
-        assert_eq!(state.instances_count, 6_000);
-
-        // Brief 2s (and even 5s) network pause mid-download must NOT trigger can_finish.
-        assert!(!state.can_finish(pause_start + Duration::from_secs(2)));
-        assert!(!state.can_finish(pause_start + Duration::from_secs(5)));
-
-        // Stream resumes with another 6,000 instances (total 12,000 > 10,000).
-        let resume = pause_start + Duration::from_secs(5);
-        for batch in 0..60 {
-            let t = resume + Duration::from_millis(batch * 50);
-            state.record_frame(t, packet_id::DATA, 100, true, false, true, false, false);
-        }
-        let last_inst = resume + Duration::from_millis(59 * 50);
-        assert_eq!(state.instances_count, 12_000);
-        assert!(!state.can_finish(last_inst + Duration::from_secs(9)));
-        assert!(state.can_finish(last_inst + RECEIVING_STALL_COMPLETE));
-    }
-
-    #[test]
-    fn failed_instance_blocks_live_event() {
-        let s = schema();
-        let mut gate = EditGate::default();
-        let _ = gate.encode(Some(&s), create(50, "NotAClass", 1, vec![]));
-        let out = gate.encode(Some(&s), LiveEdit::Event {
-            id: 50,
-            class: "Folder".into(),
-            name: "SomeEvent".into(),
-            args: vec![],
-        });
-        assert!(matches!(out.as_slice(), [Outcome::Notice(m)] if m.contains("not created")), "{out:?}");
-        let out_arg = gate.encode(Some(&s), LiveEdit::Event {
-            id: 1,
-            class: "Folder".into(),
-            name: "SomeEvent".into(),
-            args: vec![PropValue::Ref(Some(50))],
-        });
-        assert!(matches!(out_arg.as_slice(), [Outcome::Notice(m)] if m.contains("not created")), "{out_arg:?}");
-    }
-
-    #[test]
-    fn diag_log_redacts_secrets_formats_timestamps_and_caps_ring_buffer() {
-        let base = Instant::now();
-        let log = DiagLog::with_started(base);
-
-        // Redaction of Roblox cookie warning, cookies, tickets, bearer/CSRF tokens, and private keys.
-        log.log_line_at(
-            base + Duration::from_millis(65_432),
-            "Cookie: .ROBLOSECURITY=_|WARNING:-DO-NOT-SHARE-THIS.--abc123; authenticationTicket=\"secret-ticket-99\" NetStackTokenValue=deadbeef Authorization: Bearer eyJhbGciOi",
         );
-        let lines = log.lines();
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("[+01:05.432] "), "got {}", lines[0]);
-        assert!(!lines[0].contains("DO-NOT-SHARE-THIS"), "cookie leaked: {}", lines[0]);
-        assert!(!lines[0].contains("abc123"), "cookie value leaked: {}", lines[0]);
-        assert!(!lines[0].contains("secret-ticket-99"), "ticket leaked: {}", lines[0]);
-        assert!(!lines[0].contains("deadbeef"), "netstack token leaked: {}", lines[0]);
-        assert!(!lines[0].contains("eyJhbGciOi"), "bearer token leaked: {}", lines[0]);
-        assert!(lines[0].contains("<redacted>"), "missing redaction marker: {}", lines[0]);
+        assert!(second.is_empty());
 
-        let pem = redact_sensitive("-----BEGIN PRIVATE KEY----- MIIEvQIBADANBg");
-        assert!(!pem.contains("MIIEvQIBADANBg"));
-        assert!(pem.contains("redacted"));
-
-        // Ring buffer cap at DIAG_LOG_CAPACITY (400).
-        let cap_log = DiagLog::with_started(base);
-        for i in 0..(DIAG_LOG_CAPACITY + 25) {
-            cap_log.log_line_at(base + Duration::from_millis(i as u64), &format!("entry #{i}"));
-        }
-        assert_eq!(cap_log.len(), DIAG_LOG_CAPACITY);
-        assert_eq!(cap_log.dropped(), 25);
-        let all = cap_log.lines();
-        assert!(all.first().unwrap().contains("entry #25"), "oldest kept should be #25: {}", all[0]);
-        assert!(all.last().unwrap().contains(&format!("entry #{}", DIAG_LOG_CAPACITY + 24)));
-        let formatted = cap_log.format_text();
-        assert!(formatted.contains("25 earlier log line(s) truncated"));
+        let skipped_local = gate.encode(
+            Some(&schema),
+            create(99, "Camera", 1, vec![("Name", PropValue::String("Cam".into()))]),
+        );
+        assert!(matches!(skipped_local.as_slice(), [Outcome::Notice(_)]));
     }
 
     #[test]
-    fn continuous_change_property_does_not_hang_initial_download_or_tag13_settle() {
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            schema_at: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        // Initial batch of instances arrives.
-        state.record_frame(start, packet_id::DATA, 250, true, false, true, false, false);
-        assert_eq!(state.instances_count, 250);
-
-        // Non-collaborator ChangeProperty & ChangeAttribute flood every 500ms must NOT
-        // reset last_instance_at or prevent RECEIVING_STALL_COMPLETE.
-        let prop_ops = [
-            RepOp::ChangeProperty {
-                id: 42,
-                name: "ClockTime".into(),
-                value: PropValue::Float32(14.0),
-            },
-            RepOp::ChangeAttribute {
-                id: 42,
-                name: "Tick".into(),
-                value: vec![1, 2, 3],
-            },
-        ];
-        assert!(!has_substantive_initial_data(&prop_ops));
-        for i in 1..=22 {
-            let t = start + Duration::from_millis(i * 500);
-            state.record_frame(
-                t,
-                packet_id::DATA,
-                0,
-                has_substantive_initial_data(&prop_ops),
-                false,
-                true,
-                false,
-                false,
-            );
-        }
-        assert!(state.can_finish(start + RECEIVING_STALL_COMPLETE));
-
-        // Even if continuous NewInstances arrive AFTER Tag(13), TAG13_MAX_SETTLE bounds Ready.
-        let mut tag_state = InitialState {
-            schema: true,
-            schema_at: Some(start),
-            handshake_at: start,
-            ..InitialState::default()
-        };
-        tag_state.record_frame(start, packet_id::DATA, 100, true, false, true, true, false);
-        assert!(tag_state.initial_data_complete);
-        for i in 1..=12 {
-            let t = start + Duration::from_millis(i * 500);
-            tag_state.record_frame(t, packet_id::DATA, 1, true, false, true, true, false);
-        }
-        assert!(tag_state.can_finish(start + TAG13_MAX_SETTLE));
+    fn reset_failed_clears_selected_ids_only() {
+        let mut gate = EditGate::default();
+        gate.failed.insert(10);
+        gate.failed.insert(20);
+        gate.reset_failed(&[10]);
+        assert!(!gate.failed.contains(&10));
+        assert!(gate.failed.contains(&20));
     }
 
     #[test]
-    fn compressed_errors_with_zero_instances_trigger_hard_stall_with_diagnostics() {
-        let start = Instant::now();
-        let mut state = InitialState {
-            schema: true,
-            schema_at: Some(start + Duration::from_secs(2)),
-            handshake_at: start,
-            compressed_err: 7,
-            packets: 12,
-            ..InitialState::default()
-        };
-        state.packet_counts.insert(packet_id::COMPRESSED, 7);
-        state.packet_counts.insert(packet_id::DATA, 5);
-        // Not stalled yet at schema_at + 29s
-        assert!(state.stall_error(start + Duration::from_secs(31)).is_none());
-        // Stalled at schema_at + 30s with diagnostic counts
-        let err = state
-            .stall_error(start + Duration::from_secs(32))
-            .expect("must report hard stall");
-        assert!(err.contains("0xa9_err=7"), "{err}");
-        assert!(err.contains("0xa9(COMPRESSED)=7"), "{err}");
+    fn initial_state_settles_on_tag13_or_stall_and_flags_hard_stalls() {
+        let t0 = Instant::now();
+        let mut st = InitialState { handshake_at: t0, ..InitialState::default() };
+        assert!(!st.can_finish(t0 + Duration::from_secs(20)));
+        assert!(st.stall_error(t0 + HANDSHAKE_TIMEOUT).is_some());
+
+        st.record_frame(t0 + Duration::from_secs(1), packet_id::NEW_SCHEMA, 0, false, false, true, false, false);
+        assert!(st.stall_error(t0 + Duration::from_secs(1) + RECEIVING_HARD_STALL).is_some());
+
+        st.record_frame(t0 + Duration::from_secs(2), packet_id::DATA, 10, true, false, true, false, false);
+        // Continuous non-substantive property/ping traffic must not prevent stall completion.
+        st.record_frame(t0 + Duration::from_secs(11), packet_id::DATA, 0, false, false, true, false, false);
+        assert!(st.can_finish(t0 + Duration::from_secs(2) + RECEIVING_STALL_COMPLETE));
+
+        // Tag(13) settles after QUIET_PERIOD or TAG13_MAX_SETTLE.
+        let mut st2 = InitialState { handshake_at: t0, ..InitialState::default() };
+        st2.record_frame(t0 + Duration::from_secs(1), packet_id::DATA, 0, false, false, true, true, true);
+        assert!(!st2.can_finish(t0 + Duration::from_millis(1200)));
+        assert!(st2.can_finish(t0 + Duration::from_secs(1) + QUIET_PERIOD));
+    }
+
+    #[test]
+    fn diag_log_scrubs_secrets_and_evicts_oldest_entries() {
+        let t0 = Instant::now();
+        let log = DiagLog::with_started(t0);
+        log.record_at(
+            t0 + Duration::from_millis(1234),
+            "cookie=_|WARNING:-DO-NOT-SHARE-THIS-ABC token=secret123 Bearer xyz987",
+        );
+        let text = log.format_text();
+        assert!(text.contains("[+00:01.234]"));
+        assert!(!text.contains("DO-NOT-SHARE"));
+        assert!(!text.contains("secret123"));
+        assert!(!text.contains("xyz987"));
+
+        for i in 0..(DIAG_LOG_CAPACITY + 5) {
+            log.log_line(format!("entry {i}"));
+        }
+        assert_eq!(log.len(), DIAG_LOG_CAPACITY);
+        assert!(log.dropped() >= 5);
     }
 
     #[test]

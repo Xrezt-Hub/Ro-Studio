@@ -717,9 +717,13 @@ impl JointList {
         let frame_changed = |old: instance::End, new: instance::End| {
             old.body != new.body || old.pos != new.pos || old.rot != new.rot
         };
-        let prop_changed = inst.props.as_ref() != Some(&desc.class);
-        let wake = wake_for_edit && desc.in_world
-            && (!inst.in_world || frame_changed(inst.a, desc.a) || frame_changed(inst.b, desc.b) || prop_changed);
+        let class_modified = inst.props.as_ref().is_none_or(|prev| prev != &desc.class);
+        let wake = wake_for_edit
+            && desc.in_world
+            && (!inst.in_world
+                || class_modified
+                || frame_changed(inst.a, desc.a)
+                || frame_changed(inst.b, desc.b));
         inst.apply(desc, next_key);
         inst.seen = true;
         if wake { [desc.a.body, desc.b.body] } else { [None; 2] }
@@ -862,25 +866,26 @@ impl JointList {
             let Some(f) = inst.force else { continue };
             let slot = |h: Option<rp::RigidBodyHandle>| h.map_or(NONE, |h| bodies.slot(h));
             let (sa, sb) = (slot(inst.a.body), slot(inst.b.body));
-            let a_dyn = sa != NONE && bodies.flags[sa as usize] & body::flag::DYNAMIC != 0;
-            let b_dyn = f.reaction() && sb != NONE && bodies.flags[sb as usize] & body::flag::DYNAMIC != 0;
-            let active_due = if a_dyn {
-                due(sa)
-            } else if b_dyn {
-                due(sb)
+            let is_dynamic = |s: u32| s != NONE && (bodies.flags[s as usize] & body::flag::DYNAMIC) != 0;
+            let dyn_a = is_dynamic(sa);
+            let dyn_b = f.reaction() && is_dynamic(sb);
+            let tick_owner = if dyn_a {
+                Some(sa)
+            } else if dyn_b {
+                Some(sb)
             } else {
-                false
+                None
             };
-            if !active_due {
+            if !tick_owner.is_some_and(due) {
                 continue;
             }
             let (ra, pa) = rec(sa);
             let (rb, pb) = rec(sb);
             let (fa, ta, fb, tb) = f.eval(&ra, &pa, &rb, &pb);
-            if a_dyn {
+            if dyn_a {
                 self.force_out.push((sa, fa, ta));
             }
-            if b_dyn {
+            if dyn_b {
                 self.force_out.push((sb, fb, tb));
             }
         }
@@ -921,14 +926,11 @@ impl JointList {
                         let r = bodies.mat[s] * c.gyro.as_ref().unwrap().part_rot;
                         let i = match bodies.inertia_body[s] {
                             Some(m) => Vec3::new(m.x_axis.x, m.y_axis.y, m.z_axis.z),
-                            None => {
-                                let inv = bodies.inv_inertia[s];
-                                Vec3::new(
-                                    if inv.x > 1.0e-12 { 1.0 / inv.x } else { 1.0 },
-                                    if inv.y > 1.0e-12 { 1.0 / inv.y } else { 1.0 },
-                                    if inv.z > 1.0e-12 { 1.0 / inv.z } else { 1.0 },
-                                )
-                            }
+                            None => Vec3::from_array(
+                                bodies.inv_inertia[s]
+                                    .to_array()
+                                    .map(|c| if c > 1.0e-12 { 1.0 / c } else { 1.0 }),
+                            ),
                         };
                         dual_rows::gyro_step(c, r, bodies.angvel[s], i, dual_rows::MOVER_DT);
                     }

@@ -655,72 +655,60 @@ pub struct SkinWeightInput {
     pub weights: [f32; 4],
 }
 
-/// Quantizes up to 4 float weights into `u8` values that sum to exactly 255
-/// (falling back to `[255, 0, 0, 0]` on bone 0 if all weights are zero).
-fn quantize_skin_weights(input: SkinWeightInput, num_bones: usize) -> ([u16; 4], [u8; 4]) {
-    let mut clean_bones = [0u16; 4];
-    let mut clean_w = [0.0f32; 4];
-    let mut sum = 0.0f32;
-    for k in 0..4 {
-        let w = input.weights[k];
-        if w.is_finite() && w > 0.0 && (input.bones[k] as usize) < num_bones {
-            clean_bones[k] = input.bones[k];
-            clean_w[k] = w;
-            sum += w;
+/// Normalizes up to 4 vertex bone influences into `u8` weights summing to 255
+/// using largest-remainder distribution.
+fn pack_vertex_weights(input: SkinWeightInput, bone_count: usize) -> ([u16; 4], [u8; 4]) {
+    let mut ids = [0u16; 4];
+    let mut vals = [0.0f32; 4];
+    let mut total = 0.0f32;
+    for slot in 0..4 {
+        let w = input.weights[slot];
+        if w.is_finite() && w > 0.0 && (input.bones[slot] as usize) < bone_count {
+            ids[slot] = input.bones[slot];
+            vals[slot] = w;
+            total += w;
         }
     }
-    if sum <= 1e-6 {
-        return ([0, 0, 0, 0], [255, 0, 0, 0]);
+    if total <= 1e-6 {
+        return ([0; 4], [255, 0, 0, 0]);
     }
-    let mut raw = [0.0f32; 4];
-    let mut q = [0u8; 4];
-    let mut q_sum = 0u32;
-    for k in 0..4 {
-        raw[k] = (clean_w[k] / sum) * 255.0;
-        q[k] = raw[k].floor().clamp(0.0, 255.0) as u8;
-        q_sum += q[k] as u32;
-    }
-    let mut rem = 255i32 - q_sum as i32;
-    // Distribute remaining weight by largest fractional part.
-    let mut order = [0usize, 1, 2, 3];
-    order.sort_by(|&a, &b| {
-        let fa = raw[a] - (q[a] as f32);
-        let fb = raw[b] - (q[b] as f32);
-        fb.partial_cmp(&fa).unwrap_or(std::cmp::Ordering::Equal)
+    let scaled = vals.map(|w| (w / total) * 255.0);
+    let mut quantized = scaled.map(|v| v.floor().clamp(0.0, 255.0) as u8);
+    let mut deficit = 255i32 - quantized.iter().map(|&q| q as i32).sum::<i32>();
+    let mut slots = [0usize, 1, 2, 3];
+    slots.sort_by(|&a, &b| {
+        let ra = scaled[a] - quantized[a] as f32;
+        let rb = scaled[b] - quantized[b] as f32;
+        rb.partial_cmp(&ra).unwrap_or(std::cmp::Ordering::Equal)
     });
-    for &k in &order {
-        if rem <= 0 {
+    for &slot in &slots {
+        if deficit <= 0 {
             break;
         }
-        if clean_w[k] > 0.0 && q[k] < 255 {
-            q[k] += 1;
-            rem -= 1;
+        if vals[slot] > 0.0 && quantized[slot] < 255 {
+            quantized[slot] += 1;
+            deficit -= 1;
         }
     }
-    while rem > 0 {
-        // Fallback if rounding still left residual.
-        let mut best = 0;
-        for k in 1..4 {
-            if q[k] > q[best] {
-                best = k;
-            }
-        }
-        if q[best] < 255 {
-            q[best] += 1;
-            rem -= 1;
+    while deficit > 0 {
+        if let Some((best, _)) = quantized
+            .iter()
+            .enumerate()
+            .filter(|&(_, &q)| q < 255)
+            .max_by_key(|&(_, &q)| q)
+        {
+            quantized[best] += 1;
+            deficit -= 1;
         } else {
             break;
         }
     }
-    (clean_bones, q)
+    (ids, quantized)
 }
 
 /// Encodes a de-indexed triangle mesh (3 vertices per face) with optional
-/// vertex colors and skinning into Roblox binary `"version 4.00"` mesh bytes
-/// matching the exact layout decoded by `parse_v4` / `read_skin`.
-///
-/// When `bones` has more than 26 entries, faces are automatically chunked into
-/// contiguous 72-byte bone subsets of at most 26 bones each.
+/// vertex colors and skinning into Roblox binary `"version 4.00"` mesh bytes.
+/// Faces are partitioned into 26-bone subsets when `bones.len() > 26`.
 pub fn encode_mesh_v4_skinned(
     positions: &[Vec3],
     normals: &[Vec3],
@@ -729,258 +717,232 @@ pub fn encode_mesh_v4_skinned(
     bones: &[SkinBoneInput],
     weights: &[SkinWeightInput],
 ) -> Vec<u8> {
-    let num_faces = positions.len() / 3;
-    let num_verts = num_faces * 3;
-    let num_bones = bones.len().min(u16::MAX as usize);
+    const MAX_SUBSET_BONES: usize = 26;
+    let face_count = positions.len() / 3;
+    let vert_count = face_count * 3;
+    let bone_count = bones.len().min(u16::MAX as usize);
 
-    // Build null-terminated bone name table and per-bone name offsets.
-    let mut bone_names = Vec::<u8>::new();
-    let mut name_offsets = Vec::<u32>::with_capacity(num_bones);
-    for b in bones.iter().take(num_bones) {
-        name_offsets.push(bone_names.len() as u32);
-        for &byte in b.name.as_bytes() {
-            if byte != 0 {
-                bone_names.push(byte);
-            }
-        }
-        bone_names.push(0);
+    // Pack null-terminated bone name buffer and record byte offsets.
+    let mut name_blob = Vec::<u8>::new();
+    let mut name_offsets = Vec::<u32>::with_capacity(bone_count);
+    for bone in bones.iter().take(bone_count) {
+        name_offsets.push(name_blob.len() as u32);
+        name_blob.extend(bone.name.bytes().filter(|&b| b != 0));
+        name_blob.push(0);
     }
 
-    // Quantize per-vertex weights and partition faces into <=26-bone subsets.
-    struct SubsetDef {
+    struct BoneSubset {
         faces_begin: u32,
         faces_len: u32,
         verts_begin: u32,
         verts_len: u32,
-        bones: Vec<u16>,
+        palette: Vec<u16>,
     }
 
-    let mut subsets: Vec<SubsetDef> = Vec::new();
+    let mut subsets: Vec<BoneSubset> = Vec::new();
     let mut envelopes: Vec<[u8; 8]> = Vec::new();
 
-    if num_bones > 0 && num_faces > 0 {
-        envelopes.resize(num_verts, [0, 0, 0, 0, 255, 0, 0, 0]);
-        let mut q_bones = Vec::with_capacity(num_verts);
-        let mut q_weights = Vec::with_capacity(num_verts);
-        for v in 0..num_verts {
-            let w_in = weights.get(v).copied().unwrap_or_default();
-            let (bs, ws) = quantize_skin_weights(w_in, num_bones);
-            q_bones.push(bs);
-            q_weights.push(ws);
+    if bone_count > 0 && face_count > 0 {
+        let mut packed_verts = Vec::with_capacity(vert_count);
+        for vi in 0..vert_count {
+            let sw = weights.get(vi).copied().unwrap_or_default();
+            packed_verts.push(pack_vertex_weights(sw, bone_count));
         }
 
-        if num_bones <= 26 {
-            let bone_table: Vec<u16> = (0..num_bones as u16).collect();
-            for v in 0..num_verts {
-                let bs = q_bones[v];
-                let ws = q_weights[v];
-                envelopes[v] = [
-                    bs[0] as u8,
-                    bs[1] as u8,
-                    bs[2] as u8,
-                    bs[3] as u8,
-                    ws[0],
-                    ws[1],
-                    ws[2],
-                    ws[3],
-                ];
+        if bone_count <= MAX_SUBSET_BONES {
+            let palette: Vec<u16> = (0..bone_count as u16).collect();
+            envelopes.reserve(vert_count);
+            for (ids, ws) in &packed_verts {
+                let mut env = [0u8; 8];
+                for k in 0..4 {
+                    env[k] = if ws[k] > 0 { ids[k] as u8 } else { 0 };
+                    env[4 + k] = ws[k];
+                }
+                envelopes.push(env);
             }
-            subsets.push(SubsetDef {
+            subsets.push(BoneSubset {
                 faces_begin: 0,
-                faces_len: num_faces as u32,
+                faces_len: face_count as u32,
                 verts_begin: 0,
-                verts_len: num_verts as u32,
-                bones: bone_table,
+                verts_len: vert_count as u32,
+                palette,
             });
         } else {
-            let mut cur_faces_begin = 0usize;
-            let mut cur_bones: Vec<u16> = Vec::new();
+            let mut cur_palette: Vec<u16> = Vec::new();
+            let mut run_start_face = 0usize;
+            envelopes.resize(vert_count, [0u8; 8]);
 
-            let flush_subset = |subsets: &mut Vec<SubsetDef>,
-                                envelopes: &mut [[u8; 8]],
-                                q_bones: &[[u16; 4]],
-                                q_weights: &[[u8; 4]],
-                                faces_begin: usize,
-                                faces_end: usize,
-                                bone_table: Vec<u16>| {
-                if faces_end <= faces_begin {
+            let flush_subset = |start_f: usize,
+                                end_f: usize,
+                                palette: &[u16],
+                                subsets: &mut Vec<BoneSubset>,
+                                packed: &[([u16; 4], [u8; 4])],
+                                envs: &mut [[u8; 8]]| {
+                let f_len = end_f - start_f;
+                if f_len == 0 {
                     return;
                 }
-                let verts_begin = faces_begin * 3;
-                let verts_end = faces_end * 3;
-                for v in verts_begin..verts_end {
-                    let bs = q_bones[v];
-                    let ws = q_weights[v];
-                    let mut local = [0u8; 4];
+                let v_start = start_f * 3;
+                let v_end = end_f * 3;
+                for vi in v_start..v_end {
+                    let (ids, ws) = packed[vi];
+                    let mut env = [0u8; 8];
                     for k in 0..4 {
                         if ws[k] > 0 {
-                            local[k] = bone_table
+                            let local = palette
                                 .iter()
-                                .position(|&b| b == bs[k])
+                                .position(|&b| b == ids[k])
                                 .unwrap_or(0) as u8;
+                            env[k] = local;
+                            env[4 + k] = ws[k];
                         }
                     }
-                    envelopes[v] = [
-                        local[0], local[1], local[2], local[3], ws[0], ws[1], ws[2], ws[3],
-                    ];
+                    envs[vi] = env;
                 }
-                subsets.push(SubsetDef {
-                    faces_begin: faces_begin as u32,
-                    faces_len: (faces_end - faces_begin) as u32,
-                    verts_begin: verts_begin as u32,
-                    verts_len: (verts_end - verts_begin) as u32,
-                    bones: bone_table,
+                subsets.push(BoneSubset {
+                    faces_begin: start_f as u32,
+                    faces_len: f_len as u32,
+                    verts_begin: v_start as u32,
+                    verts_len: (v_end - v_start) as u32,
+                    palette: palette.to_vec(),
                 });
             };
 
-            for f in 0..num_faces {
-                // Collect distinct bones referenced by this triangle's 3 vertices.
-                let mut tri_bones = Vec::<u16>::with_capacity(12);
-                for c in 0..3 {
-                    let v = f * 3 + c;
+            for fi in 0..face_count {
+                let mut needed = Vec::<u16>::new();
+                for vi in fi * 3..(fi + 1) * 3 {
+                    let (ids, ws) = packed_verts[vi];
                     for k in 0..4 {
-                        if q_weights[v][k] > 0 {
-                            let b = q_bones[v][k];
-                            if !tri_bones.contains(&b) {
-                                tri_bones.push(b);
-                            }
+                        if ws[k] > 0 && !cur_palette.contains(&ids[k]) && !needed.contains(&ids[k]) {
+                            needed.push(ids[k]);
                         }
                     }
                 }
-                let added = tri_bones.iter().filter(|b| !cur_bones.contains(b)).count();
-                if !cur_bones.is_empty() && cur_bones.len() + added > 26 {
-                    let done_bones = std::mem::take(&mut cur_bones);
+                if cur_palette.len() + needed.len() > MAX_SUBSET_BONES && fi > run_start_face {
                     flush_subset(
+                        run_start_face,
+                        fi,
+                        &cur_palette,
                         &mut subsets,
+                        &packed_verts,
                         &mut envelopes,
-                        &q_bones,
-                        &q_weights,
-                        cur_faces_begin,
-                        f,
-                        done_bones,
                     );
-                    cur_faces_begin = f;
-                }
-                for b in tri_bones {
-                    if !cur_bones.contains(&b) {
-                        cur_bones.push(b);
+                    cur_palette.clear();
+                    run_start_face = fi;
+                    for vi in fi * 3..(fi + 1) * 3 {
+                        let (ids, ws) = packed_verts[vi];
+                        for k in 0..4 {
+                            if ws[k] > 0 && !cur_palette.contains(&ids[k]) && cur_palette.len() < MAX_SUBSET_BONES {
+                                cur_palette.push(ids[k]);
+                            }
+                        }
+                    }
+                } else {
+                    for b in needed {
+                        if cur_palette.len() < MAX_SUBSET_BONES {
+                            cur_palette.push(b);
+                        }
                     }
                 }
             }
-            if cur_faces_begin < num_faces {
-                if cur_bones.is_empty() {
-                    cur_bones.push(0);
-                }
-                flush_subset(
-                    &mut subsets,
-                    &mut envelopes,
-                    &q_bones,
-                    &q_weights,
-                    cur_faces_begin,
-                    num_faces,
-                    cur_bones,
-                );
+            if cur_palette.is_empty() {
+                cur_palette.push(0);
             }
+            flush_subset(
+                run_start_face,
+                face_count,
+                &cur_palette,
+                &mut subsets,
+                &packed_verts,
+                &mut envelopes,
+            );
         }
     }
 
-    let num_lods: u16 = 2;
-    let num_subsets = subsets.len().min(u16::MAX as usize);
-    let est_size = 13
-        + 24
-        + num_verts * 40
-        + envelopes.len() * 8
-        + num_faces * 12
-        + (num_lods as usize) * 4
-        + num_bones * 60
-        + bone_names.len()
-        + num_subsets * 72;
-    let mut out = Vec::with_capacity(est_size);
+    let subset_count = subsets.len().min(u16::MAX as usize);
+    let lod_count: u16 = 2;
+    let mut out = Vec::<u8>::with_capacity(
+        64 + vert_count * 40 + envelopes.len() * 8 + face_count * 12 + bone_count * 60 + name_blob.len() + subset_count * 72,
+    );
+    out.extend_from_slice(b"version 4.00\n");
 
-    // Version header
-    out.extend_from_slice(b"version 4.00
-");
+    // 24-byte v4.00 header
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(vert_count as u32).to_le_bytes());
+    out.extend_from_slice(&(face_count as u32).to_le_bytes());
+    out.extend_from_slice(&lod_count.to_le_bytes());
+    out.extend_from_slice(&(bone_count as u16).to_le_bytes());
+    out.extend_from_slice(&(name_blob.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(subset_count as u16).to_le_bytes());
+    out.push(0);
+    out.push(0);
 
-    // 24-byte v4.00 binary header
-    out.extend_from_slice(&24u16.to_le_bytes()); // header_size
-    out.extend_from_slice(&0u16.to_le_bytes()); // lod_type
-    out.extend_from_slice(&(num_verts as u32).to_le_bytes());
-    out.extend_from_slice(&(num_faces as u32).to_le_bytes());
-    out.extend_from_slice(&num_lods.to_le_bytes());
-    out.extend_from_slice(&(num_bones as u16).to_le_bytes());
-    out.extend_from_slice(&(bone_names.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(num_subsets as u16).to_le_bytes());
-    out.push(0); // high_quality_lod_count
-    out.push(0); // padding
-
-    // 40-byte vertices: pos(12), nrm(12), uv(8), tangent(4), rgba(4)
-    for i in 0..num_verts {
+    // 40-byte vertex records
+    for i in 0..vert_count {
         let p = positions[i];
         let n = normals.get(i).copied().unwrap_or(Vec3::Y);
         let uv = uvs.get(i).copied().unwrap_or(Vec2::ZERO);
-        let col = colors
-            .and_then(|c| c.get(i).copied())
-            .unwrap_or(WHITE);
-        for f in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
-            out.extend_from_slice(&f.to_le_bytes());
+        let col = colors.and_then(|c| c.get(i).copied()).unwrap_or([255, 255, 255, 255]);
+        for scalar in [p.x, p.y, p.z, n.x, n.y, n.z, uv.x, uv.y] {
+            out.extend_from_slice(&scalar.to_le_bytes());
         }
-        out.extend_from_slice(&[127u8, 127, 127, 255]); // tangent
+        out.extend_from_slice(&[127u8, 127, 127, 255]);
         out.extend_from_slice(&col);
     }
 
-    // 8-byte skinning envelopes (only when num_bones > 0)
-    if num_bones > 0 {
+    // 8-byte skinning envelopes
+    if bone_count > 0 {
         for env in &envelopes {
             out.extend_from_slice(env);
         }
     }
 
-    // 12-byte faces
-    for f in 0..num_faces {
-        let base = (f * 3) as u32;
-        out.extend_from_slice(&base.to_le_bytes());
-        out.extend_from_slice(&(base + 1).to_le_bytes());
-        out.extend_from_slice(&(base + 2).to_le_bytes());
+    // 12-byte triangle index records
+    for f in 0..face_count {
+        let v0 = (f * 3) as u32;
+        out.extend_from_slice(&v0.to_le_bytes());
+        out.extend_from_slice(&(v0 + 1).to_le_bytes());
+        out.extend_from_slice(&(v0 + 2).to_le_bytes());
     }
 
-    // 4-byte LOD offsets: [0, num_faces]
+    // LOD face offset table: [0, face_count]
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(num_faces as u32).to_le_bytes());
+    out.extend_from_slice(&(face_count as u32).to_le_bytes());
 
-    // 60-byte SkinBone records, bone name table, and 72-byte bone subsets
-    if num_bones > 0 {
-        for (idx, b) in bones.iter().take(num_bones).enumerate() {
+    // 60-byte bone records, string table, and 72-byte subset tables
+    if bone_count > 0 {
+        for (idx, bone) in bones.iter().take(bone_count).enumerate() {
             out.extend_from_slice(&name_offsets[idx].to_le_bytes());
-            let parent_u16 = b
+            let parent_idx = bone
                 .parent
-                .filter(|&p| p < num_bones)
+                .filter(|&p| p < bone_count)
                 .map(|p| p as u16)
                 .unwrap_or(0xFFFF);
-            out.extend_from_slice(&parent_u16.to_le_bytes());
-            out.extend_from_slice(&0xFFFFu16.to_le_bytes()); // lod_parent_idx
-            out.extend_from_slice(&1.0f32.to_le_bytes()); // culling
-            // 3x3 rotation row-major: R00 R01 R02 R10 R11 R12 R20 R21 R22
-            let row_major = [
-                b.rot.x_axis.x, b.rot.y_axis.x, b.rot.z_axis.x,
-                b.rot.x_axis.y, b.rot.y_axis.y, b.rot.z_axis.y,
-                b.rot.x_axis.z, b.rot.y_axis.z, b.rot.z_axis.z,
+            out.extend_from_slice(&parent_idx.to_le_bytes());
+            out.extend_from_slice(&0xFFFFu16.to_le_bytes());
+            out.extend_from_slice(&1.0f32.to_le_bytes());
+            let rot_rows = [
+                bone.rot.x_axis.x, bone.rot.y_axis.x, bone.rot.z_axis.x,
+                bone.rot.x_axis.y, bone.rot.y_axis.y, bone.rot.z_axis.y,
+                bone.rot.x_axis.z, bone.rot.y_axis.z, bone.rot.z_axis.z,
             ];
-            for f in row_major {
-                out.extend_from_slice(&f.to_le_bytes());
+            for r in rot_rows {
+                out.extend_from_slice(&r.to_le_bytes());
             }
-            for f in [b.pos.x, b.pos.y, b.pos.z] {
-                out.extend_from_slice(&f.to_le_bytes());
+            for t in [bone.pos.x, bone.pos.y, bone.pos.z] {
+                out.extend_from_slice(&t.to_le_bytes());
             }
         }
-        out.extend_from_slice(&bone_names);
-        for s in subsets.iter().take(num_subsets) {
-            out.extend_from_slice(&s.faces_begin.to_le_bytes());
-            out.extend_from_slice(&s.faces_len.to_le_bytes());
-            out.extend_from_slice(&s.verts_begin.to_le_bytes());
-            out.extend_from_slice(&s.verts_len.to_le_bytes());
-            out.extend_from_slice(&(s.bones.len() as u32).to_le_bytes());
-            for slot in 0..26 {
-                let bone_id = s.bones.get(slot).copied().unwrap_or(0xFFFF);
+        out.extend_from_slice(&name_blob);
+        for subset in subsets.iter().take(subset_count) {
+            out.extend_from_slice(&subset.faces_begin.to_le_bytes());
+            out.extend_from_slice(&subset.faces_len.to_le_bytes());
+            out.extend_from_slice(&subset.verts_begin.to_le_bytes());
+            out.extend_from_slice(&subset.verts_len.to_le_bytes());
+            out.extend_from_slice(&(subset.palette.len() as u32).to_le_bytes());
+            for slot in 0..MAX_SUBSET_BONES {
+                let bone_id = subset.palette.get(slot).copied().unwrap_or(0xFFFF);
                 out.extend_from_slice(&bone_id.to_le_bytes());
             }
         }
@@ -1742,31 +1704,30 @@ fn delta_u32s(r: &mut Reader) -> Result<Vec<u32>, String> {
 /// Strips a leading UTF-8 BOM and joins OBJ/MTL backslash-continued lines,
 /// preserving the 1-based starting line number of each logical line.
 fn obj_logical_lines(text: &str) -> Vec<(usize, String)> {
-    let clean = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut out = Vec::new();
+    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+    let mut lines = Vec::new();
     let mut acc = String::new();
     let mut start_line = 0usize;
-    for (idx, raw) in clean.lines().enumerate() {
-        let trimmed_cr = raw.strip_suffix('\r').unwrap_or(raw);
+    for (idx, raw) in text.lines().enumerate() {
+        let clean = raw.strip_suffix('\r').unwrap_or(raw);
         if acc.is_empty() {
             start_line = idx + 1;
         }
-        if let Some(prefix) = trimmed_cr.strip_suffix('\\') {
+        if let Some(prefix) = clean.strip_suffix('\\') {
             acc.push_str(prefix);
             acc.push(' ');
-        } else if acc.is_empty() {
-            out.push((idx + 1, trimmed_cr.to_string()));
         } else {
-            acc.push_str(trimmed_cr);
-            out.push((start_line, std::mem::take(&mut acc)));
+            acc.push_str(clean);
+            lines.push((start_line, std::mem::take(&mut acc)));
         }
     }
     if !acc.is_empty() {
-        out.push((start_line, acc));
+        lines.push((start_line, acc));
     }
-    out
+    lines
 }
 
+#[inline]
 fn sanitize_f32(v: f32) -> f32 {
     if v.is_finite() { v } else { 0.0 }
 }
@@ -1897,7 +1858,7 @@ pub struct ObjMeshPart {
 }
 
 #[derive(Debug, Clone, Default)]
-struct MtlDef {
+struct ParsedMtl {
     color: Option<[f32; 3]>,
     emissive_color: Option<[f32; 3]>,
     diffuse_texture: Option<Vec<u8>>,
@@ -1908,253 +1869,186 @@ struct MtlDef {
     transparency: f32,
 }
 
-fn safe_obj_rel_path(base_dir: &std::path::Path, raw: &str) -> Option<std::path::PathBuf> {
-    let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
-    if trimmed.is_empty() || trimmed.contains('\0') {
+/// Resolves a relative asset path under `base_dir`, rejecting absolute paths,
+/// NUL bytes, and parent-directory traversal (`..`), with case-insensitive fallback.
+fn resolve_obj_relative_path(base_dir: &std::path::Path, raw: &str) -> Option<std::path::PathBuf> {
+    let cleaned = raw.trim().trim_matches('"').trim_matches('\'');
+    if cleaned.is_empty() || cleaned.contains('\0') {
         return None;
     }
-    let normalized = trimmed.replace('\\', "/");
-    let rel_path = std::path::Path::new(&normalized);
-    if rel_path.is_absolute() {
+    let slash_norm = cleaned.replace('\\', "/");
+    let rel = std::path::Path::new(&slash_norm);
+    if rel.is_absolute() {
         return None;
     }
-    for comp in rel_path.components() {
+    let mut parts = Vec::new();
+    for comp in rel.components() {
         match comp {
-            std::path::Component::Normal(_) | std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => return None,
+            std::path::Component::Normal(seg) => parts.push(seg.to_os_string()),
+            std::path::Component::CurDir => {}
+            _ => return None,
         }
     }
-    let joined = base_dir.join(rel_path);
-    if let (Ok(canon_base), Ok(canon_target)) = (base_dir.canonicalize(), joined.canonicalize()) {
-        if !canon_target.starts_with(&canon_base) {
-            return None;
-        }
-    }
-    Some(joined)
-}
-
-fn find_obj_file_case_insensitive(
-    dir: &std::path::Path,
-    basename: &str,
-) -> Option<std::path::PathBuf> {
-    let exact = dir.join(basename);
-    if exact.is_file() {
-        return Some(exact);
-    }
-    let rd = std::fs::read_dir(dir).ok()?;
-    for entry in rd.flatten() {
-        let name = entry.file_name();
-        if let Some(s) = name.to_str() {
-            if s.eq_ignore_ascii_case(basename) {
-                let p = entry.path();
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn load_mtl_texture(base_dir: Option<&std::path::Path>, raw: &str) -> Option<Vec<u8>> {
-    let dir = base_dir?;
-    let tex_path = mtl_texture_path(raw)?;
-    let canon_base = dir.canonicalize().ok();
-    let try_read = |candidate: std::path::PathBuf| -> Option<Vec<u8>> {
-        if !candidate.is_file() {
-            return None;
-        }
-        if let (Some(cb), Ok(ct)) = (&canon_base, candidate.canonicalize()) {
-            if !ct.starts_with(cb) {
-                return None;
-            }
-        }
-        let bytes = std::fs::read(&candidate).ok()?;
-        (!bytes.is_empty()).then_some(bytes)
-    };
-
-    // 1. Direct safe relative path (handles spaces & Windows backslashes).
-    if let Some(p) = safe_obj_rel_path(dir, tex_path) {
-        if let Some(bytes) = try_read(p) {
-            return Some(bytes);
-        }
-    }
-
-    // 2. Basename fallback (handles Windows absolute paths like C:\Users\...\tex.png
-    //    or relocated sibling texture folders, including case-insensitive filenames).
-    let normalized = tex_path.trim().trim_matches('"').trim_matches('\'').replace('\\', "/");
-    let basename = normalized.rsplit('/').next().filter(|s| !s.is_empty())?;
-    if basename == "." || basename == ".." || basename.contains('/') {
+    if parts.is_empty() {
         return None;
     }
-    if let Some(cand) = find_obj_file_case_insensitive(dir, basename) {
-        if let Some(bytes) = try_read(cand) {
-            return Some(bytes);
-        }
+    let mut direct = base_dir.to_path_buf();
+    for seg in &parts {
+        direct.push(seg);
     }
-    for sub in ["textures", "Textures", "tex", "maps", "images", "Images"] {
-        let sub_dir = dir.join(sub);
-        if sub_dir.is_dir() {
-            if let Some(cand) = find_obj_file_case_insensitive(&sub_dir, basename) {
-                if let Some(bytes) = try_read(cand) {
-                    return Some(bytes);
-                }
-            }
-        }
+    if direct.is_file() {
+        return Some(direct);
     }
-    None
+    let mut cur = base_dir.to_path_buf();
+    for seg in &parts {
+        let exact = cur.join(seg);
+        if exact.exists() {
+            cur = exact;
+            continue;
+        }
+        let target = seg.to_string_lossy();
+        let matched = std::fs::read_dir(&cur)
+            .ok()?
+            .flatten()
+            .find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(&target))?;
+        cur = matched.path();
+    }
+    cur.is_file().then_some(cur)
 }
 
-/// Extracts the texture file path from an MTL `map_*` directive value, skipping
-/// optional flags such as `-bm 1.0`, `-o u v w`, `-s u v w`, `-clamp on`, etc.
-fn mtl_texture_path(rest: &str) -> Option<&str> {
-    let s = rest.trim();
-    if s.is_empty() {
-        return None;
-    }
-    let bytes = s.as_bytes();
-    let mut pos = 0usize;
-    let next_tok = |p: &mut usize| -> Option<(usize, &str)> {
-        while *p < bytes.len() && bytes[*p].is_ascii_whitespace() {
-            *p += 1;
+/// Strips Wavefront `.mtl` texture map option flags (`-bm`, `-o`, `-s`, `-t`, `-clamp`, etc.)
+/// and returns the trailing filename slice.
+fn strip_mtl_map_options(args: &str) -> Option<&str> {
+    let mut rem = args.trim();
+    loop {
+        if !rem.starts_with('-') {
+            break;
         }
-        if *p >= bytes.len() {
-            return None;
-        }
-        let start = *p;
-        while *p < bytes.len() && !bytes[*p].is_ascii_whitespace() {
-            *p += 1;
-        }
-        Some((start, &s[start..*p]))
-    };
-
-    while let Some((start, tok)) = next_tok(&mut pos) {
-        if !tok.starts_with('-') {
-            let tail = s[start..].trim().trim_matches('"').trim_matches('\'');
-            return (!tail.is_empty()).then_some(tail);
-        }
-        let flag = tok.to_ascii_lowercase();
-        let skip_n = match flag.as_str() {
-            "-o" | "-s" | "-t" => 3usize,
-            "-mm" => 2usize,
-            "-bm" | "-boost" | "-texres" | "-blendu" | "-blendv" | "-clamp" | "-cc" | "-imfchan" => 1usize,
-            _ => 0usize,
+        let end_flag = rem.find(char::is_whitespace)?;
+        let flag = &rem[..end_flag];
+        rem = rem[end_flag..].trim_start();
+        let skip_tokens: usize = match flag {
+            "-o" | "-s" | "-t" => {
+                let mut count = 0;
+                let mut probe = rem;
+                while count < 3 {
+                    let tok_end = probe.find(char::is_whitespace).unwrap_or(probe.len());
+                    let tok = &probe[..tok_end];
+                    if tok.parse::<f32>().is_ok() {
+                        count += 1;
+                        probe = probe[tok_end..].trim_start();
+                    } else {
+                        break;
+                    }
+                }
+                rem = probe;
+                0
+            }
+            "-mm" => 2,
+            "-bm" | "-boost" | "-texres" | "-imfchan" | "-type" | "-blendu" | "-blendv"
+            | "-cc" | "-clamp" => 1,
+            _ => 0,
         };
-        for _ in 0..skip_n {
-            let saved = pos;
-            if let Some((_, arg)) = next_tok(&mut pos) {
-                // For multi-number flags (-o/-s/-t/-mm), stop early if the next token isn't numeric.
-                if matches!(flag.as_str(), "-o" | "-s" | "-t" | "-mm") && arg.parse::<f32>().is_err() {
-                    pos = saved;
-                    break;
-                }
-            }
+        for _ in 0..skip_tokens {
+            let tok_end = rem.find(char::is_whitespace)?;
+            rem = rem[tok_end..].trim_start();
         }
     }
-    None
+    let trimmed = rem.trim().trim_matches('"').trim_matches('\'');
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
-fn parse_mtl_file(
+fn read_mtl_texture_bytes(base_dir: Option<&std::path::Path>, raw_args: &str) -> Option<Vec<u8>> {
+    let dir = base_dir?;
+    let rel = strip_mtl_map_options(raw_args)?;
+    let path = resolve_obj_relative_path(dir, rel).or_else(|| {
+        let leaf = rel.rsplit(['/', '\\']).next()?;
+        resolve_obj_relative_path(dir, leaf)
+    })?;
+    std::fs::read(path).ok()
+}
+
+fn load_mtl_library(
     path: &std::path::Path,
-    out: &mut std::collections::HashMap<String, MtlDef>,
+    table: &mut std::collections::HashMap<String, ParsedMtl>,
 ) {
-    let Ok(raw_bytes) = std::fs::read(path) else {
+    let Ok(bytes) = std::fs::read(path) else {
         return;
     };
-    let text = String::from_utf8_lossy(&raw_bytes);
+    let text = String::from_utf8_lossy(&bytes);
     let mtl_dir = path.parent();
-    let mut current_name: Option<String> = None;
+    let mut active_mat: Option<String> = None;
 
-    for (_, raw) in obj_logical_lines(&text) {
-        let line = raw.split('#').next().unwrap_or("").trim();
+    for (_, line_raw) in obj_logical_lines(&text) {
+        let line = line_raw.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
         let (kw, rest) = match line.find(char::is_whitespace) {
-            Some(idx) => (&line[..idx], line[idx..].trim()),
+            Some(pos) => (&line[..pos], line[pos..].trim()),
             None => (line, ""),
         };
-        let kw_low = kw.to_ascii_lowercase();
-        if kw_low == "newmtl" {
+        let kw_lower = kw.to_ascii_lowercase();
+        if kw_lower == "newmtl" {
             if !rest.is_empty() {
-                current_name = Some(rest.to_string());
-                out.entry(rest.to_string()).or_default();
+                active_mat = Some(rest.to_owned());
+                table.entry(rest.to_owned()).or_default();
             }
             continue;
         }
-        let Some(name) = current_name.as_deref() else {
+        let Some(entry) = active_mat.as_deref().and_then(|k| table.get_mut(k)) else {
             continue;
         };
-        let Some(def) = out.get_mut(name) else {
-            continue;
-        };
-        match kw_low.as_str() {
+        match kw_lower.as_str() {
             "kd" => {
                 let mut it = rest.split_whitespace();
                 if let Some(c) = obj_vec3(&mut it) {
-                    def.color = Some([
-                        c.x.clamp(0.0, 1.0),
-                        c.y.clamp(0.0, 1.0),
-                        c.z.clamp(0.0, 1.0),
-                    ]);
+                    entry.color = Some([c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0)]);
                 }
             }
             "ke" => {
                 let mut it = rest.split_whitespace();
                 if let Some(c) = obj_vec3(&mut it) {
-                    def.emissive_color = Some([
-                        c.x.clamp(0.0, 1.0),
-                        c.y.clamp(0.0, 1.0),
-                        c.z.clamp(0.0, 1.0),
-                    ]);
+                    entry.emissive_color = Some([c.x.clamp(0.0, 1.0), c.y.clamp(0.0, 1.0), c.z.clamp(0.0, 1.0)]);
                 }
             }
             "d" => {
-                if let Some(v) = rest.split_whitespace().next().and_then(|s| s.parse::<f32>().ok()) {
-                    if v.is_finite() {
-                        def.transparency = (1.0 - v).clamp(0.0, 1.0);
+                if let Some(alpha) = rest.split_whitespace().next().and_then(|s| s.parse::<f32>().ok()) {
+                    if alpha.is_finite() {
+                        entry.transparency = (1.0 - alpha.clamp(0.0, 1.0)).clamp(0.0, 1.0);
                     }
                 }
             }
             "tr" => {
-                if let Some(v) = rest.split_whitespace().next().and_then(|s| s.parse::<f32>().ok()) {
-                    if v.is_finite() {
-                        def.transparency = v.clamp(0.0, 1.0);
+                if let Some(tr) = rest.split_whitespace().next().and_then(|s| s.parse::<f32>().ok()) {
+                    if tr.is_finite() {
+                        entry.transparency = tr.clamp(0.0, 1.0);
                     }
                 }
             }
             "map_kd" => {
-                if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                    def.diffuse_texture = Some(b);
+                if let Some(data) = read_mtl_texture_bytes(mtl_dir, rest) {
+                    entry.diffuse_texture = Some(data);
                 }
             }
-            "map_ka" => {
-                if def.diffuse_texture.is_none() {
-                    if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                        def.diffuse_texture = Some(b);
-                    }
-                }
-            }
-            "map_bump" | "bump" | "norm" | "map_kn" => {
-                if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                    def.normal_texture = Some(b);
+            "map_bump" | "bump" | "norm" | "map_norm" | "map_kn" => {
+                if let Some(data) = read_mtl_texture_bytes(mtl_dir, rest) {
+                    entry.normal_texture = Some(data);
                 }
             }
             "map_pr" | "map_ns" | "map_roughness" => {
-                if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                    def.roughness_texture = Some(b);
+                if let Some(data) = read_mtl_texture_bytes(mtl_dir, rest) {
+                    entry.roughness_texture = Some(data);
                 }
             }
             "map_pm" | "map_metallic" => {
-                if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                    def.metalness_texture = Some(b);
+                if let Some(data) = read_mtl_texture_bytes(mtl_dir, rest) {
+                    entry.metalness_texture = Some(data);
                 }
             }
             "map_ke" => {
-                if let Some(b) = load_mtl_texture(mtl_dir, rest) {
-                    def.emissive_texture = Some(b);
+                if let Some(data) = read_mtl_texture_bytes(mtl_dir, rest) {
+                    entry.emissive_texture = Some(data);
                 }
             }
             _ => {}
@@ -2163,165 +2057,174 @@ fn parse_mtl_file(
 }
 
 /// Parses a Wavefront OBJ file into per-group / per-material [`ObjMeshPart`]s,
-/// supporting `o`, `g`, `mtllib`, and `usemtl` with safe relative `.mtl` and
-/// texture loading from `base_dir`.
+/// loading referenced `.mtl` libraries and textures safely relative to `base_dir`.
 pub fn parse_obj_scene(
     bytes: &[u8],
     base_dir: Option<&std::path::Path>,
 ) -> Result<Vec<ObjMeshPart>, String> {
     let text = String::from_utf8_lossy(bytes);
-    let mut verts: Vec<Vec3> = Vec::new();
-    let mut vcols: Vec<glam::Vec4> = Vec::new();
-    let mut vnorms: Vec<Vec3> = Vec::new();
-    let mut vtex: Vec<Vec2> = Vec::new();
-    let mut materials: std::collections::HashMap<String, MtlDef> = std::collections::HashMap::new();
+    let mut positions: Vec<Vec3> = Vec::new();
+    let mut vert_colors: Vec<glam::Vec4> = Vec::new();
+    let mut normals: Vec<Vec3> = Vec::new();
+    let mut texcoords: Vec<Vec2> = Vec::new();
+    let mut materials: std::collections::HashMap<String, ParsedMtl> = std::collections::HashMap::new();
 
-    let mut current_group = String::new();
-    let mut current_mtl: Option<String> = None;
-    let mut buckets: Vec<(String, Option<String>, TriBuilder)> = Vec::new();
-    let mut bucket_map: std::collections::HashMap<(String, Option<String>), usize> =
+    struct Bucket {
+        name: String,
+        mtl_name: Option<String>,
+        builder: TriBuilder,
+    }
+
+    let mut buckets: Vec<Bucket> = Vec::new();
+    let mut bucket_lookup: std::collections::HashMap<(String, Option<String>), usize> =
         std::collections::HashMap::new();
+    let mut cur_group = String::from("MeshPart");
+    let mut cur_mtl: Option<String> = None;
 
-    for (lineno, raw) in obj_logical_lines(&text) {
-        let line = raw.split('#').next().unwrap_or("").trim();
+    for (line_no, raw_line) in obj_logical_lines(&text) {
+        let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
             continue;
         }
-        let mut it = line.split_whitespace();
-        let err = |msg: &str| format!("obj line {lineno}: {msg}");
-        match it.next() {
-            Some("v") => {
-                verts.push(obj_vec3(&mut it).ok_or_else(|| err("bad vertex"))?);
-                let rest: Vec<f32> = it
-                    .map_while(|s| s.parse::<f32>().ok())
-                    .map(sanitize_f32)
-                    .collect();
-                vcols.push(
-                    match rest.as_slice() {
-                        [r, g, b, a, ..] => glam::Vec4::new(*r, *g, *b, *a),
-                        [r, g, b] => glam::Vec4::new(*r, *g, *b, 1.0),
-                        _ => glam::Vec4::ONE,
-                    }
-                    .clamp(glam::Vec4::ZERO, glam::Vec4::ONE),
-                );
+        let (kw, rest) = match line.find(char::is_whitespace) {
+            Some(pos) => (&line[..pos], line[pos..].trim()),
+            None => (line, ""),
+        };
+        match kw {
+            "v" => {
+                let mut it = rest.split_whitespace();
+                let Some(p) = obj_vec3(&mut it) else {
+                    return Err(format!("obj: invalid vertex at line {line_no}"));
+                };
+                positions.push(Vec3::new(sanitize_f32(p.x), sanitize_f32(p.y), sanitize_f32(p.z)));
+                let r = it.next().and_then(|s| s.parse::<f32>().ok());
+                let g = it.next().and_then(|s| s.parse::<f32>().ok());
+                let b = it.next().and_then(|s| s.parse::<f32>().ok());
+                let a = it.next().and_then(|s| s.parse::<f32>().ok()).unwrap_or(1.0);
+                if let (Some(r), Some(g), Some(b)) = (r, g, b) {
+                    vert_colors.push(glam::Vec4::new(
+                        sanitize_f32(r).clamp(0.0, 1.0),
+                        sanitize_f32(g).clamp(0.0, 1.0),
+                        sanitize_f32(b).clamp(0.0, 1.0),
+                        sanitize_f32(a).clamp(0.0, 1.0),
+                    ));
+                } else {
+                    vert_colors.push(glam::Vec4::ONE);
+                }
             }
-            Some("vn") => {
+            "vn" => {
+                let mut it = rest.split_whitespace();
                 if let Some(n) = obj_vec3(&mut it) {
-                    vnorms.push(n);
+                    normals.push(Vec3::new(sanitize_f32(n.x), sanitize_f32(n.y), sanitize_f32(n.z)));
                 }
             }
-            Some("vt") => {
-                let mut f = || it.next().map(str::parse::<f32>);
-                if let Some(Ok(u)) = f() {
-                    let v = f().and_then(Result::ok).unwrap_or(0.0);
-                    vtex.push(Vec2::new(sanitize_f32(u), 1.0 - sanitize_f32(v)));
+            "vt" => {
+                let mut it = rest.split_whitespace();
+                let u = it.next().and_then(|s| s.parse::<f32>().ok()).map(sanitize_f32);
+                let v = it.next().and_then(|s| s.parse::<f32>().ok()).map(sanitize_f32);
+                if let (Some(u), Some(v)) = (u, v) {
+                    texcoords.push(Vec2::new(u, 1.0 - v));
                 }
             }
-            Some("o") | Some("g") => {
-                let name = line[1..].trim();
-                if !name.is_empty() {
-                    current_group = name.to_string();
+            "o" | "g" => {
+                if !rest.is_empty() {
+                    cur_group = rest.to_owned();
                 }
             }
-            Some("mtllib") => {
+            "mtllib" => {
                 if let Some(dir) = base_dir {
-                    let lib_rel = line["mtllib".len()..].trim();
-                    let mut loaded_any = false;
-                    if let Some(mtl_path) = safe_obj_rel_path(dir, lib_rel) {
-                        if mtl_path.is_file() {
-                            parse_mtl_file(&mtl_path, &mut materials);
-                            loaded_any = true;
-                        }
-                    }
-                    if !loaded_any {
-                        // Try basename fallback (Windows absolute path) or multiple whitespace-separated .mtl files.
-                        let norm = lib_rel.trim_matches('"').trim_matches('\'').replace('\\', "/");
-                        if let Some(base) = norm.rsplit('/').next().filter(|s| !s.is_empty()) {
-                            if let Some(cand) = find_obj_file_case_insensitive(dir, base) {
-                                parse_mtl_file(&cand, &mut materials);
-                                loaded_any = true;
-                            }
-                        }
-                        if !loaded_any && lib_rel.contains(char::is_whitespace) {
-                            for tok in lib_rel.split_whitespace() {
-                                if let Some(mtl_path) = safe_obj_rel_path(dir, tok) {
-                                    if mtl_path.is_file() {
-                                        parse_mtl_file(&mtl_path, &mut materials);
-                                    }
-                                }
+                    if let Some(path) = resolve_obj_relative_path(dir, rest) {
+                        load_mtl_library(&path, &mut materials);
+                    } else {
+                        for tok in rest.split_whitespace() {
+                            if let Some(path) = resolve_obj_relative_path(dir, tok) {
+                                load_mtl_library(&path, &mut materials);
                             }
                         }
                     }
                 }
             }
-            Some("usemtl") => {
-                let mtl = line["usemtl".len()..].trim();
-                current_mtl = (!mtl.is_empty()).then(|| mtl.to_string());
+            "usemtl" => {
+                cur_mtl = (!rest.is_empty()).then(|| rest.to_owned());
             }
-            Some("f") => {
-                let mut corners: Vec<(Vec3, Option<Vec3>, Vec2, glam::Vec4)> = Vec::new();
-                let mut bad_face = false;
-                for tok in it {
-                    let mut parts = tok.split('/');
-                    let vi = parts.next().unwrap_or("");
-                    let vt = parts.next().filter(|s| !s.is_empty());
-                    let vn = parts.next().filter(|s| !s.is_empty());
-                    let Some(pi) = obj_index(vi, verts.len()) else {
-                        bad_face = true;
-                        break;
+            "f" => {
+                let mut corners: Vec<(usize, Option<usize>, Option<usize>)> = Vec::new();
+                for token in rest.split_whitespace() {
+                    let mut segs = token.split('/');
+                    let Some(vi) = segs.next().and_then(|s| obj_index(s, positions.len())) else {
+                        return Err(format!("obj: invalid face index at line {line_no}"));
                     };
-                    let (p, col) = (verts[pi], vcols[pi]);
-                    let n = vn.and_then(|s| obj_index(s, vnorms.len()).map(|i| vnorms[i]));
-                    let t = vt
-                        .and_then(|s| obj_index(s, vtex.len()).map(|i| vtex[i]))
-                        .unwrap_or(Vec2::ZERO);
-                    corners.push((p, n, t, col));
+                    let ti = segs
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .and_then(|s| obj_index(s, texcoords.len()));
+                    let ni = segs
+                        .next()
+                        .filter(|s| !s.is_empty())
+                        .and_then(|s| obj_index(s, normals.len()));
+                    corners.push((vi, ti, ni));
                 }
-                if bad_face || corners.len() < 3 {
+                if corners.len() < 3 {
                     continue;
                 }
-                let key = (current_group.clone(), current_mtl.clone());
-                let b_idx = *bucket_map.entry(key.clone()).or_insert_with(|| {
+                let key = (cur_group.clone(), cur_mtl.clone());
+                let bucket_idx = *bucket_lookup.entry(key).or_insert_with(|| {
                     let idx = buckets.len();
-                    buckets.push((key.0, key.1, TriBuilder::with_capacity(0)));
+                    let label = match &cur_mtl {
+                        Some(m) if cur_group == "MeshPart" => m.clone(),
+                        Some(m) if m != &cur_group => format!("{cur_group}_{m}"),
+                        _ => cur_group.clone(),
+                    };
+                    buckets.push(Bucket {
+                        name: label,
+                        mtl_name: cur_mtl.clone(),
+                        builder: TriBuilder::with_capacity(0),
+                    });
                     idx
                 });
-                let out = &mut buckets[b_idx].2;
-                for i in 1..corners.len() - 1 {
-                    let c = [corners[0], corners[i], corners[i + 1]];
-                    out.push(c.map(|c| c.0), c.map(|c| c.1), c.map(|c| c.2));
-                    out.push_colors(c.map(|c| c.3));
+                let bucket = &mut buckets[bucket_idx];
+                for tri_i in 1..corners.len() - 1 {
+                    let tri = [corners[0], corners[tri_i], corners[tri_i + 1]];
+                    let p = [positions[tri[0].0], positions[tri[1].0], positions[tri[2].0]];
+                    let n = [
+                        tri[0].2.and_then(|i| normals.get(i).copied()),
+                        tri[1].2.and_then(|i| normals.get(i).copied()),
+                        tri[2].2.and_then(|i| normals.get(i).copied()),
+                    ];
+                    let uv = [
+                        tri[0].1.and_then(|i| texcoords.get(i).copied()).unwrap_or(Vec2::ZERO),
+                        tri[1].1.and_then(|i| texcoords.get(i).copied()).unwrap_or(Vec2::ZERO),
+                        tri[2].1.and_then(|i| texcoords.get(i).copied()).unwrap_or(Vec2::ZERO),
+                    ];
+                    bucket.builder.push(p, n, uv);
+                    bucket.builder.push_colors([
+                        vert_colors[tri[0].0],
+                        vert_colors[tri[1].0],
+                        vert_colors[tri[2].0],
+                    ]);
                 }
             }
             _ => {}
         }
     }
 
-    // Count how many buckets share each group name so multi-material groups get distinct names.
-    let mut group_counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (g, _, tb) in &buckets {
-        if !tb.positions.is_empty() {
-            *group_counts.entry(g.clone()).or_insert(0) += 1;
-        }
-    }
-
     let mut parts = Vec::new();
-    for (group, mtl_name, tb) in buckets {
-        if tb.positions.is_empty() {
+    for bucket in buckets {
+        if bucket.builder.positions.is_empty() {
             continue;
         }
-        let multi_in_group = group_counts.get(&group).copied().unwrap_or(0) > 1;
-        let name = match (group.is_empty(), mtl_name.as_deref()) {
-            (false, Some(m)) if multi_in_group => format!("{group}_{m}"),
-            (false, _) => group,
-            (true, Some(m)) => m.to_string(),
-            (true, None) => "Mesh".to_string(),
-        };
-        let mtl = mtl_name.as_deref().and_then(|m| materials.get(m));
-        let color = mtl.and_then(|m| m.color.or(m.emissive_color));
+        let mtl = bucket.mtl_name.as_deref().and_then(|m| materials.get(m));
+        let mut color = mtl.and_then(|m| m.color);
+        if color.is_none() {
+            if let Some(em) = mtl.and_then(|m| m.emissive_color) {
+                if em[0] > 0.0 || em[1] > 0.0 || em[2] > 0.0 {
+                    color = Some(em);
+                }
+            }
+        }
         parts.push(ObjMeshPart {
-            name,
-            mesh: tb.finish(),
+            name: bucket.name,
+            mesh: bucket.builder.finish(),
             color,
             diffuse_texture: mtl.and_then(|m| m.diffuse_texture.clone()),
             normal_texture: mtl.and_then(|m| m.normal_texture.clone()),
@@ -4137,7 +4040,7 @@ mod csg_union_regression_tests {
         let u_dict = dom.insert(
             root,
             InstanceBuilder::new("UnionOperation")
-                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKdeadbeef ".to_vec()))),
+                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKdeadbeef\0".to_vec()))),
         );
 
         // 3. Corrupt MeshData2 + corrupt MeshData -> falls back to AssetId with #partcolor

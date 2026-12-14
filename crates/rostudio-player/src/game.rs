@@ -166,14 +166,12 @@ impl Game {
             // The driver's pipeline cache from the last run, before the
             // first pipelines are made (pipeline_cache.rs).
             rostudio_render::pipeline_cache::init(&rs.device, &rs.adapter.get_info(), rostudio_core::assets::cache_dir());
-            let t0 = std::time::Instant::now();
-            let r = Renderer::with_caps(&rs.device, &rs.queue, &caps);
-            // (a phone shows black until the first frame: logcat
-            // `RustStdoutStderr` tells how long the renderer took of it)
+            let build_start = std::time::Instant::now();
+            let built = Renderer::with_caps(&rs.device, &rs.queue, &caps);
             if cfg!(target_os = "android") || std::env::var_os("ROSTUDIO_STARTUP_TRACE").is_some() {
-                eprintln!("[startup] renderer built in {} ms", t0.elapsed().as_millis());
+                eprintln!("[startup] renderer initialized in {} ms", build_start.elapsed().as_millis());
             }
-            r
+            built
         });
         Self {
             phys: Default::default(),
@@ -351,10 +349,11 @@ impl Game {
         }
     }
 
-    /// Releases GPU/CPU caches and static asset/physics caches before loading a new place.
+    /// Clears per-place GPU/CPU asset caches, terrain chunk state, and global
+    /// engine/physics caches prior to loading a different place.
     pub fn reset_place_resources(&mut self) {
-        if let Some(renderer) = self.renderer.as_mut() {
-            renderer.reset_place_assets();
+        if let Some(gpu_renderer) = self.renderer.as_mut() {
+            gpu_renderer.reset_place_assets();
         }
         self.meshes.clear();
         self.textures = Default::default();
@@ -363,48 +362,54 @@ impl Game {
         self.wrap_warned.clear();
         self.draw_cache = Default::default();
         self.vf_draw_cache = Default::default();
-        self.terrain_drawn = None;
-        self.terrain_drawn_chunks.clear();
-        self.terrain_drawn_chunks.shrink_to_fit();
-        self.terrain_pending_chunks.clear();
-        self.terrain_pending_chunks.shrink_to_fit();
-        self.terrain_grass_chunks.clear();
-        self.terrain_grass_chunks.shrink_to_fit();
-        self.terrain_grass_built.clear();
-        self.terrain_grass_built.shrink_to_fit();
-        self.terrain_grass_density = -1.0;
-        self.terrain_grass_length = -1.0;
-        self.terrain_brushed = None;
+
+        self.reset_terrain_cache_state();
+
         self.effects = Default::default();
         self.lighting = Default::default();
         self.assets.clear_memory();
         self.gui.clear_textures();
+
         rostudio_core::assets::clear_place_generated();
-        rostudio_core::assets::clear_static_caches();
+        Self::purge_shared_runtime_caches();
         rostudio_engine::runtime::clear_engine_caches();
-        rostudio_engine::runtime::domains::media::clear_pcm_cache();
-        rostudio_engine::bytecode_cache::clear_memory();
         rostudio_physics::physics_mesh::clear_shape_cache();
         rostudio_core::heap::trim();
     }
 
-    /// Releases non-essential caches in response to OS memory pressure (`onTrimMemory`).
-    pub fn trim_memory(&mut self, rs: Option<&egui_wgpu::RenderState>, critical: bool) {
-        self.assets.clear_memory();
-        self.textures.trim();
+    fn reset_terrain_cache_state(&mut self) {
+        self.terrain_drawn = None;
+        self.terrain_brushed = None;
+        self.terrain_grass_density = -1.0;
+        self.terrain_grass_length = -1.0;
+        self.terrain_drawn_chunks = Default::default();
+        self.terrain_pending_chunks = Vec::new();
+        self.terrain_grass_chunks = Default::default();
+        self.terrain_grass_built = Default::default();
+    }
+
+    fn purge_shared_runtime_caches() {
         rostudio_core::assets::clear_static_caches();
         rostudio_engine::runtime::domains::media::clear_pcm_cache();
         rostudio_engine::bytecode_cache::clear_memory();
+    }
+
+    /// Evicts reclaimable memory caches under OS memory pressure (`onTrimMemory`).
+    pub fn trim_memory(&mut self, rs: Option<&egui_wgpu::RenderState>, critical: bool) {
+        self.assets.clear_memory();
+        self.textures.trim();
+        Self::purge_shared_runtime_caches();
         rostudio_core::core_scripts::clear_patch_cache();
         self.doc.gc_limbo();
+
         if critical {
             self.gui.clear_textures();
             self.doc.trim_history_emergency();
-            if let (Some(renderer), Some(rs)) = (self.renderer.as_mut(), rs) {
-                renderer.release_transient_targets(rs);
+            if let (Some(gpu_renderer), Some(render_state)) = (self.renderer.as_mut(), rs) {
+                gpu_renderer.release_transient_targets(render_state);
                 self.vf_draw_cache = Default::default();
             }
-            self.asset_gen += 1;
+            self.asset_gen = self.asset_gen.wrapping_add(1);
         }
         rostudio_core::heap::trim();
     }
@@ -569,7 +574,7 @@ impl Game {
             self.textures.retry(&done);
             self.gui.retry(&done);
             self.lighting.retry_sky();
-            self.asset_gen += 1;
+            self.asset_gen = self.asset_gen.wrapping_add(1);
         }
         // Material texture packs load on their own threads.
         let mat_gen = rostudio_render::matpack::generation();

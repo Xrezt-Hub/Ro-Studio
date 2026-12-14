@@ -163,28 +163,6 @@ impl PluginVm {
     pub fn owner_of(&self, r: Ref) -> Option<&VmPlugin> {
         self.plugins.iter().find(|p| p.root == r || p.owned.contains(&r) || p.mouse == Some(r))
     }
-
-    /// Resolves the owning plugin root for a script tracked in any loaded plugin's
-    /// code, active script, or deferred script sets.
-    pub fn plugin_root_for_script(&self, script: Ref) -> Option<Ref> {
-        for entry in &self.plugins {
-            if entry.code.contains(&script)
-                || entry.scripts.contains(&script)
-                || entry.later.contains(&script)
-            {
-                return Some(entry.root);
-            }
-        }
-        None
-    }
-}
-
-/// Stamps the current connection sequence onto the VM's pending `SelectionChanged` queue.
-pub fn enqueue_selection_fire(lua: &Lua) {
-    let seq = world(lua).map(|w| w.conn_seq()).unwrap_or(0);
-    if let Some(mut host_vm) = vm(lua) {
-        host_vm.selection_fires.push(seq);
-    }
 }
 
 pub fn vm(lua: &Lua) -> Option<mlua::AppDataRefMut<'_, PluginVm>> {
@@ -198,27 +176,20 @@ pub fn install(lua: &Lua) {
     }
 }
 
-/// Resolves the loaded plugin root that owns instance `r`, checking tracked
-/// script tables first before walking the DOM ancestor chain.
+/// The top of `r`'s ancestor chain that is a loaded plugin's root.
 pub fn plugin_root_of(lua: &Lua, r: Ref) -> Option<Ref> {
-    let candidate_roots: Vec<Ref> = {
-        let state = lua.app_data_ref::<PluginVm>()?;
-        if let Some(direct_root) = state.plugin_root_for_script(r) {
-            return Some(direct_root);
-        }
-        state.plugins.iter().map(|p| p.root).collect()
-    };
-    if candidate_roots.is_empty() {
+    let roots: Vec<Ref> = lua.app_data_ref::<PluginVm>()?.plugins.iter().map(|p| p.root).collect();
+    if roots.is_empty() {
         return None;
     }
     let w = world(lua).ok()?;
-    let doc = w.d();
-    let mut cursor = r;
-    while let Some(inst) = doc.dom.get_by_ref(cursor) {
-        if candidate_roots.contains(&cursor) {
-            return Some(cursor);
+    let d = w.d();
+    let mut cur = r;
+    while let Some(i) = d.dom.get_by_ref(cur) {
+        if roots.contains(&cur) {
+            return Some(cur);
         }
-        cursor = inst.parent();
+        cur = i.parent();
     }
     None
 }
@@ -253,14 +224,14 @@ pub fn running_asset_id(lua: &Lua) -> i64 {
 }
 
 /// Warns once per VM that a plugin API member has no behaviour in
-/// rostudio yet (hook points), in Output.
+/// rustudio yet (hook points), in Output.
 pub fn todo(lua: &Lua, what: &str) {
     let first = vm(lua).is_some_and(|mut v| v.warned.insert(what.to_string()));
     if first {
         if let Ok(mut w) = world(lua) {
             w.output.push((
                 crate::app::Level::Warn,
-                format!("rostudio: {what} is not implemented for plugins yet"),
+                format!("rustudio: {what} is not implemented for plugins yet"),
             ));
         }
     }
@@ -285,19 +256,10 @@ pub fn make_owned(lua: &Lua, owner: Ref, class: &str, props: Vec<(&str, Variant)
     Ok(r)
 }
 
-/// Emits a diagnostic plugin trace line when `ROSTUDIO_PLUGIN_TRACE` is set.
-fn plugin_trace_ui(plugin: PluginId, target: Ref, kind: &UiKind) {
-    static TRACE_ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *TRACE_ENABLED.get_or_init(|| std::env::var_os("ROSTUDIO_PLUGIN_TRACE").is_some()) {
-        eprintln!("[plugin-trace] record_ui plugin={plugin:?} ref={target:?} kind={kind:?}");
-    }
-}
-
 /// Records a UI object for the UI.
 pub fn record_ui(lua: &Lua, owner: Ref, r: Ref, kind: UiKind) {
     if let Some(mut v) = vm(lua) {
         let Some(id) = v.by_root(owner).map(|p| p.id) else { return };
-        plugin_trace_ui(id, r, &kind);
         v.ui.push(UiItem { plugin: id, r, kind });
         v.ui_rev = v.ui_rev.wrapping_add(1);
     }
@@ -536,12 +498,8 @@ pub fn unload(rt: &Runtime, id: PluginId) {
     }
     rt.fire_bare(p.root, "Unloading", vec![]);
     rt.dispatch();
-    // Its open PluginMenu popups close (their ShowAsync return nil), and
-    // per-object toolbar/widget/menu registry tables are cleaned up.
+    // Its open PluginMenu popups close (their ShowAsync return nil).
     crate::plugin_host::api::menus::close_plugin_menus(lua, id);
-    crate::plugin_host::api::menus::clear_menus(lua, &p.owned);
-    crate::plugin_host::api::toolbar::clear_buttons(lua, &p.owned);
-    crate::plugin_host::api::widgets::clear_widgets(lua, &p.owned);
     if let Some(mut v) = vm(lua) {
         if v.active == Some(id) {
             v.active = None;
@@ -614,5 +572,15 @@ pub fn plugin_value(rt: &Runtime, id: PluginId) -> Value {
     match vm(&rt.lua).and_then(|v| v.by_id(id).map(|p| p.root)) {
         Some(r) => rt.inst(r),
         None => Value::Nil,
+    }
+}
+
+/// Queue a deferred SelectionChanged notification for the current connection sequence.
+pub fn enqueue_selection_fire(lua: &Lua) {
+    let seq = rostudio_engine::runtime::world(lua)
+        .map(|w| w.conn_seq())
+        .unwrap_or(0);
+    if let Some(mut v) = vm(lua) {
+        v.selection_fires.push(seq);
     }
 }

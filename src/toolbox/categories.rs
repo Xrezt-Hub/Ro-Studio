@@ -206,27 +206,31 @@ pub const TOP: &[StoreCat] = &[
     top("gameplay", "Gameplay", Kind::Model, Some("gameplay"), "Ready-made mechanics, systems and interfaces for your experience.", "gameplay"),
     top("plugins", "Plugins", Kind::Plugin, None, "Studio extensions that enhance workflows and speed up your creative process.", "plugin"),
     top("audio", "Audio", Kind::Audio, None, "Wide sound library of music and sound effects that fit any mood.", "audio"),
-    top("catalog", "Catalog", Kind::Accessory, None, "Avatar accessories from the Roblox Marketplace: hair, hats, capes, and more.", "catalog"),
+    top("catalog", "Catalog", Kind::Accessory, None, "Browse avatar accessories like hats, hair, and back items from the Marketplace.", "catalog"),
 ];
 
-/// Sub-filter pills for the Catalog (Marketplace Accessories) tab.
+/// Filter chip entry for the Catalog accessory browser.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogSubcat {
     pub label: &'static str,
-    /// Roblox Catalog API `Subcategory` id (`None` = All accessories under `Category=11`).
+    /// Optional Marketplace `Subcategory` numeric code; `None` queries all accessories (`Category=11`).
     pub id: Option<u32>,
 }
 
+const fn catalog_subcat(label: &'static str, id: Option<u32>) -> CatalogSubcat {
+    CatalogSubcat { label, id }
+}
+
 pub const CATALOG_SUBCATS: &[CatalogSubcat] = &[
-    CatalogSubcat { label: "All", id: None },
-    CatalogSubcat { label: "Hair", id: Some(20) },
-    CatalogSubcat { label: "Back / Capes", id: Some(24) },
-    CatalogSubcat { label: "Hat", id: Some(9) },
-    CatalogSubcat { label: "Face", id: Some(21) },
-    CatalogSubcat { label: "Neck", id: Some(22) },
-    CatalogSubcat { label: "Shoulder", id: Some(23) },
-    CatalogSubcat { label: "Front", id: Some(25) },
-    CatalogSubcat { label: "Waist", id: Some(26) },
+    catalog_subcat("All", None),
+    catalog_subcat("Hair", Some(20)),
+    catalog_subcat("Back / Capes", Some(24)),
+    catalog_subcat("Hat", Some(9)),
+    catalog_subcat("Face", Some(21)),
+    catalog_subcat("Neck", Some(22)),
+    catalog_subcat("Shoulder", Some(23)),
+    catalog_subcat("Front", Some(25)),
+    catalog_subcat("Waist", Some(26)),
 ];
 
 /// Each top category's children (the hamburger tree / the category page's pills).
@@ -479,5 +483,21 @@ mod tests {
         }
         assert_eq!(list_cats(Tab::Recent).len(), 6);
         assert!(find("nope").is_none());
+    }
+
+    #[test]
+    fn catalog_tab_and_accessory_kind_mappings() {
+        assert!(Tab::ALL.contains(&Tab::Catalog));
+        assert_eq!(Tab::Catalog.label(), "Catalog");
+        assert!(list_cats(Tab::Catalog).is_empty());
+        assert_eq!(Kind::Accessory.asset_type(), 8);
+        assert_eq!(Kind::Accessory.v2(), None);
+        assert_eq!(Kind::Accessory.product_type(), None);
+        for ty in [8, 41, 46, 64, 72, 76, 77] {
+            assert_eq!(Kind::from_asset_type(ty), Some(Kind::Accessory));
+        }
+        assert_eq!(find("accessories").unwrap().kind, Kind::Accessory);
+        assert_eq!(CATALOG_SUBCATS.first().and_then(|s| s.id), None);
+        assert_eq!(CATALOG_SUBCATS.len(), 9);
     }
 }

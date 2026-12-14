@@ -291,17 +291,6 @@ fn set_store(lua: &Lua, r: Ref, key: &str, v: Value) -> mlua::Result<()> {
     store_table(lua, r)?.set(key, v)
 }
 
-/// Drops per-widget Lua store entries (such as BindToClose callbacks) when a plugin unloads.
-pub fn clear_widgets(lua: &Lua, refs: &[Ref]) {
-    if refs.is_empty() {
-        return;
-    }
-    if let Ok(all) = lua.named_registry_value::<mlua::Table>("rs_testing_store") {
-        for r in refs {
-            let _ = all.set(format!("{r:?}"), Value::Nil);
-        }
-    }
-}
 
 /// The user closed widget `r`'s panel: its BindToClose callback runs if
 /// it set one (the widget stays; the plugin decides), else Enabled turns
@@ -357,10 +346,11 @@ pub fn drag_fire(rt: &rostudio_engine::runtime::Runtime, r: Ref, name: &str) {
     }
 }
 
-/// PluginDragEntered / Moved / Left / Dropped on widget `r` for Explorer
-/// instances dragged onto it. Studio 0.747 gives the same plain table for
-/// one or several instances; the instances themselves are the Selection
-/// (checks/plugins/ref/captures/xdrag.txt).
+/// Fires `PluginDragEntered`, `PluginDragMoved`, `PluginDragLeft`, or
+/// `PluginDragDropped` on widget `r` when Explorer instances are dragged onto
+/// it. Roblox Studio delivers the same plain table payload whether one or
+/// multiple instances are dragged; the dragged instances themselves are
+/// exposed through `Selection`.
 pub fn explorer_drag_fire(rt: &rostudio_engine::runtime::Runtime, r: Ref, name: &str) {
     let lua = &rt.lua;
     let ev = (|| -> mlua::Result<mlua::Table> {

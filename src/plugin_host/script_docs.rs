@@ -289,8 +289,8 @@ pub fn index_of(text: &str, line: i64, ch: i64) -> usize {
     while end < chars.len() && chars[end] != '\n' {
         end += 1;
     }
-    let col = usize::try_from(ch.max(1) - 1).unwrap_or(usize::MAX);
-    start.saturating_add(col).min(end)
+    let zero_based_col = usize::try_from(ch.saturating_sub(1).max(0)).unwrap_or(usize::MAX);
+    start.saturating_add(zero_based_col).min(end)
 }
 
 /// Lines as Studio counts them ("a\n-- b\n" has 3).

@@ -133,36 +133,46 @@ impl Profile {
         let sprite = usize::from(SPRITE_QUALITY[usize::from(self.0 - 1)]);
         rostudio_core::mech::FX_PARTICLES_MAX * (sprite + 3) / 20
     }
-    /// Maximum screen-space particle overdraw (in full-viewport multiples)
-    /// allowed at this quality level, tightened on mobile and weak GPUs.
-    pub fn particle_overdraw_budget(self) -> f32 {
-        const BASE_OVERDRAW: f32 = 20.0;
-        const MOBILE_OVERDRAW_RANGE: f32 = 60.0;
-        const DESKTOP_OVERDRAW_RANGE: f32 = 100.0;
-        const MAX_SPRITE_TIER: f32 = 17.0;
+    /// Maximum blended screen-space particle fill-rate budget (in full-viewport
+    /// multiples) for this quality tier. Mobile / Mali-G52 and weak-GPU targets
+    /// receive tight fill-rate bounds to prevent tile-memory writeback stalls,
+    /// while desktop GPUs scale up to generous headroom.
+    pub fn fill_rate_budget(self) -> f32 {
+        fill_rate_budget_for_tier(self.0, is_mobile_or_weak_gpu())
+    }
 
-        let normalized_tier = f32::from(SPRITE_QUALITY[usize::from(self.0 - 1)]) / MAX_SPRITE_TIER;
-        let range = if is_constrained_gpu() {
-            MOBILE_OVERDRAW_RANGE
-        } else {
-            DESKTOP_OVERDRAW_RANGE
-        };
-        BASE_OVERDRAW + range * normalized_tier
+    /// Alias for [`Self::fill_rate_budget`] kept for external callers.
+    pub fn particle_overdraw_budget(self) -> f32 {
+        self.fill_rate_budget()
     }
 }
 
-fn is_constrained_gpu() -> bool {
-    cfg!(any(target_os = "ios", target_os = "android"))
+fn is_mobile_or_weak_gpu() -> bool {
+    cfg!(any(target_os = "android", target_os = "ios"))
         || rostudio_core::rostudio_settings::weak_gpu()
 }
 
-/// Fallback screen-space particle overdraw cap when automatic quality is off.
-pub fn default_particle_overdraw_budget() -> f32 {
-    if is_constrained_gpu() {
-        96.0
+fn fill_rate_budget_for_tier(level: u8, mobile_target: bool) -> f32 {
+    let clamped = level.clamp(1, MAX_LEVEL);
+    let t = f32::from(clamped - 1) / f32::from(MAX_LEVEL - 1);
+    // Gentle quadratic-linear ramp so low/mid mobile tiers stay well under
+    // Mali-G52 fragment bandwidth limits while high tiers open smoothly.
+    let ramp = t * (0.6 + 0.4 * t);
+    if mobile_target {
+        6.0 + 30.0 * ramp
     } else {
-        128.0
+        16.0 + 96.0 * ramp
     }
+}
+
+/// Fallback screen-space particle fill-rate budget when automatic quality is off.
+pub fn default_fill_rate_budget() -> f32 {
+    fill_rate_budget_for_tier(MAX_LEVEL, is_mobile_or_weak_gpu())
+}
+
+/// Alias for [`default_fill_rate_budget`] kept for external callers.
+pub fn default_particle_overdraw_budget() -> f32 {
+    default_fill_rate_budget()
 }
 
 struct History {
@@ -485,5 +495,30 @@ mod tests {
             automatic.observe(tightened_threshold + 0.3, None);
         }
         assert_eq!(automatic.level, START_LEVEL);
+    }
+
+    #[test]
+    fn fill_rate_budget_scales_by_tier_and_mobile_target() {
+        let mut prev_mobile = 0.0f32;
+        let mut prev_desktop = 0.0f32;
+        for level in 1..=MAX_LEVEL {
+            let mobile = fill_rate_budget_for_tier(level, true);
+            let desktop = fill_rate_budget_for_tier(level, false);
+            assert!(mobile > prev_mobile, "mobile budget must increase at level {level}");
+            assert!(desktop > prev_desktop, "desktop budget must increase at level {level}");
+            assert!(
+                mobile < desktop,
+                "mobile budget ({mobile}) must stay tighter than desktop ({desktop}) at level {level}"
+            );
+            prev_mobile = mobile;
+            prev_desktop = desktop;
+        }
+        assert!(fill_rate_budget_for_tier(1, true) <= 8.0);
+        assert!(fill_rate_budget_for_tier(MAX_LEVEL, true) <= 40.0);
+        assert!(fill_rate_budget_for_tier(MAX_LEVEL, false) >= 100.0);
+        assert_eq!(
+            Profile::at(10).fill_rate_budget(),
+            Profile::at(10).particle_overdraw_budget()
+        );
     }
 }

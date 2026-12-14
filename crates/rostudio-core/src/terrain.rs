@@ -151,25 +151,29 @@ pub fn occupancy_from_byte(b: u8) -> f32 {
     (b as f32 + 1.0) / 256.0
 }
 
-const OCC_TABLE: [f32; 256] = {
-    let mut t = [0.0f32; 256];
-    let mut i = 0;
-    while i < 256 {
-        t[i] = (i as f32 + 1.0) / 256.0;
-        i += 1;
+const fn build_occ_lut() -> [f32; 256] {
+    let mut lut = [0.0f32; 256];
+    let mut idx = 0usize;
+    while idx < 256 {
+        lut[idx] = (idx as f32 + 1.0) * (1.0 / 256.0);
+        idx += 1;
     }
-    t
-};
+    lut
+}
 
-const SOLID_OCC_TABLE: [f32; 256] = {
-    let mut t = [0.0f32; 256];
-    let mut i = 0;
-    while i < 256 {
-        t[i] = 0.5 + 0.5 * OCC_TABLE[i];
-        i += 1;
+const fn build_solid_density_lut() -> [f32; 256] {
+    let occ = build_occ_lut();
+    let mut lut = [0.0f32; 256];
+    let mut idx = 0usize;
+    while idx < 256 {
+        lut[idx] = 0.5 + 0.5 * occ[idx];
+        idx += 1;
     }
-    t
-};
+    lut
+}
+
+const OCC_LUT: [f32; 256] = build_occ_lut();
+const SOLID_DENSITY_LUT: [f32; 256] = build_solid_density_lut();
 
 /// Maximum cells accepted by a single `read_voxels` / `write_voxels` call
 /// (16M cells), preventing OOM or integer overflow on malformed/huge regions.
@@ -262,155 +266,123 @@ fn local_index(v: [i32; 3]) -> usize {
     )
 }
 
+#[derive(Default, Clone, Copy)]
+struct ChunkCounts {
+    non_air: u32,
+    solid: u32,
+    water: u32,
+}
+
+impl ChunkCounts {
+    #[inline]
+    fn add_run(&mut self, len: u32, mat: u8, shoreline: u16) {
+        if mat != 0 {
+            self.non_air += len;
+            if mat != WATER {
+                self.solid += len;
+            }
+        }
+        if mat == WATER || shoreline != 0 {
+            self.water += len;
+        }
+    }
+
+    #[inline]
+    fn sub_cell(&mut self, mat: u8, shoreline: u16) {
+        if mat != 0 {
+            self.non_air -= 1;
+            if mat != WATER {
+                self.solid -= 1;
+            }
+        }
+        if mat == WATER || shoreline != 0 {
+            self.water -= 1;
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.non_air == 0
+    }
+}
+
+fn alloc_chunk_array<T: Copy>(val: T) -> Box<[T; CV]> {
+    vec![val; CV].into_boxed_slice().try_into().unwrap_or_else(|_| unreachable!())
+}
+
 struct Chunk {
     mat: Box<[u8; CV]>,
     /// Raw occupancy byte (meaningless where mat == 0).
     occ: Box<[u8; CV]>,
-    /// Shoreline water byte + 1 (0 = none); only allocated if the chunk has any.
+    /// Shoreline water byte + 1 (0 = none); lazily allocated on demand.
     water: Option<Box<[u16; CV]>>,
-    /// Number of voxels with `mat != 0`.
-    non_air: u32,
-    /// Number of voxels with `mat != 0 && mat != WATER`.
-    solid_count: u32,
-    /// Number of voxels with `mat == WATER || shoreline water != 0`.
-    water_count: u32,
+    counts: ChunkCounts,
 }
 
 impl Chunk {
     fn new() -> Self {
         Chunk {
-            mat: vec![0u8; CV].into_boxed_slice().try_into().unwrap(),
-            occ: vec![0u8; CV].into_boxed_slice().try_into().unwrap(),
+            mat: alloc_chunk_array(0u8),
+            occ: alloc_chunk_array(0u8),
             water: None,
-            non_air: 0,
-            solid_count: 0,
-            water_count: 0,
+            counts: ChunkCounts::default(),
         }
     }
 
     #[inline]
-    fn write_one(&mut self, i: usize, mat: u8, occ: u8, water: u16) {
-        let old_m = self.mat[i];
-        let old_w = self.water.as_ref().map_or(0, |w| w[i]);
-        if old_m != 0 {
-            self.non_air -= 1;
-            if old_m != WATER {
-                self.solid_count -= 1;
-            }
-        }
-        if old_m == WATER || old_w != 0 {
-            self.water_count -= 1;
-        }
+    fn shoreline_at(&self, i: usize) -> u16 {
+        self.water.as_ref().map_or(0, |w| w[i])
+    }
+
+    #[inline]
+    fn set_cell(&mut self, i: usize, mat: u8, occ: u8, water: u16) {
+        let prev_m = self.mat[i];
+        let prev_w = self.shoreline_at(i);
+        self.counts.sub_cell(prev_m, prev_w);
+
         self.mat[i] = mat;
         self.occ[i] = occ;
         if water != 0 || self.water.is_some() {
-            let w = self
-                .water
-                .get_or_insert_with(|| vec![0u16; CV].into_boxed_slice().try_into().unwrap());
-            w[i] = water;
+            self.water.get_or_insert_with(|| alloc_chunk_array(0u16))[i] = water;
         }
-        if mat != 0 {
-            self.non_air += 1;
-            if mat != WATER {
-                self.solid_count += 1;
-            }
-        }
-        if mat == WATER || water != 0 {
-            self.water_count += 1;
-        }
+        self.counts.add_run(1, mat, water);
     }
 
-    /// Fast write into an untouched run of a freshly created chunk (`mat[i..i+n]` all 0).
+    /// Writes a uniform run into a freshly allocated zeroed chunk.
     #[inline]
-    fn write_fresh(&mut self, i: usize, n: usize, mat: u8, occ: u8, water: u16) {
-        self.mat[i..i + n].fill(mat);
-        self.occ[i..i + n].fill(occ);
+    fn fill_zeroed_run(&mut self, start: usize, len: usize, mat: u8, occ: u8, water: u16) {
+        let end = start + len;
+        self.mat[start..end].fill(mat);
+        self.occ[start..end].fill(occ);
         if water != 0 {
-            let w = self
-                .water
-                .get_or_insert_with(|| vec![0u16; CV].into_boxed_slice().try_into().unwrap());
-            w[i..i + n].fill(water);
+            self.water.get_or_insert_with(|| alloc_chunk_array(0u16))[start..end].fill(water);
         }
-        let n32 = n as u32;
-        if mat != 0 {
-            self.non_air += n32;
-            if mat == WATER {
-                self.water_count += n32;
-            } else {
-                self.solid_count += n32;
-                if water != 0 {
-                    self.water_count += n32;
-                }
-            }
-        } else if water != 0 {
-            self.water_count += n32;
-        }
+        self.counts.add_run(len as u32, mat, water);
     }
 
-    fn write(&mut self, i: usize, n: usize, mat: u8, occ: u8, water: u16) {
-        if n == 1 {
-            self.write_one(i, mat, occ, water);
+    fn write(&mut self, start: usize, len: usize, mat: u8, occ: u8, water: u16) {
+        if len == 1 {
+            self.set_cell(start, mat, occ, water);
             return;
         }
-        if self.non_air != 0 || self.water_count != 0 {
-            let old_slice = &self.mat[i..i + n];
-            let mut old_non_air = 0u32;
-            let mut old_solid = 0u32;
-            let mut old_water = 0u32;
+        let end = start + len;
+        if self.counts.non_air > 0 || self.counts.water > 0 {
             if let Some(ws) = &self.water {
-                for (&om, &ow) in old_slice.iter().zip(&ws[i..i + n]) {
-                    if om != 0 {
-                        old_non_air += 1;
-                        if om == WATER {
-                            old_water += 1;
-                        } else {
-                            old_solid += 1;
-                            if ow != 0 {
-                                old_water += 1;
-                            }
-                        }
-                    } else if ow != 0 {
-                        old_water += 1;
-                    }
+                for (&pm, &pw) in self.mat[start..end].iter().zip(&ws[start..end]) {
+                    self.counts.sub_cell(pm, pw);
                 }
             } else {
-                for &om in old_slice {
-                    if om != 0 {
-                        old_non_air += 1;
-                        if om == WATER {
-                            old_water += 1;
-                        } else {
-                            old_solid += 1;
-                        }
-                    }
+                for &pm in &self.mat[start..end] {
+                    self.counts.sub_cell(pm, 0);
                 }
             }
-            self.non_air -= old_non_air;
-            self.solid_count -= old_solid;
-            self.water_count -= old_water;
         }
-        self.mat[i..i + n].fill(mat);
-        self.occ[i..i + n].fill(occ);
+        self.mat[start..end].fill(mat);
+        self.occ[start..end].fill(occ);
         if water != 0 || self.water.is_some() {
-            let w = self
-                .water
-                .get_or_insert_with(|| vec![0u16; CV].into_boxed_slice().try_into().unwrap());
-            w[i..i + n].fill(water);
+            self.water.get_or_insert_with(|| alloc_chunk_array(0u16))[start..end].fill(water);
         }
-        let n32 = n as u32;
-        if mat != 0 {
-            self.non_air += n32;
-            if mat == WATER {
-                self.water_count += n32;
-            } else {
-                self.solid_count += n32;
-                if water != 0 {
-                    self.water_count += n32;
-                }
-            }
-        } else if water != 0 {
-            self.water_count += n32;
-        }
+        self.counts.add_run(len as u32, mat, water);
     }
 }
 
@@ -447,12 +419,12 @@ impl Sampler<'_> {
 }
 
 pub struct Voxels {
-    // (FxHash: a ray asks `chunk_near` 27 lookups for every chunk it crosses.)
+    // FxHash keeps 3x3x3 neighborhood probes fast during meshing and raycasts.
     chunks: FxHashMap<[i32; 3], Chunk>,
     count: usize,
-    /// Conservative min/max chunk key bounds (valid when `!chunks.is_empty()`).
-    min_chunk: [i32; 3],
-    max_chunk: [i32; 3],
+    /// Conservative inclusive chunk-key AABB (valid while `!chunks.is_empty()`).
+    chunk_lo: [i32; 3],
+    chunk_hi: [i32; 3],
 }
 
 impl std::fmt::Debug for Voxels {
@@ -489,13 +461,44 @@ impl<'a> Reader<'a> {
     }
 }
 
+fn decode_rle_run(r: &mut Reader<'_>, cursor: usize, limit: usize) -> Result<(u8, u8, usize, u16), String> {
+    let at = r.pos;
+    let flag = r.byte()?;
+    let mat = flag & 0x3f;
+    if mat as usize >= MATERIALS.len() {
+        return Err(format!(
+            "SmoothGrid: unknown material index {mat} at byte {at}"
+        ));
+    }
+    let occ = if flag & 0x40 != 0 { r.byte()? } else { 255 };
+    let mut len = 1usize;
+    let mut water = 0u16;
+    if flag & 0x80 != 0 {
+        let count_byte = r.byte()?;
+        if count_byte == 0 {
+            water = r.byte()? as u16 + 1;
+        } else {
+            len = count_byte as usize + 1;
+        }
+    }
+    if cursor + len > limit {
+        return Err(format!(
+            "SmoothGrid: run at byte {at} runs past the end of its chunk"
+        ));
+    }
+    if mat == 0 || mat == WATER || occ == 255 {
+        water = 0;
+    }
+    Ok((mat, occ, len, water))
+}
+
 impl Voxels {
     pub fn empty() -> Self {
         Voxels {
             chunks: Default::default(),
             count: 0,
-            min_chunk: [i32::MAX; 3],
-            max_chunk: [i32::MIN; 3],
+            chunk_lo: [i32::MAX; 3],
+            chunk_hi: [i32::MIN; 3],
         }
     }
 
@@ -543,129 +546,41 @@ impl Voxels {
                 ));
             }
             let origin = origin.map(|o| o as i32);
-            let mut i = 0usize;
+            let mut cursor = 0usize;
             if exp == CHUNK_SHIFT {
-                // Skip leading Air runs so all-Air chunks never allocate a Chunk.
-                let mut first_run: Option<(usize, usize, u8, u8, u16)> = None;
-                while i < cells {
-                    let at = r.pos;
-                    let flag = r.byte()?;
-                    let mat = flag & 0x3f;
-                    if mat as usize >= MATERIALS.len() {
-                        return Err(format!(
-                            "SmoothGrid: unknown material index {mat} at byte {at}"
-                        ));
-                    }
-                    let occ = if flag & 0x40 != 0 { r.byte()? } else { 255 };
-                    let mut n = 1usize;
-                    let mut water = 0u16;
-                    if flag & 0x80 != 0 {
-                        let c = r.byte()?;
-                        if c == 0 {
-                            water = r.byte()? as u16 + 1;
-                        } else {
-                            n = c as usize + 1;
-                        }
-                    }
-                    if i + n > cells {
-                        return Err(format!(
-                            "SmoothGrid: run at byte {at} runs past the end of its chunk"
-                        ));
-                    }
+                // Defer chunk allocation until a non-Air run actually appears.
+                let mut ch_fresh: Option<bool> = None;
+                while cursor < cells {
+                    let (mat, occ, len, water) = decode_rle_run(&mut r, cursor, cells)?;
                     if mat != 0 {
-                        if mat == WATER || occ == 255 {
-                            water = 0;
-                        }
-                        first_run = Some((i, n, mat, occ, water));
-                        i += n;
-                        break;
-                    }
-                    i += n;
-                }
-                if let Some((fi, fn_, fmat, focc, fwater)) = first_run {
-                    let exists = out.chunks.contains_key(&cur);
-                    if !exists && out.chunks.len() >= MAX_DECODE_CHUNKS {
-                        return Err(format!(
-                            "SmoothGrid: exceeds maximum chunk limit ({MAX_DECODE_CHUNKS})"
-                        ));
-                    }
-                    let cur_fresh = !exists;
-                    let ch = out.chunk_mut(cur);
-                    if cur_fresh {
-                        ch.write_fresh(fi, fn_, fmat, focc, fwater);
-                    } else {
-                        ch.write(fi, fn_, fmat, focc, fwater);
-                    }
-                    while i < cells {
-                        let at = r.pos;
-                        let flag = r.byte()?;
-                        let mat = flag & 0x3f;
-                        if mat as usize >= MATERIALS.len() {
-                            return Err(format!(
-                                "SmoothGrid: unknown material index {mat} at byte {at}"
-                            ));
-                        }
-                        let occ = if flag & 0x40 != 0 { r.byte()? } else { 255 };
-                        let mut n = 1usize;
-                        let mut water = 0u16;
-                        if flag & 0x80 != 0 {
-                            let c = r.byte()?;
-                            if c == 0 {
-                                water = r.byte()? as u16 + 1;
-                            } else {
-                                n = c as usize + 1;
+                        let fresh = match ch_fresh {
+                            Some(f) => f,
+                            None => {
+                                let existed = out.chunks.contains_key(&cur);
+                                if !existed && out.chunks.len() >= MAX_DECODE_CHUNKS {
+                                    return Err(format!(
+                                        "SmoothGrid: exceeds maximum chunk limit ({MAX_DECODE_CHUNKS})"
+                                    ));
+                                }
+                                let f = !existed;
+                                ch_fresh = Some(f);
+                                f
                             }
+                        };
+                        let ch = out.chunk_mut(cur);
+                        if fresh {
+                            ch.fill_zeroed_run(cursor, len, mat, occ, water);
+                        } else {
+                            ch.write(cursor, len, mat, occ, water);
                         }
-                        if i + n > cells {
-                            return Err(format!(
-                                "SmoothGrid: run at byte {at} runs past the end of its chunk"
-                            ));
-                        }
-                        if mat != 0 {
-                            if mat == WATER || occ == 255 {
-                                water = 0;
-                            }
-                            if cur_fresh {
-                                ch.write_fresh(i, n, mat, occ, water);
-                            } else {
-                                ch.write(i, n, mat, occ, water);
-                            }
-                        }
-                        i += n;
                     }
+                    cursor += len;
                 }
             } else {
-                while i < cells {
-                    let at = r.pos;
-                    let flag = r.byte()?;
-                    let mat = flag & 0x3f;
-                    if mat as usize >= MATERIALS.len() {
-                        return Err(format!(
-                            "SmoothGrid: unknown material index {mat} at byte {at}"
-                        ));
-                    }
-                    let occ = if flag & 0x40 != 0 { r.byte()? } else { 255 };
-                    let mut n = 1usize;
-                    let mut water = 0u16;
-                    if flag & 0x80 != 0 {
-                        let c = r.byte()?;
-                        if c == 0 {
-                            water = r.byte()? as u16 + 1;
-                        } else {
-                            n = c as usize + 1;
-                        }
-                    }
-                    if i + n > cells {
-                        return Err(format!(
-                            "SmoothGrid: run at byte {at} runs past the end of its chunk"
-                        ));
-                    }
+                while cursor < cells {
+                    let (mat, occ, len, water) = decode_rle_run(&mut r, cursor, cells)?;
                     if mat != 0 {
-                        // Shoreline water only exists beside a partial solid.
-                        if mat == WATER || occ == 255 {
-                            water = 0;
-                        }
-                        for j in i..i + n {
+                        for j in cursor..cursor + len {
                             let l = [j % edge, j / (edge * edge), (j / edge) % edge];
                             let v = [
                                 origin[0] + l[0] as i32,
@@ -678,11 +593,10 @@ impl Voxels {
                                     "SmoothGrid: exceeds maximum chunk limit ({MAX_DECODE_CHUNKS})"
                                 ));
                             }
-                            out.chunk_mut(k)
-                                .write(local_index(v), 1, mat, occ, water);
+                            out.chunk_mut(k).set_cell(local_index(v), mat, occ, water);
                         }
                     }
-                    i += n;
+                    cursor += len;
                 }
             }
         }
@@ -691,37 +605,41 @@ impl Voxels {
     }
 
     #[inline]
-    fn note_chunk_key(&mut self, key: [i32; 3]) {
+    fn expand_chunk_bounds(&mut self, key: [i32; 3]) {
         for a in 0..3 {
-            if key[a] < self.min_chunk[a] {
-                self.min_chunk[a] = key[a];
-            }
-            if key[a] > self.max_chunk[a] {
-                self.max_chunk[a] = key[a];
-            }
+            self.chunk_lo[a] = self.chunk_lo[a].min(key[a]);
+            self.chunk_hi[a] = self.chunk_hi[a].max(key[a]);
+        }
+    }
+
+    #[inline]
+    fn clear_bounds_if_empty(&mut self) {
+        if self.chunks.is_empty() {
+            self.chunk_lo = [i32::MAX; 3];
+            self.chunk_hi = [i32::MIN; 3];
         }
     }
 
     fn chunk_mut(&mut self, key: [i32; 3]) -> &mut Chunk {
-        self.note_chunk_key(key);
+        self.expand_chunk_bounds(key);
         self.chunks.entry(key).or_insert_with(Chunk::new)
     }
 
     fn finish(&mut self) {
-        self.chunks.retain(|_, c| c.non_air != 0);
-        let mut count = 0usize;
+        self.chunks.retain(|_, c| !c.counts.is_empty());
+        let mut total = 0usize;
         let mut lo = [i32::MAX; 3];
         let mut hi = [i32::MIN; 3];
         for (k, c) in &self.chunks {
-            count += c.non_air as usize;
+            total += c.counts.non_air as usize;
             for a in 0..3 {
                 lo[a] = lo[a].min(k[a]);
                 hi[a] = hi[a].max(k[a]);
             }
         }
-        self.count = count;
-        self.min_chunk = lo;
-        self.max_chunk = hi;
+        self.count = total;
+        self.chunk_lo = lo;
+        self.chunk_hi = hi;
     }
 
     /// Writes one voxel: SmoothGrid material index and occupancy (0..1);
@@ -732,31 +650,28 @@ impl Voxels {
             _ => (0, 0),
         };
         let key = chunk_key(v);
-        let i = local_index(v);
+        let idx = local_index(v);
         if mat == 0 {
-            let remove = if let Some(c) = self.chunks.get_mut(&key) {
-                let old = c.mat[i];
-                if old != 0 {
-                    c.write_one(i, 0, 0, 0);
-                    self.count -= 1;
+            let became_empty = match self.chunks.get_mut(&key) {
+                Some(ch) => {
+                    if ch.mat[idx] != 0 {
+                        ch.set_cell(idx, 0, 0, 0);
+                        self.count -= 1;
+                    }
+                    ch.counts.is_empty()
                 }
-                c.non_air == 0
-            } else {
-                false
+                None => false,
             };
-            if remove {
+            if became_empty {
                 self.chunks.remove(&key);
-                if self.chunks.is_empty() {
-                    self.min_chunk = [i32::MAX; 3];
-                    self.max_chunk = [i32::MIN; 3];
-                }
+                self.clear_bounds_if_empty();
             }
             return;
         }
-        let c = self.chunk_mut(key);
-        let old = c.mat[i];
-        c.write_one(i, mat, occ, 0);
-        if old == 0 {
+        let ch = self.chunk_mut(key);
+        let was_air = ch.mat[idx] == 0;
+        ch.set_cell(idx, mat, occ, 0);
+        if was_air {
             self.count += 1;
         }
     }
@@ -764,7 +679,7 @@ impl Voxels {
     /// Writes many voxels (Terrain:WriteVoxels): (voxel, material, occupancy),
     /// as `set`, with one recount at the end.
     pub fn set_many(&mut self, voxels: impl IntoIterator<Item = ([i32; 3], u8, f32)>) {
-        let mut last_key: Option<[i32; 3]> = None;
+        let mut prev_key: Option<[i32; 3]> = None;
         for (v, mat, occupancy) in voxels {
             // No occupancy is Air whatever the material.
             let (mat, occ) = match occupancy_to_byte(occupancy) {
@@ -775,14 +690,14 @@ impl Voxels {
             if mat == 0 && !self.chunks.contains_key(&key) {
                 continue;
             }
-            if last_key != Some(key) {
-                self.note_chunk_key(key);
-                last_key = Some(key);
+            if prev_key != Some(key) {
+                self.expand_chunk_bounds(key);
+                prev_key = Some(key);
             }
             self.chunks
                 .entry(key)
                 .or_insert_with(Chunk::new)
-                .write_one(local_index(v), mat, occ, 0);
+                .set_cell(local_index(v), mat, occ, 0);
         }
         self.finish();
     }
@@ -870,43 +785,39 @@ impl Voxels {
     /// Writes voxels as `set_many`, keeping the count as it goes (no full
     /// recount): the Terrain Editor's brush, every frame on big places.
     pub fn edit(&mut self, voxels: impl IntoIterator<Item = ([i32; 3], u8, f32)>) {
-        let mut touched: FxHashSet<[i32; 3]> = FxHashSet::default();
+        let mut emptied: FxHashSet<[i32; 3]> = FxHashSet::default();
         for (v, mat, occupancy) in voxels {
             let (mat, occ) = match occupancy_to_byte(occupancy) {
                 Some(b) if mat != 0 => (mat, b),
                 _ => (0, 0),
             };
             let key = chunk_key(v);
-            let i = local_index(v);
+            let idx = local_index(v);
             if mat == 0 {
-                if let Some(c) = self.chunks.get_mut(&key) {
-                    let old = c.mat[i];
-                    if old != 0 {
-                        c.write_one(i, 0, 0, 0);
+                if let Some(ch) = self.chunks.get_mut(&key) {
+                    if ch.mat[idx] != 0 {
+                        ch.set_cell(idx, 0, 0, 0);
                         self.count -= 1;
-                        if c.non_air == 0 {
-                            touched.insert(key);
+                        if ch.counts.is_empty() {
+                            emptied.insert(key);
                         }
                     }
                 }
                 continue;
             }
-            let c = self.chunk_mut(key);
-            let old = c.mat[i];
-            c.write_one(i, mat, occ, 0);
-            if old == 0 {
+            let ch = self.chunk_mut(key);
+            let was_air = ch.mat[idx] == 0;
+            ch.set_cell(idx, mat, occ, 0);
+            if was_air {
                 self.count += 1;
             }
         }
-        for k in touched {
-            if self.chunks.get(&k).is_some_and(|c| c.non_air == 0) {
+        for k in emptied {
+            if self.chunks.get(&k).is_some_and(|ch| ch.counts.is_empty()) {
                 self.chunks.remove(&k);
             }
         }
-        if self.chunks.is_empty() {
-            self.min_chunk = [i32::MAX; 3];
-            self.max_chunk = [i32::MIN; 3];
-        }
+        self.clear_bounds_if_empty();
     }
 
     /// Number of non-Air voxels (Water included).
@@ -948,40 +859,40 @@ impl Voxels {
     /// Whether two grids hold the same solid (non-water) voxels, which is all
     /// collision is made of: a water fill (Place B's start) leaves it as it was.
     pub fn same_solid(&self, other: &Voxels) -> bool {
-        let chunk_same = |a: Option<&Chunk>, b: Option<&Chunk>| -> bool {
+        fn chunks_match_solid(a: Option<&Chunk>, b: Option<&Chunk>) -> bool {
             match (a, b) {
                 (None, None) => true,
-                (Some(c), None) | (None, Some(c)) => c.solid_count == 0,
-                (Some(a), Some(b)) => {
-                    if a.solid_count != b.solid_count {
+                (Some(ch), None) | (None, Some(ch)) => ch.counts.solid == 0,
+                (Some(ca), Some(cb)) => {
+                    if ca.counts.solid != cb.counts.solid {
                         return false;
                     }
-                    if a.solid_count == 0 {
+                    if ca.counts.solid == 0 || (ca.mat == cb.mat && ca.occ == cb.occ) {
                         return true;
                     }
-                    if a.mat == b.mat && a.occ == b.occ {
-                        return true;
-                    }
-                    for i in 0..CV {
-                        let am = a.mat[i];
-                        let bm = b.mat[i];
-                        let as_ = if am != 0 && am != WATER { (am, a.occ[i]) } else { (0, 0) };
-                        let bs_ = if bm != 0 && bm != WATER { (bm, b.occ[i]) } else { (0, 0) };
-                        if as_ != bs_ {
-                            return false;
-                        }
-                    }
-                    true
+                    (0..CV).all(|idx| {
+                        let sa = if ca.mat[idx] != 0 && ca.mat[idx] != WATER {
+                            (ca.mat[idx], ca.occ[idx])
+                        } else {
+                            (0, 0)
+                        };
+                        let sb = if cb.mat[idx] != 0 && cb.mat[idx] != WATER {
+                            (cb.mat[idx], cb.occ[idx])
+                        } else {
+                            (0, 0)
+                        };
+                        sa == sb
+                    })
                 }
             }
-        };
-        for (k, a) in &self.chunks {
-            if !chunk_same(Some(a), other.chunks.get(k)) {
+        }
+        for (k, ca) in &self.chunks {
+            if !chunks_match_solid(Some(ca), other.chunks.get(k)) {
                 return false;
             }
         }
-        for (k, b) in &other.chunks {
-            if !self.chunks.contains_key(k) && b.solid_count != 0 {
+        for (k, cb) in &other.chunks {
+            if !self.chunks.contains_key(k) && cb.counts.solid != 0 {
                 return false;
             }
         }
@@ -992,19 +903,19 @@ impl Voxels {
     /// occupancy differs between `self` and `other` (what `same_solid` compares);
     /// None when they are the same.
     pub fn solid_diff_world_bounds(&self, other: &Voxels) -> Option<([f32; 3], [f32; 3])> {
-        let solid = |c: Option<&Chunk>, i: usize| match c {
-            Some(c) if c.mat[i] != 0 && c.mat[i] != WATER => (c.mat[i], c.occ[i]),
+        let solid_cell = |ch: Option<&Chunk>, idx: usize| match ch {
+            Some(c) if c.mat[idx] != 0 && c.mat[idx] != WATER => (c.mat[idx], c.occ[idx]),
             _ => (0, 0),
         };
         let mut lo = [i32::MAX; 3];
         let mut hi = [i32::MIN; 3];
-        let mut scan_chunk = |k: [i32; 3], a: Option<&Chunk>, b: Option<&Chunk>| {
+        let mut inspect = |k: [i32; 3], a: Option<&Chunk>, b: Option<&Chunk>| {
             match (a, b) {
                 (None, None) => return,
-                (Some(c), None) | (None, Some(c)) if c.solid_count == 0 => return,
-                (Some(ac), Some(bc))
-                    if (ac.solid_count == 0 && bc.solid_count == 0)
-                        || (ac.mat == bc.mat && ac.occ == bc.occ) =>
+                (Some(c), None) | (None, Some(c)) if c.counts.solid == 0 => return,
+                (Some(ca), Some(cb))
+                    if (ca.counts.solid == 0 && cb.counts.solid == 0)
+                        || (ca.mat == cb.mat && ca.occ == cb.occ) =>
                 {
                     return;
                 }
@@ -1015,27 +926,36 @@ impl Voxels {
                 for z in 0..CS {
                     let row = lidx(0, y, z);
                     for x in 0..CS {
-                        let i = row + x;
-                        if solid(a, i) != solid(b, i) {
-                            let v = [base[0] + x as i32, base[1] + y as i32, base[2] + z as i32];
-                            for j in 0..3 {
-                                lo[j] = lo[j].min(v[j]);
-                                hi[j] = hi[j].max(v[j]);
-                            }
+                        let idx = row + x;
+                        if solid_cell(a, idx) != solid_cell(b, idx) {
+                            let vx = base[0] + x as i32;
+                            let vy = base[1] + y as i32;
+                            let vz = base[2] + z as i32;
+                            lo[0] = lo[0].min(vx);
+                            lo[1] = lo[1].min(vy);
+                            lo[2] = lo[2].min(vz);
+                            hi[0] = hi[0].max(vx);
+                            hi[1] = hi[1].max(vy);
+                            hi[2] = hi[2].max(vz);
                         }
                     }
                 }
             }
         };
-        for (&k, a) in &self.chunks {
-            scan_chunk(k, Some(a), other.chunks.get(&k));
+        for (&k, ca) in &self.chunks {
+            inspect(k, Some(ca), other.chunks.get(&k));
         }
-        for (&k, b) in &other.chunks {
+        for (&k, cb) in &other.chunks {
             if !self.chunks.contains_key(&k) {
-                scan_chunk(k, None, Some(b));
+                inspect(k, None, Some(cb));
             }
         }
-        (lo[0] <= hi[0]).then(|| (lo.map(|c| c as f32 * VOXEL), hi.map(|c| (c + 1) as f32 * VOXEL)))
+        (lo[0] <= hi[0]).then(|| {
+            (
+                lo.map(|c| c as f32 * VOXEL),
+                hi.map(|c| (c + 1) as f32 * VOXEL),
+            )
+        })
     }
 
     /// A reader for many nearby `get`s (ray marches): it keeps the last
@@ -1091,7 +1011,13 @@ impl Voxels {
     /// Conservative `(min_chunk, max_chunk)` bounds of all stored chunks, or `None` if empty.
     #[inline]
     pub fn chunk_bounds(&self) -> Option<([i32; 3], [i32; 3])> {
-        (!self.chunks.is_empty()).then_some((self.min_chunk, self.max_chunk))
+        (!self.chunks.is_empty()).then_some((self.chunk_lo, self.chunk_hi))
+    }
+
+    #[inline]
+    fn chunk_key_within_margin(&self, key: [i32; 3], lo_pad: i32, hi_pad: i32) -> bool {
+        !self.chunks.is_empty()
+            && (0..3).all(|a| key[a] >= self.chunk_lo[a] - lo_pad && key[a] <= self.chunk_hi[a] + hi_pad)
     }
 
     /// Whether any chunk overlapping or neighboring the inclusive voxel box `lo..=hi`
@@ -1100,27 +1026,17 @@ impl Voxels {
         if self.chunks.is_empty() {
             return false;
         }
-        let a = chunk_key(lo.map(|c| c - 3));
-        let b = chunk_key(hi.map(|c| c + 3));
-        if b[0] < self.min_chunk[0]
-            || a[0] > self.max_chunk[0]
-            || b[1] < self.min_chunk[1]
-            || a[1] > self.max_chunk[1]
-            || b[2] < self.min_chunk[2]
-            || a[2] > self.max_chunk[2]
-        {
+        let ck_min = chunk_key(lo.map(|c| c - 3));
+        let ck_max = chunk_key(hi.map(|c| c + 3));
+        let clamped_lo = [0, 1, 2].map(|a| ck_min[a].max(self.chunk_lo[a]));
+        let clamped_hi = [0, 1, 2].map(|a| ck_max[a].min(self.chunk_hi[a]));
+        if (0..3).any(|a| clamped_lo[a] > clamped_hi[a]) {
             return false;
         }
-        let x0 = a[0].max(self.min_chunk[0]);
-        let x1 = b[0].min(self.max_chunk[0]);
-        let y0 = a[1].max(self.min_chunk[1]);
-        let y1 = b[1].min(self.max_chunk[1]);
-        let z0 = a[2].max(self.min_chunk[2]);
-        let z1 = b[2].min(self.max_chunk[2]);
-        for cz in z0..=z1 {
-            for cy in y0..=y1 {
-                for cx in x0..=x1 {
-                    if self.chunks.get(&[cx, cy, cz]).is_some_and(|c| c.water_count > 0) {
+        for cz in clamped_lo[2]..=clamped_hi[2] {
+            for cy in clamped_lo[1]..=clamped_hi[1] {
+                for cx in clamped_lo[0]..=clamped_hi[0] {
+                    if self.chunks.get(&[cx, cy, cz]).is_some_and(|c| c.counts.water > 0) {
                         return true;
                     }
                 }
@@ -1136,16 +1052,7 @@ impl Voxels {
     /// Whether chunk `key` or any chunk beside it (the ones its surface is
     /// made from) is stored: if not, the chunk has no surface at all.
     pub fn chunk_near(&self, key: [i32; 3]) -> bool {
-        if self.chunks.is_empty() {
-            return false;
-        }
-        if key[0] < self.min_chunk[0] - 1
-            || key[0] > self.max_chunk[0] + 1
-            || key[1] < self.min_chunk[1] - 1
-            || key[1] > self.max_chunk[1] + 1
-            || key[2] < self.min_chunk[2] - 1
-            || key[2] > self.max_chunk[2] + 1
-        {
+        if !self.chunk_key_within_margin(key, 1, 1) {
             return false;
         }
         if self.chunks.contains_key(&key) {
@@ -1154,10 +1061,9 @@ impl Voxels {
         for dz in -1..=1 {
             for dy in -1..=1 {
                 for dx in -1..=1 {
-                    if dx == 0 && dy == 0 && dz == 0 {
-                        continue;
-                    }
-                    if self.chunks.contains_key(&[key[0] + dx, key[1] + dy, key[2] + dz]) {
+                    if (dx | dy | dz) != 0
+                        && self.chunks.contains_key(&[key[0] + dx, key[1] + dy, key[2] + dz])
+                    {
                         return true;
                     }
                 }
@@ -1166,33 +1072,24 @@ impl Voxels {
         false
     }
 
-    /// Exact O(1) check whether chunk `key` can possibly own any solid sign-changing
-    /// edge. Every edge tested by `edges` / `chunk_triangles_impl` connects a sample
-    /// in `key` with a sample in `key`, `key + (+1,0,0)`, `key + (0,+1,0)`, or
-    /// `key + (0,0,+1)`. If all four chunks have `solid_count == 0` (empty) OR all
-    /// four have `solid_count == CV` (100% solid interior), zero solid triangles can
-    /// be emitted.
+    /// O(1) surface-crossing precheck: an edge owned by `key` spans `key` and
+    /// its +X/+Y/+Z neighbors, so if all four chunks are completely empty or
+    /// completely solid, no solid surface can cross them.
     #[inline]
     fn has_solid_surface_candidate(&self, key: [i32; 3]) -> bool {
-        if self.chunks.is_empty() {
+        if !self.chunk_key_within_margin(key, 1, 0) {
             return false;
         }
-        if key[0] < self.min_chunk[0] - 1
-            || key[0] > self.max_chunk[0]
-            || key[1] < self.min_chunk[1] - 1
-            || key[1] > self.max_chunk[1]
-            || key[2] < self.min_chunk[2] - 1
-            || key[2] > self.max_chunk[2]
-        {
-            return false;
-        }
-        let s0 = self.chunks.get(&key).map_or(0, |c| c.solid_count);
-        let sx = self.chunks.get(&[key[0] + 1, key[1], key[2]]).map_or(0, |c| c.solid_count);
-        let sy = self.chunks.get(&[key[0], key[1] + 1, key[2]]).map_or(0, |c| c.solid_count);
-        let sz = self.chunks.get(&[key[0], key[1], key[2] + 1]).map_or(0, |c| c.solid_count);
-        let all_empty = s0 == 0 && sx == 0 && sy == 0 && sz == 0;
-        let all_full = s0 == CV as u32 && sx == CV as u32 && sy == CV as u32 && sz == CV as u32;
-        !all_empty && !all_full
+        let neighbor_solids = [
+            key,
+            [key[0] + 1, key[1], key[2]],
+            [key[0], key[1] + 1, key[2]],
+            [key[0], key[1], key[2] + 1],
+        ]
+        .map(|k| self.chunks.get(&k).map_or(0, |c| c.counts.solid));
+        let empty = neighbor_solids.iter().all(|&n| n == 0);
+        let full = neighbor_solids.iter().all(|&n| n == CV as u32);
+        !empty && !full
     }
 
     /// The lowest and highest voxel row any stored chunk covers (cheap: from
@@ -1208,19 +1105,12 @@ impl Voxels {
         let mut lo = [i32::MAX; 3];
         let mut hi = [i32::MIN; 3];
         for (k, c) in &self.chunks {
-            if c.non_air == 0 {
+            if c.counts.is_empty() {
                 continue;
             }
             let base = k.map(|c| c << CHUNK_SHIFT);
             let max_v = base.map(|b| b + CS as i32 - 1);
-            // Skip chunks strictly interior to the already-discovered bounding box.
-            if lo[0] <= base[0]
-                && lo[1] <= base[1]
-                && lo[2] <= base[2]
-                && hi[0] >= max_v[0]
-                && hi[1] >= max_v[1]
-                && hi[2] >= max_v[2]
-            {
+            if (0..3).all(|a| lo[a] <= base[a] && hi[a] >= max_v[a]) {
                 continue;
             }
             for y in 0..CS {
@@ -1362,9 +1252,8 @@ impl Voxels {
         self.fill_returning_bounds(lo, hi, mat, inside);
     }
 
-    /// Like `fill`, batched per 32³ chunk with incremental count tracking (no
-    /// full-grid `finish()` scan) and returning the tight inclusive voxel bounds
-    /// of cells that actually changed, or `None` if the fill was a no-op.
+    /// Like `fill`, batched per 32³ chunk with incremental count tracking and
+    /// returning the tight inclusive voxel bounds of modified cells (`None` if no-op).
     pub fn fill_returning_bounds(
         &mut self,
         lo: [f32; 3],
@@ -1372,145 +1261,130 @@ impl Voxels {
         mat: u8,
         inside: impl Fn([f32; 3]) -> f32,
     ) -> Option<([i32; 3], [i32; 3])> {
-        let a = [0, 1, 2].map(|k| ((lo[k] / VOXEL).floor() as i32) - 1);
-        let b = [0, 1, 2].map(|k| ((hi[k] / VOXEL).ceil() as i32) + 1);
-        let ck_lo = chunk_key(a);
-        let ck_hi = chunk_key(b);
-        let mut min_w = [i32::MAX; 3];
-        let mut max_w = [i32::MIN; 3];
-        let mut any_changed = false;
+        let v_lo = [0, 1, 2].map(|a| (lo[a] / VOXEL).floor() as i32 - 1);
+        let v_hi = [0, 1, 2].map(|a| (hi[a] / VOXEL).ceil() as i32 + 1);
+        let ck_lo = chunk_key(v_lo);
+        let ck_hi = chunk_key(v_hi);
+        let mut dirty_lo = [i32::MAX; 3];
+        let mut dirty_hi = [i32::MIN; 3];
+        let mut modified = false;
 
+        let mut record_dirty = |wx: i32, wy: i32, wz: i32| {
+            modified = true;
+            dirty_lo[0] = dirty_lo[0].min(wx);
+            dirty_lo[1] = dirty_lo[1].min(wy);
+            dirty_lo[2] = dirty_lo[2].min(wz);
+            dirty_hi[0] = dirty_hi[0].max(wx);
+            dirty_hi[1] = dirty_hi[1].max(wy);
+            dirty_hi[2] = dirty_hi[2].max(wz);
+        };
+
+        let inv_voxel = 1.0 / VOXEL;
         for cy in ck_lo[1]..=ck_hi[1] {
-            let by0 = cy << CHUNK_SHIFT;
-            let wy0 = a[1].max(by0);
-            let wy1 = b[1].min(by0 + CS as i32 - 1);
+            let base_y = cy << CHUNK_SHIFT;
+            let y0 = v_lo[1].max(base_y);
+            let y1 = v_hi[1].min(base_y + CS as i32 - 1);
             for cz in ck_lo[2]..=ck_hi[2] {
-                let bz0 = cz << CHUNK_SHIFT;
-                let wz0 = a[2].max(bz0);
-                let wz1 = b[2].min(bz0 + CS as i32 - 1);
+                let base_z = cz << CHUNK_SHIFT;
+                let z0 = v_lo[2].max(base_z);
+                let z1 = v_hi[2].min(base_z + CS as i32 - 1);
                 for cx in ck_lo[0]..=ck_hi[0] {
                     let key = [cx, cy, cz];
-                    if mat == 0 && !self.chunks.contains_key(&key) {
-                        continue;
-                    }
-                    let bx0 = cx << CHUNK_SHIFT;
-                    let wx0 = a[0].max(bx0);
-                    let wx1 = b[0].min(bx0 + CS as i32 - 1);
-                    let mut remove_empty = false;
+                    let base_x = cx << CHUNK_SHIFT;
+                    let x0 = v_lo[0].max(base_x);
+                    let x1 = v_hi[0].min(base_x + CS as i32 - 1);
 
                     if mat == 0 {
-                        if let Some(ch) = self.chunks.get_mut(&key) {
-                            for wy in wy0..=wy1 {
-                                let ly = (wy - by0) as usize;
-                                let py = (wy as f32 + 0.5) * VOXEL;
-                                for wz in wz0..=wz1 {
-                                    let lz = (wz - bz0) as usize;
-                                    let pz = (wz as f32 + 0.5) * VOXEL;
-                                    let row = lidx(0, ly, lz);
-                                    for wx in wx0..=wx1 {
-                                        let li = row + (wx - bx0) as usize;
-                                        let old_m = ch.mat[li];
-                                        if old_m == 0 {
-                                            continue;
-                                        }
-                                        let share = (0.5 - inside([(wx as f32 + 0.5) * VOXEL, py, pz]) * (1.0 / VOXEL)).clamp(0.0, 1.0);
-                                        if occupancy_to_byte(share).is_none() {
-                                            continue;
-                                        }
-                                        let old_b = ch.occ[li];
-                                        let occ = OCC_TABLE[old_b as usize];
-                                        let left = occ.min(1.0 - share);
-                                        let (new_m, new_b) = if left < 1.0 / 256.0 {
-                                            (0, 0)
-                                        } else if let Some(nb) = occupancy_to_byte(left) {
-                                            (old_m, nb)
-                                        } else {
-                                            (0, 0)
-                                        };
-                                        let old_w = ch.water.as_ref().map_or(0, |w| w[li]);
-                                        if new_m == old_m && new_b == old_b && old_w == 0 {
-                                            continue;
-                                        }
-                                        ch.write_one(li, new_m, new_b, 0);
-                                        if new_m == 0 {
-                                            self.count -= 1;
-                                        }
-                                        any_changed = true;
-                                        min_w[0] = min_w[0].min(wx);
-                                        min_w[1] = min_w[1].min(wy);
-                                        min_w[2] = min_w[2].min(wz);
-                                        max_w[0] = max_w[0].max(wx);
-                                        max_w[1] = max_w[1].max(wy);
-                                        max_w[2] = max_w[2].max(wz);
+                        let Some(ch) = self.chunks.get_mut(&key) else {
+                            continue;
+                        };
+                        for wy in y0..=y1 {
+                            let ly = (wy - base_y) as usize;
+                            let py = (wy as f32 + 0.5) * VOXEL;
+                            for wz in z0..=z1 {
+                                let lz = (wz - base_z) as usize;
+                                let pz = (wz as f32 + 0.5) * VOXEL;
+                                let row = lidx(0, ly, lz);
+                                for wx in x0..=x1 {
+                                    let li = row + (wx - base_x) as usize;
+                                    let prev_m = ch.mat[li];
+                                    if prev_m == 0 {
+                                        continue;
                                     }
+                                    let share = (0.5 - inside([(wx as f32 + 0.5) * VOXEL, py, pz]) * inv_voxel)
+                                        .clamp(0.0, 1.0);
+                                    if occupancy_to_byte(share).is_none() {
+                                        continue;
+                                    }
+                                    let prev_occ = ch.occ[li];
+                                    let remain = OCC_LUT[prev_occ as usize].min(1.0 - share);
+                                    let (next_m, next_occ) = if remain < (1.0 / 256.0) {
+                                        (0, 0)
+                                    } else {
+                                        occupancy_to_byte(remain).map_or((0, 0), |b| (prev_m, b))
+                                    };
+                                    if next_m == prev_m && next_occ == prev_occ && ch.shoreline_at(li) == 0 {
+                                        continue;
+                                    }
+                                    ch.set_cell(li, next_m, next_occ, 0);
+                                    if next_m == 0 {
+                                        self.count -= 1;
+                                    }
+                                    record_dirty(wx, wy, wz);
                                 }
                             }
-                            remove_empty = ch.non_air == 0;
                         }
-                        if remove_empty {
+                        if ch.counts.is_empty() {
                             self.chunks.remove(&key);
                         }
                     } else {
-                        let mut ch_opt = self.chunks.get_mut(&key);
-                        let mut need_note = false;
-                        for wy in wy0..=wy1 {
-                            let ly = (wy - by0) as usize;
+                        let mut allocated = false;
+                        let mut ch_ref = self.chunks.get_mut(&key);
+                        for wy in y0..=y1 {
+                            let ly = (wy - base_y) as usize;
                             let py = (wy as f32 + 0.5) * VOXEL;
-                            for wz in wz0..=wz1 {
-                                let lz = (wz - bz0) as usize;
+                            for wz in z0..=z1 {
+                                let lz = (wz - base_z) as usize;
                                 let pz = (wz as f32 + 0.5) * VOXEL;
                                 let row = lidx(0, ly, lz);
-                                for wx in wx0..=wx1 {
-                                    let share = (0.5 - inside([(wx as f32 + 0.5) * VOXEL, py, pz]) * (1.0 / VOXEL)).clamp(0.0, 1.0);
-                                    let Some(share_b) = occupancy_to_byte(share) else {
+                                for wx in x0..=x1 {
+                                    let share = (0.5 - inside([(wx as f32 + 0.5) * VOXEL, py, pz]) * inv_voxel)
+                                        .clamp(0.0, 1.0);
+                                    let Some(share_byte) = occupancy_to_byte(share) else {
                                         continue;
                                     };
-                                    let ch = match ch_opt.as_deref_mut() {
+                                    let ch = match ch_ref.as_deref_mut() {
                                         Some(c) => c,
                                         None => {
-                                            need_note = true;
-                                            ch_opt = Some(self.chunks.entry(key).or_insert_with(Chunk::new));
-                                            ch_opt.as_deref_mut().unwrap()
+                                            allocated = true;
+                                            ch_ref = Some(self.chunks.entry(key).or_insert_with(Chunk::new));
+                                            ch_ref.as_deref_mut().unwrap()
                                         }
                                     };
-                                    let li = row + (wx - bx0) as usize;
-                                    let old_m = ch.mat[li];
-                                    let old_b = ch.occ[li];
-                                    let new_b = if old_m == 0 {
-                                        share_b
-                                    } else {
-                                        old_b.max(share_b)
-                                    };
-                                    let old_w = ch.water.as_ref().map_or(0, |w| w[li]);
-                                    if old_m == mat && old_b == new_b && old_w == 0 {
+                                    let li = row + (wx - base_x) as usize;
+                                    let prev_m = ch.mat[li];
+                                    let prev_occ = ch.occ[li];
+                                    let next_occ = if prev_m == 0 { share_byte } else { prev_occ.max(share_byte) };
+                                    if prev_m == mat && prev_occ == next_occ && ch.shoreline_at(li) == 0 {
                                         continue;
                                     }
-                                    ch.write_one(li, mat, new_b, 0);
-                                    if old_m == 0 {
+                                    ch.set_cell(li, mat, next_occ, 0);
+                                    if prev_m == 0 {
                                         self.count += 1;
                                     }
-                                    any_changed = true;
-                                    min_w[0] = min_w[0].min(wx);
-                                    min_w[1] = min_w[1].min(wy);
-                                    min_w[2] = min_w[2].min(wz);
-                                    max_w[0] = max_w[0].max(wx);
-                                    max_w[1] = max_w[1].max(wy);
-                                    max_w[2] = max_w[2].max(wz);
+                                    record_dirty(wx, wy, wz);
                                 }
                             }
                         }
-                        if need_note {
-                            self.note_chunk_key(key);
+                        if allocated {
+                            self.expand_chunk_bounds(key);
                         }
                     }
                 }
             }
         }
-        if self.chunks.is_empty() {
-            self.min_chunk = [i32::MAX; 3];
-            self.max_chunk = [i32::MIN; 3];
-        }
-        any_changed.then_some((min_w, max_w))
+        self.clear_bounds_if_empty();
+        modified.then_some((dirty_lo, dirty_hi))
     }
 
     /// Terrain:ReplaceMaterial: `from` becomes `to` inside the voxel box.
@@ -1539,8 +1413,8 @@ impl Voxels {
     pub fn clear(&mut self) {
         self.chunks.clear();
         self.count = 0;
-        self.min_chunk = [i32::MAX; 3];
-        self.max_chunk = [i32::MIN; 3];
+        self.chunk_lo = [i32::MAX; 3];
+        self.chunk_hi = [i32::MIN; 3];
     }
 
     fn write_one(&mut self, v: [i32; 3], mat: u8, occupancy: f32) {
@@ -1552,7 +1426,7 @@ impl Voxels {
         if mat == 0 && !self.chunks.contains_key(&key) {
             return;
         }
-        self.chunk_mut(key).write_one(local_index(v), mat, occ, 0);
+        self.chunk_mut(key).set_cell(local_index(v), mat, occ, 0);
     }
 }
 
@@ -1570,7 +1444,7 @@ impl Voxels {
                 let i = local_index(v);
                 match c.mat[i] {
                     0 => (0, 0, 0),
-                    m => (m, c.occ[i], c.water.as_ref().map_or(0, |w| w[i])),
+                    m => (m, c.occ[i], c.shoreline_at(i)),
                 }
             }
         }
@@ -1579,151 +1453,141 @@ impl Voxels {
     /// Writes stored bytes as `get_raw` reads them (material 0 is Air),
     /// with one recount at the end.
     pub fn set_raw_many(&mut self, cells: impl IntoIterator<Item = ([i32; 3], (u8, u8, u16))>) {
-        let mut last_key: Option<[i32; 3]> = None;
+        let mut prev_key: Option<[i32; 3]> = None;
         for (v, (mat, occ, water)) in cells {
             let (occ, water) = if mat == 0 { (0, 0) } else { (occ, water) };
             let key = chunk_key(v);
             if mat == 0 && !self.chunks.contains_key(&key) {
                 continue;
             }
-            if last_key != Some(key) {
-                self.note_chunk_key(key);
-                last_key = Some(key);
+            if prev_key != Some(key) {
+                self.expand_chunk_bounds(key);
+                prev_key = Some(key);
             }
             self.chunks
                 .entry(key)
                 .or_insert_with(Chunk::new)
-                .write_one(local_index(v), mat, occ, water);
+                .set_cell(local_index(v), mat, occ, water);
         }
         self.finish();
     }
 
-    /// Clears all voxels in `[lo .. lo + size)` to Air, visiting only existing
-    /// chunks that overlap the box (safe even when `size` is very large).
+    /// Clears all voxels in `[lo .. lo + size)` to Air, visiting only stored
+    /// chunks intersecting the box.
     pub(crate) fn clear_raw_box(&mut self, lo: [i32; 3], size: [i32; 3]) {
-        if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 || self.chunks.is_empty() {
+        if size.iter().any(|&s| s <= 0) || self.chunks.is_empty() {
             return;
         }
-        let hi_excl = [
-            lo[0] as i64 + size[0] as i64,
-            lo[1] as i64 + size[1] as i64,
-            lo[2] as i64 + size[2] as i64,
-        ];
-        let mut to_remove = Vec::new();
+        let box_lo = lo.map(|c| c as i64);
+        let box_hi = [0, 1, 2].map(|a| box_lo[a] + size[a] as i64);
+        let mut drop_keys = Vec::new();
         for (&key, ch) in &mut self.chunks {
-            let bx0 = (key[0] as i64) << CHUNK_SHIFT;
-            let by0 = (key[1] as i64) << CHUNK_SHIFT;
-            let bz0 = (key[2] as i64) << CHUNK_SHIFT;
-            let bx1 = bx0 + CS as i64;
-            let by1 = by0 + CS as i64;
-            let bz1 = bz0 + CS as i64;
-            if bx1 <= lo[0] as i64
-                || bx0 >= hi_excl[0]
-                || by1 <= lo[1] as i64
-                || by0 >= hi_excl[1]
-                || bz1 <= lo[2] as i64
-                || bz0 >= hi_excl[2]
-            {
+            let mut local_lo = [0usize; 3];
+            let mut local_hi = [0usize; 3];
+            let mut overlaps = true;
+            for a in 0..3 {
+                let c0 = (key[a] as i64) << CHUNK_SHIFT;
+                let c1 = c0 + CS as i64;
+                let i0 = box_lo[a].max(c0);
+                let i1 = box_hi[a].min(c1);
+                if i0 >= i1 {
+                    overlaps = false;
+                    break;
+                }
+                local_lo[a] = (i0 - c0) as usize;
+                local_hi[a] = (i1 - c0) as usize;
+            }
+            if !overlaps {
                 continue;
             }
-            let x0 = (lo[0] as i64).max(bx0) - bx0;
-            let x1 = hi_excl[0].min(bx1) - bx0;
-            let y0 = (lo[1] as i64).max(by0) - by0;
-            let y1 = hi_excl[1].min(by1) - by0;
-            let z0 = (lo[2] as i64).max(bz0) - bz0;
-            let z1 = hi_excl[2].min(bz1) - bz0;
-            if x0 == 0
-                && x1 == CS as i64
-                && y0 == 0
-                && y1 == CS as i64
-                && z0 == 0
-                && z1 == CS as i64
-            {
-                to_remove.push(key);
+            if local_lo == [0, 0, 0] && local_hi == [CS, CS, CS] {
+                drop_keys.push(key);
                 continue;
             }
-            for wy in y0 as usize..y1 as usize {
-                for wz in z0 as usize..z1 as usize {
-                    let row = lidx(x0 as usize, wy, wz);
-                    ch.write(row, (x1 - x0) as usize, 0, 0, 0);
+            let span_x = local_hi[0] - local_lo[0];
+            for ly in local_lo[1]..local_hi[1] {
+                for lz in local_lo[2]..local_hi[2] {
+                    ch.write(lidx(local_lo[0], ly, lz), span_x, 0, 0, 0);
                 }
             }
-            if ch.non_air == 0 {
-                to_remove.push(key);
+            if ch.counts.is_empty() {
+                drop_keys.push(key);
             }
         }
-        for key in to_remove {
+        for key in drop_keys {
             self.chunks.remove(&key);
         }
         self.finish();
     }
 
-    /// Chunk-batched copy of a voxel box `[wlo .. wlo + n)` into `dst`
-    /// (x fastest, then y, then z), avoiding per-voxel chunk hashing.
+    /// Copies raw cells in `[wlo .. wlo + n)` into `dst` (X fastest, then Y, then Z).
     pub(crate) fn copy_raw_box(&self, wlo: [i32; 3], n: [i32; 3], dst: &mut [(u8, u8, u16)]) {
-        if n[0] <= 0 || n[1] <= 0 || n[2] <= 0 || self.chunks.is_empty() {
+        if n.iter().any(|&s| s <= 0) || self.chunks.is_empty() {
             return;
         }
-        let Some(expected) = (n[0] as usize)
+        let Some(total) = (n[0] as usize)
             .checked_mul(n[1] as usize)
             .and_then(|xy| xy.checked_mul(n[2] as usize))
         else {
             return;
         };
-        if dst.len() < expected {
+        if dst.len() < total {
             return;
         }
-        let Some(whi_last) = [0, 1, 2]
-            .into_iter()
-            .try_fold([0i32; 3], |mut acc, k| {
-                acc[k] = wlo[k].checked_add(n[k] - 1)?;
-                Some(acc)
-            })
-        else {
-            return;
-        };
+        let mut last = [0i32; 3];
+        for a in 0..3 {
+            let Some(v) = wlo[a].checked_add(n[a] - 1) else {
+                return;
+            };
+            last[a] = v;
+        }
         let ck_lo = chunk_key(wlo);
-        let ck_hi = chunk_key(whi_last);
-        let nx = n[0] as usize;
-        let nxy = nx * (n[1] as usize);
+        let ck_hi = chunk_key(last);
+        let stride_y = n[0] as usize;
+        let stride_z = stride_y * n[1] as usize;
+        let mask = (CS - 1) as i32;
+
         for cz in ck_lo[2]..=ck_hi[2] {
-            let z_start = (cz << CHUNK_SHIFT).max(wlo[2]);
-            let z_end = ((cz + 1) << CHUNK_SHIFT).min(wlo[2] + n[2]);
+            let z0 = (cz << CHUNK_SHIFT).max(wlo[2]);
+            let z1 = ((cz + 1) << CHUNK_SHIFT).min(wlo[2] + n[2]);
             for cy in ck_lo[1]..=ck_hi[1] {
-                let y_start = (cy << CHUNK_SHIFT).max(wlo[1]);
-                let y_end = ((cy + 1) << CHUNK_SHIFT).min(wlo[1] + n[1]);
+                let y0 = (cy << CHUNK_SHIFT).max(wlo[1]);
+                let y1 = ((cy + 1) << CHUNK_SHIFT).min(wlo[1] + n[1]);
                 for cx in ck_lo[0]..=ck_hi[0] {
                     let Some(ch) = self.chunks.get(&[cx, cy, cz]) else {
                         continue;
                     };
-                    if ch.non_air == 0 {
+                    if ch.counts.is_empty() {
                         continue;
                     }
-                    let x_start = (cx << CHUNK_SHIFT).max(wlo[0]);
-                    let x_end = ((cx + 1) << CHUNK_SHIFT).min(wlo[0] + n[0]);
-                    let lx0 = (x_start & (CS as i32 - 1)) as usize;
-                    let len_x = (x_end - x_start) as usize;
-                    let dx0 = (x_start - wlo[0]) as usize;
-                    let water = ch.water.as_deref();
-                    for wz in z_start..z_end {
-                        let lz = (wz & (CS as i32 - 1)) as usize;
-                        let dz = (wz - wlo[2]) as usize * nxy;
-                        for wy in y_start..y_end {
-                            let ly = (wy & (CS as i32 - 1)) as usize;
-                            let src_row = lidx(lx0, ly, lz);
-                            let dst_row = dz + (wy - wlo[1]) as usize * nx + dx0;
-                            if let Some(w) = water {
-                                for k in 0..len_x {
-                                    let m = ch.mat[src_row + k];
-                                    if m != 0 {
-                                        dst[dst_row + k] = (m, ch.occ[src_row + k], w[src_row + k]);
+                    let x0 = (cx << CHUNK_SHIFT).max(wlo[0]);
+                    let x1 = ((cx + 1) << CHUNK_SHIFT).min(wlo[0] + n[0]);
+                    let lx0 = (x0 & mask) as usize;
+                    let run_x = (x1 - x0) as usize;
+                    let dx0 = (x0 - wlo[0]) as usize;
+                    let shoreline = ch.water.as_deref();
+                    for wz in z0..z1 {
+                        let lz = (wz & mask) as usize;
+                        let dst_z = (wz - wlo[2]) as usize * stride_z;
+                        for wy in y0..y1 {
+                            let ly = (wy & mask) as usize;
+                            let src_base = lidx(lx0, ly, lz);
+                            let dst_base = dst_z + (wy - wlo[1]) as usize * stride_y + dx0;
+                            match shoreline {
+                                Some(w) => {
+                                    for k in 0..run_x {
+                                        let m = ch.mat[src_base + k];
+                                        if m != 0 {
+                                            dst[dst_base + k] = (m, ch.occ[src_base + k], w[src_base + k]);
+                                        }
                                     }
                                 }
-                            } else {
-                                for k in 0..len_x {
-                                    let m = ch.mat[src_row + k];
-                                    if m != 0 {
-                                        dst[dst_row + k] = (m, ch.occ[src_row + k], 0);
+                                None => {
+                                    for k in 0..run_x {
+                                        let m = ch.mat[src_base + k];
+                                        if m != 0 {
+                                            dst[dst_base + k] = (m, ch.occ[src_base + k], 0);
+                                        }
                                     }
                                 }
                             }
@@ -1734,46 +1598,48 @@ impl Voxels {
         }
     }
 
-    /// Chunk-batched in-place material replacement over `[lo .. lo + size)`.
+    /// Replaces `from` material with `to` across `[lo .. lo + size)` chunk-by-chunk.
     pub(crate) fn replace_raw_box(&mut self, lo: [i32; 3], size: [i32; 3], from: u8, to: u8) {
-        if size[0] <= 0 || size[1] <= 0 || size[2] <= 0 || from == to {
+        if size.iter().any(|&s| s <= 0) || from == to {
             return;
         }
         let ck_lo = chunk_key(lo);
-        let ck_hi = chunk_key([lo[0] + size[0] - 1, lo[1] + size[1] - 1, lo[2] + size[2] - 1]);
+        let ck_hi = chunk_key([0, 1, 2].map(|a| lo[a] + size[a] - 1));
+        let mask = (CS - 1) as i32;
         for cz in ck_lo[2]..=ck_hi[2] {
-            let z_start = (cz << CHUNK_SHIFT).max(lo[2]);
-            let z_end = ((cz + 1) << CHUNK_SHIFT).min(lo[2] + size[2]);
+            let z0 = (cz << CHUNK_SHIFT).max(lo[2]);
+            let z1 = ((cz + 1) << CHUNK_SHIFT).min(lo[2] + size[2]);
             for cy in ck_lo[1]..=ck_hi[1] {
-                let y_start = (cy << CHUNK_SHIFT).max(lo[1]);
-                let y_end = ((cy + 1) << CHUNK_SHIFT).min(lo[1] + size[1]);
+                let y0 = (cy << CHUNK_SHIFT).max(lo[1]);
+                let y1 = ((cy + 1) << CHUNK_SHIFT).min(lo[1] + size[1]);
                 for cx in ck_lo[0]..=ck_hi[0] {
                     let key = [cx, cy, cz];
                     if from != 0 && !self.chunks.contains_key(&key) {
                         continue;
                     }
                     let ch = self.chunk_mut(key);
-                    let x_start = (cx << CHUNK_SHIFT).max(lo[0]);
-                    let x_end = ((cx + 1) << CHUNK_SHIFT).min(lo[0] + size[0]);
-                    let lx0 = (x_start & (CS as i32 - 1)) as usize;
-                    let len_x = (x_end - x_start) as usize;
-                    for wz in z_start..z_end {
-                        let lz = (wz & (CS as i32 - 1)) as usize;
-                        for wy in y_start..y_end {
-                            let ly = (wy & (CS as i32 - 1)) as usize;
+                    let x0 = (cx << CHUNK_SHIFT).max(lo[0]);
+                    let x1 = ((cx + 1) << CHUNK_SHIFT).min(lo[0] + size[0]);
+                    let lx0 = (x0 & mask) as usize;
+                    let run_x = (x1 - x0) as usize;
+                    for wz in z0..z1 {
+                        let lz = (wz & mask) as usize;
+                        for wy in y0..y1 {
+                            let ly = (wy & mask) as usize;
                             let row = lidx(lx0, ly, lz);
-                            for k in 0..len_x {
+                            for k in 0..run_x {
                                 let idx = row + k;
-                                if ch.mat[idx] == from {
-                                    if to == 0 {
-                                        ch.write_one(idx, 0, 0, 0);
-                                    } else if from == 0 {
-                                        ch.write_one(idx, to, 255, 0);
-                                    } else {
-                                        let occ = ch.occ[idx];
-                                        let w = ch.water.as_ref().map_or(0, |ws| ws[idx]);
-                                        ch.write_one(idx, to, occ, w);
-                                    }
+                                if ch.mat[idx] != from {
+                                    continue;
+                                }
+                                if to == 0 {
+                                    ch.set_cell(idx, 0, 0, 0);
+                                } else if from == 0 {
+                                    ch.set_cell(idx, to, 255, 0);
+                                } else {
+                                    let occ = ch.occ[idx];
+                                    let w = ch.shoreline_at(idx);
+                                    ch.set_cell(idx, to, occ, w);
                                 }
                             }
                         }
@@ -1799,11 +1665,56 @@ pub struct VoxelRayHit {
     pub normal: [i32; 3],
 }
 
+fn intersect_ray_aabb(
+    origin: [f32; 3],
+    dir: [f32; 3],
+    lo: [f32; 3],
+    hi: [f32; 3],
+    max_dist: f32,
+) -> Option<(f32, f32, [i32; 3])> {
+    let mut t_min = 0.0f32;
+    let mut t_max = max_dist;
+    let mut entry_normal = [0i32; 3];
+    for a in 0..3 {
+        if dir[a].abs() < 1e-12 {
+            if origin[a] < lo[a] || origin[a] >= hi[a] {
+                return None;
+            }
+            continue;
+        }
+        let inv = dir[a].recip();
+        let (near, far, sign) = if inv >= 0.0 {
+            ((lo[a] - origin[a]) * inv, (hi[a] - origin[a]) * inv, -1i32)
+        } else {
+            ((hi[a] - origin[a]) * inv, (lo[a] - origin[a]) * inv, 1i32)
+        };
+        if near > t_min {
+            t_min = near;
+            entry_normal = [0; 3];
+            entry_normal[a] = sign;
+        }
+        t_max = t_max.min(far);
+        if t_min > t_max {
+            return None;
+        }
+    }
+    Some((t_min, t_max, entry_normal))
+}
+
+#[inline]
+fn next_voxel_t(origin: [f32; 3], dir: [f32; 3], step: [i32; 3], v: [i32; 3]) -> [f32; 3] {
+    [0, 1, 2].map(|a| {
+        if dir[a].abs() < 1e-12 {
+            f32::INFINITY
+        } else {
+            let edge = if step[a] > 0 { v[a] + 1 } else { v[a] };
+            (edge as f32 * VOXEL - origin[a]) / dir[a]
+        }
+    })
+}
+
 impl Voxels {
-    /// 3D Amanatides & Woo DDA raycast through the sparse voxel grid with
-    /// chunk-level empty-space skipping: empty (or water-only when `ignore_water`
-    /// is true) 32³ chunks are stepped across in a single jump instead of
-    /// voxel-by-voxel.
+    /// 3D DDA voxel raycast with chunk-level empty-space skipping.
     pub fn raycast_voxel(
         &self,
         origin: [f32; 3],
@@ -1815,174 +1726,110 @@ impl Voxels {
             return None;
         }
         let len_sq = dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2];
-        if len_sq <= 1e-12 || !len_sq.is_finite() {
+        if !len_sq.is_finite() || len_sq <= 1e-12 {
             return None;
         }
         let inv_len = len_sq.sqrt().recip();
-        let d = [dir[0] * inv_len, dir[1] * inv_len, dir[2] * inv_len];
+        let d = dir.map(|c| c * inv_len);
 
-        // Intersect ray with conservative world AABB of all stored chunks.
-        let chunk_studs = CS as f32 * VOXEL;
-        let lo = self.min_chunk.map(|c| c as f32 * chunk_studs);
-        let hi = self.max_chunk.map(|c| (c + 1) as f32 * chunk_studs);
-        let mut t_enter = 0.0f32;
-        let mut t_exit = max_dist;
-        let mut enter_normal = [0i32; 3];
-        for a in 0..3 {
-            if d[a].abs() < 1e-12 {
-                if origin[a] < lo[a] || origin[a] >= hi[a] {
-                    return None;
-                }
+        let chunk_span = CS as f32 * VOXEL;
+        let world_lo = self.chunk_lo.map(|c| c as f32 * chunk_span);
+        let world_hi = self.chunk_hi.map(|c| (c + 1) as f32 * chunk_span);
+        let (t_enter, t_exit, enter_normal) =
+            intersect_ray_aabb(origin, d, world_lo, world_hi, max_dist)?;
+
+        let step = d.map(|c| if c >= 0.0 { 1i32 } else { -1 });
+        let t_delta = d.map(|c| {
+            if c.abs() < 1e-12 {
+                f32::INFINITY
             } else {
-                let inv = 1.0 / d[a];
-                let mut t0 = (lo[a] - origin[a]) * inv;
-                let mut t1 = (hi[a] - origin[a]) * inv;
-                let mut n_sign = -1i32;
-                if t0 > t1 {
-                    std::mem::swap(&mut t0, &mut t1);
-                    n_sign = 1;
-                }
-                if t0 > t_enter {
-                    t_enter = t0;
-                    enter_normal = [0; 3];
-                    enter_normal[a] = n_sign;
-                }
-                t_exit = t_exit.min(t1);
-                if t_enter > t_exit {
-                    return None;
-                }
+                VOXEL / c.abs()
             }
-        }
-
-        let step = [
-            if d[0] >= 0.0 { 1i32 } else { -1 },
-            if d[1] >= 0.0 { 1i32 } else { -1 },
-            if d[2] >= 0.0 { 1i32 } else { -1 },
-        ];
-        let t_delta = [
-            if d[0].abs() < 1e-12 { f32::INFINITY } else { VOXEL / d[0].abs() },
-            if d[1].abs() < 1e-12 { f32::INFINITY } else { VOXEL / d[1].abs() },
-            if d[2].abs() < 1e-12 { f32::INFINITY } else { VOXEL / d[2].abs() },
-        ];
+        });
 
         let mut t = t_enter;
-        let mut v = [0i32; 3];
-        for a in 0..3 {
-            let p = origin[a] + d[a] * t;
-            let mut coord = (p / VOXEL).floor() as i32;
+        let mut voxel = [0, 1, 2].map(|a| {
             if t_enter > 0.0 && enter_normal[a] == 1 {
-                coord = ((self.max_chunk[a] + 1) << CHUNK_SHIFT) - 1;
+                ((self.chunk_hi[a] + 1) << CHUNK_SHIFT) - 1
             } else if t_enter > 0.0 && enter_normal[a] == -1 {
-                coord = self.min_chunk[a] << CHUNK_SHIFT;
-            }
-            v[a] = coord;
-        }
-        let mut t_max = [0.0f32; 3];
-        for a in 0..3 {
-            if d[a].abs() < 1e-12 {
-                t_max[a] = f32::INFINITY;
+                self.chunk_lo[a] << CHUNK_SHIFT
             } else {
-                let next_boundary = if step[a] > 0 { v[a] + 1 } else { v[a] };
-                t_max[a] = (next_boundary as f32 * VOXEL - origin[a]) / d[a];
+                ((origin[a] + d[a] * t) / VOXEL).floor() as i32
             }
-        }
-        let mut hit_normal = enter_normal;
-
-        let mut cached_key: Option<[i32; 3]> = None;
-        let mut cached_chunk: Option<&Chunk> = None;
+        });
+        let mut t_max = next_voxel_t(origin, d, step, voxel);
+        let mut normal = enter_normal;
+        let mut cached: Option<([i32; 3], Option<&Chunk>)> = None;
 
         while t <= t_exit {
-            let ck = chunk_key(v);
-            if ck[0] < self.min_chunk[0]
-                || ck[0] > self.max_chunk[0]
-                || ck[1] < self.min_chunk[1]
-                || ck[1] > self.max_chunk[1]
-                || ck[2] < self.min_chunk[2]
-                || ck[2] > self.max_chunk[2]
-            {
+            let ck = chunk_key(voxel);
+            if (0..3).any(|a| ck[a] < self.chunk_lo[a] || ck[a] > self.chunk_hi[a]) {
                 break;
             }
-            let ch = if cached_key == Some(ck) {
-                cached_chunk
-            } else {
-                let c = self.chunks.get(&ck);
-                cached_key = Some(ck);
-                cached_chunk = c;
-                c
+            let chunk = match cached {
+                Some((k, c)) if k == ck => c,
+                _ => {
+                    let c = self.chunks.get(&ck);
+                    cached = Some((ck, c));
+                    c
+                }
             };
 
-            let empty_for_ray = match ch {
+            let skip_chunk = match chunk {
                 None => true,
-                Some(c) => c.non_air == 0 || (ignore_water && c.solid_count == 0),
+                Some(c) => c.counts.is_empty() || (ignore_water && c.counts.solid == 0),
             };
-            if empty_for_ray {
-                // Chunk-level skip: jump directly to the exit face of this 32^3 chunk.
+            if skip_chunk {
                 let mut exit_axis = 0usize;
-                let mut t_chunk_exit = f32::INFINITY;
+                let mut t_skip = f32::INFINITY;
                 for a in 0..3 {
                     if d[a].abs() < 1e-12 {
                         continue;
                     }
-                    let bound = if step[a] > 0 {
+                    let face_voxel = if step[a] > 0 {
                         (ck[a] + 1) << CHUNK_SHIFT
                     } else {
                         ck[a] << CHUNK_SHIFT
                     };
-                    let tc = (bound as f32 * VOXEL - origin[a]) / d[a];
-                    if tc < t_chunk_exit {
-                        t_chunk_exit = tc;
+                    let tc = (face_voxel as f32 * VOXEL - origin[a]) / d[a];
+                    if tc < t_skip {
+                        t_skip = tc;
                         exit_axis = a;
                     }
                 }
-                if t_chunk_exit > t_exit || !t_chunk_exit.is_finite() {
+                if !t_skip.is_finite() || t_skip > t_exit {
                     return None;
                 }
-                t = t_chunk_exit.max(t);
+                t = t_skip.max(t);
                 for a in 0..3 {
-                    if a == exit_axis {
-                        v[a] = if step[a] > 0 {
-                            (ck[a] + 1) << CHUNK_SHIFT
-                        } else {
-                            (ck[a] << CHUNK_SHIFT) - 1
-                        };
+                    let lo_v = ck[a] << CHUNK_SHIFT;
+                    let hi_v = ((ck[a] + 1) << CHUNK_SHIFT) - 1;
+                    voxel[a] = if a == exit_axis {
+                        if step[a] > 0 { hi_v + 1 } else { lo_v - 1 }
                     } else {
-                        let lo_v = ck[a] << CHUNK_SHIFT;
-                        let hi_v = ((ck[a] + 1) << CHUNK_SHIFT) - 1;
-                        v[a] = (((origin[a] + d[a] * t) / VOXEL).floor() as i32).clamp(lo_v, hi_v);
-                    }
+                        (((origin[a] + d[a] * t) / VOXEL).floor() as i32).clamp(lo_v, hi_v)
+                    };
                 }
-                for a in 0..3 {
-                    if d[a].abs() < 1e-12 {
-                        t_max[a] = f32::INFINITY;
-                    } else {
-                        let next_boundary = if step[a] > 0 { v[a] + 1 } else { v[a] };
-                        t_max[a] = (next_boundary as f32 * VOXEL - origin[a]) / d[a];
-                    }
-                }
-                hit_normal = [0; 3];
-                hit_normal[exit_axis] = -step[exit_axis];
+                t_max = next_voxel_t(origin, d, step, voxel);
+                normal = [0; 3];
+                normal[exit_axis] = -step[exit_axis];
                 continue;
             }
 
-            let c = ch.unwrap();
-            let i = local_index(v);
-            let m = c.mat[i];
-            if m != 0 && (!ignore_water || m != WATER) {
+            let c = chunk.unwrap();
+            let idx = local_index(voxel);
+            let mat = c.mat[idx];
+            if mat != 0 && (!ignore_water || mat != WATER) {
                 return Some(VoxelRayHit {
-                    voxel: v,
-                    material: m,
-                    occupancy: OCC_TABLE[c.occ[i] as usize],
+                    voxel,
+                    material: mat,
+                    occupancy: OCC_LUT[c.occ[idx] as usize],
                     distance: t,
-                    position: [
-                        origin[0] + d[0] * t,
-                        origin[1] + d[1] * t,
-                        origin[2] + d[2] * t,
-                    ],
-                    normal: hit_normal,
+                    position: [0, 1, 2].map(|a| origin[a] + d[a] * t),
+                    normal,
                 });
             }
 
-            // Step to the next voxel boundary inside the chunk.
             let axis = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
                 0
             } else if t_max[1] <= t_max[2] {
@@ -1991,10 +1838,10 @@ impl Voxels {
                 2
             };
             t = t_max[axis];
-            v[axis] += step[axis];
+            voxel[axis] += step[axis];
             t_max[axis] += t_delta[axis];
-            hit_normal = [0; 3];
-            hit_normal[axis] = -step[axis];
+            normal = [0; 3];
+            normal[axis] = -step[axis];
         }
         None
     }
@@ -2096,17 +1943,17 @@ fn copy_range(d: i32) -> (usize, usize, usize) {
     }
 }
 
-/// Source/dest ranges for the Q = P + 4 water preprocessing slab (offsets -3..=35).
+/// (src_start, dst_start, len) for the extended water preprocessing slab (-3..=35).
 #[inline]
-fn copy_range_q(d: i32) -> (usize, usize, usize) {
-    match d {
+fn water_apron_span(delta: i32) -> (usize, usize, usize) {
+    match delta {
         -1 => (CS - 3, 0, 3),
         0 => (0, 3, CS),
         _ => (0, CS + 3, 4),
     }
 }
 
-fn current_shapes() -> [Shape; 23] {
+fn active_material_shapes() -> [Shape; 23] {
     let use2022 = SHAPE_2022.load(std::sync::atomic::Ordering::Relaxed);
     std::array::from_fn(|m| {
         crate::terrain_mat::material(m as u8, use2022)
@@ -2114,6 +1961,23 @@ fn current_shapes() -> [Shape; 23] {
             .unwrap_or_default()
     })
 }
+
+/// Precomputed cube edges `(a, b, varying_axis, fixed_coord_a, fixed_coord_b)`
+/// where `fixed_coord_*` give the two non-varying coordinates in `[0, 1]`.
+const AXIS_EDGE_TABLE: [(usize, usize, usize, f32, f32); 12] = [
+    (0, 1, 0, 0.0, 0.0),
+    (2, 3, 0, 1.0, 0.0),
+    (4, 5, 0, 0.0, 1.0),
+    (6, 7, 0, 1.0, 1.0),
+    (0, 2, 1, 0.0, 0.0),
+    (1, 3, 1, 1.0, 0.0),
+    (4, 6, 1, 0.0, 1.0),
+    (5, 7, 1, 1.0, 1.0),
+    (0, 4, 2, 0.0, 0.0),
+    (1, 5, 2, 1.0, 0.0),
+    (2, 6, 2, 0.0, 1.0),
+    (3, 7, 2, 1.0, 1.0),
+];
 
 impl Grid {
     fn new() -> Self {
@@ -2138,137 +2002,106 @@ impl Grid {
         }
     }
 
-    /// Fills only the solid & material padded grids; returns `(any_solid, all_solid)`.
+    /// Populates only the solid density and material padded grids; returns `(any_solid, all_solid)`.
     fn fill_solid(&mut self, v: &Voxels, key: [i32; 3]) -> (bool, bool) {
-        if self.solid.len() != P * P * P {
-            self.solid.resize(P * P * P, 0.0);
+        let vol = P * P * P;
+        if self.solid.len() != vol {
+            self.solid.resize(vol, 0.0);
         }
-        if self.mat.len() != P * P * P {
-            self.mat.resize(P * P * P, 0);
+        if self.mat.len() != vol {
+            self.mat.resize(vol, 0);
         }
         self.solid.fill(0.0);
         self.mat.fill(0);
-        let mut solid_written = 0usize;
+        let mut solid_cells = 0usize;
         for dz in -1..=1 {
+            let rz = copy_range(dz);
             for dy in -1..=1 {
+                let ry = copy_range(dy);
                 for dx in -1..=1 {
                     let Some(ch) = v.chunks.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) else {
                         continue;
                     };
-                    if ch.solid_count == 0 {
+                    if ch.counts.solid == 0 {
                         continue;
                     }
-                    let (rx, ry, rz) = (copy_range(dx), copy_range(dy), copy_range(dz));
+                    let rx = copy_range(dx);
                     for y in 0..ry.2 {
                         for z in 0..rz.2 {
-                            let s = lidx(rx.0, ry.0 + y, rz.0 + z);
-                            let d = pidx(rx.1, ry.1 + y, rz.1 + z);
-                            let s_mat = &ch.mat[s..s + rx.2];
-                            let s_occ = &ch.occ[s..s + rx.2];
-                            let d_mat = &mut self.mat[d..d + rx.2];
-                            let d_solid = &mut self.solid[d..d + rx.2];
+                            let s0 = lidx(rx.0, ry.0 + y, rz.0 + z);
+                            let d0 = pidx(rx.1, ry.1 + y, rz.1 + z);
+                            let sm = &ch.mat[s0..s0 + rx.2];
+                            let so = &ch.occ[s0..s0 + rx.2];
+                            let dm = &mut self.mat[d0..d0 + rx.2];
+                            let ds = &mut self.solid[d0..d0 + rx.2];
                             for x in 0..rx.2 {
-                                let m = s_mat[x];
-                                if m == 0 || m == WATER {
-                                    continue;
+                                let m = sm[x];
+                                if m != 0 && m != WATER {
+                                    dm[x] = m;
+                                    ds[x] = SOLID_DENSITY_LUT[so[x] as usize];
+                                    solid_cells += 1;
                                 }
-                                d_mat[x] = m;
-                                d_solid[x] = SOLID_OCC_TABLE[s_occ[x] as usize];
-                                solid_written += 1;
                             }
                         }
                     }
                 }
             }
         }
-        (solid_written > 0, solid_written == P * P * P)
+        (solid_cells > 0, solid_cells == vol)
     }
 
-    /// Fills only the water & water_kind padded grids directly from the 27-chunk
-    /// neighborhood (no per-voxel hash lookups, reusing scratch slabs); returns `any_water`.
+    /// Populates the water density & kind padded grids from the 3×3×3 chunk
+    /// neighborhood using reusable scratch slabs; returns `true` if any water sample exists.
     fn fill_water(&mut self, v: &Voxels, key: [i32; 3]) -> bool {
-        if self.water.len() != P * P * P {
-            self.water.resize(P * P * P, 0.0);
+        let vol = P * P * P;
+        if self.water.len() != vol {
+            self.water.resize(vol, 0.0);
         }
-        if self.water_kind.len() != P * P * P {
-            self.water_kind.resize(P * P * P, 0);
+        if self.water_kind.len() != vol {
+            self.water_kind.resize(vol, 0);
         }
         if !v.has_water_near(key) {
             self.water.fill(0.0);
             self.water_kind.fill(0);
             return false;
         }
-        // Native water preprocessing: air/liquid/solid are distinct classes.
-        // One simultaneous horizontal ring continues liquid into banks;
-        // liquid immediately above a bank continues down with full occupancy.
-        // Sample an extra apron (offsets -3..=35, all inside the 3x3x3 chunk neighborhood)
-        // so these rules agree at storage chunk seams.
-        const Q: usize = P + 4;
-        const QQ: usize = Q * Q;
-        const QQQ: usize = Q * Q * Q;
+        const W_EDGE: usize = P + 4;
+        const W_SLICE: usize = W_EDGE * W_EDGE;
+        const W_VOL: usize = W_EDGE * W_SLICE;
         #[inline]
-        fn qi(x: usize, y: usize, z: usize) -> usize {
-            x + Q * y + QQ * z
+        fn widx(x: usize, y: usize, z: usize) -> usize {
+            x + W_EDGE * y + W_SLICE * z
         }
 
-        if self.water_raw.len() != QQQ {
-            self.water_raw.resize(QQQ, (0u8, 0.0f32, false));
-        } else {
-            self.water_raw.fill((0u8, 0.0f32, false));
-        }
+        self.water_raw.resize(W_VOL, (0u8, 0.0f32, false));
+        self.water_raw.fill((0u8, 0.0f32, false));
+
         for dz in -1..=1 {
+            let rz = water_apron_span(dz);
             for dy in -1..=1 {
+                let ry = water_apron_span(dy);
                 for dx in -1..=1 {
                     let Some(ch) = v.chunks.get(&[key[0] + dx, key[1] + dy, key[2] + dz]) else {
                         continue;
                     };
-                    if ch.non_air == 0 && ch.water_count == 0 {
+                    if ch.counts.is_empty() && ch.counts.water == 0 {
                         continue;
                     }
-                    let (rx, ry, rz) = (copy_range_q(dx), copy_range_q(dy), copy_range_q(dz));
-                    if let Some(w) = ch.water.as_deref() {
-                        for z in 0..rz.2 {
-                            for y in 0..ry.2 {
-                                let s = lidx(rx.0, ry.0 + y, rz.0 + z);
-                                let d = qi(rx.1, ry.1 + y, rz.1 + z);
-                                for x in 0..rx.2 {
-                                    let m = ch.mat[s + x];
-                                    if m == WATER {
-                                        let o = OCC_TABLE[ch.occ[s + x] as usize];
-                                        self.water_raw[d + x] = (1, o, false);
-                                    } else {
-                                        let wv = w[s + x];
-                                        if wv != 0 {
-                                            let liquid = wv as f32 / 256.0;
-                                            let solid_bank = m != 0 && ch.occ[s + x] > 0;
-                                            self.water_raw[d + x] = (1, liquid, solid_bank);
-                                        } else if m != 0 {
-                                            let o = OCC_TABLE[ch.occ[s + x] as usize];
-                                            self.water_raw[d + x] = (2, o, true);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        for z in 0..rz.2 {
-                            for y in 0..ry.2 {
-                                let s = lidx(rx.0, ry.0 + y, rz.0 + z);
-                                let d = qi(rx.1, ry.1 + y, rz.1 + z);
-                                let s_mat = &ch.mat[s..s + rx.2];
-                                let s_occ = &ch.occ[s..s + rx.2];
-                                let d_raw = &mut self.water_raw[d..d + rx.2];
-                                for x in 0..rx.2 {
-                                    let m = s_mat[x];
-                                    if m == 0 {
-                                        continue;
-                                    }
-                                    let o = OCC_TABLE[s_occ[x] as usize];
-                                    d_raw[x] = if m == WATER {
-                                        (1, o, false)
-                                    } else {
-                                        (2, o, true)
-                                    };
+                    let rx = water_apron_span(dx);
+                    let shoreline = ch.water.as_deref();
+                    for z in 0..rz.2 {
+                        for y in 0..ry.2 {
+                            let s0 = lidx(rx.0, ry.0 + y, rz.0 + z);
+                            let d0 = widx(rx.1, ry.1 + y, rz.1 + z);
+                            for x in 0..rx.2 {
+                                let m = ch.mat[s0 + x];
+                                if m == WATER {
+                                    self.water_raw[d0 + x] = (1, OCC_LUT[ch.occ[s0 + x] as usize], false);
+                                } else if let Some(wv) = shoreline.map(|w| w[s0 + x]).filter(|&v| v != 0) {
+                                    let is_bank = m != 0 && ch.occ[s0 + x] > 0;
+                                    self.water_raw[d0 + x] = (1, wv as f32 * (1.0 / 256.0), is_bank);
+                                } else if m != 0 {
+                                    self.water_raw[d0 + x] = (2, OCC_LUT[ch.occ[s0 + x] as usize], true);
                                 }
                             }
                         }
@@ -2277,85 +2110,83 @@ impl Grid {
             }
         }
 
-        if self.water_cont.len() != QQQ {
+        if self.water_cont.len() != W_VOL {
             self.water_cont = self.water_raw.clone();
         } else {
             self.water_cont.copy_from_slice(&self.water_raw);
         }
         let raw = &self.water_raw;
-        let continued = &mut self.water_cont;
-        for z in 1..Q - 1 {
-            for y in 1..Q - 1 {
-                let row = qi(0, y, z);
-                for x in 1..Q - 1 {
+        let cont = &mut self.water_cont;
+        let ring_offsets = [
+            -(W_SLICE as isize) - 1,
+            -(W_SLICE as isize),
+            -(W_SLICE as isize) + 1,
+            -1,
+            1,
+            W_SLICE as isize - 1,
+            W_SLICE as isize,
+            W_SLICE as isize + 1,
+        ];
+        for z in 1..W_EDGE - 1 {
+            for y in 1..W_EDGE - 1 {
+                let row = widx(0, y, z);
+                for x in 1..W_EDGE - 1 {
                     let i = row + x;
-                    let r = raw[i];
-                    if r.0 == 0 || (r.0 == 1 && !r.2) {
+                    let sample = raw[i];
+                    if sample.0 == 0 || (sample.0 == 1 && !sample.2) {
                         continue;
                     }
-                    if raw[i + Q].0 == 1 {
-                        continued[i] = (1, 1.0, r.2);
-                    } else {
-                        let mut o = 0.0f32;
-                        for &off in &[
-                            i - QQ - 1,
-                            i - QQ,
-                            i - QQ + 1,
-                            i - 1,
-                            i + 1,
-                            i + QQ - 1,
-                            i + QQ,
-                            i + QQ + 1,
-                        ] {
-                            let n = raw[off];
-                            if n.0 == 1 && n.1 > o {
-                                o = n.1;
-                            }
+                    if raw[i + W_EDGE].0 == 1 {
+                        cont[i] = (1, 1.0, sample.2);
+                        continue;
+                    }
+                    let mut best = 0.0f32;
+                    for off in ring_offsets {
+                        let nb = raw[(i as isize + off) as usize];
+                        if nb.0 == 1 && nb.1 > best {
+                            best = nb.1;
                         }
-                        if o > 0.0 {
-                            continued[i] = (1, o, r.2);
-                        }
+                    }
+                    if best > 0.0 {
+                        cont[i] = (1, best, sample.2);
                     }
                 }
             }
         }
-        let mut any_w = false;
-        let cont = &self.water_cont;
+
+        let mut has_water = false;
+        let cont_ro = &self.water_cont;
         for z in 0..P {
-            let zz = z + 2;
             for y in 0..P {
-                let yy = y + 2;
                 let dst_row = pidx(0, y, z);
-                let src_row = qi(2, yy, zz);
+                let src_row = widx(2, y + 2, z + 2);
                 for x in 0..P {
                     let si = src_row + x;
-                    let (mut kind, mut o, _) = cont[si];
-                    // The native second pass opens exposed remaining solid samples
-                    // to air, retaining only fully occupied enclosed bank samples.
+                    let (mut kind, mut occ, _) = cont_ro[si];
                     if kind == 2
-                        && (o < 1.0
-                            || cont[si - 1].0 == 0
-                            || cont[si + 1].0 == 0
-                            || cont[si - Q].0 != 2
-                            || cont[si + Q].0 == 0
-                            || cont[si - QQ].0 == 0
-                            || cont[si + QQ].0 == 0)
+                        && (occ < 1.0
+                            || cont_ro[si - 1].0 == 0
+                            || cont_ro[si + 1].0 == 0
+                            || cont_ro[si - W_EDGE].0 != 2
+                            || cont_ro[si + W_EDGE].0 == 0
+                            || cont_ro[si - W_SLICE].0 == 0
+                            || cont_ro[si + W_SLICE].0 == 0)
                     {
                         kind = 0;
-                        o = 0.0;
+                        occ = 0.0;
                     }
                     let di = dst_row + x;
                     self.water_kind[di] = kind;
                     if kind != 0 {
-                        self.water[di] = 0.5 + 0.5 * o;
-                        any_w = true;
+                        self.water[di] = 0.5 + 0.5 * occ;
+                        has_water = true;
                     } else {
                         self.water[di] = 0.0;
                     }
                 }
             }
         }
-        any_w
+        has_water
     }
 
     /// Fills the padded grid for chunk `key`; returns (any solid, all solid, any water).
@@ -2369,13 +2200,13 @@ impl Grid {
     /// average of the iso crossings on its edges, normal from the density
     /// gradient. Returns world-space position and normal.
     fn cell_vertex(&self, field: usize, c: [usize; 3], key: [i32; 3]) -> ([f32; 3], [f32; 3]) {
-        let shapes = current_shapes();
+        let shapes = active_material_shapes();
         let (pos, nrm, _) = self.cell_vertex_with_shapes(field, c, key, &shapes);
         (pos, nrm)
     }
 
-    /// Like `cell_vertex`, using hoisted material shapes and returning the cell's
-    /// solid material (`0` for water field) so callers avoid recomputing `cell_material`.
+    /// Computes surface-nets vertex, normal, and owning solid material using
+    /// preloaded material shapes.
     fn cell_vertex_with_shapes(
         &self,
         field: usize,
@@ -2383,112 +2214,58 @@ impl Grid {
         key: [i32; 3],
         shapes: &[Shape; 23],
     ) -> ([f32; 3], [f32; 3], u8) {
-        let f = if field == 0 { &self.solid } else { &self.water };
+        let samples = if field == 0 { &self.solid } else { &self.water };
         let base = pidx(c[0], c[1], c[2]);
-        let offsets = [0, 1, P, P + 1, PP, PP + 1, PP + P, PP + P + 1];
-        let d = [
-            f[base + offsets[0]],
-            f[base + offsets[1]],
-            f[base + offsets[2]],
-            f[base + offsets[3]],
-            f[base + offsets[4]],
-            f[base + offsets[5]],
-            f[base + offsets[6]],
-            f[base + offsets[7]],
-        ];
+        let corner_offs = [0, 1, P, P + 1, PP, PP + 1, PP + P, PP + P + 1];
+        let d = corner_offs.map(|o| samples[base + o]);
         let kinds = if field == 0 {
-            [
-                (d[0] >= ISO) as u8,
-                (d[1] >= ISO) as u8,
-                (d[2] >= ISO) as u8,
-                (d[3] >= ISO) as u8,
-                (d[4] >= ISO) as u8,
-                (d[5] >= ISO) as u8,
-                (d[6] >= ISO) as u8,
-                (d[7] >= ISO) as u8,
-            ]
+            d.map(|v| (v >= ISO) as u8)
         } else {
-            let wk = &self.water_kind;
-            [
-                wk[base + offsets[0]],
-                wk[base + offsets[1]],
-                wk[base + offsets[2]],
-                wk[base + offsets[3]],
-                wk[base + offsets[4]],
-                wk[base + offsets[5]],
-                wk[base + offsets[6]],
-                wk[base + offsets[7]],
-            ]
+            corner_offs.map(|o| self.water_kind[base + o])
         };
-        let mut sum = [0f32; 3];
-        let mut n = 0u32;
-        // CUBE_EDGES grouped by varying axis (0..4: X, 4..8: Y, 8..12: Z),
-        // avoiding per-edge bit-shift loops.
-        macro_rules! check_edge {
-            ($a:expr, $b:expr, $axis:expr, $cy:expr, $cz:expr) => {{
-                let ka = kinds[$a];
-                let kb = kinds[$b];
-                let crossing = if field == 0 {
-                    ka != kb
-                } else {
-                    (ka ^ kb) == 1
-                };
-                if crossing {
-                    let t = if ka > kb {
-                        ((d[$a] - 0.5) * 2.0).clamp(0.0, 1.0)
-                    } else {
-                        1.0 - ((d[$b] - 0.5) * 2.0).clamp(0.0, 1.0)
-                    };
-                    match $axis {
-                        0 => {
-                            sum[0] += t;
-                            sum[1] += $cy;
-                            sum[2] += $cz;
-                        }
-                        1 => {
-                            sum[0] += $cy;
-                            sum[1] += t;
-                            sum[2] += $cz;
-                        }
-                        _ => {
-                            sum[0] += $cy;
-                            sum[1] += $cz;
-                            sum[2] += t;
-                        }
-                    }
-                    n += 1;
+
+        let mut acc = [0.0f32; 3];
+        let mut crossings = 0u32;
+        for &(a, b, axis, fa, fb) in &AXIS_EDGE_TABLE {
+            let ka = kinds[a];
+            let kb = kinds[b];
+            let crossed = if field == 0 { ka != kb } else { (ka ^ kb) == 1 };
+            if !crossed {
+                continue;
+            }
+            let t = if ka > kb {
+                ((d[a] - 0.5) * 2.0).clamp(0.0, 1.0)
+            } else {
+                1.0 - ((d[b] - 0.5) * 2.0).clamp(0.0, 1.0)
+            };
+            match axis {
+                0 => {
+                    acc[0] += t;
+                    acc[1] += fa;
+                    acc[2] += fb;
                 }
-            }};
+                1 => {
+                    acc[0] += fa;
+                    acc[1] += t;
+                    acc[2] += fb;
+                }
+                _ => {
+                    acc[0] += fa;
+                    acc[1] += fb;
+                    acc[2] += t;
+                }
+            }
+            crossings += 1;
         }
-        // X-varying edges: (0,1), (2,3), (4,5), (6,7)
-        check_edge!(0, 1, 0, 0.0, 0.0);
-        check_edge!(2, 3, 0, 1.0, 0.0);
-        check_edge!(4, 5, 0, 0.0, 1.0);
-        check_edge!(6, 7, 0, 1.0, 1.0);
-        // Y-varying edges: (0,2), (1,3), (4,6), (5,7)
-        check_edge!(0, 2, 1, 0.0, 0.0);
-        check_edge!(1, 3, 1, 1.0, 0.0);
-        check_edge!(4, 6, 1, 0.0, 1.0);
-        check_edge!(5, 7, 1, 1.0, 1.0);
-        // Z-varying edges: (0,4), (1,5), (2,6), (3,7)
-        check_edge!(0, 4, 2, 0.0, 0.0);
-        check_edge!(1, 5, 2, 1.0, 0.0);
-        check_edge!(2, 6, 2, 0.0, 1.0);
-        check_edge!(3, 7, 2, 1.0, 1.0);
-        let mut fp = if n > 0 {
-            let inv_n = 1.0 / n as f32;
-            [sum[0] * inv_n, sum[1] * inv_n, sum[2] * inv_n]
+        let mut fp = if crossings > 0 {
+            let inv = (crossings as f32).recip();
+            acc.map(|s| s * inv)
         } else {
             [0.5; 3]
         };
         let nrm = gradient_normal(&d, fp)
             .or_else(|| gradient_normal(&d, [0.5; 3]))
             .unwrap_or([0.0, 1.0, 0.0]);
-        // The material's shape (Studio's deform Studio, one mode per
-        // material): cubify pulls the vertex to the cell centre, quantize
-        // snaps it (half away from zero), shift moves it by ±shift with
-        // bytes 0 / 1 / 2 of the cell's hash (whose low byte is also the
-        // texture random); then clamped to the cell.
         let gc = [0, 1, 2].map(|k| (key[k] << CHUNK_SHIFT) + c[k] as i32 - 1);
         let cell_mat = if field == 0 {
             let cm = self.cell_material(c);
@@ -2509,11 +2286,10 @@ impl Grid {
         } else {
             0
         };
-        let mut pos = [0f32; 3];
-        for k in 0..3 {
+        let pos = [0, 1, 2].map(|k| {
             let voxel = ((key[k] as i64) << CHUNK_SHIFT) + c[k] as i64 - 1;
-            pos[k] = ((voxel as f64 + fp[k] as f64 + 0.5) * VOXEL as f64) as f32;
-        }
+            ((voxel as f64 + fp[k] as f64 + 0.5) * VOXEL as f64) as f32
+        });
         (pos, nrm, cell_mat)
     }
 }
@@ -2761,7 +2537,7 @@ fn build_fields_impl(v: &Voxels, fields: [bool; 2], skip_dry: bool) -> Vec<Mater
     keys.sort_unstable();
     keys.dedup();
 
-    let shapes = current_shapes();
+    let shapes = active_material_shapes();
     let mut g = if fields[1] { Grid::new() } else { Grid::new_solid_only() };
     let mut st = State::new();
     for key in keys {
@@ -2822,7 +2598,7 @@ pub fn chunk_water_triangles(v: &Voxels, key: [i32; 3]) -> Vec<[[f32; 3]; 3]> {
     if !v.has_water_near(key) {
         return Vec::new();
     }
-    let shapes = current_shapes();
+    let shapes = active_material_shapes();
     let mut g = Grid::new();
     if !g.fill_water(v, key) {
         return Vec::new();
@@ -3024,7 +2800,7 @@ fn decoration_owner(raw: [(u8, u8); 8]) -> u8 {
     slots[0].1
 }
 
-struct MeshCorner {
+struct SurfaceCorner {
     pos: [f32; 3],
     nrm: [f32; 3],
     nrm_sum: glam::Vec3,
@@ -3035,30 +2811,29 @@ struct MeshCorner {
     inner: bool,
 }
 
-/// Reusable per-thread scratch state for `chunk_triangles_impl`: eliminates
-/// per-chunk `Grid` and `HashMap` heap allocations completely.
-struct ChunkMeshScratch {
+/// Thread-local reusable buffers for solid surface-nets chunk meshing.
+struct MeshScratch {
     grid: Grid,
-    cell_to_corner: Vec<u32>,
-    corners: Vec<MeshCorner>,
+    cell_lut: Vec<u32>,
+    corners: Vec<SurfaceCorner>,
     quads: Vec<[u32; 4]>,
     tris: Vec<[u32; 3]>,
 }
 
-impl ChunkMeshScratch {
+impl MeshScratch {
     fn new() -> Self {
-        ChunkMeshScratch {
+        MeshScratch {
             grid: Grid::new_solid_only(),
-            cell_to_corner: vec![NO_VERT; NC * NC * NC],
+            cell_lut: vec![NO_VERT; NC * NC * NC],
             corners: Vec::new(),
             quads: Vec::new(),
             tris: Vec::new(),
         }
     }
 
-    fn reset(&mut self) {
+    fn clear_used(&mut self) {
         for c in &self.corners {
-            self.cell_to_corner[c.ci as usize] = NO_VERT;
+            self.cell_lut[c.ci as usize] = NO_VERT;
         }
         self.corners.clear();
         self.quads.clear();
@@ -3067,8 +2842,18 @@ impl ChunkMeshScratch {
 }
 
 thread_local! {
-    static CHUNK_MESH_SCRATCH: std::cell::RefCell<ChunkMeshScratch> =
-        std::cell::RefCell::new(ChunkMeshScratch::new());
+    static TLS_MESH_SCRATCH: std::cell::RefCell<MeshScratch> =
+        std::cell::RefCell::new(MeshScratch::new());
+}
+
+fn with_mesh_scratch<R>(f: impl FnOnce(&mut MeshScratch) -> R) -> R {
+    TLS_MESH_SCRATCH.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut guard) => f(&mut guard),
+        Err(_) => {
+            let mut local = MeshScratch::new();
+            f(&mut local)
+        }
+    })
 }
 
 /// The solid surface owned by chunk `key` as terrain-shader triangles (the
@@ -3078,26 +2863,21 @@ pub fn chunk_triangles(v: &Voxels, key: [i32; 3], cube: &dyn Fn(u8) -> bool) -> 
     chunk_triangles_impl(v, key, cube, false)
 }
 
-/// `chunk_triangles` for each of `keys`, in that order, meshed on up to
-/// eight threads (a place's first remesh is thousands of chunks: a large test place's
-/// took 8 s on one low-end laptop core). Each chunk's mesh depends only on the
-/// voxels, so the meshes are the same as one at a time.
+/// Meshes each chunk in `keys` (preserving input order) across worker threads.
 pub fn chunk_triangles_many(v: &Voxels, keys: &[[i32; 3]], cube: &(dyn Fn(u8) -> bool + Sync)) -> Vec<Vec<TerrainVertex>> {
     if keys.is_empty() {
         return Vec::new();
     }
-    let mut active: Vec<usize> = Vec::with_capacity(keys.len());
-    for (i, k) in keys.iter().enumerate() {
-        if v.has_solid_surface_candidate(*k) {
-            active.push(i);
-        }
+    let work: Vec<usize> = keys
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, &k)| v.has_solid_surface_candidate(k).then_some(idx))
+        .collect();
+    let mut results: Vec<Vec<TerrainVertex>> = (0..keys.len()).map(|_| Vec::new()).collect();
+    if work.is_empty() {
+        return results;
     }
-    let mut out: Vec<Vec<TerrainVertex>> = Vec::new();
-    out.resize_with(keys.len(), Vec::new);
-    if active.is_empty() {
-        return out;
-    }
-    let max_threads = if cfg!(target_os = "android") {
+    let max_workers = if cfg!(target_os = "android") {
         std::thread::available_parallelism()
             .map_or(1, |n| n.get().saturating_sub(2))
             .clamp(1, 3)
@@ -3106,72 +2886,57 @@ pub fn chunk_triangles_many(v: &Voxels, keys: &[[i32; 3]], cube: &(dyn Fn(u8) ->
             .map_or(1, |n| n.get())
             .clamp(1, 8)
     };
-    let threads = max_threads.min(active.len());
-    // For small brush batches (<= 3 active chunks), avoid OS thread-spawn and
-    // per-thread 315 KB ChunkMeshScratch allocation by reusing thread-local scratch.
-    if threads <= 1 || active.len() <= 3 {
-        CHUNK_MESH_SCRATCH.with(|cell| {
-            if let Ok(mut scratch) = cell.try_borrow_mut() {
-                for &i in &active {
-                    out[i] = chunk_triangles_with_scratch(&mut scratch, v, keys[i], cube, false);
-                }
-            } else {
-                let mut scratch = ChunkMeshScratch::new();
-                for &i in &active {
-                    out[i] = chunk_triangles_with_scratch(&mut scratch, v, keys[i], cube, false);
-                }
+    let workers = max_workers.min(work.len());
+    if workers <= 1 || work.len() <= 3 {
+        with_mesh_scratch(|scratch| {
+            for &idx in &work {
+                results[idx] = mesh_chunk_with_scratch(scratch, v, keys[idx], cube, false);
             }
         });
-        return out;
+        return results;
     }
-    let next = std::sync::atomic::AtomicUsize::new(0);
-    let active_ref = &active;
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let work_ref = &work;
     std::thread::scope(|scope| {
-        let handles: Vec<_> = (0..threads)
-            .map(|_| {
-                let next = &next;
-                scope.spawn(move || {
-                    let mut scratch = ChunkMeshScratch::new();
-                    let mut done = Vec::new();
-                    loop {
-                        let a = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let Some(&i) = active_ref.get(a) else { break };
-                        done.push((i, chunk_triangles_with_scratch(&mut scratch, v, keys[i], cube, false)));
-                    }
-                    done
-                })
-            })
-            .collect();
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let cursor = &cursor;
+            handles.push(scope.spawn(move || {
+                let mut scratch = MeshScratch::new();
+                let mut batch = Vec::new();
+                loop {
+                    let slot = cursor.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&idx) = work_ref.get(slot) else {
+                        break;
+                    };
+                    batch.push((idx, mesh_chunk_with_scratch(&mut scratch, v, keys[idx], cube, false)));
+                }
+                batch
+            }));
+        }
         for h in handles {
             match h.join() {
-                Ok(done) => {
-                    for (i, verts) in done {
-                        out[i] = verts;
+                Ok(batch) => {
+                    for (idx, verts) in batch {
+                        results[idx] = verts;
                     }
                 }
-                Err(e) => std::panic::resume_unwind(e),
+                Err(payload) => std::panic::resume_unwind(payload),
             }
         }
     });
-    out
+    results
 }
 
 fn chunk_triangles_impl(v: &Voxels, key: [i32; 3], cube: &dyn Fn(u8) -> bool, grass_domains: bool) -> Vec<TerrainVertex> {
     if !v.has_solid_surface_candidate(key) {
         return Vec::new();
     }
-    CHUNK_MESH_SCRATCH.with(|cell| {
-        if let Ok(mut scratch) = cell.try_borrow_mut() {
-            chunk_triangles_with_scratch(&mut scratch, v, key, cube, grass_domains)
-        } else {
-            let mut scratch = ChunkMeshScratch::new();
-            chunk_triangles_with_scratch(&mut scratch, v, key, cube, grass_domains)
-        }
-    })
+    with_mesh_scratch(|scratch| mesh_chunk_with_scratch(scratch, v, key, cube, grass_domains))
 }
 
-fn chunk_triangles_with_scratch(
-    scratch: &mut ChunkMeshScratch,
+fn mesh_chunk_with_scratch(
+    scratch: &mut MeshScratch,
     v: &Voxels,
     key: [i32; 3],
     cube: &dyn Fn(u8) -> bool,
@@ -3180,33 +2945,29 @@ fn chunk_triangles_with_scratch(
     if !v.has_solid_surface_candidate(key) {
         return Vec::new();
     }
-    let (any_s, all_s) = scratch.grid.fill_solid(v, key);
-    if !any_s || all_s {
+    let (any_solid, all_solid) = scratch.grid.fill_solid(v, key);
+    if !any_solid || all_solid {
         return Vec::new();
     }
-    scratch.reset();
-    let shapes = current_shapes();
+    scratch.clear_used();
+    let shapes = active_material_shapes();
     let cubes: [bool; 23] = std::array::from_fn(|m| cube(m as u8));
     let g = &scratch.grid;
-    let cell_to_corner = &mut scratch.cell_to_corner;
+    let cell_lut = &mut scratch.cell_lut;
     let corners = &mut scratch.corners;
     let quads = &mut scratch.quads;
     {
-        let mut corner = |c: [usize; 3]| -> u32 {
+        let mut get_corner = |c: [usize; 3]| -> u32 {
             let ci = cidx(c);
-            let existing = cell_to_corner[ci];
+            let existing = cell_lut[ci];
             if existing != NO_VERT {
                 return existing;
             }
             let (pos, nrm, cell_mat) = g.cell_vertex_with_shapes(0, c, key, &shapes);
             let gc = [0, 1, 2].map(|k| (key[k] << CHUNK_SHIFT) + c[k] as i32 - 1);
-            let mat = if grass_domains {
-                g.decoration_material(c)
-            } else {
-                cell_mat
-            };
+            let mat = if grass_domains { g.decoration_material(c) } else { cell_mat };
             let id = corners.len() as u32;
-            corners.push(MeshCorner {
+            corners.push(SurfaceCorner {
                 pos,
                 nrm,
                 nrm_sum: glam::Vec3::ZERO,
@@ -3216,7 +2977,7 @@ fn chunk_triangles_with_scratch(
                 rand: cell_rand(gc),
                 inner: c[0] >= 1 && c[0] < CS && c[1] >= 1 && c[1] < CS && c[2] >= 1 && c[2] < CS,
             });
-            cell_to_corner[ci] = id;
+            cell_lut[ci] = id;
             id
         };
         let solid = &g.solid[..P * P * P];
@@ -3226,36 +2987,19 @@ fn chunk_triangles_with_scratch(
                 let row = pidx(0, y, z);
                 for x in 1..=CS {
                     let p = row + x;
-                    let a_in = solid[p] >= ISO;
-                    // Axis 0 (+X): u = 1 (Y), w = 2 (Z)
-                    if (solid[p + 1] >= ISO) != a_in {
-                        let ids = [
-                            corner([x, y, z]),
-                            corner([x, y - 1, z]),
-                            corner([x, y - 1, z - 1]),
-                            corner([x, y, z - 1]),
-                        ];
-                        quads.push(if a_in { ids } else { [ids[0], ids[3], ids[2], ids[1]] });
+                    let inside = solid[p] >= ISO;
+                    let mut push_quad = |cells: [[usize; 3]; 4]| {
+                        let ids = cells.map(&mut get_corner);
+                        quads.push(if inside { ids } else { [ids[0], ids[3], ids[2], ids[1]] });
+                    };
+                    if (solid[p + 1] >= ISO) != inside {
+                        push_quad([[x, y, z], [x, y - 1, z], [x, y - 1, z - 1], [x, y, z - 1]]);
                     }
-                    // Axis 1 (+Y): u = 2 (Z), w = 0 (X)
-                    if (solid[p + P] >= ISO) != a_in {
-                        let ids = [
-                            corner([x, y, z]),
-                            corner([x, y, z - 1]),
-                            corner([x - 1, y, z - 1]),
-                            corner([x - 1, y, z]),
-                        ];
-                        quads.push(if a_in { ids } else { [ids[0], ids[3], ids[2], ids[1]] });
+                    if (solid[p + P] >= ISO) != inside {
+                        push_quad([[x, y, z], [x, y, z - 1], [x - 1, y, z - 1], [x - 1, y, z]]);
                     }
-                    // Axis 2 (+Z): u = 0 (X), w = 1 (Y)
-                    if (solid[p + PP] >= ISO) != a_in {
-                        let ids = [
-                            corner([x, y, z]),
-                            corner([x - 1, y, z]),
-                            corner([x - 1, y - 1, z]),
-                            corner([x, y - 1, z]),
-                        ];
-                        quads.push(if a_in { ids } else { [ids[0], ids[3], ids[2], ids[1]] });
+                    if (solid[p + PP] >= ISO) != inside {
+                        push_quad([[x, y, z], [x - 1, y, z], [x - 1, y - 1, z], [x, y - 1, z]]);
                     }
                 }
             }
@@ -3572,7 +3316,7 @@ pub fn grass_geometry_density(v: &Voxels, key: [i32; 3], length: f32, density: f
         // has its own 16-point domain and .85 geometry scale.
         for &(samples, size, near, allocated) in &batch_configs {
             let mut stream = crate::grass_stream::Stream::new(local_first);
-            let slots = shuffled_slots_stack(&mut stream, allocated);
+            let slots = shuffle_slots_fixed(&mut stream, allocated);
             let near_idx = usize::from(near);
             let batch = &mut batches[near_idx];
             batch.allocated += allocated;
@@ -3592,7 +3336,8 @@ pub fn grass_geometry_density(v: &Voxels, key: [i32; 3], length: f32, density: f
                 let (height, width, template) = stream.blade();
                 let h = blade_scale * height;
                 let half_width = blade_scale * width;
-                let (base_axis, tip_axis, n_pos, n_neg) = grass_template_full(template);
+                let tmpl = grass_blade_template(template);
+                let (base_axis, tip_axis, n_pos, n_neg) = (tmpl.base, tmpl.tip, tmpl.n_pos, tmpl.n_neg);
                 let (np, nn) = if half_width > 0.0 && h > 0.0 {
                     (n_pos, n_neg)
                 } else {
@@ -3729,100 +3474,97 @@ pub fn chunk_has_grass_top(verts: &[TerrainVertex]) -> bool {
 /// The render chunks to re-mesh after an edit inside the voxel box
 /// `lo..=hi`: the chunks it touches (one voxel out) and their neighbours.
 pub fn dirty_box(lo: [i32; 3], hi: [i32; 3]) -> Vec<[i32; 3]> {
-    // Solid chunk K reads padded voxel offsets -1..=33 (32*K - 1 ..= 32*K + 33).
-    // Therefore voxel v affects chunk K iff (v - 2) >> 5 <= K <= (v + 1) >> 5.
-    let a = chunk_key(lo.map(|c| c - 2));
-    let b = chunk_key(hi.map(|c| c + 1));
-    let nx = (b[0] - a[0] + 1).max(0) as usize;
-    let ny = (b[1] - a[1] + 1).max(0) as usize;
-    let nz = (b[2] - a[2] + 1).max(0) as usize;
-    let mut v = Vec::with_capacity(nx * ny * nz);
-    for z in a[2]..=b[2] {
-        for y in a[1]..=b[1] {
-            for x in a[0]..=b[0] {
-                v.push([x, y, z]);
+    // A solid chunk K reads local offsets -1..=33, so voxel v affects K iff (v - 2) >> 5 <= K <= (v + 1) >> 5.
+    let ck_min = chunk_key(lo.map(|c| c - 2));
+    let ck_max = chunk_key(hi.map(|c| c + 1));
+    let cap = (0..3).fold(1usize, |acc, a| acc * (ck_max[a] - ck_min[a] + 1).max(0) as usize);
+    let mut keys = Vec::with_capacity(cap);
+    for z in ck_min[2]..=ck_max[2] {
+        for y in ck_min[1]..=ck_max[1] {
+            for x in ck_min[0]..=ck_max[0] {
+                keys.push([x, y, z]);
             }
         }
     }
-    v
+    keys
 }
 
 pub fn dirty_chunks(old: Option<&Voxels>, new: &Voxels) -> Vec<[i32; 3]> {
-    let mut changed: Vec<[i32; 3]> = Vec::new();
+    let mut modified: Vec<[i32; 3]> = Vec::new();
     match old {
-        None => changed.extend(new.chunks.keys().copied()),
-        Some(o) => {
-            for (k, c) in &new.chunks {
-                match o.chunks.get(k) {
-                    Some(oc) if oc.mat == c.mat && oc.occ == c.occ => {}
-                    _ => changed.push(*k),
+        None => modified.extend(new.chunks.keys().copied()),
+        Some(prev) => {
+            for (&k, ch) in &new.chunks {
+                if !prev.chunks.get(&k).is_some_and(|pc| pc.mat == ch.mat && pc.occ == ch.occ) {
+                    modified.push(k);
                 }
             }
-            changed.extend(o.chunks.keys().filter(|k| !new.chunks.contains_key(*k)).copied());
+            for &k in prev.chunks.keys() {
+                if !new.chunks.contains_key(&k) {
+                    modified.push(k);
+                }
+            }
         }
     }
-    let mut out: FxHashSet<[i32; 3]> = FxHashSet::with_capacity_and_hasher(changed.len() * 8, Default::default());
-    for k in changed {
+    let mut dirty: FxHashSet<[i32; 3]> =
+        FxHashSet::with_capacity_and_hasher(modified.len().saturating_mul(8), Default::default());
+    for k in modified {
         for dz in -1..=1 {
             for dy in -1..=1 {
                 for dx in -1..=1 {
-                    out.insert([k[0] + dx, k[1] + dy, k[2] + dz]);
+                    dirty.insert([k[0] + dx, k[1] + dy, k[2] + dz]);
                 }
             }
         }
     }
-    let mut v: Vec<[i32; 3]> = out.into_iter().collect();
-    v.sort_unstable();
-    v
+    let mut keys: Vec<[i32; 3]> = dirty.into_iter().collect();
+    keys.sort_unstable();
+    keys
 }
 
 pub fn changed_chunks_exact(old: Option<&Voxels>, new: &Voxels) -> Vec<[i32; 3]> {
-    let mut changed: Vec<[i32; 3]> = Vec::new();
+    let mut diff: Vec<[i32; 3]> = Vec::new();
     match old {
-        None => changed.extend(new.chunks.keys().copied()),
-        Some(o) => {
-            for (k, c) in &new.chunks {
-                match o.chunks.get(k) {
-                    Some(oc) if oc.mat == c.mat && oc.occ == c.occ && oc.water == c.water => {}
-                    _ => changed.push(*k),
+        None => diff.extend(new.chunks.keys().copied()),
+        Some(prev) => {
+            for (&k, ch) in &new.chunks {
+                let same = prev
+                    .chunks
+                    .get(&k)
+                    .is_some_and(|pc| pc.mat == ch.mat && pc.occ == ch.occ && pc.water == ch.water);
+                if !same {
+                    diff.push(k);
                 }
             }
-            changed.extend(o.chunks.keys().filter(|k| !new.chunks.contains_key(*k)).copied());
+            for &k in prev.chunks.keys() {
+                if !new.chunks.contains_key(&k) {
+                    diff.push(k);
+                }
+            }
         }
     }
-    changed.sort_unstable();
-    changed
+    diff.sort_unstable();
+    diff
 }
 
 impl Voxels {
     /// Whether chunk `key` or a chunk beside it holds any water (its surface
     /// depends on the solid voxels around it).
     pub fn has_water_near(&self, key: [i32; 3]) -> bool {
-        if self.chunks.is_empty() {
+        if !self.chunk_key_within_margin(key, 1, 1) {
             return false;
         }
-        if key[0] < self.min_chunk[0] - 1
-            || key[0] > self.max_chunk[0] + 1
-            || key[1] < self.min_chunk[1] - 1
-            || key[1] > self.max_chunk[1] + 1
-            || key[2] < self.min_chunk[2] - 1
-            || key[2] > self.max_chunk[2] + 1
-        {
-            return false;
-        }
-        if self.chunks.get(&key).is_some_and(|c| c.water_count > 0) {
+        if self.chunks.get(&key).is_some_and(|c| c.counts.water > 0) {
             return true;
         }
         for dz in -1..=1 {
             for dy in -1..=1 {
                 for dx in -1..=1 {
-                    if dx == 0 && dy == 0 && dz == 0 {
-                        continue;
-                    }
-                    if self
-                        .chunks
-                        .get(&[key[0] + dx, key[1] + dy, key[2] + dz])
-                        .is_some_and(|c| c.water_count > 0)
+                    if (dx | dy | dz) != 0
+                        && self
+                            .chunks
+                            .get(&[key[0] + dx, key[1] + dy, key[2] + dz])
+                            .is_some_and(|c| c.counts.water > 0)
                     {
                         return true;
                     }
@@ -3850,50 +3592,38 @@ pub fn materials_present(v: &Voxels) -> [bool; 23] {
 
 /// Whether the water in two grids differs (so its mesh must be rebuilt).
 pub fn water_changed(old: Option<&Voxels>, new: &Voxels) -> bool {
-    let Some(o) = old else { return true };
-    // Native liquid extraction also depends on the solid bank samples.
-    if !o.same_solid(new) {
+    let Some(prev) = old else { return true };
+    if !prev.same_solid(new) {
         return true;
     }
-    let chunk_water_diff = |a: Option<&Chunk>, b: Option<&Chunk>| -> bool {
+    fn chunks_water_differ(a: Option<&Chunk>, b: Option<&Chunk>) -> bool {
         match (a, b) {
             (None, None) => false,
-            (Some(c), None) | (None, Some(c)) => c.water_count != 0,
-            (Some(a), Some(b)) => {
-                if a.water_count != b.water_count {
+            (Some(c), None) | (None, Some(c)) => c.counts.water != 0,
+            (Some(ca), Some(cb)) => {
+                if ca.counts.water != cb.counts.water {
                     return true;
                 }
-                if a.water_count == 0 {
+                if ca.counts.water == 0 {
                     return false;
                 }
-                let aw = a.water.as_deref();
-                let bw = b.water.as_deref();
-                for i in 0..CV {
-                    let av = if a.mat[i] == WATER {
-                        a.occ[i] as u16 + 1
-                    } else {
-                        aw.map_or(0, |w| w[i])
-                    };
-                    let bv = if b.mat[i] == WATER {
-                        b.occ[i] as u16 + 1
-                    } else {
-                        bw.map_or(0, |w| w[i])
-                    };
-                    if av != bv {
-                        return true;
-                    }
-                }
-                false
+                let wa = ca.water.as_deref();
+                let wb = cb.water.as_deref();
+                (0..CV).any(|idx| {
+                    let va = if ca.mat[idx] == WATER { ca.occ[idx] as u16 + 1 } else { wa.map_or(0, |w| w[idx]) };
+                    let vb = if cb.mat[idx] == WATER { cb.occ[idx] as u16 + 1 } else { wb.map_or(0, |w| w[idx]) };
+                    va != vb
+                })
             }
         }
-    };
-    for (k, a) in &o.chunks {
-        if chunk_water_diff(Some(a), new.chunks.get(k)) {
+    }
+    for (k, ca) in &prev.chunks {
+        if chunks_water_differ(Some(ca), new.chunks.get(k)) {
             return true;
         }
     }
-    for (k, b) in &new.chunks {
-        if !o.chunks.contains_key(k) && b.water_count != 0 {
+    for (k, cb) in &new.chunks {
+        if !prev.chunks.contains_key(k) && cb.counts.water != 0 {
             return true;
         }
     }
@@ -5186,72 +4916,73 @@ fn village_coverage_export() {
  for key in keys { let lo=glam::Vec3::from_array(key.map(|x|x as f32*128.0)); let cam=glam::Vec3::new(-12.0,155.0,210.0); if cam.distance(cam.clamp(lo,lo+glam::Vec3::splat(128.0)))<=crate::mech::GRASS_RADIUS {grass_geometry_density(&v,key,length,1.0);} }
 }
 
-/// Blade orientation `i` of 1024: a horizontal base axis at a random heading
-/// and a unit tip axis leaning 10°–40° off vertical across it.
-fn grass_template_compute(i: usize) -> (glam::Vec3, glam::Vec3) {
-    let mut z = (i as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
-    let mut next = || {
-        z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut x = z;
-        x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        ((x ^ (x >> 31)) >> 40) as f32 / (1u64 << 24) as f32
+#[derive(Clone, Copy)]
+struct GrassBladeTemplate {
+    base: glam::Vec3,
+    tip: glam::Vec3,
+    n_pos: [i8; 3],
+    n_neg: [i8; 3],
+}
+
+fn compute_grass_template(index: usize) -> GrassBladeTemplate {
+    let mut state = (index as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut sample = || {
+        state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut h = state;
+        h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        h = (h ^ (h >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((h ^ (h >> 31)) >> 40) as f32 / (1u64 << 24) as f32
     };
-    let heading = next() * std::f32::consts::TAU;
-    let base = glam::Vec3::new(heading.cos(), 0.0, heading.sin());
-    let lean = (10.0 + 30.0 * next()).to_radians() * if next() < 0.5 { -1.0 } else { 1.0 };
-    let across = glam::Vec3::new(-heading.sin(), 0.0, heading.cos());
-    (base, glam::Vec3::Y * lean.cos() + across * lean.sin())
+    let angle = sample() * std::f32::consts::TAU;
+    let (sin_a, cos_a) = angle.sin_cos();
+    let base = glam::Vec3::new(cos_a, 0.0, sin_a);
+    let tilt = (10.0 + 30.0 * sample()).to_radians() * if sample() < 0.5 { -1.0 } else { 1.0 };
+    let (sin_t, cos_t) = tilt.sin_cos();
+    let perp = glam::Vec3::new(-sin_a, 0.0, cos_a);
+    let tip = glam::Vec3::Y * cos_t + perp * sin_t;
+    let face = match base.cross(tip).normalize_or_zero() {
+        v if v == glam::Vec3::ZERO => glam::Vec3::Y,
+        v => v,
+    };
+    let quant = |v: f32| (v * 127.0).round() as i8;
+    GrassBladeTemplate {
+        base,
+        tip,
+        n_pos: [quant(face.x), quant(face.y), quant(face.z)],
+        n_neg: [quant(-face.x), quant(-face.y), quant(-face.z)],
+    }
 }
 
 #[inline]
-fn shuffled_slots_stack(stream: &mut crate::grass_stream::Stream, count: usize) -> [usize; 32] {
-    let mut slots = [0usize; 32];
-    for (i, s) in slots.iter_mut().enumerate().take(count) {
-        *s = i;
+fn grass_blade_template(index: usize) -> GrassBladeTemplate {
+    const TABLE_LEN: usize = 1024;
+    static CACHE: std::sync::OnceLock<Box<[GrassBladeTemplate]>> = std::sync::OnceLock::new();
+    if index < TABLE_LEN {
+        let lut = CACHE.get_or_init(|| {
+            (0..TABLE_LEN)
+                .map(compute_grass_template)
+                .collect::<Vec<_>>()
+                .into_boxed_slice()
+        });
+        return lut[index];
     }
+    compute_grass_template(index)
+}
+
+#[inline]
+fn shuffle_slots_fixed(stream: &mut crate::grass_stream::Stream, count: usize) -> [usize; 32] {
+    let mut slots: [usize; 32] = std::array::from_fn(|i| i);
     for i in 1..count {
-        let n = (i + 1) as u64;
+        let range = (i + 1) as u64;
+        let max_div = u32::MAX as u64 / range;
+        let max_rem = u32::MAX as u64 % range;
         loop {
-            let v = stream.next() as u64;
-            if u32::MAX as u64 / n > v / n || u32::MAX as u64 % n == i as u64 {
-                slots.swap(i, (v % n) as usize);
+            let draw = stream.next() as u64;
+            if draw / range < max_div || max_rem == i as u64 {
+                slots.swap(i, (draw % range) as usize);
                 break;
             }
         }
     }
     slots
-}
-
-fn grass_template_full_compute(i: usize) -> (glam::Vec3, glam::Vec3, [i8; 3], [i8; 3]) {
-    let (base, tip) = grass_template_compute(i);
-    let n = base.cross(tip).normalize_or_zero();
-    let face = if n == glam::Vec3::ZERO { glam::Vec3::Y } else { n };
-    let n_pos = [
-        (face.x * 127.0).round() as i8,
-        (face.y * 127.0).round() as i8,
-        (face.z * 127.0).round() as i8,
-    ];
-    let n_neg = [
-        (-face.x * 127.0).round() as i8,
-        (-face.y * 127.0).round() as i8,
-        (-face.z * 127.0).round() as i8,
-    ];
-    (base, tip, n_pos, n_neg)
-}
-
-#[inline]
-fn grass_template_full(i: usize) -> (glam::Vec3, glam::Vec3, [i8; 3], [i8; 3]) {
-    static TABLE: std::sync::OnceLock<Box<[(glam::Vec3, glam::Vec3, [i8; 3], [i8; 3])]>> =
-        std::sync::OnceLock::new();
-    if i < 1024 {
-        let table = TABLE.get_or_init(|| {
-            (0..1024)
-                .map(grass_template_full_compute)
-                .collect::<Vec<_>>()
-                .into_boxed_slice()
-        });
-        return table[i];
-    }
-    grass_template_full_compute(i)
 }

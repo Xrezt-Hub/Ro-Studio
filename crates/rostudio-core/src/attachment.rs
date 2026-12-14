@@ -1,7 +1,8 @@
-//! Attachment and Bone transform chain resolution relative to their owning `BasePart`.
+//! Transform chain resolution for `Attachment` and `Bone` instances.
 //!
-//! Ancestor `Bone.Transform` offsets propagate to all descendant attachments and bones,
-//! while a `Bone`'s own `Transform` is included only when `transformed` is `true`.
+//! Each `Bone`'s `Transform` offset is inherited by descendant attachments and
+//! bones; the target `Bone`'s own `Transform` is applied only when `transformed`
+//! is requested.
 
 use glam::{Mat3, Vec3};
 use rbx_dom_weak::types::{Ref, Variant};
@@ -9,23 +10,26 @@ use rbx_dom_weak::types::{Ref, Variant};
 use crate::doc::{self, Document};
 use crate::math::Xform;
 
-const IDENTITY_XFORM: Xform = Xform {
-    pos: Vec3::ZERO,
-    rot: Mat3::IDENTITY,
-};
-
-/// Upper bound on ancestor traversal depth to guard against malformed parent loops.
-const MAX_CHAIN_DEPTH: usize = 4096;
+/// Safety bound against cyclic parent links in malformed DOMs.
+const CHAIN_HOP_LIMIT: usize = 4096;
 
 #[inline]
-fn read_cframe(doc: &Document, target: Ref, prop: &str) -> Xform {
-    match doc.prop(target, prop) {
-        Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
-        _ => IDENTITY_XFORM,
+fn xform_identity() -> Xform {
+    Xform {
+        pos: Vec3::ZERO,
+        rot: Mat3::IDENTITY,
     }
 }
 
-/// Composes two rigid transforms (`a * b`).
+#[inline]
+fn cframe_prop(doc: &Document, id: Ref, key: &str) -> Xform {
+    match doc.prop(id, key) {
+        Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+        _ => xform_identity(),
+    }
+}
+
+/// Rigid transform composition (`a * b`).
 #[inline]
 pub fn compose(a: Xform, b: Xform) -> Xform {
     Xform {
@@ -34,92 +38,111 @@ pub fn compose(a: Xform, b: Xform) -> Xform {
     }
 }
 
-/// Local transform of an Attachment or Bone (`CFrame`, plus `Transform` for a
-/// `Bone` when `transformed` is true).
+/// Local-space transform of an `Attachment` or `Bone`.
+/// Includes `Bone.Transform` when `transformed` is `true`.
 pub fn local(d: &Document, r: Ref, transformed: bool) -> Xform {
-    let base = read_cframe(d, r, "CFrame");
-    if transformed && d.class_of(r).is_some_and(|c| c == "Bone") {
-        compose(base, read_cframe(d, r, "Transform"))
+    let cf = cframe_prop(d, r, "CFrame");
+    if transformed && d.class_of(r).as_deref() == Some("Bone") {
+        compose(cf, cframe_prop(d, r, "Transform"))
     } else {
-        base
+        cf
     }
 }
 
-/// Walks upward from `start` collecting `Attachment`/`Bone` instances until an
-/// owning `BasePart` (or DOM root) is reached. Returns `None` on depth overflow.
-fn walk_to_base_part(d: &Document, start: Ref) -> Option<(Option<Ref>, Vec<Ref>)> {
-    let mut chain = Vec::new();
-    let mut cur = start;
-    for _ in 0..MAX_CHAIN_DEPTH {
-        let Some(inst) = d.dom.get_by_ref(cur) else {
-            return Some((None, chain));
+enum ChainStop {
+    Part(Option<Ref>),
+    Cycle,
+}
+
+/// Ascends parent links from `origin`, collecting every `Attachment`/`Bone`
+/// encountered until a `BasePart` or the DOM root is reached.
+fn collect_chain(doc: &Document, origin: Ref) -> (ChainStop, Vec<Ref>) {
+    let mut nodes = Vec::new();
+    let mut cursor = origin;
+    let mut hops = 0usize;
+    while hops < CHAIN_HOP_LIMIT {
+        let Some(inst) = doc.dom.get_by_ref(cursor) else {
+            return (ChainStop::Part(None), nodes);
         };
         if doc::is_a(&inst.class, "Attachment") {
-            chain.push(cur);
-            cur = inst.parent();
+            nodes.push(cursor);
+            cursor = inst.parent();
         } else if doc::is_a(&inst.class, "BasePart") {
-            let owner = (inst.class != "Terrain").then_some(cur);
-            return Some((owner, chain));
+            let host = if inst.class == "Terrain" {
+                None
+            } else {
+                Some(cursor)
+            };
+            return (ChainStop::Part(host), nodes);
         } else {
-            cur = inst.parent();
+            cursor = inst.parent();
         }
+        hops += 1;
     }
-    None
+    (ChainStop::Cycle, nodes)
 }
 
-fn fold_chain(d: &Document, initial: Xform, chain: &[Ref], transformed: bool) -> Xform {
-    chain
-        .iter()
-        .rev()
-        .fold(initial, |acc, &node| compose(acc, local(d, node, transformed)))
+#[inline]
+fn apply_chain(doc: &Document, mut acc: Xform, nodes: &[Ref], transformed: bool) -> Xform {
+    for &id in nodes.iter().rev() {
+        acc = compose(acc, local(doc, id, transformed));
+    }
+    acc
 }
 
-/// World-space transform of `r`'s parent frame (owning `BasePart` plus any
+/// World-space transform of `r`'s parent frame (host `BasePart` plus any
 /// intervening `Attachment`/`Bone` ancestors).
 pub fn parent(d: &Document, r: Ref, transformed: bool) -> Option<Xform> {
-    let start = d.dom.get_by_ref(r)?.parent();
-    let (owner, chain) = walk_to_base_part(d, start)?;
-    let base = owner.map_or(IDENTITY_XFORM, |part| read_cframe(d, part, "CFrame"));
-    Some(fold_chain(d, base, &chain, transformed))
+    let first_parent = d.dom.get_by_ref(r)?.parent();
+    let (stop, chain) = collect_chain(d, first_parent);
+    let ChainStop::Part(host) = stop else {
+        return None;
+    };
+    let root_xf = match host {
+        Some(part_ref) => cframe_prop(d, part_ref, "CFrame"),
+        None => xform_identity(),
+    };
+    Some(apply_chain(d, root_xf, &chain, transformed))
 }
 
-/// World-space transform of Attachment/Bone `r`. Ancestor `Bone.Transform`
-/// values are always applied; `transformed` controls `r`'s own `Bone.Transform`.
+/// World-space transform of `Attachment`/`Bone` `r`.
+/// Ancestor `Bone.Transform` offsets are always applied; `transformed` toggles `r`'s own.
 pub fn world(d: &Document, r: Ref, transformed: bool) -> Option<Xform> {
     Some(compose(parent(d, r, true)?, local(d, r, transformed)))
 }
 
-/// Resolves the owning non-Terrain `BasePart` and the transform of `r` relative
-/// to that part.
+/// Finds the owning non-Terrain `BasePart` for `r` and returns `(part_ref, part_local_xform)`.
 pub fn in_part(d: &Document, r: Ref, transformed: bool) -> Option<(Ref, Xform)> {
-    let (owner, chain) = walk_to_base_part(d, r)?;
-    let part = owner?;
-    Some((part, fold_chain(d, IDENTITY_XFORM, &chain, transformed)))
+    let (stop, chain) = collect_chain(d, r);
+    let ChainStop::Part(Some(part_ref)) = stop else {
+        return None;
+    };
+    Some((part_ref, apply_chain(d, xform_identity(), &chain, transformed)))
 }
 
-/// Appends `r` and all ancestor `Attachment`/`Bone` refs up to the owning `BasePart`.
+/// Appends `r` and every ancestor `Attachment`/`Bone` up to the owning `BasePart` into `out`.
 pub fn bone_ancestors(d: &Document, r: Ref, out: &mut Vec<Ref>) {
-    let mut cur = r;
-    for _ in 0..MAX_CHAIN_DEPTH {
-        let Some(inst) = d.dom.get_by_ref(cur) else {
-            break;
+    let mut cursor = r;
+    for _ in 0..CHAIN_HOP_LIMIT {
+        let Some(inst) = d.dom.get_by_ref(cursor) else {
+            return;
         };
         if doc::is_a(&inst.class, "Attachment") {
-            out.push(cur);
-            cur = inst.parent();
+            out.push(cursor);
+            cursor = inst.parent();
         } else if doc::is_a(&inst.class, "BasePart") {
-            break;
+            return;
         } else {
-            cur = inst.parent();
+            cursor = inst.parent();
         }
     }
 }
 
-/// Returns `true` if `r` or any ancestor before the owning `BasePart` is a `Bone`.
+/// Returns `true` when `r` or any ancestor prior to its owning `BasePart` is a `Bone`.
 pub fn has_bone_in_chain(d: &Document, r: Ref) -> bool {
-    let mut cur = r;
-    for _ in 0..MAX_CHAIN_DEPTH {
-        let Some(inst) = d.dom.get_by_ref(cur) else {
+    let mut cursor = r;
+    for _ in 0..CHAIN_HOP_LIMIT {
+        let Some(inst) = d.dom.get_by_ref(cursor) else {
             return false;
         };
         if inst.class == "Bone" {
@@ -128,7 +151,7 @@ pub fn has_bone_in_chain(d: &Document, r: Ref) -> bool {
         if doc::is_a(&inst.class, "BasePart") {
             return false;
         }
-        cur = inst.parent();
+        cursor = inst.parent();
     }
     false
 }

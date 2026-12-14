@@ -155,18 +155,20 @@ impl Curve {
         let data = floats("KeyAttrDataFloat");
         let counts = ints("KeyAttrRefCount");
         let mut attrs = Vec::with_capacity(times.len());
-        for (j, count) in counts.iter().enumerate() {
-            if attrs.len() >= times.len() {
+        for (j, &count) in counts.iter().enumerate() {
+            let space_left = times.len().saturating_sub(attrs.len());
+            if space_left == 0 {
                 break;
             }
-            let f = flags.get(j).copied().unwrap_or(INTERP_LINEAR);
-            let rs = data.get(j * 4).copied().unwrap_or(0.0);
-            let nl = data.get(j * 4 + 1).copied().unwrap_or(0.0);
-            let remaining = times.len() - attrs.len();
-            let take = usize::try_from((*count).max(0)).unwrap_or(remaining).min(remaining);
-            for _ in 0..take {
-                attrs.push((f, rs, nl));
-            }
+            let flag = flags.get(j).copied().unwrap_or(INTERP_LINEAR);
+            let r_slope = data.get(j * 4).copied().unwrap_or(0.0);
+            let next_l_slope = data.get(j * 4 + 1).copied().unwrap_or(0.0);
+            let repeat = if count <= 0 {
+                0
+            } else {
+                usize::try_from(count).map_or(space_left, |n| n.min(space_left))
+            };
+            attrs.resize(attrs.len() + repeat, (flag, r_slope, next_l_slope));
         }
         // Files that leave the attribute runs out: linear keys.
         let last = attrs.last().copied().unwrap_or((INTERP_LINEAR, 0.0, 0.0));
@@ -271,16 +273,14 @@ impl Channel {
         v
     }
 
-    /// Like `at`, but falls back per-axis to `static_fallback[a]` when neither
-    /// a curve nor `d|X/Y/Z` is present (preserves partial TRS rest components).
-    fn at_with_fallback(&self, tick: i64, static_fallback: DVec3) -> DVec3 {
-        let mut v = static_fallback;
-        for a in 0..3 {
-            if let Some(x) = self.axes[a].as_ref().map(|k| k.at(tick)).or(self.defaults[a]) {
-                v[a] = x;
-            }
-        }
-        v
+    /// Samples each XYZ component at `tick`, falling back to `rest_vec` when
+    /// an axis has neither a curve nor a channel default.
+    fn sample_with_rest(&self, tick: i64, rest_vec: DVec3) -> DVec3 {
+        DVec3::new(
+            self.axes[0].as_ref().map(|c| c.at(tick)).or(self.defaults[0]).unwrap_or(rest_vec.x),
+            self.axes[1].as_ref().map(|c| c.at(tick)).or(self.defaults[1]).unwrap_or(rest_vec.y),
+            self.axes[2].as_ref().map(|c| c.at(tick)).or(self.defaults[2]).unwrap_or(rest_vec.z),
+        )
     }
 }
 
@@ -617,22 +617,7 @@ pub fn read(bytes: &[u8], r15: bool) -> Result<Clip, String> {
     // the start, their Times spread evenly over the range (measured: 7.5
     // fps over 1 s samples 0, 0.1333 .. 0.9333 s as Times 0, 1/7 .. 1;
     // 30 fps over 1.04 s samples k/30 as Times k × 1.04/31).
-    const MAX_FRAMES: i64 = 36_000;
-    let len = stop.saturating_sub(start).max(0);
-    let raw_n = ((len as f64 / KTIME as f64) / ((1.0 / fps) as f32 as f64)).round();
-    let n = if raw_n.is_finite() && raw_n > 0.0 {
-        (raw_n as i64).min(MAX_FRAMES)
-    } else {
-        0
-    };
-    let frames: Vec<(i64, f64)> = (0..=n)
-        .map(|k| {
-            // (in floats: k × length / n, as Studio's Times read)
-            let secs = (len as f64 / KTIME as f64) as f32;
-            let label = if n == 0 { 0.0 } else { (k as f32 * secs / n as f32) as f64 };
-            (start.saturating_add((k as f64 * KTIME as f64 / fps).round() as i64), label)
-        })
-        .collect();
+    let frames = build_sample_timeline(start, stop, fps);
 
     // Kept nodes, their kept parents and Pose names.
     let keep: Vec<bool> = models.iter().map(|m| !m.chans.is_empty() && if r15 { m.skeleton } else { m.attr }).collect();
@@ -720,10 +705,38 @@ pub fn read(bytes: &[u8], r15: bool) -> Result<Clip, String> {
     Ok(Clip { name: stack_name, times: frames.iter().map(|f| f.1).collect(), bones, lower_torso_height, file_root })
 }
 
-/// One bone in a skinned FBX animation (exact Roblox `Bone.Transform` deltas
-/// matching `fbx.rs`'s `Bone.CFrame` bind space: `UnitScaleFactor` applied,
-/// `PreRotation`/`PostRotation`/`RotationOrder` + static `Lcl Rotation`
-/// preserved, NO 180° Y conjugation on local deltas).
+/// Safety ceiling on sampled animation frames (20 minutes at 30 fps).
+const FRAME_COUNT_CAP: i64 = 36_000;
+
+/// Builds `(fbx_tick, seconds)` sample timestamps evenly across `[start, stop]`
+/// at `fps`, clamping frame count to prevent runaway allocations.
+fn build_sample_timeline(start: i64, stop: i64, fps: f64) -> Vec<(i64, f64)> {
+    let span_ticks = stop.saturating_sub(start).max(0);
+    let duration_secs = span_ticks as f64 / KTIME as f64;
+    let step_secs = (1.0 / fps) as f32 as f64;
+    let est_steps = (duration_secs / step_secs).round();
+    let count = if est_steps.is_finite() && est_steps > 0.0 {
+        (est_steps as i64).min(FRAME_COUNT_CAP)
+    } else {
+        0
+    };
+    let duration_f32 = duration_secs as f32;
+    let ticks_per_frame = KTIME as f64 / fps;
+    (0..=count)
+        .map(|idx| {
+            let t_sec = if count == 0 {
+                0.0
+            } else {
+                (idx as f32 * duration_f32 / count as f32) as f64
+            };
+            let tick = start.saturating_add((idx as f64 * ticks_per_frame).round() as i64);
+            (tick, t_sec)
+        })
+        .collect()
+}
+
+/// Animated bone track for skinned `Bone` rigs, storing rest-local CFrame and
+/// per-frame right-multiplied `Bone.Transform` deltas (`rest_local^-1 * anim_local`).
 #[derive(Debug, Clone)]
 pub struct SkinnedBone {
     pub name: String,
@@ -741,165 +754,38 @@ pub struct SkinnedClip {
     pub bones: Vec<SkinnedBone>,
 }
 
-/// Extracts an orthonormal right-handed rigid transform (rotation + translation)
-/// from a 4×4 affine matrix (handling non-uniform / armature scale cleanly).
-fn mat4_to_rigid_xf(m: DMat4) -> Xf {
-    let raw_pos = m.w_axis.truncate();
-    let pos = if raw_pos.is_finite() { raw_pos } else { DVec3::ZERO };
-    let x = m.x_axis.truncate().normalize_or_zero();
-    let y_raw = m.y_axis.truncate();
-    let y = (y_raw - x * y_raw.dot(x)).normalize_or_zero();
-    let rot = if x.length_squared() > 1e-6 && y.length_squared() > 1e-6 {
-        let z = x.cross(y);
-        let r = DMat3::from_cols(x, y, z);
-        if r.is_finite() { r } else { DMat3::IDENTITY }
+/// Projects a 4x4 affine transform onto a right-handed rigid transform (orthonormal
+/// rotation via Gram-Schmidt + translation), ignoring shear or non-uniform scale.
+fn extract_rigid_xf(mat: DMat4) -> Xf {
+    let tr = mat.w_axis.truncate();
+    let pos = if tr.is_finite() { tr } else { DVec3::ZERO };
+    let ux = mat.x_axis.truncate().normalize_or_zero();
+    let y_col = mat.y_axis.truncate();
+    let uy = (y_col - ux * y_col.dot(ux)).normalize_or_zero();
+    let rot = if ux.length_squared() > 1e-6 && uy.length_squared() > 1e-6 {
+        let uz = ux.cross(uy);
+        let basis = DMat3::from_cols(ux, uy, uz);
+        if basis.is_finite() { basis } else { DMat3::IDENTITY }
     } else {
         DMat3::IDENTITY
     };
     Xf { rot, pos }
 }
 
-impl Model {
-    fn blend_skinned(&self, kind: usize, tick: i64, layers: &[Layer], static_fallback: DVec3) -> Option<DVec3> {
-        let live = |c: &&Channel| c.kind == kind && !layers[c.layer].mute;
-        if !self.chans.iter().any(|c| live(&c)) {
-            return None;
-        }
-        let one = if kind == 2 { 1.0 } else { 0.0 };
-        let mut v = if layers[0].mute {
-            static_fallback
-        } else {
-            self.chans
-                .iter()
-                .find(|c| c.kind == kind && c.layer == 0)
-                .map(|c| c.at_with_fallback(tick, static_fallback))
-                .unwrap_or(static_fallback)
-        };
-        for c in self.chans.iter().filter(|c| live(c) && c.layer > 0) {
-            let ly = layers[c.layer];
-            let w = ly.weight;
-            let l = c.at(tick, one);
-            v = match (kind, ly.mode) {
-                (2, 1) => l.powf(w),
-                (2, 2) => v.powf(1.0 - w) * l.powf(w),
-                (2, _) if ly.scale_add => v + l * w,
-                (2, _) => v * l.powf(w),
-                (_, 1) => l * w,
-                (_, 2) => v * (1.0 - w) + l * w,
-                _ => v + l * w,
-            };
-        }
-        Some(v)
-    }
-
-    fn rotation_skinned(&self, tick: i64, layers: &[Layer], parity_order: i64, static_r: DVec3) -> DVec3 {
-        let live = |c: &&Channel| c.kind == 1 && !layers[c.layer].mute;
-        let mut e = if layers[0].mute {
-            static_r
-        } else {
-            self.chans
-                .iter()
-                .find(|c| c.kind == 1 && c.layer == 0)
-                .map(|c| c.at_with_fallback(tick, static_r))
-                .unwrap_or(static_r)
-        };
-        let sign = if matches!(parity_order, 1 | 3 | 5) { -1.0 } else { 1.0 };
-        for c in self.chans.iter().filter(|c| live(c) && c.layer > 0) {
-            let ly = layers[c.layer];
-            let l = c.at(tick, 0.0);
-            if ly.by_channel {
-                e = match ly.mode {
-                    1 => l * ly.weight,
-                    2 => e * (1.0 - ly.weight) + l * ly.weight,
-                    _ => e + l * ly.weight,
-                };
-                continue;
-            }
-            let (x, lm) = (rot_xyz(e * sign), rot_xyz(l * sign));
-            let m = match ly.mode {
-                1 => lm,
-                2 => slerp(x, lm, ly.weight),
-                _ => x * slerp(DMat3::IDENTITY, lm, ly.weight),
-            };
-            e = euler_xyz(m) * sign;
-        }
-        e
-    }
-
-    /// Full FBX local 4×4 transform matching `fbx::local_matrix`, with animated
-    /// channels evaluated at `tick` (or static rest pose when `tick` is `None`).
-    fn local_mat4_skinned(&self, tick: Option<i64>, layers: &[Layer]) -> DMat4 {
-        let static_t = self.vec("Lcl Translation", DVec3::ZERO);
-        let static_r = self.vec("Lcl Rotation", DVec3::ZERO);
-        let static_s = self.vec("Lcl Scaling", DVec3::ONE);
-        let order = if self.active() { self.order() } else { 0 };
-        let (t, r, s) = match tick {
-            None => (static_t, static_r, static_s),
-            Some(tk) => {
-                let has_r = self.chans.iter().any(|c| c.kind == 1 && !layers[c.layer].mute);
-                (
-                    self.blend_skinned(0, tk, layers, static_t).unwrap_or(static_t),
-                    if has_r {
-                        self.rotation_skinned(tk, layers, order, static_r)
-                    } else {
-                        static_r
-                    },
-                    self.blend_skinned(2, tk, layers, static_s).unwrap_or(static_s),
-                )
-            }
-        };
-        let pre = self.vec("PreRotation", DVec3::ZERO);
-        let post = self.vec("PostRotation", DVec3::ZERO);
-        let roff = self.vec("RotationOffset", DVec3::ZERO);
-        let rpiv = self.vec("RotationPivot", DVec3::ZERO);
-        let soff = self.vec("ScalingOffset", DVec3::ZERO);
-        let spiv = self.vec("ScalingPivot", DVec3::ZERO);
-        DMat4::from_translation(t)
-            * DMat4::from_translation(roff)
-            * DMat4::from_translation(rpiv)
-            * fbx::euler_ordered(pre, 0)
-            * fbx::euler_ordered(r, order)
-            * fbx::euler_ordered(post, 0).inverse()
-            * DMat4::from_translation(-rpiv)
-            * DMat4::from_translation(soff)
-            * DMat4::from_translation(spiv)
-            * DMat4::from_scale(s)
-            * DMat4::from_translation(-spiv)
-    }
-}
-
-/// Reads an FBX animation specifically for skinned `Bone` rigs (matching
-/// `fbx.rs`'s `Bone.CFrame` bind space: `UnitScaleFactor` cm→studs, `UpAxis`,
-/// `PreRotation`/`PostRotation`/`RotationOrder`, static `Lcl Rotation`,
-/// `Cluster.TransformLink` bind pose, full ancestor scale propagation, and
-/// exact right-multiplied `Bone.Transform = rest_local⁻¹ * anim_local` without
-/// legacy R15 180° Y conjugation).
-pub fn read_skinned_bones(bytes: &[u8]) -> Result<SkinnedClip, String> {
-    let fail = || IMPORT_FAILED.to_string();
-    let (_, top) = fbx::parse(bytes).map_err(|_| fail())?;
-    let find = |name: &str| top.iter().find(|n| n.name == name);
-    let objects = find("Objects").ok_or_else(fail)?;
-    if find("Definitions").is_none() {
-        return Err(fail());
-    }
-    let gs = find("GlobalSettings").map(|g| g.props70()).unwrap_or_default();
+/// Converts FBX global coordinate convention (`UnitScaleFactor`, `UpAxis`, `UpAxisSign`)
+/// into Roblox's Y-up stud coordinate frame.
+fn global_settings_to_roblox(gs: &HashMap<String, Vec<Prop>>) -> (f64, DMat4) {
     let fps = frame_rate(
         gs.get("TimeMode").and_then(|v| v.first()?.as_i64()).unwrap_or(0),
         gs.get("CustomFrameRate").and_then(|v| v.first()?.as_f64()).unwrap_or(0.0),
     );
-    let unit = gs
+    let cm_scale = gs
         .get("UnitScaleFactor")
         .and_then(|v| v.first()?.as_f64())
         .unwrap_or(1.0);
-    let up_axis = gs
-        .get("UpAxis")
-        .and_then(|v| v.first()?.as_i64())
-        .unwrap_or(1);
-    let up_sign = gs
-        .get("UpAxisSign")
-        .and_then(|v| v.first()?.as_i64())
-        .unwrap_or(1);
-    let up_fix = match (up_axis, up_sign) {
+    let up_axis = gs.get("UpAxis").and_then(|v| v.first()?.as_i64()).unwrap_or(1);
+    let up_sign = gs.get("UpAxisSign").and_then(|v| v.first()?.as_i64()).unwrap_or(1);
+    let align_up = match (up_axis, up_sign) {
         (2, s) if s >= 0 => DMat4::from_rotation_x(-std::f64::consts::FRAC_PI_2),
         (2, _) => DMat4::from_rotation_x(std::f64::consts::FRAC_PI_2),
         (0, s) if s >= 0 => DMat4::from_rotation_z(std::f64::consts::FRAC_PI_2),
@@ -908,307 +794,410 @@ pub fn read_skinned_bones(bytes: &[u8]) -> Result<SkinnedClip, String> {
         _ => DMat4::IDENTITY,
     };
     let to_roblox = DMat4::from_rotation_y(std::f64::consts::PI)
-        * up_fix
-        * DMat4::from_scale(DVec3::splat(unit / 100.0));
+        * align_up
+        * DMat4::from_scale(DVec3::splat(cm_scale / 100.0));
+    (fps, to_roblox)
+}
 
-    let mut by_id: HashMap<i64, &Node> = HashMap::new();
-    for o in &objects.kids {
-        if let Some(id) = o.props.first().and_then(|p| p.as_i64()) {
-            by_id.insert(id, o);
+impl Model {
+    fn eval_trs_channel(&self, kind: usize, tick: i64, layers: &[Layer], rest: DVec3) -> Option<DVec3> {
+        let is_active = |c: &Channel| c.kind == kind && !layers[c.layer].mute;
+        if !self.chans.iter().any(is_active) {
+            return None;
+        }
+        let identity_val = if kind == 2 { 1.0 } else { 0.0 };
+        let mut acc = if layers[0].mute {
+            rest
+        } else {
+            self.chans
+                .iter()
+                .find(|c| c.kind == kind && c.layer == 0)
+                .map(|c| c.sample_with_rest(tick, rest))
+                .unwrap_or(rest)
+        };
+        for chan in self.chans.iter().filter(|c| is_active(c) && c.layer > 0) {
+            let layer = layers[chan.layer];
+            let w = layer.weight;
+            let sample = chan.at(tick, identity_val);
+            acc = match (kind, layer.mode) {
+                (2, 1) => sample.powf(w),
+                (2, 2) => acc.powf(1.0 - w) * sample.powf(w),
+                (2, _) if layer.scale_add => acc + sample * w,
+                (2, _) => acc * sample.powf(w),
+                (_, 1) => sample * w,
+                (_, 2) => acc * (1.0 - w) + sample * w,
+                _ => acc + sample * w,
+            };
+        }
+        Some(acc)
+    }
+
+    fn eval_rotation_channel(&self, tick: i64, layers: &[Layer], rot_order: i64, rest_deg: DVec3) -> DVec3 {
+        let mut cur = if layers[0].mute {
+            rest_deg
+        } else {
+            self.chans
+                .iter()
+                .find(|c| c.kind == 1 && c.layer == 0)
+                .map(|c| c.sample_with_rest(tick, rest_deg))
+                .unwrap_or(rest_deg)
+        };
+        let handedness = if matches!(rot_order, 1 | 3 | 5) { -1.0 } else { 1.0 };
+        for chan in self.chans.iter().filter(|c| c.kind == 1 && c.layer > 0 && !layers[c.layer].mute) {
+            let layer = layers[chan.layer];
+            let sample = chan.at(tick, 0.0);
+            if layer.by_channel {
+                cur = match layer.mode {
+                    1 => sample * layer.weight,
+                    2 => cur * (1.0 - layer.weight) + sample * layer.weight,
+                    _ => cur + sample * layer.weight,
+                };
+            } else {
+                let base_m = rot_xyz(cur * handedness);
+                let add_m = rot_xyz(sample * handedness);
+                let blended = match layer.mode {
+                    1 => add_m,
+                    2 => slerp(base_m, add_m, layer.weight),
+                    _ => base_m * slerp(DMat3::IDENTITY, add_m, layer.weight),
+                };
+                cur = euler_xyz(blended) * handedness;
+            }
+        }
+        cur
+    }
+
+    /// Evaluates the full FBX local affine matrix at `tick` (or static rest pose
+    /// when `tick` is `None`), preserving pivots, pre/post rotations, and order.
+    fn eval_local_mat4(&self, tick: Option<i64>, layers: &[Layer]) -> DMat4 {
+        let rest_t = self.vec("Lcl Translation", DVec3::ZERO);
+        let rest_r = self.vec("Lcl Rotation", DVec3::ZERO);
+        let rest_s = self.vec("Lcl Scaling", DVec3::ONE);
+        let rot_order = if self.active() { self.order() } else { 0 };
+        let (tr, rot, scl) = match tick {
+            None => (rest_t, rest_r, rest_s),
+            Some(tk) => {
+                let anim_rot = self.chans.iter().any(|c| c.kind == 1 && !layers[c.layer].mute);
+                (
+                    self.eval_trs_channel(0, tk, layers, rest_t).unwrap_or(rest_t),
+                    if anim_rot {
+                        self.eval_rotation_channel(tk, layers, rot_order, rest_r)
+                    } else {
+                        rest_r
+                    },
+                    self.eval_trs_channel(2, tk, layers, rest_s).unwrap_or(rest_s),
+                )
+            }
+        };
+        let pre = self.vec("PreRotation", DVec3::ZERO);
+        let post = self.vec("PostRotation", DVec3::ZERO);
+        let r_off = self.vec("RotationOffset", DVec3::ZERO);
+        let r_piv = self.vec("RotationPivot", DVec3::ZERO);
+        let s_off = self.vec("ScalingOffset", DVec3::ZERO);
+        let s_piv = self.vec("ScalingPivot", DVec3::ZERO);
+        DMat4::from_translation(tr)
+            * DMat4::from_translation(r_off)
+            * DMat4::from_translation(r_piv)
+            * fbx::euler_ordered(pre, 0)
+            * fbx::euler_ordered(rot, rot_order)
+            * fbx::euler_ordered(post, 0).inverse()
+            * DMat4::from_translation(-r_piv)
+            * DMat4::from_translation(s_off)
+            * DMat4::from_translation(s_piv)
+            * DMat4::from_scale(scl)
+            * DMat4::from_translation(-s_piv)
+    }
+}
+
+/// Topologically orders `selected` model indices so ancestors precede descendants,
+/// with cycle protection via 3-state DFS marking.
+fn sort_bones_topologically(models: &[Model], selected: &[bool]) -> Vec<usize> {
+    fn dfs(idx: usize, models: &[Model], selected: &[bool], state: &mut [u8], order: &mut Vec<usize>) {
+        if state[idx] != 0 {
+            return;
+        }
+        state[idx] = 1;
+        if let Some(parent) = models[idx].parent {
+            if state[parent] == 0 {
+                dfs(parent, models, selected, state, order);
+            }
+        }
+        state[idx] = 2;
+        if selected[idx] {
+            order.push(idx);
         }
     }
-    let mut links: Vec<(i64, i64, Option<String>)> = Vec::new();
-    if let Some(c) = find("Connections") {
-        for l in c.children("C") {
-            let (Some(a), Some(b)) = (
-                l.props.get(1).and_then(|p| p.as_i64()),
-                l.props.get(2).and_then(|p| p.as_i64()),
+    let mut state = vec![0u8; models.len()];
+    let mut order = Vec::new();
+    for idx in 0..models.len() {
+        if selected[idx] {
+            dfs(idx, models, selected, &mut state, &mut order);
+        }
+    }
+    order
+}
+
+/// Extracts a skinned-bone animation clip from an FBX document, computing
+/// `Bone.CFrame` rest poses and `Bone.Transform` local deltas in Roblox stud space.
+pub fn read_skinned_bones(bytes: &[u8]) -> Result<SkinnedClip, String> {
+    let err = || IMPORT_FAILED.to_string();
+    let (_, roots) = fbx::parse(bytes).map_err(|_| err())?;
+    let section = |tag: &str| roots.iter().find(|n| n.name == tag);
+    let objects = section("Objects").ok_or_else(err)?;
+    if section("Definitions").is_none() {
+        return Err(err());
+    }
+
+    let gs = section("GlobalSettings").map(|g| g.props70()).unwrap_or_default();
+    let (fps, to_roblox) = global_settings_to_roblox(&gs);
+
+    let mut nodes_by_id: HashMap<i64, &Node> = HashMap::new();
+    for obj in &objects.kids {
+        if let Some(id) = obj.props.first().and_then(|p| p.as_i64()) {
+            nodes_by_id.insert(id, obj);
+        }
+    }
+    let mut edges: Vec<(i64, i64, Option<String>)> = Vec::new();
+    if let Some(conn) = section("Connections") {
+        for c in conn.children("C") {
+            let (Some(src), Some(dst)) = (
+                c.props.get(1).and_then(|p| p.as_i64()),
+                c.props.get(2).and_then(|p| p.as_i64()),
             ) else {
                 continue;
             };
-            let prop = l
+            let attr = c
                 .props
                 .get(3)
                 .and_then(|p| p.as_str())
-                .map(|s| String::from_utf8_lossy(s).into_owned());
-            links.push((a, b, prop));
+                .map(|b| String::from_utf8_lossy(b).into_owned());
+            edges.push((src, dst, attr));
         }
     }
-    let class = |id: i64| by_id.get(&id).map(|n| n.name.as_str()).unwrap_or("");
+    let node_kind = |id: i64| nodes_by_id.get(&id).map(|n| n.name.as_str()).unwrap_or("");
 
-    let stack = objects.kids.iter().find(|n| n.name == "AnimationStack").ok_or_else(fail)?;
-    let stack_id = stack.props.first().and_then(|p| p.as_i64()).ok_or_else(fail)?;
-    let stack_name = obj_name(stack);
-    let layers: Vec<i64> = links
+    let stack = objects.kids.iter().find(|n| n.name == "AnimationStack").ok_or_else(err)?;
+    let stack_id = stack.props.first().and_then(|p| p.as_i64()).ok_or_else(err)?;
+    let clip_name = obj_name(stack);
+    let layer_ids: Vec<i64> = edges
         .iter()
-        .filter(|(a, b, p)| *b == stack_id && p.is_none() && class(*a) == "AnimationLayer")
-        .map(|l| l.0)
+        .filter(|(s, d, p)| *d == stack_id && p.is_none() && node_kind(*s) == "AnimationLayer")
+        .map(|(s, _, _)| *s)
         .collect();
-    let mut blend: Vec<Layer> = layers
+    let mut layers: Vec<Layer> = layer_ids
         .iter()
-        .map(|id| Layer::read(by_id.get(id).copied()))
+        .map(|id| Layer::read(nodes_by_id.get(id).copied()))
         .collect();
-    if blend.is_empty() {
-        blend.push(Layer::read(None));
+    if layers.is_empty() {
+        layers.push(Layer::read(None));
     }
 
-    let model_nodes: Vec<&Node> = objects.kids.iter().filter(|n| n.name == "Model").collect();
-    let model_ids: Vec<i64> = model_nodes
-        .iter()
-        .map(|n| n.props.first().and_then(|p| p.as_i64()).unwrap_or(0))
-        .collect();
-    let index: HashMap<i64, usize> = model_ids
-        .iter()
-        .enumerate()
-        .map(|(i, &id)| (id, i))
-        .collect();
-    let mut models: Vec<Model> = model_nodes
-        .iter()
-        .map(|n| Model {
-            name: obj_name(n),
-            props: n.props70(),
+    let mut id_to_model: HashMap<i64, usize> = HashMap::new();
+    let mut models: Vec<Model> = Vec::new();
+    for node in objects.kids.iter().filter(|n| n.name == "Model") {
+        let id = node.props.first().and_then(|p| p.as_i64()).unwrap_or(0);
+        id_to_model.insert(id, models.len());
+        models.push(Model {
+            name: obj_name(node),
+            props: node.props70(),
             parent: None,
             attr: false,
             skeleton: false,
             chans: Vec::new(),
-        })
-        .collect();
-    for (a, b, p) in &links {
-        let (Some(&ai), None) = (index.get(a), p) else {
-            continue;
-        };
-        if let Some(&bi) = index.get(b) {
-            models[ai].parent = Some(bi);
+        });
+    }
+    for (src, dst, attr) in &edges {
+        if attr.is_none() {
+            if let (Some(&child_i), Some(&parent_i)) = (id_to_model.get(src), id_to_model.get(dst)) {
+                models[child_i].parent = Some(parent_i);
+            }
         }
     }
 
-    // Extract Cluster.TransformLink bind poses if the FBX file includes skinning clusters.
-    let mut bone_link_xform: HashMap<usize, DMat4> = HashMap::new();
-    for (a, b, p) in &links {
-        if p.is_some() || class(*b) != "Deformer" {
+    // Collect bind-pose world matrices from Cluster.TransformLink if present.
+    let mut cluster_bind: HashMap<usize, DMat4> = HashMap::new();
+    for (src, dst, attr) in &edges {
+        if attr.is_some() || node_kind(*dst) != "Deformer" {
             continue;
         }
-        let Some(&mi) = index.get(a) else { continue };
-        let Some(cl_node) = by_id.get(b) else { continue };
-        let subtype = cl_node
+        let Some(&model_i) = id_to_model.get(src) else { continue };
+        let Some(deformer) = nodes_by_id.get(dst) else { continue };
+        let is_cluster = deformer
             .props
             .get(2)
             .and_then(|p| p.as_str())
-            .map(|s| String::from_utf8_lossy(s))
-            .unwrap_or_default();
-        if subtype != "Cluster" {
+            .is_some_and(|s| s == b"Cluster");
+        if !is_cluster {
             continue;
         }
-        if let Some(tl_node) = cl_node.child("TransformLink") {
-            let vals: Vec<f64> = match tl_node.props.first() {
-                Some(Prop::Floats(v)) => v.clone(),
-                _ => Vec::new(),
-            };
-            if vals.len() == 16 {
-                let mut arr = [0.0f64; 16];
-                arr.copy_from_slice(&vals);
+        if let Some(Prop::Floats(vals)) = deformer.child("TransformLink").and_then(|n| n.props.first()) {
+            if let Ok(arr) = <[f64; 16]>::try_from(vals.as_slice()) {
                 let m = DMat4::from_cols_array(&arr);
                 if m.is_finite() {
-                    bone_link_xform.entry(mi).or_insert(m);
+                    cluster_bind.entry(model_i).or_insert(m);
                 }
             }
         }
     }
 
-    for (li, layer) in layers.iter().enumerate() {
-        for (cn, l, _) in &links {
-            if l != layer || class(*cn) != "AnimationCurveNode" {
+    // Wire AnimationCurveNode -> Model property channels per layer.
+    for (layer_idx, &layer_id) in layer_ids.iter().enumerate() {
+        for (cn_id, dst_id, _) in &edges {
+            if *dst_id != layer_id || node_kind(*cn_id) != "AnimationCurveNode" {
                 continue;
             }
-            for (c2, m, prop) in &links {
-                let (true, Some(prop), Some(&mi)) = (c2 == cn, prop.as_deref(), index.get(m)) else {
+            for (src_id, model_id, prop_name) in &edges {
+                let (true, Some(prop_name), Some(&model_i)) =
+                    (src_id == cn_id, prop_name.as_deref(), id_to_model.get(model_id))
+                else {
                     continue;
                 };
-                let kind = match prop {
+                let kind = match prop_name {
                     "Lcl Translation" => 0,
                     "Lcl Rotation" => 1,
                     "Lcl Scaling" => 2,
                     _ => continue,
                 };
-                let cnp = by_id[cn].props70();
-                let d = |k: &str| cnp.get(k).and_then(|v| v.first()?.as_f64());
-                let mut ch = Channel {
-                    layer: li,
+                let cnp = nodes_by_id[cn_id].props70();
+                let def_val = |k: &str| cnp.get(k).and_then(|v| v.first()?.as_f64());
+                let mut channel = Channel {
+                    layer: layer_idx,
                     kind,
-                    defaults: [d("d|X"), d("d|Y"), d("d|Z")],
+                    defaults: [def_val("d|X"), def_val("d|Y"), def_val("d|Z")],
                     axes: [None, None, None],
                 };
-                for (c3, n3, pa) in &links {
-                    if n3 != cn || class(*c3) != "AnimationCurve" {
+                for (curve_id, target_cn, axis_name) in &edges {
+                    if target_cn != cn_id || node_kind(*curve_id) != "AnimationCurve" {
                         continue;
                     }
-                    let axis = match pa.as_deref() {
+                    let axis = match axis_name.as_deref() {
                         Some("d|X") => 0,
                         Some("d|Y") => 1,
                         Some("d|Z") => 2,
                         _ => continue,
                     };
-                    ch.axes[axis] = Curve::read(by_id[c3]);
+                    channel.axes[axis] = Curve::read(nodes_by_id[curve_id]);
                 }
-                if ch.axes.iter().any(Option::is_some) {
-                    models[mi].chans.push(ch);
+                if channel.axes.iter().any(Option::is_some) {
+                    models[model_i].chans.push(channel);
                 }
             }
         }
     }
 
-    let take = find("Takes").and_then(|t| {
-        t.children("Take")
-            .find(|k| k.props.first().and_then(|p| p.as_str()).is_some_and(|s| s == stack_name.as_bytes()))
-    });
-    let take_range = take.and_then(|k| {
-        let lt = k.child("LocalTime")?;
-        Some((lt.props.first()?.as_i64()?, lt.props.get(1)?.as_i64()?))
-    });
-    let sp = stack.props70();
-    let (start, stop) = match take_range {
-        Some(r) => r,
+    // Determine clip time range from Takes, Stack properties, or keyframe bounds.
+    let take_bounds = section("Takes")
+        .and_then(|takes| {
+            takes.children("Take").find(|t| {
+                t.props
+                    .first()
+                    .and_then(|p| p.as_str())
+                    .is_some_and(|s| s == clip_name.as_bytes())
+            })
+        })
+        .and_then(|t| {
+            let lt = t.child("LocalTime")?;
+            Some((lt.props.first()?.as_i64()?, lt.props.get(1)?.as_i64()?))
+        });
+    let stack_props = stack.props70();
+    let (start_tick, stop_tick) = match take_bounds {
+        Some(range) => range,
         None => {
-            let times = models
+            let (min_t, max_t) = models
                 .iter()
                 .flat_map(|m| &m.chans)
                 .flat_map(|c| c.axes.iter().flatten())
-                .flat_map(|c| c.times.iter().copied());
-            let (lo, hi) = times.fold((i64::MAX, i64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
-            let start = ktime(&sp, "LocalStart").unwrap_or(if lo == i64::MAX { 0 } else { lo });
-            (start, ktime(&sp, "LocalStop").unwrap_or(hi.max(start)))
+                .flat_map(|c| c.times.iter().copied())
+                .fold((i64::MAX, i64::MIN), |(lo, hi), t| (lo.min(t), hi.max(t)));
+            let lo = ktime(&stack_props, "LocalStart").unwrap_or(if min_t == i64::MAX { 0 } else { min_t });
+            let hi = ktime(&stack_props, "LocalStop").unwrap_or(max_t.max(lo));
+            (lo, hi)
         }
     };
+    let timeline = build_sample_timeline(start_tick, stop_tick, fps);
 
-    const MAX_FRAMES: i64 = 36_000;
-    let len = stop.saturating_sub(start).max(0);
-    let raw_n = ((len as f64 / KTIME as f64) / ((1.0 / fps) as f32 as f64)).round();
-    let n = if raw_n.is_finite() && raw_n > 0.0 {
-        (raw_n as i64).min(MAX_FRAMES)
-    } else {
-        0
-    };
-    let frames: Vec<(i64, f64)> = (0..=n)
-        .map(|k| {
-            let secs = (len as f64 / KTIME as f64) as f32;
-            let label = if n == 0 {
-                0.0
-            } else {
-                (k as f32 * secs / n as f32) as f64
-            };
-            (start.saturating_add((k as f64 * KTIME as f64 / fps).round() as i64), label)
-        })
-        .collect();
-
-    // Keep every animated Model node (including LimbNode, Null bones, Root, etc.).
-    let keep: Vec<bool> = models.iter().map(|m| !m.chans.is_empty()).collect();
-    let raw_kept: Vec<usize> = (0..models.len()).filter(|&i| keep[i]).collect();
-    if raw_kept.is_empty() {
-        return Err(fail());
+    let animated: Vec<bool> = models.iter().map(|m| !m.chans.is_empty()).collect();
+    let ordered = sort_bones_topologically(&models, &animated);
+    if ordered.is_empty() {
+        return Err(err());
     }
 
-    // Topologically sort kept bones (parents before children) with cycle protection.
-    let mut visited = vec![0u8; models.len()];
-    let mut kept: Vec<usize> = Vec::with_capacity(raw_kept.len());
-    fn topo_fbx(i: usize, models: &[Model], keep: &[bool], visited: &mut [u8], out: &mut Vec<usize>) {
-        if visited[i] != 0 {
-            return;
-        }
-        visited[i] = 1;
-        if let Some(p) = models[i].parent {
-            if visited[p] == 0 {
-                topo_fbx(p, models, keep, visited, out);
-            }
-        }
-        visited[i] = 2;
-        if keep[i] {
-            out.push(i);
-        }
-    }
-    for &i in &raw_kept {
-        topo_fbx(i, &models, &keep, &mut visited, &mut kept);
-    }
+    let model_to_bone: HashMap<usize, usize> =
+        ordered.iter().enumerate().map(|(bone_i, &model_i)| (model_i, bone_i)).collect();
 
-    let slot: HashMap<usize, usize> = kept.iter().enumerate().map(|(k, &i)| (i, k)).collect();
-    let kept_parent = |mut i: usize| -> Option<usize> {
-        let mut guard = 0;
-        while let Some(p) = models[i].parent {
-            if let Some(&pk) = slot.get(&p) {
-                return Some(pk);
+    let nearest_kept_parent = |mut cur: usize| -> Option<usize> {
+        for _ in 0..4096 {
+            let p = models[cur].parent?;
+            if let Some(&bone_i) = model_to_bone.get(&p) {
+                return Some(bone_i);
             }
-            i = p;
-            guard += 1;
-            if guard > 4096 {
-                break;
-            }
+            cur = p;
         }
         None
     };
 
-    let world_fbx = |i: usize, tick: Option<i64>| -> DMat4 {
-        let mut chain = vec![i];
-        let mut c = i;
-        while let Some(p) = models[c].parent {
-            if chain.len() > 4096 {
+    let eval_world = |model_i: usize, tick: Option<i64>| -> DMat4 {
+        let mut chain = vec![model_i];
+        let mut cur = model_i;
+        while let Some(p) = models[cur].parent {
+            if chain.len() >= 4096 {
                 break;
             }
             chain.push(p);
-            c = p;
+            cur = p;
         }
-        let mut acc = DMat4::IDENTITY;
-        for &m in chain.iter().rev() {
-            acc *= models[m].local_mat4_skinned(tick, &blend);
-        }
-        acc
+        chain
+            .iter()
+            .rev()
+            .fold(DMat4::IDENTITY, |acc, &idx| acc * models[idx].eval_local_mat4(tick, &layers))
     };
 
-    let rest_world: Vec<Xf> = kept
+    let rest_world: Vec<Xf> = ordered
         .iter()
-        .map(|&i| {
-            let bind_m = bone_link_xform
-                .get(&i)
+        .map(|&m_idx| {
+            let bind_mat = cluster_bind
+                .get(&m_idx)
                 .copied()
-                .unwrap_or_else(|| world_fbx(i, None));
-            mat4_to_rigid_xf(to_roblox * bind_m)
+                .unwrap_or_else(|| eval_world(m_idx, None));
+            extract_rigid_xf(to_roblox * bind_mat)
         })
         .collect();
 
-    let mut bones: Vec<SkinnedBone> = kept
+    let mut bones: Vec<SkinnedBone> = ordered
         .iter()
         .enumerate()
-        .map(|(k, &i)| {
-            let parent = kept_parent(i).filter(|&pk| pk < k);
+        .map(|(bone_i, &m_idx)| {
+            let parent = nearest_kept_parent(m_idx).filter(|&p| p < bone_i);
             let rest_local = match parent {
-                Some(p) => rest_world[p].inverse().mul(rest_world[k]),
-                None => rest_world[k],
+                Some(p) => rest_world[p].inverse().mul(rest_world[bone_i]),
+                None => rest_world[bone_i],
             };
             SkinnedBone {
-                name: models[i].name.clone(),
+                name: models[m_idx].name.clone(),
                 parent,
                 rest_local,
-                poses: Vec::with_capacity(frames.len()),
+                poses: Vec::with_capacity(timeline.len()),
             }
         })
         .collect();
 
-    for &(tick, _) in &frames {
-        let anim_world: Vec<Xf> = kept
+    for &(tick, _) in &timeline {
+        let frame_world: Vec<Xf> = ordered
             .iter()
-            .map(|&i| mat4_to_rigid_xf(to_roblox * world_fbx(i, Some(tick))))
+            .map(|&m_idx| extract_rigid_xf(to_roblox * eval_world(m_idx, Some(tick))))
             .collect();
-        for k in 0..kept.len() {
-            let anim_local = match bones[k].parent {
-                Some(p) => anim_world[p].inverse().mul(anim_world[k]),
-                None => anim_world[k],
+        for bone_i in 0..ordered.len() {
+            let anim_local = match bones[bone_i].parent {
+                Some(p) => frame_world[p].inverse().mul(frame_world[bone_i]),
+                None => frame_world[bone_i],
             };
-            let pose = bones[k].rest_local.inverse().mul(anim_local);
-            bones[k].poses.push(pose);
+            let delta = bones[bone_i].rest_local.inverse().mul(anim_local);
+            bones[bone_i].poses.push(delta);
         }
     }
 
     Ok(SkinnedClip {
-        name: stack_name,
-        times: frames.iter().map(|f| f.1).collect(),
+        name: clip_name,
+        times: timeline.iter().map(|&(_, t)| t).collect(),
         bones,
     })
 }
@@ -1405,10 +1394,10 @@ mod tests {
             chans: vec![rot_chan],
         };
         let layers = [Layer { weight: 1.0, mode: 0, by_channel: false, scale_add: false, mute: false }];
-        let rest_m = model.local_mat4_skinned(None, &layers);
-        let anim_m = model.local_mat4_skinned(Some(KTIME), &layers);
-        let rest_xf = mat4_to_rigid_xf(rest_m);
-        let anim_xf = mat4_to_rigid_xf(anim_m);
+        let rest_m = model.eval_local_mat4(None, &layers);
+        let anim_m = model.eval_local_mat4(Some(KTIME), &layers);
+        let rest_xf = extract_rigid_xf(rest_m);
+        let anim_xf = extract_rigid_xf(anim_m);
         let delta = rest_xf.inverse().mul(anim_xf);
 
         // Expected animated rotation: Pre(90,0,0) * EulerZYX(10, 65, 30).

@@ -149,14 +149,17 @@ pub fn plan(src: &StudioInstall, user_id: u64) -> Vec<Item> {
 /// Copies the plan into the store. Files already there are left alone.
 pub fn run(store: &mut Store, items: &[Item]) -> Report {
     let mut r = Report::default();
-    let copy = |from: &Path, to: &Path| -> Result<bool, String> {
-        if std::fs::metadata(to).map(|m| m.is_file() && m.len() > 0).unwrap_or(false) {
+    let copy_if_missing = |src: &Path, dst: &Path| -> Result<bool, String> {
+        let already_populated = std::fs::metadata(dst)
+            .is_ok_and(|meta| meta.is_file() && meta.len() > 0);
+        if already_populated {
             return Ok(false);
         }
-        let bytes = std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
-        super::atomic_write(to, &bytes).map_err(|e| format!("{}: {e}", to.display()))?;
+        let payload = std::fs::read(src).map_err(|e| format!("{}: {e}", src.display()))?;
+        super::atomic_write(dst, &payload).map_err(|e| format!("{}: {e}", dst.display()))?;
         Ok(true)
     };
+    let copy = copy_if_missing;
     for it in items {
         match it {
             Item::Local { from, rel } => {

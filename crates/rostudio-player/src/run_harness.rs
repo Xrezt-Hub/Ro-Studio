@@ -189,8 +189,6 @@ impl RunHarness {
         serde_json::json!({
             "ended": reason,
             "exit_code": code,
-            // (what the run is in as it ends: a Play the Stop button ended
-            // reads "edit")
             "state": if game.is_playing() { "play" } else { "edit" },
             "no_ui": self.no_ui,
             "end_test_value": value,
@@ -320,36 +318,47 @@ impl RunHarness {
                 return Some("seconds");
             }
         }
-        // Timed Luau (`--luau`), once Play runs.
-        let t = self.now()?;
+        // Execute scheduled --luau snippets once play mode is active.
+        let now_s = self.now()?;
         if game.is_playing() {
-            let due: Vec<(bool, bool, String)> = self.input
-                .actions
-                .iter()
-                .filter_map(|(at, a)| match a {
-                    HarnessAction::Luau(server, code) if *at <= t => Some((*server, false, code.clone())),
-                    HarnessAction::LuauCore(code) if *at <= t => Some((false, true, code.clone())),
-                    _ => None,
-                })
-                .collect();
-            if !due.is_empty() {
-                self.input
-                    .actions
-                    .retain(|(at, a)| !(matches!(a, HarnessAction::Luau(..) | HarnessAction::LuauCore(..)) && *at <= t));
-                for (server, core, code) in due {
-                    let side = if server {
-                        rostudio_engine::runtime::Side::Server
-                    } else {
-                        rostudio_engine::runtime::Side::Client
-                    };
-                    let err = if core {
-                        game.run_luau_as(side, &code, rostudio_engine::runtime::security::CORE)
-                    } else {
-                        game.run_luau(side, &code)
-                    };
-                    if let Some(e) = err {
-                        game.error(format!("--luau: {e}"));
+            enum PendingLuau {
+                Standard(rostudio_engine::runtime::Side, String),
+                CoreClient(String),
+            }
+            let mut ready = Vec::new();
+            let mut idx = 0;
+            while idx < self.input.actions.len() {
+                let is_due = self.input.actions[idx].0 <= now_s
+                    && matches!(self.input.actions[idx].1, HarnessAction::Luau(..) | HarnessAction::LuauCore(..));
+                if is_due {
+                    let (_, action) = self.input.actions.remove(idx);
+                    match action {
+                        HarnessAction::Luau(on_server, src) => {
+                            let target = if on_server {
+                                rostudio_engine::runtime::Side::Server
+                            } else {
+                                rostudio_engine::runtime::Side::Client
+                            };
+                            ready.push(PendingLuau::Standard(target, src));
+                        }
+                        HarnessAction::LuauCore(src) => ready.push(PendingLuau::CoreClient(src)),
+                        _ => {}
                     }
+                } else {
+                    idx += 1;
+                }
+            }
+            for item in ready {
+                let failure = match item {
+                    PendingLuau::Standard(side, src) => game.run_luau(side, &src),
+                    PendingLuau::CoreClient(src) => game.run_luau_as(
+                        rostudio_engine::runtime::Side::Client,
+                        &src,
+                        rostudio_engine::runtime::security::CORE,
+                    ),
+                };
+                if let Some(msg) = failure {
+                    game.error(format!("--luau: {msg}"));
                 }
             }
         }
@@ -581,10 +590,9 @@ pub enum HarnessAction {
     /// going down / up.
     PointerAt(f32, f32),
     LeftButton(f32, f32, bool),
-    /// `--luau server|client|core FILE@S`: run Luau on that side of Play
-    /// (`core`: on the client at CoreScript identity, as the in-game menu
-    /// runs — the chunk can require RobloxGui.Modules).
+    /// Scheduled Luau chunk (`--luau server|client|core FILE@S`).
     Luau(bool, String),
+    /// Client-side Luau chunk executed with CoreScript security identity.
     LuauCore(String),
     /// `--action NAME@S`: a Studio menu action by id (`panel_output` closes
     /// or opens the Output panel, resizing the 3D view mid-run).

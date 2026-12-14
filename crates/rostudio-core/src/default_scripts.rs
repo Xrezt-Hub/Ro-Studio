@@ -556,63 +556,54 @@ pub fn insert_character_scripts(
         added.push("Health");
     }
     if child_named(doc, character, "Animate").is_none() {
-        let animate_path = match rig {
+        let model_path = match rig {
             RigType::R15 => resolve_r15_animate_path(&avatar),
-            RigType::R6 => {
-                let p = avatar.join("humanoidAnimatePlayEmote.rbxm");
-                p.is_file().then_some(p)
-            }
+            RigType::R6 => Some(avatar.join("humanoidAnimatePlayEmote.rbxm")).filter(|p| p.is_file()),
         };
-        match animate_path {
-            Some(path) => {
-                if insert_model(doc, &path, "Animate", character).is_some() {
-                    added.push("Animate");
-                }
+        if let Some(path) = model_path {
+            if insert_model(doc, &path, "Animate", character).is_some() {
+                added.push("Animate");
             }
-            None => {
-                log::warn!(
-                    "default_scripts: could not find {:?} Animate script in {}",
-                    rig,
-                    avatar.display()
-                );
-            }
+        } else {
+            log::warn!(
+                "default_scripts: missing {:?} Animate asset under {}",
+                rig,
+                avatar.display()
+            );
         }
     }
     added
 }
 
-/// Resolves the R15 `Animate` model file inside `content/avatar/scripts/`:
-/// 1. `humanoidAnimateR15_DEPRECATED_20260813.rbxm`
-/// 2. `humanoidAnimateR15.rbxm`
-/// 3. First `.rbxm` file whose lowercase filename starts with `"humanoidanimater15"` (sorted deterministically)
-fn resolve_r15_animate_path(avatar: &Path) -> Option<PathBuf> {
-    for candidate in [
+/// Locates the R15 `Animate` model under `content/avatar/scripts/`, preferring
+/// known filenames before falling back to the lexicographically first
+/// `humanoidanimater15*.rbxm` file in the directory.
+fn resolve_r15_animate_path(scripts_dir: &Path) -> Option<PathBuf> {
+    const KNOWN: [&str; 2] = [
         "humanoidAnimateR15_DEPRECATED_20260813.rbxm",
         "humanoidAnimateR15.rbxm",
-    ] {
-        let path = avatar.join(candidate);
-        if path.is_file() {
-            return Some(path);
+    ];
+    for name in KNOWN {
+        let candidate = scripts_dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
         }
     }
-    let mut matches: Vec<(String, PathBuf)> = std::fs::read_dir(avatar)
-        .ok()?
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let path = e.path();
-            if !path.is_file() {
-                return None;
-            }
-            let name = e.file_name().to_str()?.to_ascii_lowercase();
-            if name.starts_with("humanoidanimater15") && name.ends_with(".rbxm") {
-                Some((name, path))
-            } else {
-                None
-            }
-        })
-        .collect();
-    matches.sort_by(|a, b| a.0.cmp(&b.0));
-    matches.into_iter().next().map(|(_, path)| path)
+    let mut candidates: Vec<(String, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(scripts_dir).ok()?.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(fname) = entry.file_name().to_str().map(str::to_ascii_lowercase) else {
+            continue;
+        };
+        if fname.starts_with("humanoidanimater15") && fname.ends_with(".rbxm") {
+            candidates.push((fname, path));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.cmp(&b.0));
+    candidates.into_iter().next().map(|(_, p)| p)
 }
 
 #[cfg(test)]
@@ -668,10 +659,10 @@ mod tests {
         }"#);
     }
 
-    /// No Studio content: a place's own PlayerModule in StarterPlayerScripts
-    /// (LBG's fork) still gets a PlayerScriptsLoader, rostudio's, so the
-    /// fork runs; a place without a module, or with its own loader, gets
-    /// nothing; a second call adds nothing.
+    /// Without Studio content, a custom PlayerModule in StarterPlayerScripts
+    /// still receives rostudio's fallback PlayerScriptsLoader so it executes;
+    /// places without a module or with their own loader get nothing, and a
+    /// repeated call is a no-op.
     #[test]
     fn own_player_module_gets_a_loader_without_studio_content() {
         let mut d = Document::new_place();
@@ -745,26 +736,27 @@ mod tests {
                 .with_property("CreateDefaultPlayerModule", false),
         );
         check(d, &["RbxCharacterSounds"], false);
-        // A fork in StarterPlayerScripts: Enabled keeps Studio's layout
-        // beside it (custom_player_module_coexists_with_the_input_action_system);
-        // Default and Disabled build the classic layout around the fork (the
-        // loader added, the fork kept).
-        let forked = |flag: u32| {
-            let mut d = place_with_flag(flag);
+        // With a custom PlayerModule in StarterPlayerScripts, Enabled keeps
+        // the InputActionSystem layout alongside it, while Default and Disabled
+        // preserve the custom module inside the classic layout with a loader.
+        let with_custom_module = |state: u32| {
+            let mut d = place_with_flag(state);
             let root_ref = d.dom.root_ref();
             d.dom.insert(
                 root_ref,
-                InstanceBuilder::new("StarterPlayer").with_name("StarterPlayer").with_child(
-                    InstanceBuilder::new("StarterPlayerScripts")
-                        .with_name("StarterPlayerScripts")
-                        .with_child(script("ModuleScript", "PlayerModule", "return 'fork'".into())),
-                ),
+                InstanceBuilder::new("StarterPlayer")
+                    .with_name("StarterPlayer")
+                    .with_child(
+                        InstanceBuilder::new("StarterPlayerScripts")
+                            .with_name("StarterPlayerScripts")
+                            .with_child(script("ModuleScript", "PlayerModule", "return 'custom'".into())),
+                    ),
             );
             d
         };
-        check(forked(2), &["PlayerModule", "RbxCharacterSounds"], false);
-        check(forked(0), &["PlayerScriptsLoader", "RbxCharacterSounds"], true);
-        check(forked(1), &["PlayerScriptsLoader", "RbxCharacterSounds"], true);
+        check(with_custom_module(2), &["PlayerModule", "RbxCharacterSounds"], false);
+        check(with_custom_module(0), &["PlayerScriptsLoader", "RbxCharacterSounds"], true);
+        check(with_custom_module(1), &["PlayerScriptsLoader", "RbxCharacterSounds"], true);
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -860,19 +852,18 @@ mod tests {
             scripts,
             script("ModuleScript", "PlayerModule", "return 'custom'".into()),
         );
-        // Workspace.PlayerScriptsUseInputActionSystem: Disabled (1) for the
-        // legacy place, Enabled (2) for the modern one (Default is the classic
-        // layout while Roblox's rollout is in phase 1, see the module docs).
-        let set_flag = |d: &mut Document, state: u32| {
-            let workspace = d.workspace().unwrap();
-            d.dom.get_by_ref_mut(workspace).unwrap().properties.insert(
+        // Configure Workspace.PlayerScriptsUseInputActionSystem: Disabled (1)
+        // for the classic path and Enabled (2) for the InputActionSystem path.
+        let apply_rollout = |target: &mut Document, raw_enum: u32| {
+            let ws = target.workspace().unwrap();
+            target.dom.get_by_ref_mut(ws).unwrap().properties.insert(
                 "PlayerScriptsUseInputActionSystem".into(),
-                Variant::Enum(rbx_dom_weak::types::Enum::from_u32(state)),
+                Variant::Enum(rbx_dom_weak::types::Enum::from_u32(raw_enum)),
             );
         };
         let mut legacy = doc.clone_for_play("legacy".into());
-        set_flag(&mut legacy, 1);
-        set_flag(&mut doc, 2);
+        apply_rollout(&mut legacy, 1);
+        apply_rollout(&mut doc, 2);
         let legacy_added = insert_player_scripts_from(&mut legacy, &root);
         let modern_added = insert_player_scripts_from(&mut doc, &root);
         std::fs::remove_dir_all(root).unwrap();

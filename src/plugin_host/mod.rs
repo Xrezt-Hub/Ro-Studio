@@ -162,70 +162,145 @@ impl Trigger {
     }
 }
 
-/// Normal cadence between UI-thread orphan sweeps (`vm::pinned` + `history_refs`
-/// + `Runtime::collect`) when plugin activity has grown object/heap counts.
-const EDIT_GC_COLLECT_INTERVAL_S: f64 = 8.0;
-/// Hard ceiling for deferring a full orphan sweep while the user is interacting
-/// or when steady-state frame listeners haven't crossed a growth threshold.
-const EDIT_GC_COLLECT_MAX_DEFER_S: f64 = 16.0;
-/// Capped orphan-inspection budget per UI-thread sweep so a single sweep never
-/// stalls a frame (10x smaller than the headless/Play `GC_BUDGET`).
-const EDIT_GC_COLLECT_BUDGET: usize = 2_048;
-/// Elevated sweep budget used under high orphan/memory pressure or at the hard ceiling.
-const EDIT_GC_COLLECT_BUDGET_HIGH: usize = 4_096;
-/// Minimum growth in Lua instance slots or orphan count to trigger a regular sweep.
-const EDIT_GC_GROWTH_OBJECTS: usize = 64;
-/// Minimum Luau heap growth (4 MiB) to trigger a regular sweep.
-const EDIT_GC_GROWTH_MEM_BYTES: usize = 4 * 1024 * 1024;
-/// High-pressure thresholds that bypass interaction deferral to keep memory bounded.
-const EDIT_GC_PRESSURE_ORPHANS: usize = 2_048;
-const EDIT_GC_PRESSURE_MEM_DELTA_BYTES: usize = 16 * 1024 * 1024;
-/// Cadence and small per-step slice for incremental Luau GC on non-collect frames.
-const EDIT_GC_IDLE_STEP_INTERVAL_S: f64 = 0.25;
-const EDIT_GC_IDLE_STEP_DT: f64 = 0.04;
+/// Tunables for frame-budgeted edit-VM orphan collection and incremental Luau GC.
+mod gc_policy {
+    pub const SWEEP_INTERVAL_SECS: f64 = 8.0;
+    pub const MAX_DEFER_SECS: f64 = 16.0;
+    pub const BASE_SWEEP_BUDGET: usize = 2_048;
+    pub const PRESSURE_SWEEP_BUDGET: usize = 4_096;
+    pub const OBJECT_GROWTH_TRIGGER: usize = 64;
+    pub const HEAP_GROWTH_TRIGGER: usize = 4 * 1024 * 1024;
+    pub const HIGH_ORPHAN_PRESSURE: usize = 2_048;
+    pub const HIGH_HEAP_PRESSURE: usize = 16 * 1024 * 1024;
+    pub const IDLE_STEP_PERIOD_SECS: f64 = 0.25;
+    pub const IDLE_STEP_SLICE: f64 = 0.04;
+}
 /// Full-rate ticking burst after a plugin button/action trigger, load, or wake
 /// so multi-frame plugin open/init coroutines (`task.wait()` / `Heartbeat:Wait()`)
 /// finish at 60 Hz instead of stalling on the 100 ms dormant tick interval.
 const PLUGIN_INTERACTION_BURST: std::time::Duration = std::time::Duration::from_millis(3000);
+
+struct GcTracker {
+    since_sweep: f64,
+    since_step: f64,
+    prev_slots: usize,
+    prev_orphans: usize,
+    prev_heap_bytes: usize,
+    dirty: bool,
+}
+
+impl GcTracker {
+    fn new(rt: &Runtime) -> Self {
+        Self {
+            since_sweep: 0.0,
+            since_step: 0.0,
+            prev_slots: rt.lua_slots(),
+            prev_orphans: 0,
+            prev_heap_bytes: rt.lua.used_memory(),
+            dirty: true,
+        }
+    }
+
+    fn advance(&mut self, rt: &mut Runtime, dt: f64, unloaded: bool, interacting: bool) {
+        let step_dt = dt.max(0.0);
+        self.since_sweep += step_dt;
+        self.since_step += step_dt;
+
+        let cur_slots = rt.lua_slots();
+        let cur_heap = rt.lua.used_memory();
+        let (cur_orphans, busy) = rostudio_engine::runtime::world(&rt.lua)
+            .map(|w| (w.orphans.len(), w.gc_busy))
+            .unwrap_or((0, false));
+
+        let heap_delta = cur_heap.saturating_sub(self.prev_heap_bytes);
+        let grew = unloaded
+            || busy
+            || cur_slots.saturating_sub(self.prev_slots) >= gc_policy::OBJECT_GROWTH_TRIGGER
+            || cur_orphans.saturating_sub(self.prev_orphans) >= gc_policy::OBJECT_GROWTH_TRIGGER
+            || heap_delta >= gc_policy::HEAP_GROWTH_TRIGGER;
+        let under_pressure = cur_orphans >= gc_policy::HIGH_ORPHAN_PRESSURE
+            || heap_delta >= gc_policy::HIGH_HEAP_PRESSURE;
+        let hit_ceiling = self.since_sweep >= gc_policy::MAX_DEFER_SECS;
+
+        let should_sweep = self.dirty
+            && (hit_ceiling
+                || (self.since_sweep >= gc_policy::SWEEP_INTERVAL_SECS
+                    && grew
+                    && (!interacting || under_pressure)));
+
+        if should_sweep {
+            self.dirty = false;
+            let mut roots = vm::pinned(&rt.lua);
+            if let Ok(w) = rostudio_engine::runtime::world(&rt.lua) {
+                roots.extend(w.d().history_refs());
+            }
+            let budget = if under_pressure || hit_ceiling {
+                gc_policy::PRESSURE_SWEEP_BUDGET
+            } else {
+                gc_policy::BASE_SWEEP_BUDGET
+            };
+            rt.collect(&|r| roots.contains(&r), budget);
+
+            let (orphans_left, still_busy) = rostudio_engine::runtime::world(&rt.lua)
+                .map(|w| (w.orphans.len(), w.gc_busy))
+                .unwrap_or((0, false));
+            self.prev_slots = rt.lua_slots();
+            self.prev_orphans = orphans_left;
+            self.prev_heap_bytes = rt.lua.used_memory();
+            self.since_sweep = if still_busy || orphans_left >= gc_policy::HIGH_ORPHAN_PRESSURE / 2 {
+                gc_policy::SWEEP_INTERVAL_SECS * 0.5
+            } else {
+                0.0
+            };
+        } else if busy {
+            let factor = if interacting { 0.25 } else { 0.5 };
+            let slice = step_dt.min(1.0 / 60.0) * factor;
+            if slice > 0.0 {
+                rt.gc_step(slice);
+            }
+            self.since_step = 0.0;
+        } else if self.dirty {
+            let cadence = if interacting {
+                gc_policy::IDLE_STEP_PERIOD_SECS * 2.0
+            } else {
+                gc_policy::IDLE_STEP_PERIOD_SECS
+            };
+            if self.since_step >= cadence {
+                self.since_step = 0.0;
+                rt.gc_step(gc_policy::IDLE_STEP_SLICE);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct WakeState {
+    run_service: Option<Ref>,
+    frame_listeners: bool,
+    active_tweens: bool,
+    pending_work: bool,
+    next_timer: Option<std::time::Duration>,
+}
 
 struct EditVm {
     rt: Runtime,
     world: Option<World>,
     doc_id: u64,
     bound: bool,
-    gc_t: f64,
-    gc_step_t: f64,
-    gc_last_slots: usize,
-    gc_last_orphans: usize,
-    gc_last_mem: usize,
-    run_service_ref: Option<Ref>,
-    has_frame_listeners: bool,
-    has_active_tweens: bool,
-    has_pending_work: bool,
-    next_timer: Option<std::time::Duration>,
-    mutated_since_gc: bool,
+    gc: GcTracker,
+    wake: WakeState,
 }
 
 impl EditVm {
     fn new(rt: Runtime, world: World, doc_id: u64) -> Self {
-        let gc_last_slots = rt.lua_slots();
-        let gc_last_mem = rt.lua.used_memory();
+        let gc = GcTracker::new(&rt);
         Self {
             rt,
             world: Some(world),
             doc_id,
             bound: false,
-            gc_t: 0.0,
-            gc_step_t: 0.0,
-            gc_last_slots,
-            gc_last_orphans: 0,
-            gc_last_mem,
-            run_service_ref: None,
-            has_frame_listeners: false,
-            has_active_tweens: false,
-            has_pending_work: false,
-            next_timer: None,
-            mutated_since_gc: true,
+            gc,
+            wake: WakeState::default(),
         }
     }
 }
@@ -355,12 +430,12 @@ impl PluginHost {
     }
 
     pub fn wants_active_frame(&self) -> bool {
-        if !self.cmds.is_empty() || !self.pending_triggers.is_empty() || self.in_burst() {
-            return true;
-        }
-        self.edit.as_ref().is_some_and(|e| {
-            e.has_frame_listeners || e.has_active_tweens || e.has_pending_work
-        })
+        !self.cmds.is_empty()
+            || !self.pending_triggers.is_empty()
+            || self.in_burst()
+            || self.edit.as_ref().is_some_and(|e| {
+                e.wake.frame_listeners || e.wake.active_tweens || e.wake.pending_work
+            })
     }
 
     pub fn has_urgent_work(&self) -> bool {
@@ -371,22 +446,22 @@ impl PluginHost {
             || self
                 .edit
                 .as_ref()
-                .is_some_and(|e| e.has_active_tweens || e.has_pending_work)
+                .is_some_and(|e| e.wake.active_tweens || e.wake.pending_work)
     }
 
     pub fn has_frame_listeners(&self) -> bool {
-        self.edit.as_ref().is_some_and(|e| e.has_frame_listeners)
+        self.edit.as_ref().is_some_and(|e| e.wake.frame_listeners)
     }
 
     pub fn next_idle_wake(&self) -> Option<std::time::Duration> {
         if !self.cmds.is_empty() || !self.pending_triggers.is_empty() || self.in_burst() {
             return Some(std::time::Duration::ZERO);
         }
-        let e = self.edit.as_ref()?;
-        if e.has_frame_listeners || e.has_active_tweens || e.has_pending_work {
+        let vm = self.edit.as_ref()?;
+        if vm.wake.frame_listeners || vm.wake.active_tweens || vm.wake.pending_work {
             return Some(std::time::Duration::ZERO);
         }
-        e.next_timer
+        vm.wake.next_timer
     }
 
     pub fn deferred_rev(&self) -> u64 {
@@ -1478,49 +1553,49 @@ impl PluginHost {
         if !pending_triggers.is_empty() {
             flush_pending_triggers(&e.rt, pending_triggers, log);
         }
-        let mut rs_ref = e.run_service_ref;
-        let rs_listening = rostudio_engine::runtime::world(&e.rt.lua)
+        let mut cached_rs = e.wake.run_service;
+        let active_rs = rostudio_engine::runtime::world(&e.rt.lua)
             .ok()
             .and_then(|w| {
-                let d = w.d();
-                let root = d.dom.root_ref();
-                let rs = rs_ref
+                let doc = w.d();
+                let root = doc.dom.root_ref();
+                let rs = cached_rs
                     .filter(|&r| {
-                        d.dom
+                        doc.dom
                             .get_by_ref(r)
                             .is_some_and(|i| i.parent() == root && i.name == "RunService")
                     })
                     .or_else(|| {
-                        let found = d.find_child(root, "RunService");
-                        rs_ref = found;
+                        let found = doc.find_child(root, "RunService");
+                        cached_rs = found;
                         found
                     })?;
                 w.listening.contains(&rs).then_some(rs)
             });
-        e.run_service_ref = rs_ref;
-        let mut frame_listeners = false;
-        if let Some(rs) = rs_listening {
-            if e.rt.has_signal_listener(rs, "Heartbeat") {
-                frame_listeners = true;
-                e.rt.fire_bare(rs, "Heartbeat", vec![Value::Number(dt)]);
-            }
-            if rendering {
-                if e.rt.has_signal_listener(rs, "RenderStepped") {
-                    frame_listeners = true;
-                    e.rt.fire_bare(rs, "RenderStepped", vec![Value::Number(dt)]);
-                }
-                if e.rt.has_signal_listener(rs, "PreRender") {
-                    frame_listeners = true;
-                    e.rt.fire_bare(rs, "PreRender", vec![Value::Number(dt)]);
+        e.wake.run_service = cached_rs;
+        let mut any_frame_hook = false;
+        if let Some(rs) = active_rs {
+            let signals: &[&str] = if rendering {
+                &["Heartbeat", "RenderStepped", "PreRender"]
+            } else {
+                &["Heartbeat"]
+            };
+            for &sig in signals {
+                if e.rt.has_signal_listener(rs, sig) {
+                    any_frame_hook = true;
+                    e.rt.fire_bare(rs, sig, vec![Value::Number(dt)]);
                 }
             }
         }
         e.rt.step(dt);
-        e.has_frame_listeners = frame_listeners;
-        e.has_active_tweens = rostudio_engine::runtime::domains::anim::anim_tween::has_active(&e.rt.lua);
-        e.has_pending_work = e.rt.has_pending_work();
-        let sim_now = rostudio_engine::runtime::world(&e.rt.lua).map(|w| w.time).unwrap_or(0.0);
-        e.next_timer = e.rt.next_timer_wait(sim_now);
+        e.wake.frame_listeners = any_frame_hook;
+        e.wake.active_tweens =
+            rostudio_engine::runtime::domains::anim::anim_tween::has_active(&e.rt.lua);
+        e.wake.pending_work = e.rt.has_pending_work();
+        let sim_time = rostudio_engine::runtime::world(&e.rt.lua)
+            .map(|w| w.time)
+            .unwrap_or(0.0);
+        e.wake.next_timer = e.rt.next_timer_wait(sim_time);
         if !pending_triggers.is_empty() {
             flush_pending_triggers(&e.rt, pending_triggers, log);
         }
@@ -1597,75 +1672,15 @@ impl PluginHost {
                 }
             }
         }
-        if loaded_any || unloaded_any || e.has_active_tweens || e.has_pending_work || e.has_frame_listeners {
-            e.mutated_since_gc = true;
+        if loaded_any
+            || unloaded_any
+            || e.wake.active_tweens
+            || e.wake.pending_work
+            || e.wake.frame_listeners
+        {
+            e.gc.dirty = true;
         }
-        let dt_pos = dt.max(0.0);
-        e.gc_t += dt_pos;
-        e.gc_step_t += dt_pos;
-        let slots_now = e.rt.lua_slots();
-        let mem_now = e.rt.lua.used_memory();
-        let (orphans_now, gc_busy) = rostudio_engine::runtime::world(&e.rt.lua)
-            .map(|w| (w.orphans.len(), w.gc_busy))
-            .unwrap_or((0, false));
-        let growth = unloaded_any
-            || gc_busy
-            || slots_now.saturating_sub(e.gc_last_slots) >= EDIT_GC_GROWTH_OBJECTS
-            || orphans_now.saturating_sub(e.gc_last_orphans) >= EDIT_GC_GROWTH_OBJECTS
-            || mem_now.saturating_sub(e.gc_last_mem) >= EDIT_GC_GROWTH_MEM_BYTES;
-        let high_pressure = orphans_now >= EDIT_GC_PRESSURE_ORPHANS
-            || mem_now.saturating_sub(e.gc_last_mem) >= EDIT_GC_PRESSURE_MEM_DELTA_BYTES;
-        let hard_ceiling = e.gc_t >= EDIT_GC_COLLECT_MAX_DEFER_S;
-        let gc_due = e.mutated_since_gc
-            && (hard_ceiling
-                || (e.gc_t >= EDIT_GC_COLLECT_INTERVAL_S
-                    && growth
-                    && (!user_interacting || high_pressure)));
-        if gc_due {
-            e.mutated_since_gc = false;
-            let mut pins = vm::pinned(&e.rt.lua);
-            if let Ok(w) = rostudio_engine::runtime::world(&e.rt.lua) {
-                pins.extend(w.d().history_refs());
-            }
-            let budget = if high_pressure || hard_ceiling {
-                EDIT_GC_COLLECT_BUDGET_HIGH
-            } else {
-                EDIT_GC_COLLECT_BUDGET
-            };
-            e.rt.collect(&|r| pins.contains(&r), budget);
-            let (orphans_after, busy_after) = rostudio_engine::runtime::world(&e.rt.lua)
-                .map(|w| (w.orphans.len(), w.gc_busy))
-                .unwrap_or((0, false));
-            e.gc_last_slots = e.rt.lua_slots();
-            e.gc_last_orphans = orphans_after;
-            e.gc_last_mem = e.rt.lua.used_memory();
-            // If a large orphan backlog remains, schedule the next incremental
-            // sweep sooner instead of waiting a full interval.
-            e.gc_t = if busy_after || orphans_after >= EDIT_GC_PRESSURE_ORPHANS / 2 {
-                EDIT_GC_COLLECT_INTERVAL_S * 0.5
-            } else {
-                0.0
-            };
-        } else if gc_busy {
-            // Spread busy Luau GC work across non-collect frames in small
-            // capped slices so we never stack collect() + gc_step() in one frame.
-            let scale = if user_interacting { 0.25 } else { 0.5 };
-            let step_dt = dt_pos.min(1.0 / 60.0) * scale;
-            if step_dt > 0.0 {
-                e.rt.gc_step(step_dt);
-            }
-            e.gc_step_t = 0.0;
-        } else if e.mutated_since_gc {
-            let step_interval = if user_interacting {
-                EDIT_GC_IDLE_STEP_INTERVAL_S * 2.0
-            } else {
-                EDIT_GC_IDLE_STEP_INTERVAL_S
-            };
-            if e.gc_step_t >= step_interval {
-                e.gc_step_t = 0.0;
-                e.rt.gc_step(EDIT_GC_IDLE_STEP_DT);
-            }
-        }
+        e.gc.advance(&mut e.rt, dt, unloaded_any, user_interacting);
         let (reqs, seq) = match vm::vm(&e.rt.lua) {
             Some(mut v) => (std::mem::take(&mut v.requests), v.activation_seq),
             None => (Vec::new(), 0),

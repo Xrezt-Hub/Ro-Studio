@@ -254,14 +254,15 @@ pub fn model_upload(title: &str, description: &str, user_id: u64) -> (&'static s
     )
 }
 
-/// The Asset Configuration windows: Save uploads the selection on a worker
-/// thread (only from a person's click: harness answers never upload).
+/// Renders inline Asset Configuration modals for `Plugin:SaveSelectedToRoblox`,
+/// dispatching Open Cloud uploads on a background worker thread.
 fn asset_config_ui(ctx: &egui::Context, doc: &rostudio_core::doc::Document) {
-    CONFIGS.with(|c| {
-        let mut close = Vec::new();
-        for cfg in c.borrow_mut().iter_mut() {
-            if !with(|s| s.open.iter().any(|o| o.id == cfg.id)) && cfg.status.is_none() {
-                close.push(cfg.id);
+    CONFIGS.with(|configs| {
+        let mut dismissed = Vec::new();
+        for cfg in configs.borrow_mut().iter_mut() {
+            let prompt_active = with(|s| s.open.iter().any(|o| o.id == cfg.id));
+            if !prompt_active && cfg.status.is_none() {
+                dismissed.push(cfg.id);
                 continue;
             }
             egui::Window::new("Asset Configuration")
@@ -276,21 +277,23 @@ fn asset_config_ui(ctx: &egui::Context, doc: &rostudio_core::doc::Document) {
                     ui.label("Description");
                     ui.text_edit_multiline(&mut cfg.description);
                     ui.label("Content Type: Development Item");
+
                     if let Some(rx) = &cfg.status {
                         match rx.try_recv() {
-                            Ok(Ok(asset)) => {
-                                ui.label(format!("Published as rbxassetid://{asset}"));
+                            Ok(Ok(asset_id)) => {
+                                let uri = format!("rbxassetid://{asset_id}");
+                                ui.label(format!("Published as {uri}"));
                                 ui.horizontal(|ui| {
                                     if ui.button("Copy ID").clicked() {
-                                        ui.ctx().copy_text(format!("rbxassetid://{asset}"));
+                                        ui.ctx().copy_text(uri);
                                     }
                                     if ui.button("Done").clicked() {
-                                        close.push(cfg.id);
+                                        dismissed.push(cfg.id);
                                     }
                                 });
                             }
-                            Ok(Err(e)) => {
-                                ui.label(format!("Upload failed: {e}"));
+                            Ok(Err(err)) => {
+                                ui.label(format!("Upload failed: {err}"));
                                 cfg.status = None;
                             }
                             Err(_) => {
@@ -299,36 +302,52 @@ fn asset_config_ui(ctx: &egui::Context, doc: &rostudio_core::doc::Document) {
                         }
                         return;
                     }
+
                     ui.horizontal(|ui| {
-                        let ok = !cfg.title.trim().is_empty();
-                        if ui.add_enabled(ok, egui::Button::new("Save")).clicked() {
-                            let cloned = crate::studio_panels::anim_editor::build_publish_dom(doc, &cfg.sel);
-                            let doc_dir = doc.path.as_ref().and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-                            let is_anim = cfg.sel.iter().any(|&r| doc.class_of(r).as_deref() == Some("KeyframeSequence"));
-                            let (title, desc) = (cfg.title.clone(), cfg.description.clone());
+                        let can_save = !cfg.title.trim().is_empty();
+                        if ui.add_enabled(can_save, egui::Button::new("Save")).clicked() {
+                            let publish_tree =
+                                crate::studio_panels::anim_editor::build_publish_dom(doc, &cfg.sel);
+                            let base_dir = doc
+                                .path
+                                .as_ref()
+                                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+                            let is_animation = cfg
+                                .sel
+                                .iter()
+                                .any(|&r| doc.class_of(r).as_deref() == Some("KeyframeSequence"));
+                            let title = cfg.title.clone();
+                            let desc = cfg.description.clone();
                             let (tx, rx) = std::sync::mpsc::channel();
-                            let ctx2 = ctx.clone();
-                            let _ = std::thread::Builder::new().name("save-to-roblox".into()).spawn(move || {
-                                let r = upload_model_dom(&title, &desc, cloned, doc_dir.as_deref(), is_anim);
-                                let _ = tx.send(r);
-                                ctx2.request_repaint();
-                            });
+                            let repaint_ctx = ctx.clone();
+                            let _ = std::thread::Builder::new()
+                                .name("save-to-roblox".into())
+                                .spawn(move || {
+                                    let outcome = publish_selection_asset(
+                                        &title,
+                                        &desc,
+                                        publish_tree,
+                                        base_dir.as_deref(),
+                                        is_animation,
+                                    );
+                                    let _ = tx.send(outcome);
+                                    repaint_ctx.request_repaint();
+                                });
                             cfg.status = Some(rx);
                             answer(cfg.id, Answer::Text("save".into()));
                         }
                         if ui.button("Cancel").clicked() {
                             answer(cfg.id, Answer::Cancel);
-                            close.push(cfg.id);
+                            dismissed.push(cfg.id);
                         }
                     });
                 });
         }
-        c.borrow_mut().retain(|x| !close.contains(&x.id));
+        configs.borrow_mut().retain(|entry| !dismissed.contains(&entry.id));
     });
 }
 
-/// The upload itself (multipart `request` + `fileContent`, then the
-/// operation is polled). Not run by any check: it publishes to the account.
+/// Serializes `refs` from `doc` into an `.rbxm` payload suitable for Roblox upload.
 pub(crate) fn encode_save_to_roblox_rbxm(
     doc: &rostudio_core::doc::Document,
     refs: &[rbx_dom_weak::types::Ref],
@@ -337,31 +356,36 @@ pub(crate) fn encode_save_to_roblox_rbxm(
     crate::studio_panels::anim_editor::serialize_publish_dom(&mut dom, &roots)
 }
 
-fn upload_model_dom(
+fn publish_selection_asset(
     title: &str,
     description: &str,
-    cloned: Result<(rbx_dom_weak::WeakDom, Vec<rbx_dom_weak::types::Ref>), String>,
+    prepared: Result<(rbx_dom_weak::WeakDom, Vec<rbx_dom_weak::types::Ref>), String>,
     doc_dir: Option<&std::path::Path>,
-    is_anim: bool,
+    is_animation: bool,
 ) -> Result<u64, String> {
-    let (mut dom, roots) = cloned?;
-    let config = rostudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
-    let c = rostudio_account::Client::open(config).map_err(|e| e.describe())?;
-    let api = rostudio_account::cloud::CloudApi::new(
-        c.session,
+    let (mut dom, roots) = prepared?;
+    let account_cfg = rostudio_account::AccountConfig::load().map_err(|e| e.to_string())?;
+    let client = rostudio_account::Client::open(account_cfg).map_err(|e| e.describe())?;
+    let cloud = rostudio_account::cloud::CloudApi::new(
+        client.session,
         rostudio_account::cloud::Endpoints::default(),
         None,
     );
-    if !is_anim {
-        let (_, warnings) =
-            crate::cloud_ui::materialize_local_assets_for_publish_with_dir(&api, None, &mut dom, doc_dir);
-        for warn in warnings {
-            log::warn!("{warn}");
+    if !is_animation {
+        let (_, notes) = crate::cloud_ui::materialize_local_assets_for_publish_with_dir(
+            &cloud,
+            None,
+            &mut dom,
+            doc_dir,
+        );
+        for note in notes {
+            log::warn!("{note}");
         }
     }
-    let rbxm = crate::studio_panels::anim_editor::serialize_publish_dom(&mut dom, &roots)?;
-    let asset_type = if is_anim { "Animation" } else { "Model" };
-    api.upload_asset(asset_type, title, description, None, "asset.rbxm", "model/x-rbxm", &rbxm)
+    let payload = crate::studio_panels::anim_editor::serialize_publish_dom(&mut dom, &roots)?;
+    let kind = if is_animation { "Animation" } else { "Model" };
+    cloud
+        .upload_asset(kind, title, description, None, "asset.rbxm", "model/x-rbxm", &payload)
         .map_err(|e| e.0)
 }
 

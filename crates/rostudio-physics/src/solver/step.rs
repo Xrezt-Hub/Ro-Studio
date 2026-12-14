@@ -25,6 +25,8 @@ struct LevelChange {
     level: u8,
 }
 
+/// Interpolation window for a body solved over multiple ticks (`level > 1`),
+/// stored out-of-band on `StudioSolver` so `Persist` stays compact.
 #[derive(Debug, Clone, Copy)]
 struct SolveSpan {
     from_pos: Vec3,
@@ -739,12 +741,12 @@ impl StudioSolver {
                     self.bodies.pos[s] = o.pos;
                     self.bodies.flags[s] |= flag::DIRTY | flag::STUDIO_POSE;
                 }
-                let idx = self.bodies.handle[s].into_raw_parts().0 as usize;
-                if self.spans.len() <= idx {
-                    self.spans.resize(idx + 1, None);
+                let raw_idx = self.bodies.handle[s].into_raw_parts().0 as usize;
+                if raw_idx >= self.spans.len() {
+                    self.spans.resize(raw_idx + 1, None);
                 }
-                self.spans[idx] = span;
-                self.bodies.persist[idx] = o.persist;
+                self.spans[raw_idx] = span;
+                self.bodies.persist[raw_idx] = o.persist;
             }
             for (c, kept) in w.kept.drain(..) {
                 self.contacts.conn_mut(c as usize).kept = kept;

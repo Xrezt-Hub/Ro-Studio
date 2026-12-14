@@ -79,13 +79,53 @@ pub struct Tween {
     repeats: i32,
     reverses: bool,
     delay: f64,
-    goals: Vec<(String, Value)>,
-    active_goals: Vec<bool>,
+    goals: Vec<GoalTrack>,
     starts: Option<Vec<Option<(Value, bool)>>>,
     state: State,
     elapsed: f64,
     delay_elapsed: f64,
     rep: i32,
+}
+
+struct GoalTrack {
+    prop: String,
+    target: Value,
+    overridden: bool,
+}
+
+impl Tween {
+    fn reset_goal_overrides(&mut self) {
+        for track in &mut self.goals {
+            track.overridden = false;
+        }
+    }
+
+    fn active_prop_names(&self) -> Vec<String> {
+        self.goals
+            .iter()
+            .filter(|track| !track.overridden)
+            .map(|track| track.prop.clone())
+            .collect()
+    }
+
+    /// Marks any still-live tracks whose property appears in `incoming` as overridden.
+    /// Returns `true` when this takeover leaves the tween with zero live tracks.
+    fn apply_takeover(&mut self, incoming: &[String]) -> bool {
+        let mut live_before = 0usize;
+        let mut live_after = 0usize;
+        for track in &mut self.goals {
+            if track.overridden {
+                continue;
+            }
+            live_before += 1;
+            if incoming.iter().any(|name| name == &track.prop) {
+                track.overridden = true;
+            } else {
+                live_after += 1;
+            }
+        }
+        live_before > 0 && live_after == 0
+    }
 }
 
 #[derive(Default)]
@@ -248,19 +288,19 @@ fn state_value(lua: &Lua, s: State) -> mlua::Result<Value> {
     }
 }
 
-fn playback_state_changed(lua: &Lua, tw: Ref) -> mlua::Result<()> {
-    let listening = {
+fn notify_playback_state(lua: &Lua, tween_ref: Ref) -> mlua::Result<()> {
+    let needs_signal = {
         let w = world(lua)?;
-        w.listening.contains(&tw) || w.item_changed || rostudio_core::telemetry::on()
+        w.listening.contains(&tween_ref) || w.item_changed || rostudio_core::telemetry::on()
     };
-    if !listening {
+    if !needs_signal {
         return Ok(());
     }
-    let pname = Value::String(lua.create_string("PlaybackState")?);
+    let prop_name = Value::String(lua.create_string("PlaybackState")?);
     {
         let mut w = world(lua)?;
-        w.fire(tw, "Changed", vec![pname]);
-        w.fire(tw, "Changed:PlaybackState", vec![]);
+        w.fire(tween_ref, "Changed", vec![prop_name]);
+        w.fire(tween_ref, "Changed:PlaybackState", vec![]);
     }
     signal_timing::flush_immediate(lua);
     Ok(())
@@ -273,39 +313,34 @@ fn completed(lua: &Lua, tw: Ref, s: State) -> mlua::Result<()> {
     Ok(())
 }
 
-/// TweenService:Create: a Tween instance, registered here.
-fn create(lua: &Lua, (inst, info, goals): (Value, Value, Value)) -> mlua::Result<Value> {
-    let Some(target) = opt_inst(&inst) else {
-        return Err(rt_err("TweenService:Create: Unable to cast value to Object"));
-    };
-    let Some(ti) = ud::<LTweenInfo>(&info) else {
-        return Err(rt_err("Unable to cast value to TweenInfo"));
-    };
-    let Value::Table(goals) = goals else {
-        return Err(rt_err("TweenService:Create: property table expected"));
-    };
-    let mut list = Vec::new();
-    for pair in goals.pairs::<Value, Value>() {
-        let (k, v) = pair?;
-        if let Value::String(s) = k {
-            let key = s.to_str()?.to_string();
-            if index(lua, target, &key).is_err() {
-                return Err(rt_err(format!(
-                    "TweenService:Create no property named '{key}' for object"
-                )));
+fn collect_validated_goals(lua: &Lua, target: Ref, table: &mlua::Table) -> mlua::Result<Vec<GoalTrack>> {
+    let mut tracks = Vec::new();
+    for entry in table.pairs::<Value, Value>() {
+        let (key_val, goal_val) = entry?;
+        if let Value::String(prop_str) = key_val {
+            let prop = prop_str.to_str()?.to_string();
+            if index(lua, target, &prop).is_err() {
+                return Err(rt_err(format!("TweenService:Create no property named '{prop}' for object")));
             }
-            list.push((key, v));
+            tracks.push(GoalTrack {
+                prop,
+                target: goal_val,
+                overridden: false,
+            });
         }
     }
+    Ok(tracks)
+}
+
+/// TweenService:Create: a Tween instance, registered here.
+fn create(lua: &Lua, (inst, info, goals): (Value, Value, Value)) -> mlua::Result<Value> {
+    let target = opt_inst(&inst).ok_or_else(|| rt_err("TweenService:Create: Unable to cast value to Object"))?;
+    let tween_info = ud::<LTweenInfo>(&info).ok_or_else(|| rt_err("Unable to cast value to TweenInfo"))?;
+    let Value::Table(goal_table) = goals else {
+        return Err(rt_err("TweenService:Create: property table expected"));
+    };
+    let tracks = collect_validated_goals(lua, target, &goal_table)?;
     let r = super::super::super::ext::create_any(lua, "Tween")?;
-    let (time, style, dir, repeats, reverses, delay) = (
-        ti.time,
-        ti.easing_style.name.clone(),
-        ti.easing_direction.name.clone(),
-        ti.repeat_count,
-        ti.reverses,
-        ti.delay_time,
-    );
     tweens(lua).all.insert(
         r,
         Tween {
@@ -313,14 +348,13 @@ fn create(lua: &Lua, (inst, info, goals): (Value, Value, Value)) -> mlua::Result
             inst: target,
             inst_val: inst,
             info,
-            time,
-            style,
-            dir,
-            repeats,
-            reverses,
-            delay,
-            active_goals: vec![true; list.len()],
-            goals: list,
+            time: tween_info.time,
+            style: tween_info.easing_style.name.clone(),
+            dir: tween_info.easing_direction.name.clone(),
+            repeats: tween_info.repeat_count,
+            reverses: tween_info.reverses,
+            delay: tween_info.delay_time,
+            goals: tracks,
             starts: None,
             state: State::Begin,
             elapsed: 0.0,
@@ -333,38 +367,38 @@ fn create(lua: &Lua, (inst, info, goals): (Value, Value, Value)) -> mlua::Result
 
 fn play(lua: &Lua, me: Value) -> mlua::Result<bool> {
     let Some(r) = opt_inst(&me) else { return Ok(false) };
-    let changed = {
+    let transitioned = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
-        let prev = tw.state;
-        match tw.state {
+        let before = tw.state;
+        match before {
             State::Playing | State::Delayed => return Ok(true),
             State::Paused => tw.state = State::Playing,
-            _ => {
+            State::Begin | State::Completed | State::Cancelled => {
                 tw.elapsed = 0.0;
                 tw.delay_elapsed = 0.0;
                 tw.rep = 0;
                 tw.starts = None;
-                tw.active_goals.fill(true);
+                tw.reset_goal_overrides();
                 tw.state = if tw.delay > 0.0 { State::Delayed } else { State::Playing };
             }
         }
-        let changed = tw.state != prev;
         tw.me = Some(me);
+        let changed = tw.state != before;
         if !t.active.contains(&r) && !t.to_add.contains(&r) {
             t.to_add.push(r);
         }
         changed
     };
-    if changed {
-        playback_state_changed(lua, r)?;
+    if transitioned {
+        notify_playback_state(lua, r)?;
     }
     Ok(true)
 }
 
 fn pause(lua: &Lua, me: Value) -> mlua::Result<bool> {
     let Some(r) = opt_inst(&me) else { return Ok(false) };
-    let changed = {
+    let transitioned = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
         if tw.state == State::Playing {
@@ -374,15 +408,15 @@ fn pause(lua: &Lua, me: Value) -> mlua::Result<bool> {
             false
         }
     };
-    if changed {
-        playback_state_changed(lua, r)?;
+    if transitioned {
+        notify_playback_state(lua, r)?;
     }
     Ok(true)
 }
 
 fn cancel(lua: &Lua, me: Value) -> mlua::Result<bool> {
     let Some(r) = opt_inst(&me) else { return Ok(false) };
-    let fire = {
+    let cancelled = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
         if matches!(tw.state, State::Playing | State::Delayed | State::Paused) {
@@ -393,8 +427,8 @@ fn cancel(lua: &Lua, me: Value) -> mlua::Result<bool> {
             false
         }
     };
-    if fire {
-        playback_state_changed(lua, r)?;
+    if cancelled {
+        notify_playback_state(lua, r)?;
         completed(lua, r, State::Cancelled)?;
     }
     Ok(true)
@@ -459,10 +493,25 @@ fn write(lua: &Lua, inst: Ref, key: &str, v: Value) {
     }
 }
 
+enum StepPrep {
+    Inactive,
+    DelayWait,
+    DelayFinished,
+    CaptureStarts(Ref, Vec<String>),
+    Ready,
+}
+
+enum RepTransition {
+    Inactive,
+    StayDelayed,
+    NextImmediate,
+    NextDelayed,
+    Finished,
+}
+
 /// One tween's step; false once it leaves the active list.
 fn step_one(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<bool> {
-    // State bookkeeping first (no Lua runs while the state is borrowed).
-    let (need_starts, delayed_done) = {
+    let prep = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
         match tw.state {
@@ -471,34 +520,38 @@ fn step_one(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<bool> {
                 if tw.delay_elapsed >= tw.delay {
                     tw.state = State::Playing;
                     tw.elapsed = 0.0;
-                    (None, Some(true))
+                    StepPrep::DelayFinished
                 } else {
-                    (None, Some(false))
+                    StepPrep::DelayWait
                 }
             }
-            State::Playing => (
-                tw.starts
-                    .is_none()
-                    .then(|| (tw.inst, tw.goals.iter().map(|g| g.0.clone()).collect::<Vec<_>>())),
-                None,
-            ),
-            _ => return Ok(false),
+            State::Playing => match tw.starts {
+                None => StepPrep::CaptureStarts(
+                    tw.inst,
+                    tw.goals.iter().map(|track| track.prop.clone()).collect(),
+                ),
+                Some(_) => StepPrep::Ready,
+            },
+            _ => StepPrep::Inactive,
         }
     };
-    if let Some(became_playing) = delayed_done {
-        if became_playing {
-            playback_state_changed(lua, r)?;
+    match prep {
+        StepPrep::Inactive => return Ok(false),
+        StepPrep::DelayWait => return Ok(true),
+        StepPrep::DelayFinished => {
+            notify_playback_state(lua, r)?;
+            return Ok(true);
         }
-        return Ok(true);
-    }
-    if let Some((inst, keys)) = need_starts {
-        let starts: Vec<Option<(Value, bool)>> = keys.iter().map(|k| read(lua, inst, k)).collect();
-        if let Some(tw) = tweens(lua).all.get_mut(&r) {
-            tw.starts = Some(starts);
+        StepPrep::CaptureStarts(inst, prop_names) => {
+            let captured: Vec<Option<(Value, bool)>> = prop_names.iter().map(|p| read(lua, inst, p)).collect();
+            if let Some(tw) = tweens(lua).all.get_mut(&r) {
+                tw.starts = Some(captured);
+            }
         }
+        StepPrep::Ready => {}
     }
-    // (inst, writes, k, end of a repetition)
-    let (inst, list, k, rep_end) = {
+
+    let (inst, writes, k, rep_end) = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
         if tw.state != State::Playing {
@@ -510,25 +563,24 @@ fn step_one(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<bool> {
         let k = if rep_end {
             if tw.reverses { 0.0 } else { 1.0 }
         } else {
-            let a = if tw.elapsed < tw.time { tw.elapsed / tw.time } else { (period - tw.elapsed) / tw.time };
-            ease(a, &tw.style, &tw.dir)
+            let alpha = if tw.elapsed < tw.time { tw.elapsed / tw.time } else { (period - tw.elapsed) / tw.time };
+            ease(alpha, &tw.style, &tw.dir)
         };
         let starts = tw.starts.clone().unwrap_or_default();
-        let list: Vec<(String, Value, Value, bool)> = tw
+        let writes: Vec<(String, Value, Value, bool)> = tw
             .goals
             .iter()
-            .zip(&tw.active_goals)
             .zip(starts)
-            .filter_map(|(((key, goal), &active), s)| {
-                active.then_some(()).and_then(|()| {
-                    s.map(|(sv, int)| (key.clone(), sv, goal.clone(), int))
-                })
+            .filter_map(|(track, start)| {
+                if track.overridden {
+                    return None;
+                }
+                start.map(|(sv, is_int)| (track.prop.clone(), sv, track.target.clone(), is_int))
             })
             .collect();
-        (tw.inst, list, k, rep_end)
+        (tw.inst, writes, k, rep_end)
     };
-    for (key, a, b, int) in list {
-        // A repetition's end writes the end value itself.
+    for (key, a, b, int) in writes {
         let v = if rep_end && !int {
             if k == 1.0 { b } else { a }
         } else {
@@ -539,39 +591,47 @@ fn step_one(lua: &Lua, r: Ref, dt: f64) -> mlua::Result<bool> {
     if !rep_end {
         return Ok(true);
     }
-    // The state moves after the writes (their Changed handlers still see
-    // Playing, as in Studio), unless a handler paused / cancelled it.
-    let (done, state_changed) = {
+    // Advance repetition state after property writes so Changed callbacks still observe Playing.
+    let outcome = {
         let mut t = tweens(lua);
         let Some(tw) = t.all.get_mut(&r) else { return Ok(false) };
         if tw.state != State::Playing {
-            return Ok(tw.state == State::Delayed);
-        }
-        tw.rep += 1;
-        if tw.repeats >= 0 && tw.rep > tw.repeats {
-            tw.state = State::Completed;
-            tw.me = None;
-            (true, true)
-        } else {
-            tw.elapsed = 0.0;
-            let became_delayed = if tw.delay > 0.0 {
-                tw.state = State::Delayed;
-                tw.delay_elapsed = 0.0;
-                true
+            if tw.state == State::Delayed {
+                RepTransition::StayDelayed
             } else {
-                false
-            };
-            (false, became_delayed)
+                RepTransition::Inactive
+            }
+        } else {
+            tw.rep += 1;
+            if tw.repeats >= 0 && tw.rep > tw.repeats {
+                tw.state = State::Completed;
+                tw.me = None;
+                RepTransition::Finished
+            } else {
+                tw.elapsed = 0.0;
+                if tw.delay > 0.0 {
+                    tw.state = State::Delayed;
+                    tw.delay_elapsed = 0.0;
+                    RepTransition::NextDelayed
+                } else {
+                    RepTransition::NextImmediate
+                }
+            }
         }
     };
-    if state_changed {
-        playback_state_changed(lua, r)?;
+    match outcome {
+        RepTransition::Inactive => Ok(false),
+        RepTransition::StayDelayed | RepTransition::NextImmediate => Ok(true),
+        RepTransition::NextDelayed => {
+            notify_playback_state(lua, r)?;
+            Ok(true)
+        }
+        RepTransition::Finished => {
+            notify_playback_state(lua, r)?;
+            completed(lua, r, State::Completed)?;
+            Ok(false)
+        }
     }
-    if done {
-        completed(lua, r, State::Completed)?;
-        return Ok(false);
-    }
-    Ok(true)
 }
 
 /// The frame's tween step (frame hook `\0tween`): Studio's
@@ -591,65 +651,49 @@ pub fn step(lua: &Lua, dt: f64) -> mlua::Result<()> {
         }
         std::mem::take(&mut t.to_add)
     };
-    // New tweens take over the properties they share with older ones.
-    // (Only an older tween of the same instance can lose properties: the
-    // active list by instance, in its order, instead of a scan of every
-    // active tween for every new one. a large test place's rain scripts create tweens
-    // for many parts every frame.)
+    // Newly started tweens take over overlapping properties on the same target instance.
     let mut by_inst: Option<rustc_hash::FxHashMap<Ref, Vec<Ref>>> = None;
     for r in adding {
-        let cancelled: Vec<Ref> = {
+        let superseded: Vec<Ref> = {
             let mut t = tweens(lua);
-            let Some(new) = t.all.get(&r) else { continue };
-            if !matches!(new.state, State::Playing | State::Delayed) {
+            let Some(incoming) = t.all.get(&r) else { continue };
+            if !matches!(incoming.state, State::Playing | State::Delayed) {
                 continue;
             }
-            let (inst, keys): (Ref, Vec<String>) = (
-                new.inst,
-                new.goals
-                    .iter()
-                    .zip(&new.active_goals)
-                    .filter_map(|(g, &active)| active.then(|| g.0.clone()))
-                    .collect(),
-            );
-            let by_inst = by_inst.get_or_insert_with(|| {
-                let mut m: rustc_hash::FxHashMap<Ref, Vec<Ref>> = Default::default();
-                for &o in &t.active {
-                    if let Some(tw) = t.all.get(&o) {
-                        m.entry(tw.inst).or_default().push(o);
+            let target_inst = incoming.inst;
+            let claimed_props = incoming.active_prop_names();
+            let index_map = by_inst.get_or_insert_with(|| {
+                let mut grouped: rustc_hash::FxHashMap<Ref, Vec<Ref>> = Default::default();
+                for &active_ref in &t.active {
+                    if let Some(tw) = t.all.get(&active_ref) {
+                        grouped.entry(tw.inst).or_default().push(active_ref);
                     }
                 }
-                m
+                grouped
             });
-            let same: Vec<Ref> = by_inst.get(&inst).cloned().unwrap_or_default();
-            let mut out = Vec::new();
-            for o in same {
-                if o == r {
+            let peers: Vec<Ref> = index_map.get(&target_inst).cloned().unwrap_or_default();
+            let mut cancelled_peers = Vec::new();
+            for peer_ref in peers {
+                if peer_ref == r {
                     continue;
                 }
-                let Some(old) = t.all.get_mut(&o) else { continue };
-                if old.inst != inst || !matches!(old.state, State::Playing | State::Delayed) {
+                let Some(peer) = t.all.get_mut(&peer_ref) else { continue };
+                if peer.inst != target_inst || !matches!(peer.state, State::Playing | State::Delayed) {
                     continue;
                 }
-                let before = old.active_goals.iter().filter(|a| **a).count();
-                for (g, active) in old.goals.iter().zip(&mut old.active_goals) {
-                    if *active && keys.contains(&g.0) {
-                        *active = false;
-                    }
-                }
-                if before > 0 && !old.active_goals.iter().any(|a| *a) {
-                    old.state = State::Cancelled;
-                    old.me = None;
-                    out.push(o);
+                if peer.apply_takeover(&claimed_props) {
+                    peer.state = State::Cancelled;
+                    peer.me = None;
+                    cancelled_peers.push(peer_ref);
                 }
             }
             t.active.push(r);
-            by_inst.entry(inst).or_default().push(r);
-            out
+            index_map.entry(target_inst).or_default().push(r);
+            cancelled_peers
         };
-        for o in cancelled {
-            playback_state_changed(lua, o)?;
-            completed(lua, o, State::Cancelled)?;
+        for peer_ref in superseded {
+            notify_playback_state(lua, peer_ref)?;
+            completed(lua, peer_ref, State::Cancelled)?;
         }
     }
     // Back to front; a finished tween's slot takes the last one.
@@ -685,123 +729,122 @@ mod tests {
 
     use crate::runtime::{RunMode, Runtime, World};
 
-    fn run(source: &str, frames: usize) {
-        let mut d = Document::new_place();
-        let rs = Some(d.find_child(d.dom.root_ref(), "RunService").unwrap_or_else(|| d.dom.insert(d.dom.root_ref(), InstanceBuilder::new("RunService"))));
-        let sss = d.find_child(d.dom.root_ref(), "ServerScriptService").unwrap();
-        let s = d.dom.insert(
-            sss,
+    fn exec_tween_script(script_src: &str, ticks: usize) {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let run_service = doc
+            .find_child(root, "RunService")
+            .unwrap_or_else(|| doc.dom.insert(root, InstanceBuilder::new("RunService")));
+        let server_scripts = doc.find_child(root, "ServerScriptService").unwrap();
+        let script_ref = doc.dom.insert(
+            server_scripts,
             InstanceBuilder::new("Script")
-                .with_name("TweenTest")
-                .with_property("Source", source.to_string()),
+                .with_name("TweenHarness")
+                .with_property("Source", script_src.to_string()),
         );
         let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Run));
+        rt.enter(World::new(doc, RunMode::Run));
         rt.bind_globals().unwrap();
-        rt.run_script(s);
-        for _ in 0..frames {
-            if let Some(rs_ref) = rs {
-                rt.fire(rs_ref, "Heartbeat", vec![mlua::Value::Number(1.0 / 60.0)]);
-            }
-            rt.step(1.0 / 60.0);
+        rt.run_script(script_ref);
+        let dt = 1.0 / 60.0;
+        for _ in 0..ticks {
+            rt.fire(run_service, "Heartbeat", vec![mlua::Value::Number(dt)]);
+            rt.step(dt);
         }
-        let output = rt.leave().output;
+        let logs = rt.leave().output;
         assert!(
-            output.iter().any(|(_, t)| t.contains("tween-pass")),
-            "expected tween-pass in output: {output:?}"
+            logs.iter().any(|(_, line)| line.contains("ok-tween")),
+            "missing ok-tween marker in output: {logs:?}"
         );
     }
 
     #[test]
-    fn tween_playback_state_changed_signal() {
-        run(
+    fn playback_state_signals_cover_full_lifecycle() {
+        exec_tween_script(
             r#"
-            local ts = game:GetService("TweenService")
-            local p = Instance.new("Part")
-            p.Parent = workspace
+            local TweenService = game:GetService("TweenService")
+            local block = Instance.new("Part")
+            block.Parent = workspace
 
-            -- Delayed -> Playing -> Paused -> Playing -> Completed
-            local states = {}
-            local changedProps = {}
-            local tw = ts:Create(p, TweenInfo.new(0.05, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, 0.03), { Transparency = 1 })
-            tw:GetPropertyChangedSignal("PlaybackState"):Connect(function()
-                table.insert(states, tw.PlaybackState.Name)
+            local history = {}
+            local propEvents = {}
+            local info = TweenInfo.new(0.05, Enum.EasingStyle.Linear, Enum.EasingDirection.Out, 0, false, 0.03)
+            local main = TweenService:Create(block, info, { Transparency = 1 })
+            main:GetPropertyChangedSignal("PlaybackState"):Connect(function()
+                table.insert(history, main.PlaybackState.Name)
             end)
-            tw.Changed:Connect(function(prop)
-                table.insert(changedProps, prop)
+            main.Changed:Connect(function(prop)
+                table.insert(propEvents, prop)
             end)
 
-            tw:Play()
-            assert(tw.PlaybackState == Enum.PlaybackState.Delayed)
-            -- Advance past delay into Playing
+            main:Play()
+            assert(main.PlaybackState == Enum.PlaybackState.Delayed)
             task.wait(0.05)
-            assert(tw.PlaybackState == Enum.PlaybackState.Playing, "expected Playing, got " .. tw.PlaybackState.Name)
-            tw:Pause()
-            assert(tw.PlaybackState == Enum.PlaybackState.Paused)
-            tw:Play()
-            assert(tw.PlaybackState == Enum.PlaybackState.Playing)
-            -- Advance to Completed
+            assert(main.PlaybackState == Enum.PlaybackState.Playing)
+            main:Pause()
+            assert(main.PlaybackState == Enum.PlaybackState.Paused)
+            main:Play()
+            assert(main.PlaybackState == Enum.PlaybackState.Playing)
             task.wait(0.1)
-            assert(tw.PlaybackState == Enum.PlaybackState.Completed, "expected Completed, got " .. tw.PlaybackState.Name)
-            assert(table.concat(states, ",") == "Delayed,Playing,Paused,Playing,Completed", "states=" .. table.concat(states, ","))
-            assert(#changedProps == 5 and changedProps[1] == "PlaybackState")
+            assert(main.PlaybackState == Enum.PlaybackState.Completed)
+            assert(table.concat(history, "->") == "Delayed->Playing->Paused->Playing->Completed")
+            assert(#propEvents == 5 and propEvents[1] == "PlaybackState")
 
-            -- Cancel and property-takeover cancellation
-            local t1States = {}
-            local t1 = ts:Create(p, TweenInfo.new(1), { Transparency = 0 })
-            t1:GetPropertyChangedSignal("PlaybackState"):Connect(function()
-                table.insert(t1States, t1.PlaybackState.Name)
+            local cancelLog = {}
+            local manual = TweenService:Create(block, TweenInfo.new(1), { Transparency = 0 })
+            manual:GetPropertyChangedSignal("PlaybackState"):Connect(function()
+                table.insert(cancelLog, manual.PlaybackState.Name)
             end)
-            t1:Play()
-            t1:Cancel()
-            assert(table.concat(t1States, ",") == "Playing,Cancelled", "cancel=" .. table.concat(t1States, ","))
+            manual:Play()
+            manual:Cancel()
+            assert(table.concat(cancelLog, "->") == "Playing->Cancelled")
 
-            local t2States = {}
-            local t2 = ts:Create(p, TweenInfo.new(1), { Transparency = 0.25 })
-            t2:GetPropertyChangedSignal("PlaybackState"):Connect(function()
-                table.insert(t2States, t2.PlaybackState.Name)
+            local overriddenLog = {}
+            local first = TweenService:Create(block, TweenInfo.new(1), { Transparency = 0.2 })
+            first:GetPropertyChangedSignal("PlaybackState"):Connect(function()
+                table.insert(overriddenLog, first.PlaybackState.Name)
             end)
-            t2:Play()
+            first:Play()
             task.wait(0.02)
-            local t3 = ts:Create(p, TweenInfo.new(1), { Transparency = 0.75 })
-            t3:Play()
+            local second = TweenService:Create(block, TweenInfo.new(1), { Transparency = 0.8 })
+            second:Play()
             task.wait(0.02)
-            assert(table.concat(t2States, ",") == "Playing,Cancelled", "takeover=" .. table.concat(t2States, ","))
-            t3:Cancel()
-            print("tween-pass")
+            assert(table.concat(overriddenLog, "->") == "Playing->Cancelled")
+            second:Cancel()
+            print("ok-tween")
             "#,
             30,
         );
     }
 
     #[test]
-    fn tween_create_validation() {
-        run(
+    fn create_rejects_bad_info_and_unknown_properties() {
+        exec_tween_script(
             r#"
-            local ts = game:GetService("TweenService")
-            local p = Instance.new("Part")
-            p.Parent = workspace
+            local TweenService = game:GetService("TweenService")
+            local block = Instance.new("Part")
+            block.Parent = workspace
 
-            local ok1, err1 = pcall(function()
-                ts:Create(p, nil, { Transparency = 1 })
+            local okNil, errNil = pcall(function()
+                TweenService:Create(block, nil, { Transparency = 1 })
             end)
-            assert(not ok1 and string.find(tostring(err1), "Unable to cast value to TweenInfo", 1, true), "nil info: " .. tostring(err1))
+            assert(not okNil and string.find(tostring(errNil), "Unable to cast value to TweenInfo", 1, true))
 
-            local ok2, err2 = pcall(function()
-                ts:Create(p, { Time = 1 }, { Transparency = 1 })
+            local okTbl, errTbl = pcall(function()
+                TweenService:Create(block, { Time = 1 }, { Transparency = 1 })
             end)
-            assert(not ok2 and string.find(tostring(err2), "Unable to cast value to TweenInfo", 1, true), "table info: " .. tostring(err2))
+            assert(not okTbl and string.find(tostring(errTbl), "Unable to cast value to TweenInfo", 1, true))
 
-            local ok3, err3 = pcall(function()
-                ts:Create(p, TweenInfo.new(0.2), { NonExistentPropXYZ = 1 })
+            local okProp, _ = pcall(function()
+                TweenService:Create(block, TweenInfo.new(0.25), { NotARealField = 42 })
             end)
-            assert(not ok3, "invalid goal prop should error: " .. tostring(err3))
+            assert(not okProp)
 
-            local ok4, tw = pcall(function()
-                return ts:Create(p, TweenInfo.new(0.2), { Transparency = 0.5 })
+            local okGood, created = pcall(function()
+                return TweenService:Create(block, TweenInfo.new(0.25), { Transparency = 0.4 })
             end)
-            assert(ok4 and tw ~= nil, "valid Create failed: " .. tostring(tw))
-            print("tween-pass")
+            assert(okGood and created ~= nil)
+            print("ok-tween")
             "#,
             5,
         );

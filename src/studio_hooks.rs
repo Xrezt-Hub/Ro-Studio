@@ -105,55 +105,50 @@ impl Editor {
         self.flush_output_changes();
     }
 
+    /// Begins a single-client playtest session using `mode`.
     pub fn start_play(&mut self, mode: RunMode) {
         self.start_play_with_clients(mode, 1);
     }
 
+    /// Begins a playtest session with `client_count` simulated local clients (clamped to `1..=4`).
     pub fn start_play_with_clients(&mut self, mode: RunMode, client_count: u8) {
-        if self.game.is_playing() {
+        if self.game.is_playing() || self.defer_play_until_loaded(mode) {
             return;
         }
-        if self.defer_play_until_loaded(mode) {
-            return;
-        }
-        // (View > Play Fills the Screen: every Play starts over the window;
-        // the Studio button's exit lasted the last one)
+        // Reset any prior fullscreen-play override so each new session honors `ui.play_full`.
         self.play_full_exit = false;
-        // (a teleport's new session keeps the Output, as Studio's does)
-        let teleport = self.game.teleport_to.as_ref().map(|t| t.place_id);
-        let clear_output = teleport.is_none()
+
+        let teleport_place = self.game.teleport_to.as_ref().map(|t| t.place_id);
+        let should_clear_output = teleport_place.is_none()
             && self.harness.plain()
             && rostudio_core::rostudio_settings::studio_flag("Studio", "Clear Output On Start", true);
-        if let Some(place) = teleport {
-            // Asset delivery answers for the place being played.
-            rostudio_account::session::set_place_context(place);
+        if let Some(place_id) = teleport_place {
+            rostudio_account::session::set_place_context(place_id);
         }
+
         let live_ids = self.live_team_create_ids();
         self.game.keep_game_settings = self.harness.keeps_game_settings();
-        // The view's size before the game's scripts run (Camera.ViewportSize,
-        // GuiService:GetHardwareSafeViewport: Roblox's CoreScripts decide the
-        // phone layouts from it as they start — a 0x0 or the dock's 3D view
-        // made the PlayerList a small-touch modal that then opened over the
-        // game, taking the first tap). With View > Play Fills the Screen the
-        // game takes the whole window from its next frame; at zoom 1 (as
-        // play_full_frame sets it).
+
+        // Seed the viewport dimensions before scripts initialize when playtest fills the window,
+        // so early viewport queries observe the unscaled fullscreen area rather than the docked pane.
         if self.ui.play_full {
             if let Some(ctx) = self.plugins.repaint_context() {
-                let size = ctx.content_rect().size() * ctx.zoom_factor();
-                if size.x > 0.0 && size.y > 0.0 {
-                    self.game.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+                let full_extent = ctx.content_rect().size() * ctx.zoom_factor();
+                if full_extent.x > 0.0 && full_extent.y > 0.0 {
+                    self.game.viewport_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, full_extent);
                 }
             }
         }
-        // Deterministic editor self-tests inspect intermediate VM state.
-        let threaded = self.game.use_gameplay_worker() && self.harness.selftest.is_none();
-        let client_count = client_count.clamp(1, 4);
+
+        // Self-tests step the VM synchronously so they can assert intermediate state.
+        let use_worker = self.game.use_gameplay_worker() && self.harness.selftest.is_none();
+        let clients = client_count.clamp(1, 4);
         self.plugins.stop_edit_audio_vm_state();
         self.with_game_host(|game, host| {
-            if threaded {
-                game.start_play_threaded_with_clients(mode, host, clear_output, live_ids, client_count);
+            if use_worker {
+                game.start_play_threaded_with_clients(mode, host, should_clear_output, live_ids, clients);
             } else {
-                game.start_play_with_clients(mode, host, clear_output, live_ids, client_count);
+                game.start_play_with_clients(mode, host, should_clear_output, live_ids, clients);
             }
         });
     }
@@ -184,6 +179,7 @@ impl Editor {
         }
     }
 
+    /// Ends the active playtest session and resets transient viewport and multi-client UI state.
     pub fn stop_play(&mut self) {
         self.with_game_host(|game, host| game.stop_play(host));
         self.drag = None;
@@ -220,23 +216,24 @@ impl Editor {
         self.with_game_host(|game, host| game.show_play_side(side, host));
     }
 
-    /// Switches the active playtest viewport and Explorer binding to the chosen target.
+    /// Focuses the playtest viewport and Explorer view on a specific server or client target.
     pub fn show_play_target(&mut self, target: rostudio_player::PlayViewTarget) {
         self.with_game_host(|game, host| game.show_play_target(target, host));
     }
 
-    /// Spawns another simulated local client in the running playtest session and enables split-view chrome.
+    /// Adds a local simulated client to an active playtest session and reveals the multi-client bar.
     pub fn add_play_client(&mut self) -> bool {
-        let mut spawned = false;
+        let mut added = false;
         self.with_game_host(|game, host| {
-            spawned = game.add_play_client(host);
+            added = game.add_play_client(host);
         });
-        if spawned {
+        if added {
             self.ui.multi_client_split_view = true;
         }
-        spawned
+        added
     }
 
+    /// Advances asynchronous playtest startup and schedules another frame poll while booting.
     pub fn poll_pending_play_start(&mut self, ctx: &egui::Context) {
         self.with_game_host(|game, host| {
             let _ = game.poll_pending_play_start(host);

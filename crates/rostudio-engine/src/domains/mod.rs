@@ -658,8 +658,8 @@ pub fn step(lua: &Lua, dt: f64) -> mlua::Result<()> {
             gui_input::step(lua, dt)?;
         }
         {
-            let _s = rostudio_core::bench::scope("dstep_anim_tween");
-            anim::anim_tween::step(lua, dt)?;
+            let _s = rostudio_core::bench::scope("dstep_edit_tweens");
+            anim::step_edit(lua, dt)?;
         }
         {
             let _s = rostudio_core::bench::scope("dstep_media");

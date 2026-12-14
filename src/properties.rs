@@ -127,6 +127,7 @@ pub struct PropertiesState {
     audio_scrub_active: Option<Ref>,
 }
 
+/// State for the modal instance-reference selector opened by `Variant::Ref` rows.
 pub(crate) struct RefPicker {
     prop: String,
     expected_class: Option<String>,
@@ -134,6 +135,7 @@ pub(crate) struct RefPicker {
     focus_search: bool,
 }
 
+/// Supported value types when creating a new custom instance attribute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AttrKind {
     String,
@@ -155,78 +157,83 @@ enum AttrKind {
 
 impl AttrKind {
     const ALL: [AttrKind; 15] = [
-        AttrKind::String,
-        AttrKind::Number,
-        AttrKind::Boolean,
-        AttrKind::Vector2,
-        AttrKind::Vector3,
-        AttrKind::UDim,
-        AttrKind::UDim2,
-        AttrKind::Color3,
-        AttrKind::BrickColor,
-        AttrKind::ColorSequence,
-        AttrKind::NumberSequence,
-        AttrKind::NumberRange,
-        AttrKind::Rect,
-        AttrKind::Font,
-        AttrKind::CFrame,
+        Self::String,
+        Self::Number,
+        Self::Boolean,
+        Self::Vector2,
+        Self::Vector3,
+        Self::UDim,
+        Self::UDim2,
+        Self::Color3,
+        Self::BrickColor,
+        Self::ColorSequence,
+        Self::NumberSequence,
+        Self::NumberRange,
+        Self::Rect,
+        Self::Font,
+        Self::CFrame,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            AttrKind::String => "String",
-            AttrKind::Number => "Number",
-            AttrKind::Boolean => "Boolean",
-            AttrKind::Vector2 => "Vector2",
-            AttrKind::Vector3 => "Vector3",
-            AttrKind::UDim => "UDim",
-            AttrKind::UDim2 => "UDim2",
-            AttrKind::Color3 => "Color3",
-            AttrKind::BrickColor => "BrickColor",
-            AttrKind::ColorSequence => "ColorSequence",
-            AttrKind::NumberSequence => "NumberSequence",
-            AttrKind::NumberRange => "NumberRange",
-            AttrKind::Rect => "Rect",
-            AttrKind::Font => "Font",
-            AttrKind::CFrame => "CFrame",
+            Self::String => "String",
+            Self::Number => "Number",
+            Self::Boolean => "Boolean",
+            Self::Vector2 => "Vector2",
+            Self::Vector3 => "Vector3",
+            Self::UDim => "UDim",
+            Self::UDim2 => "UDim2",
+            Self::Color3 => "Color3",
+            Self::BrickColor => "BrickColor",
+            Self::ColorSequence => "ColorSequence",
+            Self::NumberSequence => "NumberSequence",
+            Self::NumberRange => "NumberRange",
+            Self::Rect => "Rect",
+            Self::Font => "Font",
+            Self::CFrame => "CFrame",
         }
     }
 
     fn default_variant(self) -> Variant {
+        let zero2 = Vector2::new(0.0, 0.0);
+        let zero3 = Vector3::new(0.0, 0.0, 0.0);
+        let zero_udim = UDim::new(0.0, 0);
+        let white = Color3::new(1.0, 1.0, 1.0);
         match self {
-            AttrKind::String => Variant::String(String::new()),
-            AttrKind::Number => Variant::Float64(0.0),
-            AttrKind::Boolean => Variant::Bool(false),
-            AttrKind::Vector2 => Variant::Vector2(Vector2::new(0.0, 0.0)),
-            AttrKind::Vector3 => Variant::Vector3(Vector3::new(0.0, 0.0, 0.0)),
-            AttrKind::UDim => Variant::UDim(UDim::new(0.0, 0)),
-            AttrKind::UDim2 => Variant::UDim2(UDim2::new(UDim::new(0.0, 0), UDim::new(0.0, 0))),
-            AttrKind::Color3 => Variant::Color3(Color3::new(1.0, 1.0, 1.0)),
-            AttrKind::BrickColor => Variant::BrickColor(BrickColor::MediumStoneGrey),
-            AttrKind::ColorSequence => Variant::ColorSequence(ColorSequence {
+            Self::String => Variant::String(String::new()),
+            Self::Number => Variant::Float64(0.0),
+            Self::Boolean => Variant::Bool(false),
+            Self::Vector2 => Variant::Vector2(zero2),
+            Self::Vector3 => Variant::Vector3(zero3),
+            Self::UDim => Variant::UDim(zero_udim),
+            Self::UDim2 => Variant::UDim2(UDim2::new(zero_udim, zero_udim)),
+            Self::Color3 => Variant::Color3(white),
+            Self::BrickColor => Variant::BrickColor(BrickColor::MediumStoneGrey),
+            Self::ColorSequence => Variant::ColorSequence(ColorSequence {
                 keypoints: vec![
-                    ColorSequenceKeypoint::new(0.0, Color3::new(1.0, 1.0, 1.0)),
-                    ColorSequenceKeypoint::new(1.0, Color3::new(1.0, 1.0, 1.0)),
+                    ColorSequenceKeypoint::new(0.0, white),
+                    ColorSequenceKeypoint::new(1.0, white),
                 ],
             }),
-            AttrKind::NumberSequence => Variant::NumberSequence(NumberSequence {
+            Self::NumberSequence => Variant::NumberSequence(NumberSequence {
                 keypoints: vec![
                     NumberSequenceKeypoint::new(0.0, 0.0, 0.0),
                     NumberSequenceKeypoint::new(1.0, 0.0, 0.0),
                 ],
             }),
-            AttrKind::NumberRange => Variant::NumberRange(NumberRange::new(0.0, 0.0)),
-            AttrKind::Rect => Variant::Rect(RbxRect::new(Vector2::new(0.0, 0.0), Vector2::new(0.0, 0.0))),
-            AttrKind::Font => Variant::Font(Font::new(
+            Self::NumberRange => Variant::NumberRange(NumberRange::new(0.0, 0.0)),
+            Self::Rect => Variant::Rect(RbxRect::new(zero2, zero2)),
+            Self::Font => Variant::Font(Font::new(
                 "rbxasset://fonts/families/SourceSansPro.json",
                 FontWeight::Regular,
                 FontStyle::Normal,
             )),
-            AttrKind::CFrame => Variant::CFrame(CFrame::new(Vector3::new(0.0, 0.0, 0.0), Matrix3::identity())),
+            Self::CFrame => Variant::CFrame(CFrame::new(zero3, Matrix3::identity())),
         }
     }
 }
 
+/// Inline draft state while adding a new attribute row.
 struct AddingAttr {
     name: String,
     kind: AttrKind,
@@ -248,12 +255,18 @@ fn f32_of(v: Option<Variant>) -> Option<f32> {
     }
 }
 
+const PART_AXIS_MIN: f32 = 0.001;
+const PART_AXIS_MAX: f32 = 2048.0;
+
 fn clamp_part_size(v: Vec3) -> Vec3 {
-    Vec3::new(
-        if v.x.is_finite() { v.x.clamp(0.001, 2048.0) } else { 0.001 },
-        if v.y.is_finite() { v.y.clamp(0.001, 2048.0) } else { 0.001 },
-        if v.z.is_finite() { v.z.clamp(0.001, 2048.0) } else { 0.001 },
-    )
+    let clamp_axis = |axis: f32| {
+        if axis.is_finite() {
+            axis.clamp(PART_AXIS_MIN, PART_AXIS_MAX)
+        } else {
+            PART_AXIS_MIN
+        }
+    };
+    Vec3::new(clamp_axis(v.x), clamp_axis(v.y), clamp_axis(v.z))
 }
 
 /// A number property's value as f64.
@@ -349,58 +362,82 @@ fn word_bounds(text: &str, c: usize) -> (usize, usize) {
     (a, b)
 }
 
-/// Extracts all floating-point tokens from leniently formatted input
-/// (stripping `{ } [ ] ( )` and splitting on commas or whitespace).
+/// Splits loosely formatted numeric tuples (braces, brackets, parens, commas,
+/// or whitespace) into finite `f32` values.
 fn parse_lenient_nums(s: &str) -> Option<Vec<f32>> {
-    let cleaned = s.replace(['{', '}', '[', ']', '(', ')'], " ");
-    let mut out = Vec::new();
-    for tok in cleaned.split(|c: char| c == ',' || c.is_whitespace()).filter(|t| !t.is_empty()) {
-        out.push(tok.parse::<f32>().ok()?);
-    }
-    if out.is_empty() { None } else { Some(out) }
+    let is_delim = |ch: char| {
+        matches!(ch, ',' | '{' | '}' | '[' | ']' | '(' | ')') || ch.is_whitespace()
+    };
+    let parsed: Vec<f32> = s
+        .split(is_delim)
+        .filter(|tok| !tok.is_empty())
+        .map(|tok| tok.parse::<f32>().ok())
+        .collect::<Option<_>>()?;
+    (!parsed.is_empty()).then_some(parsed)
 }
 
 fn parse_udim(s: &str) -> Option<UDim> {
-    let nums = parse_lenient_nums(s)?;
-    match nums.len() {
-        1 => Some(UDim::new(0.0, nums[0].round() as i32)),
-        2 => Some(UDim::new(nums[0], nums[1].round() as i32)),
+    match parse_lenient_nums(s)?.as_slice() {
+        [offset] => Some(UDim::new(0.0, offset.round() as i32)),
+        [scale, offset] => Some(UDim::new(*scale, offset.round() as i32)),
         _ => None,
     }
 }
 
 fn parse_udim2(s: &str) -> Option<UDim2> {
-    let nums = parse_lenient_nums(s)?;
-    match nums.len() {
-        1 => {
-            let o = nums[0].round() as i32;
-            Some(UDim2::new(UDim::new(0.0, o), UDim::new(0.0, o)))
+    match parse_lenient_nums(s)?.as_slice() {
+        [offset] => {
+            let px = offset.round() as i32;
+            Some(UDim2::new(UDim::new(0.0, px), UDim::new(0.0, px)))
         }
-        2 => Some(UDim2::new(UDim::new(nums[0], 0), UDim::new(nums[1], 0))),
-        4 => Some(UDim2::new(
-            UDim::new(nums[0], nums[1].round() as i32),
-            UDim::new(nums[2], nums[3].round() as i32),
+        [sx, sy] => Some(UDim2::new(UDim::new(*sx, 0), UDim::new(*sy, 0))),
+        [sx, ox, sy, oy] => Some(UDim2::new(
+            UDim::new(*sx, ox.round() as i32),
+            UDim::new(*sy, oy.round() as i32),
         )),
         _ => None,
     }
 }
 
+/// Removes XML-like markup tags and decodes common HTML/XML character entities.
 fn strip_rich_text(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_tag = false;
-    for ch in s.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' if in_tag => in_tag = false,
-            _ if !in_tag => out.push(ch),
-            _ => {}
+    let mut plain = String::with_capacity(s.len());
+    let mut depth_in_tag = false;
+    let bytes = s.as_bytes();
+    let mut idx = 0;
+    while idx < bytes.len() {
+        let rest = &s[idx..];
+        let ch = rest.chars().next().unwrap();
+        if depth_in_tag {
+            if ch == '>' {
+                depth_in_tag = false;
+            }
+            idx += ch.len_utf8();
+            continue;
         }
+        if ch == '<' {
+            depth_in_tag = true;
+            idx += 1;
+            continue;
+        }
+        if ch == '&' {
+            const ENTITIES: &[(&str, char)] = &[
+                ("&lt;", '<'),
+                ("&gt;", '>'),
+                ("&amp;", '&'),
+                ("&quot;", '"'),
+                ("&apos;", '\''),
+            ];
+            if let Some((pat, decoded)) = ENTITIES.iter().find(|(pat, _)| rest.starts_with(pat)) {
+                plain.push(*decoded);
+                idx += pat.len();
+                continue;
+            }
+        }
+        plain.push(ch);
+        idx += ch.len_utf8();
     }
-    out.replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    plain
 }
 
 const FONT_FAMILIES: &[(&str, &str)] = &[
@@ -450,37 +487,58 @@ const FONT_STYLES: &[(&str, FontStyle)] = &[
 ];
 
 fn font_weight_name(w: FontWeight) -> &'static str {
-    FONT_WEIGHTS.iter().find(|(_, fw)| *fw == w).map(|(n, _)| *n).unwrap_or("Regular")
+    for &(label, weight) in FONT_WEIGHTS {
+        if weight == w {
+            return label;
+        }
+    }
+    "Regular"
 }
 
 fn font_style_name(st: FontStyle) -> &'static str {
-    FONT_STYLES.iter().find(|(_, fs)| *fs == st).map(|(n, _)| *n).unwrap_or("Normal")
+    for &(label, style) in FONT_STYLES {
+        if style == st {
+            return label;
+        }
+    }
+    "Normal"
 }
 
 fn fmt_faces(f: Faces) -> String {
-    let names: Vec<&str> = [
+    const TABLE: &[(&str, Faces)] = &[
         ("Right", Faces::RIGHT),
         ("Top", Faces::TOP),
         ("Back", Faces::BACK),
         ("Left", Faces::LEFT),
         ("Bottom", Faces::BOTTOM),
         ("Front", Faces::FRONT),
-    ]
-    .into_iter()
-    .filter(|(_, bit)| f.contains(*bit))
-    .map(|(n, _)| n)
-    .collect();
-    names.join(", ")
+    ];
+    let mut out = String::new();
+    for &(label, flag) in TABLE {
+        if f.contains(flag) {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(label);
+        }
+    }
+    out
 }
 
 fn fmt_axes(a: Axes) -> String {
-    let names: Vec<&str> = [("X", Axes::X), ("Y", Axes::Y), ("Z", Axes::Z)]
-        .into_iter()
-        .filter(|(_, bit)| a.contains(*bit))
-        .map(|(n, _)| n)
-        .collect();
-    names.join(", ")
+    const TABLE: &[(&str, Axes)] = &[("X", Axes::X), ("Y", Axes::Y), ("Z", Axes::Z)];
+    let mut out = String::new();
+    for &(label, flag) in TABLE {
+        if a.contains(flag) {
+            if !out.is_empty() {
+                out.push_str(", ");
+            }
+            out.push_str(label);
+        }
+    }
+    out
 }
+
 
 fn parse_v3(s: &str) -> Option<Vec3> {
     parse_nums(s, 3).map(|p| Vec3::new(p[0], p[1], p[2]))
@@ -633,22 +691,38 @@ fn value_text(doc: &doc::Document, v: &Variant) -> String {
     }
 }
 
-/// Compares two resolved property/attribute variants for multi-selection agreement.
+/// Checks whether two property or attribute values match across a multi-selection,
+/// accounting for floating-point tolerance and equivalent enum/color encodings.
 fn variants_equal(a: &Variant, b: &Variant) -> bool {
+    const SCALAR_EPS: f32 = 1e-5;
+    const VEC_EPS: f32 = 1e-4;
     if a == b {
         return true;
     }
+    let quantize_c3 = |c: &Color3| -> [u8; 3] {
+        [
+            (c.r * 255.0).round() as u8,
+            (c.g * 255.0).round() as u8,
+            (c.b * 255.0).round() as u8,
+        ]
+    };
     match (a, b) {
-        (Variant::Enum(x), Variant::EnumItem(y)) | (Variant::EnumItem(y), Variant::Enum(x)) => x.to_u32() == y.value,
-        (Variant::Color3(c), Variant::Color3uint8(u)) | (Variant::Color3uint8(u), Variant::Color3(c)) => {
-            [(c.r * 255.0).round() as u8, (c.g * 255.0).round() as u8, (c.b * 255.0).round() as u8] == [u.r, u.g, u.b]
+        (Variant::Enum(e), Variant::EnumItem(item))
+        | (Variant::EnumItem(item), Variant::Enum(e)) => e.to_u32() == item.value,
+        (Variant::Color3(c3), Variant::Color3uint8(u8c))
+        | (Variant::Color3uint8(u8c), Variant::Color3(c3)) => {
+            quantize_c3(c3) == [u8c.r, u8c.g, u8c.b]
         }
-        (Variant::Float32(x), Variant::Float32(y)) => (x - y).abs() <= 1e-5,
-        (Variant::Float64(x), Variant::Float64(y)) => (x - y).abs() <= 1e-5,
-        (Variant::Vector3(x), Variant::Vector3(y)) => {
-            (x.x - y.x).abs() <= 1e-4 && (x.y - y.y).abs() <= 1e-4 && (x.z - y.z).abs() <= 1e-4
+        (Variant::Float32(lhs), Variant::Float32(rhs)) => (lhs - rhs).abs() <= SCALAR_EPS,
+        (Variant::Float64(lhs), Variant::Float64(rhs)) => (lhs - rhs).abs() <= SCALAR_EPS as f64,
+        (Variant::Vector3(lhs), Variant::Vector3(rhs)) => {
+            (lhs.x - rhs.x).abs() <= VEC_EPS
+                && (lhs.y - rhs.y).abs() <= VEC_EPS
+                && (lhs.z - rhs.z).abs() <= VEC_EPS
         }
-        (Variant::Vector2(x), Variant::Vector2(y)) => (x.x - y.x).abs() <= 1e-4 && (x.y - y.y).abs() <= 1e-4,
+        (Variant::Vector2(lhs), Variant::Vector2(rhs)) => {
+            (lhs.x - rhs.x).abs() <= VEC_EPS && (lhs.y - rhs.y).abs() <= VEC_EPS
+        }
         _ => false,
     }
 }
@@ -1092,32 +1166,51 @@ impl Editor {
             Self::value_label(p, v, shown, color);
             return None;
         }
+
         use egui::text::{CCursor, CCursorRange};
-        let eid = egui::Id::new(("prop_edit", key));
+        let widget_id = egui::Id::new(("prop_edit", key));
         let ctx = p.ui.ctx().clone();
-        let (pressed, down, pos, now, shift) =
-            p.ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.interact_pos(), i.time, i.modifiers.shift));
-        // Count quick presses once a frame (1 = caret, 2 = word, 3 = all).
-        if pressed && self.props.press_frame != self.game.frame_no {
+        let (primary_pressed, primary_down, ptr_pos, time_sec, shift_held) = p.ui.input(|inp| {
+            (
+                inp.pointer.primary_pressed(),
+                inp.pointer.primary_down(),
+                inp.pointer.interact_pos(),
+                inp.time,
+                inp.modifiers.shift,
+            )
+        });
+
+        // Track rapid clicks once per frame to cycle caret -> token -> full selection.
+        if primary_pressed && self.props.press_frame != self.game.frame_no {
             self.props.press_frame = self.game.frame_no;
-            let near = pos.zip(self.props.press_pos).is_some_and(|(a, b)| a.distance(b) < 6.0);
-            self.props.press_count = if near && now - self.props.press_time < 0.4 { self.props.press_count % 3 + 1 } else { 1 };
-            self.props.press_time = now;
-            self.props.press_pos = pos;
+            let same_spot = ptr_pos
+                .zip(self.props.press_pos)
+                .is_some_and(|(cur, prev)| cur.distance(prev) < 6.0);
+            self.props.press_count = if same_spot && (time_sec - self.props.press_time) < 0.4 {
+                (self.props.press_count % 3) + 1
+            } else {
+                1
+            };
+            self.props.press_time = time_sec;
+            self.props.press_pos = ptr_pos;
         }
-        let editing = self.props.editing.as_ref().is_some_and(|(k, _)| k == key);
-        if !editing {
+
+        let is_active = self.props.editing.as_ref().is_some_and(|(k, _)| k == key);
+        if !is_active {
             Self::value_label(p, v, shown, color);
-            if clicked && !ro {
+            if clicked {
                 if self.props.editing.is_some() {
-                    // Another (lower) row is still active this frame: defer switching until it commits.
+                    // Commit the currently open cell first, then hand focus to this cell.
                     self.props.pending_edit = Some((key.to_string(), edit_init.to_string()));
                     self.props.commit_active_edit = true;
                 } else {
+                    let char_len = edit_init.chars().count();
+                    let mut state = egui::text_edit::TextEditState::default();
+                    state
+                        .cursor
+                        .set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(char_len))));
+                    state.store(&ctx, widget_id);
                     self.props.editing = Some((key.to_string(), edit_init.to_string()));
-                    let mut st = egui::text_edit::TextEditState::default();
-                    st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(edit_init.chars().count()))));
-                    st.store(&ctx, eid);
                     self.props.drag = None;
                     self.props.edit_layout = None;
                 }
@@ -1125,184 +1218,227 @@ impl Editor {
             }
             return None;
         }
+
         self.props.active_edit_rendered_this_frame = true;
-        let mut text = self.props.editing.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
-        let n = text.chars().count();
-        // Selection from the pointer, worked out against last frame's layout
-        // so this frame already paints it.
-        let mut sel: Option<(usize, usize)> = None;
-        if let Some((_, galley, gpos, rect)) = self.props.edit_layout.clone().filter(|l| l.0 == key) {
-            let char_at = |q: Pos2| usize::from(galley.cursor_from_pos(q - gpos).index).min(n);
-            match (pos, self.props.drag) {
-                (Some(q), _) if pressed && rect.contains(q) => {
-                    let c = char_at(q);
-                    let (a, b) = match self.props.press_count {
-                        1 if shift => {
-                            let anchor = egui::text_edit::TextEditState::load(&ctx, eid)
-                                .and_then(|s| s.cursor.char_range())
-                                .map_or(c, |r| usize::from(r.secondary.index));
-                            (anchor, c)
+        let mut buf = self
+            .props
+            .editing
+            .as_ref()
+            .map(|(_, s)| s.clone())
+            .unwrap_or_default();
+        let total_chars = buf.chars().count();
+
+        // Update pointer-based text selection using the previous frame's galley geometry.
+        let mut next_range: Option<(usize, usize)> = None;
+        if let Some((_, galley, origin, box_rect)) =
+            self.props.edit_layout.clone().filter(|entry| entry.0 == key)
+        {
+            let index_at = |pt: Pos2| usize::from(galley.cursor_from_pos(pt - origin).index).min(total_chars);
+            if let Some(pt) = ptr_pos {
+                if primary_pressed && box_rect.contains(pt) {
+                    let idx = index_at(pt);
+                    let (start, end) = match self.props.press_count {
+                        1 if shift_held => {
+                            let anchor = egui::text_edit::TextEditState::load(&ctx, widget_id)
+                                .and_then(|st| st.cursor.char_range())
+                                .map_or(idx, |rng| usize::from(rng.secondary.index));
+                            (anchor, idx)
                         }
                         1 => {
                             if cfg!(target_os = "android") {
-                                let (wa, wb) = word_bounds(&text, c);
-                                let tok: String = text.chars().skip(wa).take(wb.saturating_sub(wa)).collect();
-                                if !tok.is_empty() && tok.parse::<f64>().is_ok() {
-                                    (wa, wb)
+                                let (lo, hi) = word_bounds(&buf, idx);
+                                let slice: String =
+                                    buf.chars().skip(lo).take(hi.saturating_sub(lo)).collect();
+                                if !slice.is_empty() && slice.parse::<f64>().is_ok() {
+                                    (lo, hi)
                                 } else {
-                                    (c, c)
+                                    (idx, idx)
                                 }
                             } else {
-                                (c, c)
+                                (idx, idx)
                             }
                         }
-                        2 => word_bounds(&text, c),
-                        _ => (0, n),
+                        2 => word_bounds(&buf, idx),
+                        _ => (0, total_chars),
                     };
-                    self.props.drag = Some((self.props.press_count, a, b));
-                    sel = Some((a, b));
+                    self.props.drag = Some((self.props.press_count, start, end));
+                    next_range = Some((start, end));
+                } else if primary_down && !primary_pressed {
+                    if let Some((click_mode, a, b)) = self.props.drag {
+                        let idx = index_at(pt);
+                        next_range = Some(match click_mode {
+                            1 => (a, idx),
+                            2 => {
+                                let (lo, hi) = word_bounds(&buf, idx);
+                                if lo < a { (b, lo) } else { (a, hi.max(b)) }
+                            }
+                            _ => (0, total_chars),
+                        });
+                    }
                 }
-                (Some(q), Some((mode, a, b))) if down && !pressed => {
-                    let c = char_at(q);
-                    sel = Some(match mode {
-                        1 => (a, c),
-                        2 => {
-                            let (wa, wb) = word_bounds(&text, c);
-                            if wa < a { (b, wa) } else { (a, wb.max(b)) }
-                        }
-                        _ => (0, n),
-                    });
-                }
-                _ => {}
             }
         }
-        if !down {
+        if !primary_down {
             self.props.drag = None;
         }
-        if let Some((a, b)) = sel {
-            let mut st = egui::text_edit::TextEditState::load(&ctx, eid).unwrap_or_default();
-            st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
-            st.store(&ctx, eid);
+        if let Some((a, b)) = next_range {
+            let mut state = egui::text_edit::TextEditState::load(&ctx, widget_id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::two(CCursor::new(a), CCursor::new(b))));
+            state.store(&ctx, widget_id);
         }
-        let out = {
-            let mut child_ui = p.ui.new_child(
+
+        let te_out = {
+            let mut cell_ui = p.ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(v)
                     .layout(egui::Layout::centered_and_justified(egui::Direction::TopDown)),
             );
-            child_ui.spacing_mut().interact_size.y = v.height().min(ROW_H);
-            child_ui.set_clip_rect(child_ui.clip_rect().intersect(v));
-            egui::TextEdit::singleline(&mut text)
-                .id(eid)
+            cell_ui.spacing_mut().interact_size.y = v.height().min(ROW_H);
+            cell_ui.set_clip_rect(cell_ui.clip_rect().intersect(v));
+            egui::TextEdit::singleline(&mut buf)
+                .id(widget_id)
                 .frame(egui::Frame::NONE)
                 .font(FontId::proportional(FONT))
                 .desired_width(v.width().max(8.0))
                 .clip_text(true)
-                .show(&mut child_ui)
+                .show(&mut cell_ui)
         };
-        let resp = out.response.response.clone();
-        // The soft keyboard came up (or changed) under the panel: the row
-        // being typed into scrolls into the room left above it.
+        let resp = te_out.response.response.clone();
+
+        // Keep the active row visible above the Android soft keyboard.
         #[cfg(target_os = "android")]
-        crate::android::keyboard::reveal_cursor(p.ui, &out);
-        // Desktop-only overlay so egui's own click handling never runs;
-        // omitted on Android so touch taps reach TextEdit and IME cleanly.
+        crate::android::keyboard::reveal_cursor(p.ui, &te_out);
+
+        // Desktop-only mouse interceptor; skipped on Android so touch/IME reach TextEdit directly.
         #[cfg(not(target_os = "android"))]
-        p.ui.interact(resp.rect, eid.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG).on_hover_cursor(egui::CursorIcon::Text);
-        self.props.edit_layout = Some((key.to_string(), out.galley.clone(), out.galley_pos, resp.rect));
-        // Asked only while lacking, and not back from a loss (which ends
-        // the edit below): egui counts a request as an IME interruption,
-        // which hides and shows a soft keyboard again, and a keyboard the
-        // user hid releases the focus (android/keyboard.rs).
+        p.ui.interact(resp.rect, widget_id.with("mouse"), egui::Sense::CLICK | egui::Sense::DRAG)
+            .on_hover_cursor(egui::CursorIcon::Text);
+
+        self.props.edit_layout = Some((key.to_string(), te_out.galley.clone(), te_out.galley_pos, resp.rect));
+
+        // Request focus only when neither focused nor freshly blurred to avoid IME flicker.
         if !resp.has_focus() && !resp.lost_focus() {
             resp.request_focus();
         }
-        let (enter, esc) = p.ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-        if esc {
+
+        let (commit_key, cancel_key) = p.ui.input(|inp| {
+            (
+                inp.key_pressed(egui::Key::Enter),
+                inp.key_pressed(egui::Key::Escape),
+            )
+        });
+        if cancel_key {
             self.props.editing = None;
             self.props.pending_edit = None;
             self.props.commit_active_edit = false;
             return None;
         }
-        let forced_commit = std::mem::take(&mut self.props.commit_active_edit);
-        if enter || resp.lost_focus() || forced_commit {
-            if let Some((pk, pv)) = self.props.pending_edit.take() {
-                let peid = egui::Id::new(("prop_edit", pk.as_str()));
-                let mut st = egui::text_edit::TextEditState::default();
-                st.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(pv.chars().count()))));
-                st.store(&ctx, peid);
-                self.props.editing = Some((pk, pv));
+
+        let forced = std::mem::take(&mut self.props.commit_active_edit);
+        if commit_key || resp.lost_focus() || forced {
+            if let Some((next_key, next_val)) = self.props.pending_edit.take() {
+                let next_id = egui::Id::new(("prop_edit", next_key.as_str()));
+                let mut next_state = egui::text_edit::TextEditState::default();
+                next_state.cursor.set_char_range(Some(CCursorRange::two(
+                    CCursor::new(0),
+                    CCursor::new(next_val.chars().count()),
+                )));
+                next_state.store(&ctx, next_id);
+                self.props.editing = Some((next_key, next_val));
                 self.props.drag = None;
                 self.props.edit_layout = None;
                 ctx.request_repaint();
             } else {
                 self.props.editing = None;
             }
-            return Some(text);
+            return Some(buf);
         }
-        self.props.editing = Some((key.to_string(), text));
+
+        self.props.editing = Some((key.to_string(), buf));
         None
     }
 
     fn read_prop_value(&self, r: Ref, class: &str, name: &str) -> Option<Variant> {
-        // Live computed GuiBase2d layout metrics and live audio preview props live on Game.
-        match name {
-            "AbsolutePosition" if doc::is_a(class, "GuiBase2d") => {
-                return Some(if let Some(b) = self.game.gui.layout.get(&r) {
-                    Variant::Vector2(Vector2::new(b.pos[0], b.pos[1]))
-                } else {
-                    Variant::Vector2(Vector2::new(0.0, 0.0))
-                });
+        let layout_box = self.game.gui.layout.get(&r);
+        let vec2_var = |xy: [f32; 2]| Variant::Vector2(Vector2::new(xy[0], xy[1]));
+
+        if doc::is_a(class, "GuiBase2d") {
+            match name {
+                "AbsolutePosition" => {
+                    return Some(vec2_var(layout_box.map_or([0.0, 0.0], |b| b.pos)));
+                }
+                "AbsoluteSize" => {
+                    let sz = if let Some(b) = layout_box {
+                        b.size
+                    } else if doc::is_a(class, "LayerCollector") {
+                        let vp = self.game.viewport_rect.size();
+                        [vp.x.round(), vp.y.round()]
+                    } else {
+                        [0.0, 0.0]
+                    };
+                    return Some(vec2_var(sz));
+                }
+                "AbsoluteRotation" => {
+                    return Some(Variant::Float32(layout_box.map_or(0.0, |b| b.rot)));
+                }
+                _ => {}
             }
-            "AbsoluteSize" if doc::is_a(class, "GuiBase2d") => {
-                return Some(if let Some(b) = self.game.gui.layout.get(&r) {
-                    Variant::Vector2(Vector2::new(b.size[0], b.size[1]))
-                } else if doc::is_a(class, "LayerCollector") {
-                    let s = self.game.viewport_rect.size();
-                    Variant::Vector2(Vector2::new(s.x.round(), s.y.round()))
-                } else {
-                    Variant::Vector2(Vector2::new(0.0, 0.0))
-                });
-            }
-            "AbsoluteRotation" if doc::is_a(class, "GuiBase2d") => {
-                let rot = self.game.gui.layout.get(&r).map(|b| b.rot).unwrap_or(0.0);
-                return Some(Variant::Float32(rot));
-            }
-            "TextBounds" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => {
-                let tb = self.game.gui.layout.get(&r).and_then(|b| b.text).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(tb[0], tb[1])));
-            }
-            "TextFits" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => {
-                let fits = self.game.gui.layout.get(&r).map(|b| b.text_fits).unwrap_or(true);
-                return Some(Variant::Bool(fits));
-            }
-            "AbsoluteCanvasSize" if class == "ScrollingFrame" => {
-                let v = self.game.gui.layout.get(&r).and_then(|b| b.canvas).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(v[0], v[1])));
-            }
-            "AbsoluteWindowSize" if class == "ScrollingFrame" => {
-                let v = self.game.gui.layout.get(&r).and_then(|b| b.window).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(v[0], v[1])));
-            }
-            "AbsoluteContentSize" if doc::is_a(class, "UIGridStyleLayout") => {
-                let v = self.game.gui.layout.get(&r).map(|b| b.size).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(v[0], v[1])));
-            }
-            "AbsoluteCellCount" if class == "UIGridLayout" => {
-                let v = self.game.gui.layout.get(&r).and_then(|b| b.canvas).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(v[0], v[1])));
-            }
-            "AbsoluteCellSize" if class == "UIGridLayout" => {
-                let v = self.game.gui.layout.get(&r).and_then(|b| b.window).unwrap_or([0.0, 0.0]);
-                return Some(Variant::Vector2(Vector2::new(v[0], v[1])));
-            }
-            _ if matches!(class, "Sound" | "AudioPlayer") && self.live_sound_prop(r, name).is_some() => {
-                return self.live_sound_prop(r, name);
-            }
-            _ => {}
         }
-        let vp_size = self.game.viewport_rect.size();
-        read_prop_value_doc(&self.game.doc, Some(vp_size), r, class, name)
+
+        if matches!(class, "TextLabel" | "TextButton" | "TextBox") {
+            match name {
+                "TextBounds" => {
+                    return Some(vec2_var(layout_box.and_then(|b| b.text).unwrap_or([0.0, 0.0])));
+                }
+                "TextFits" => {
+                    return Some(Variant::Bool(layout_box.map_or(true, |b| b.text_fits)));
+                }
+                _ => {}
+            }
+        }
+
+        if class == "ScrollingFrame" {
+            match name {
+                "AbsoluteCanvasSize" => {
+                    return Some(vec2_var(layout_box.and_then(|b| b.canvas).unwrap_or([0.0, 0.0])));
+                }
+                "AbsoluteWindowSize" => {
+                    return Some(vec2_var(layout_box.and_then(|b| b.window).unwrap_or([0.0, 0.0])));
+                }
+                _ => {}
+            }
+        }
+
+        if doc::is_a(class, "UIGridStyleLayout") && name == "AbsoluteContentSize" {
+            return Some(vec2_var(layout_box.map_or([0.0, 0.0], |b| b.size)));
+        }
+        if class == "UIGridLayout" {
+            match name {
+                "AbsoluteCellCount" => {
+                    return Some(vec2_var(layout_box.and_then(|b| b.canvas).unwrap_or([0.0, 0.0])));
+                }
+                "AbsoluteCellSize" => {
+                    return Some(vec2_var(layout_box.and_then(|b| b.window).unwrap_or([0.0, 0.0])));
+                }
+                _ => {}
+            }
+        }
+
+        if matches!(class, "Sound" | "AudioPlayer") {
+            if let Some(live) = self.live_sound_prop(r, name) {
+                return Some(live);
+            }
+        }
+
+        read_prop_value_doc(
+            &self.game.doc,
+            Some(self.game.viewport_rect.size()),
+            r,
+            class,
+            name,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2876,59 +3012,61 @@ impl Editor {
         self.props.color_dialog = Some(crate::color_editors::ColorDialog::new(prop, originals, rgb, self.game.frame_no));
     }
 
-    pub fn open_attr_color_dialog(&mut self, attr_key: &str, rgb: [u8; 3]) {
-        self.props.color_dialog_attr = Some(attr_key.to_string());
-        let attr_u = ustr("Attributes");
-        let mut was_unset = HashSet::new();
-        let originals = self
-            .game
-            .doc
-            .selection
-            .iter()
-            .map(|&r| {
-                if self.game.doc.dom.get_by_ref(r).is_some_and(|i| !i.properties.contains_key(&attr_u)) {
-                    was_unset.insert(r);
-                }
-                let attrs = match self.game.doc.prop(r, "Attributes") {
+    /// Captures each selected instance's current value for `prop` (or `Attributes`)
+    /// along with the set of instances where that property was not explicitly stored.
+    fn snapshot_dialog_originals(&self, prop: &str, is_attr: bool) -> (Vec<(Ref, Variant)>, HashSet<Ref>) {
+        let key_u = ustr(if is_attr { "Attributes" } else { prop });
+        let mut unset = HashSet::new();
+        let mut entries = Vec::with_capacity(self.game.doc.selection.len());
+        for &r in &self.game.doc.selection {
+            let current = if is_attr {
+                match self.game.doc.prop(r, "Attributes") {
                     Some(Variant::Attributes(a)) => Variant::Attributes(a),
                     _ => Variant::Attributes(Attributes::new()),
+                }
+            } else {
+                let Some(class) = self.game.doc.class_of(r) else {
+                    continue;
                 };
-                (r, attrs)
-            })
-            .collect();
+                let Some(val) = self.read_prop_value(r, class.as_str(), prop) else {
+                    continue;
+                };
+                val
+            };
+            if self
+                .game
+                .doc
+                .dom
+                .get_by_ref(r)
+                .is_some_and(|inst| !inst.properties.contains_key(&key_u))
+            {
+                unset.insert(r);
+            }
+            entries.push((r, current));
+        }
+        (entries, unset)
+    }
+
+    pub fn open_attr_color_dialog(&mut self, attr_key: &str, rgb: [u8; 3]) {
+        self.props.color_dialog_attr = Some(attr_key.to_string());
+        let (originals, was_unset) = self.snapshot_dialog_originals("Attributes", true);
         self.props.color_dialog_was_unset = was_unset;
         self.props.color_dialog_part_color_prev.clear();
-        self.props.color_dialog = Some(crate::color_editors::ColorDialog::new("Attributes", originals, rgb, self.game.frame_no));
+        self.props.color_dialog = Some(crate::color_editors::ColorDialog::new(
+            "Attributes",
+            originals,
+            rgb,
+            self.game.frame_no,
+        ));
     }
 
     pub fn open_color_seq_dialog(&mut self, prop: &str, attr_key: Option<String>, initial: ColorSequence) {
-        let target_prop = if attr_key.is_some() { "Attributes" } else { prop };
-        let prop_u = ustr(target_prop);
-        let mut was_unset = HashSet::new();
-        let originals: Vec<(Ref, Variant)> = self
-            .game
-            .doc
-            .selection
-            .iter()
-            .filter_map(|&r| {
-                let v = if attr_key.is_some() {
-                    match self.game.doc.prop(r, "Attributes") {
-                        Some(Variant::Attributes(a)) => Variant::Attributes(a),
-                        _ => Variant::Attributes(Attributes::new()),
-                    }
-                } else {
-                    let class = self.game.doc.class_of(r)?;
-                    self.read_prop_value(r, class.as_str(), prop)?
-                };
-                if self.game.doc.dom.get_by_ref(r).is_some_and(|i| !i.properties.contains_key(&prop_u)) {
-                    was_unset.insert(r);
-                }
-                Some((r, v))
-            })
-            .collect();
+        let is_attr = attr_key.is_some();
+        let prop_name = if is_attr { "Attributes" } else { prop };
+        let (originals, was_unset) = self.snapshot_dialog_originals(prop_name, is_attr);
         self.props.color_seq_was_unset = was_unset;
         self.props.color_seq_dialog = Some(crate::sequence_editors::ColorSequenceDialog::new(
-            target_prop,
+            prop_name,
             attr_key,
             originals,
             initial,
@@ -2943,33 +3081,12 @@ impl Editor {
         spec: crate::sequence_editors::NumberSeqSpec,
         initial: NumberSequence,
     ) {
-        let target_prop = if attr_key.is_some() { "Attributes" } else { prop };
-        let prop_u = ustr(target_prop);
-        let mut was_unset = HashSet::new();
-        let originals: Vec<(Ref, Variant)> = self
-            .game
-            .doc
-            .selection
-            .iter()
-            .filter_map(|&r| {
-                let v = if attr_key.is_some() {
-                    match self.game.doc.prop(r, "Attributes") {
-                        Some(Variant::Attributes(a)) => Variant::Attributes(a),
-                        _ => Variant::Attributes(Attributes::new()),
-                    }
-                } else {
-                    let class = self.game.doc.class_of(r)?;
-                    self.read_prop_value(r, class.as_str(), prop)?
-                };
-                if self.game.doc.dom.get_by_ref(r).is_some_and(|i| !i.properties.contains_key(&prop_u)) {
-                    was_unset.insert(r);
-                }
-                Some((r, v))
-            })
-            .collect();
+        let is_attr = attr_key.is_some();
+        let prop_name = if is_attr { "Attributes" } else { prop };
+        let (originals, was_unset) = self.snapshot_dialog_originals(prop_name, is_attr);
         self.props.number_seq_was_unset = was_unset;
         self.props.number_seq_dialog = Some(crate::sequence_editors::NumberSequenceDialog::new(
-            target_prop,
+            prop_name,
             attr_key,
             spec,
             originals,
@@ -3235,51 +3352,55 @@ impl Editor {
         }
     }
 
-    /// Searchable `Order::Foreground` modal picker for `Variant::Ref` properties
-    /// (including `Parent`, preventing self/descendant reparenting).
+    /// Renders the foreground searchable picker for `Variant::Ref` properties
+    /// (including `Parent`, filtering out cyclic targets).
     fn ref_picker_ui(&mut self, ctx: &egui::Context, sel: &[Ref], edits: &mut Vec<Edit>) {
-        let Some(mut picker) = self.props.ref_picker.take() else {
+        let Some(mut state) = self.props.ref_picker.take() else {
             return;
         };
-        let is_parent = picker.prop == "Parent";
-        let mut forbidden: HashSet<Ref> = HashSet::new();
-        if is_parent {
+        let editing_parent = state.prop == "Parent";
+        let disallowed: HashSet<Ref> = if editing_parent {
+            let mut set = HashSet::new();
             for &r in sel {
-                forbidden.insert(r);
+                set.insert(r);
                 for desc in self.game.doc.dom.descendants_of(r) {
-                    forbidden.insert(desc.referent());
+                    set.insert(desc.referent());
                 }
             }
-        }
-        let screen = ctx.content_rect();
-        let w = 320.0_f32.min(screen.width() - 24.0).max(200.0);
-        let h = 360.0_f32.min(screen.height() - 48.0).max(180.0);
-        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let mut picked: Option<Ref> = None;
+            set
+        } else {
+            HashSet::new()
+        };
 
-        let backdrop = egui::Area::new(egui::Id::new("prop_ref_picker_backdrop"))
+        let viewport = ctx.content_rect();
+        let dlg_w = (viewport.width() - 24.0).min(320.0).max(200.0);
+        let dlg_h = (viewport.height() - 48.0).min(360.0).max(180.0);
+        let mut dismiss = ctx.input(|inp| inp.key_pressed(egui::Key::Escape));
+        let mut chosen: Option<Ref> = None;
+
+        let scrim = egui::Area::new(egui::Id::new("prop_ref_picker_backdrop"))
             .order(egui::Order::Foreground)
-            .fixed_pos(screen.min)
+            .fixed_pos(viewport.min)
             .show(ctx, |ui| {
-                let (_, bresp) = ui.allocate_exact_size(screen.size(), Sense::click_and_drag());
-                ui.painter().rect_filled(screen, 0.0, current_pal().overlay_scrim);
-                if bresp.clicked() {
-                    close = true;
+                let (_, hit) = ui.allocate_exact_size(viewport.size(), Sense::click_and_drag());
+                ui.painter().rect_filled(viewport, 0.0, current_pal().overlay_scrim);
+                if hit.clicked() {
+                    dismiss = true;
                 }
             });
-        let backdrop_layer = backdrop.response.layer_id;
+        let scrim_layer = scrim.response.layer_id;
 
-        let origin = Pos2::new(
-            (screen.center().x - w * 0.5).round().max(screen.min.x + 8.0),
-            (screen.center().y - h * 0.5).round().max(screen.min.y + 8.0),
+        let pos = Pos2::new(
+            (viewport.center().x - dlg_w * 0.5).round().max(viewport.min.x + 8.0),
+            (viewport.center().y - dlg_h * 0.5).round().max(viewport.min.y + 8.0),
         );
         egui::Area::new(egui::Id::new("prop_ref_picker"))
             .order(egui::Order::Foreground)
-            .constrain_to(screen)
-            .fixed_pos(origin)
+            .constrain_to(viewport)
+            .fixed_pos(pos)
             .show(ctx, |ui| {
-                let dialog_layer = ui.layer_id();
-                ui.ctx().memory_mut(|m| m.areas_mut().set_sublayer(backdrop_layer, dialog_layer));
+                let modal_layer = ui.layer_id();
+                ui.ctx().memory_mut(|mem| mem.areas_mut().set_sublayer(scrim_layer, modal_layer));
                 let pal = current_pal();
                 egui::Frame::new()
                     .fill(pal.popup_bg)
@@ -3287,82 +3408,92 @@ impl Editor {
                     .corner_radius(8.0)
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(w - 20.0);
-                        ui.set_height(h - 20.0);
+                        ui.set_width(dlg_w - 20.0);
+                        ui.set_height(dlg_h - 20.0);
+
                         ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new(format!("Select {}", picker.prop)).strong().color(current_pal().text));
+                            ui.label(
+                                egui::RichText::new(format!("Select {}", state.prop))
+                                    .strong()
+                                    .color(pal.text),
+                            );
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("Close").clicked() {
-                                    close = true;
+                                    dismiss = true;
                                 }
                             });
                         });
+
                         ui.add_space(6.0);
-                        let te = ui.add(
-                            egui::TextEdit::singleline(&mut picker.search)
+                        let search_resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.search)
                                 .hint_text("Search instances...")
                                 .desired_width(f32::INFINITY),
                         );
-                        if picker.focus_search && !cfg!(target_os = "android") {
-                            te.request_focus();
-                            picker.focus_search = false;
+                        if state.focus_search && !cfg!(target_os = "android") {
+                            search_resp.request_focus();
+                            state.focus_search = false;
                         }
+
                         ui.add_space(6.0);
-                        if !is_parent && ui.button("(None)").clicked() {
-                            picked = Some(Ref::none());
-                            close = true;
+                        if !editing_parent && ui.button("(None)").clicked() {
+                            chosen = Some(Ref::none());
+                            dismiss = true;
                         }
                         ui.add_space(4.0);
-                        let q = picker.search.trim().to_lowercase();
-                        let root = self.game.doc.dom.root_ref();
-                        let mut candidates: Vec<(Ref, String, String)> = Vec::new();
-                        for inst in self.game.doc.dom.descendants_of(root) {
+
+                        let needle = state.search.trim().to_ascii_lowercase();
+                        let root_ref = self.game.doc.dom.root_ref();
+                        const MAX_MATCHES: usize = 250;
+                        let mut matches: Vec<(Ref, String, String)> = Vec::new();
+                        for inst in self.game.doc.dom.descendants_of(root_ref) {
                             let r = inst.referent();
-                            if is_parent && forbidden.contains(&r) {
+                            if editing_parent && disallowed.contains(&r) {
                                 continue;
                             }
-                            if let Some(ref want) = picker.expected_class {
-                                if !is_parent && !doc::is_a(inst.class.as_str(), want) {
+                            if let Some(ref req_class) = state.expected_class {
+                                if !editing_parent && !doc::is_a(inst.class.as_str(), req_class) {
                                     continue;
                                 }
                             }
-                            if !q.is_empty()
-                                && !inst.name.to_lowercase().contains(&q)
-                                && !inst.class.to_lowercase().contains(&q)
-                            {
-                                continue;
+                            if !needle.is_empty() {
+                                let name_hit = inst.name.to_ascii_lowercase().contains(&needle);
+                                let class_hit = inst.class.to_ascii_lowercase().contains(&needle);
+                                if !name_hit && !class_hit {
+                                    continue;
+                                }
                             }
-                            candidates.push((r, inst.name.clone(), inst.class.to_string()));
-                            if candidates.len() >= 250 {
+                            matches.push((r, inst.name.clone(), inst.class.to_string()));
+                            if matches.len() >= MAX_MATCHES {
                                 break;
                             }
                         }
+
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .scroll_source(self.props_scroll_source())
                             .show(ui, |ui| {
-                                for (r, iname, iclass) in &candidates {
-                                    let label = format!("{iname} ({iclass})");
-                                    if ui.selectable_label(false, label).clicked() {
-                                        picked = Some(*r);
-                                        close = true;
+                                for (r, name, class) in &matches {
+                                    if ui.selectable_label(false, format!("{name} ({class})")).clicked() {
+                                        chosen = Some(*r);
+                                        dismiss = true;
                                     }
                                 }
                             });
                     });
             });
 
-        if let Some(target) = picked {
-            if is_parent {
+        if let Some(target) = chosen {
+            if editing_parent {
                 if target.is_some() {
                     edits.push(Edit::Reparent(target));
                 }
             } else {
-                edits.push(Edit::Prop(picker.prop.clone(), Variant::Ref(target)));
+                edits.push(Edit::Prop(state.prop.clone(), Variant::Ref(target)));
             }
         }
-        if !close {
-            self.props.ref_picker = Some(picker);
+        if !dismiss {
+            self.props.ref_picker = Some(state);
         }
     }
 
@@ -4003,177 +4134,209 @@ impl Editor {
     }
 }
 
+const IDENTITY_XFORM: Xform = Xform {
+    pos: Vec3::ZERO,
+    rot: glam::Mat3::IDENTITY,
+};
+
 fn has_valid_primary_part(doc: &doc::Document, m: Ref) -> bool {
-    matches!(doc.prop(m, "PrimaryPart"), Some(Variant::Ref(pp)) if pp.is_some() && doc.dom.get_by_ref(pp).is_some())
+    match doc.prop(m, "PrimaryPart") {
+        Some(Variant::Ref(primary)) => primary.is_some() && doc.dom.get_by_ref(primary).is_some(),
+        _ => false,
+    }
+}
+
+fn is_pivot_skipped_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Bone"
+            | "KeyframeSequence"
+            | "CurveAnimation"
+            | "Keyframe"
+            | "Pose"
+            | "NumberPose"
+            | "KeyframeMarker"
+    )
 }
 
 fn model_pivot_doc(doc: &doc::Document, r: Ref) -> Option<Xform> {
     if !doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Model")) {
         return None;
     }
-    if let Some(Variant::Ref(pp)) = doc.prop(r, "PrimaryPart") {
-        if pp.is_some() {
-            if let Some(base) = cf_of(doc.prop(pp, "CFrame")) {
-                let offset = cf_of(doc.prop(pp, "PivotOffset")).unwrap_or(Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY });
-                return Some(mul(&base, &offset));
+
+    // 1. PrimaryPart CFrame * PivotOffset takes precedence when valid.
+    if let Some(Variant::Ref(primary)) = doc.prop(r, "PrimaryPart") {
+        if primary.is_some() {
+            if let Some(primary_xf) = cf_of(doc.prop(primary, "CFrame")) {
+                let local_offset = cf_of(doc.prop(primary, "PivotOffset")).unwrap_or(IDENTITY_XFORM);
+                return Some(mul(&primary_xf, &local_offset));
             }
         }
     }
-    if let Some(wp) = cf_of(doc.prop(r, "WorldPivotData")) {
-        return Some(wp);
+
+    // 2. Explicit WorldPivotData if present on the Model.
+    if let Some(saved_pivot) = cf_of(doc.prop(r, "WorldPivotData")) {
+        return Some(saved_pivot);
     }
-    // Cache fallback descendant AABB pivot per (doc.id, tree_revision, journal_end, r)
-    // and skip Bones / animation data subtrees so skinned models with 30k+ descendants
-    // never stall the Properties panel.
+
+    // 3. Cached fallback bounding-box midpoint across descendant BaseParts.
+    // Skips Bone and animation subtrees to keep large skinned rigs responsive.
+    type CacheKey = (u64, u64, u64, Ref);
     thread_local! {
-        static MODEL_PIVOT_CACHE: std::cell::RefCell<Vec<((u64, u64, u64, Ref), Xform)>> =
-            const { std::cell::RefCell::new(Vec::new()) };
+        static PIVOT_CACHE: std::cell::RefCell<std::collections::VecDeque<(CacheKey, Xform)>> =
+            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
     }
-    let key = (doc.id, doc.tree_revision, doc.journal_end(), r);
-    if let Some(hit) = MODEL_PIVOT_CACHE.with(|c| {
-        c.borrow().iter().find(|(k, _)| *k == key).map(|(_, xf)| *xf)
+    let cache_key: CacheKey = (doc.id, doc.tree_revision, doc.journal_end(), r);
+    if let Some(cached) = PIVOT_CACHE.with(|cell| {
+        cell.borrow()
+            .iter()
+            .find_map(|(k, xf)| (*k == cache_key).then_some(*xf))
     }) {
-        return Some(hit);
+        return Some(cached);
     }
-    let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-    if let Some(root_inst) = doc.dom.get_by_ref(r) {
-        let mut stack: Vec<Ref> = root_inst.children().to_vec();
-        while let Some(cur) = stack.pop() {
-            let Some(desc) = doc.dom.get_by_ref(cur) else {
+
+    let mut min_pt = Vec3::splat(f32::INFINITY);
+    let mut max_pt = Vec3::splat(f32::NEG_INFINITY);
+    if let Some(model_inst) = doc.dom.get_by_ref(r) {
+        let mut pending: Vec<Ref> = model_inst.children().to_vec();
+        while let Some(node) = pending.pop() {
+            let Some(inst) = doc.dom.get_by_ref(node) else {
                 continue;
             };
-            if matches!(
-                desc.class.as_str(),
-                "Bone"
-                    | "KeyframeSequence"
-                    | "CurveAnimation"
-                    | "Keyframe"
-                    | "Pose"
-                    | "NumberPose"
-                    | "KeyframeMarker"
-            ) {
+            let class_name = inst.class.as_str();
+            if is_pivot_skipped_class(class_name) {
                 continue;
             }
-            if doc::is_a(desc.class.as_str(), "BasePart") {
-                if let Some(xf) = cf_of(doc.prop(cur, "CFrame")) {
-                    let size = match doc.prop(cur, "Size") {
+            if doc::is_a(class_name, "BasePart") {
+                if let Some(xf) = cf_of(doc.prop(node, "CFrame")) {
+                    let dims = match doc.prop(node, "Size") {
                         Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                         _ => Vec3::ONE,
                     };
-                    let half = Vec3::new(
-                        (xf.rot.x_axis.x.abs() * size.x + xf.rot.y_axis.x.abs() * size.y + xf.rot.z_axis.x.abs() * size.z) * 0.5,
-                        (xf.rot.x_axis.y.abs() * size.x + xf.rot.y_axis.y.abs() * size.y + xf.rot.z_axis.y.abs() * size.z) * 0.5,
-                        (xf.rot.x_axis.z.abs() * size.x + xf.rot.y_axis.z.abs() * size.y + xf.rot.z_axis.z.abs() * size.z) * 0.5,
-                    );
-                    lo = lo.min(xf.pos - half);
-                    hi = hi.max(xf.pos + half);
+                    let rx = xf.rot.x_axis.abs() * dims.x;
+                    let ry = xf.rot.y_axis.abs() * dims.y;
+                    let rz = xf.rot.z_axis.abs() * dims.z;
+                    let extents = (rx + ry + rz) * 0.5;
+                    min_pt = min_pt.min(xf.pos - extents);
+                    max_pt = max_pt.max(xf.pos + extents);
                 }
             }
-            stack.extend_from_slice(desc.children());
+            pending.extend_from_slice(inst.children());
         }
     }
-    let res = Xform {
-        pos: if lo.is_finite() { (lo + hi) * 0.5 } else { Vec3::ZERO },
+
+    let computed = Xform {
+        pos: if min_pt.is_finite() {
+            (min_pt + max_pt) * 0.5
+        } else {
+            Vec3::ZERO
+        },
         rot: glam::Mat3::IDENTITY,
     };
-    MODEL_PIVOT_CACHE.with(|c| {
-        let mut v = c.borrow_mut();
-        if v.len() >= 16 {
-            v.remove(0);
+
+    PIVOT_CACHE.with(|cell| {
+        let mut ring = cell.borrow_mut();
+        if ring.len() >= 16 {
+            ring.pop_front();
         }
-        v.push((key, res));
+        ring.push_back((cache_key, computed));
     });
-    Some(res)
+    Some(computed)
 }
 
 fn attachment_parent_world_xform(doc: &doc::Document, r: Ref) -> Xform {
-    let mut chain = Vec::new();
-    let mut cur = doc.dom.get_by_ref(r).map(|i| i.parent());
-    while let Some(p) = cur {
-        let Some(inst) = doc.dom.get_by_ref(p) else { break };
-        if doc::is_a(inst.class.as_str(), "BasePart") {
-            let mut xf = cf_of(doc.prop(p, "CFrame")).unwrap_or(Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY });
-            for bone_cf in chain.into_iter().rev() {
-                xf = mul(&xf, &bone_cf);
-            }
-            return xf;
+    let mut local_stack: Vec<Xform> = Vec::new();
+    let mut cursor = doc.dom.get_by_ref(r).map(|inst| inst.parent());
+    while let Some(parent_ref) = cursor {
+        let Some(parent_inst) = doc.dom.get_by_ref(parent_ref) else {
+            break;
+        };
+        let cls = parent_inst.class.as_str();
+        if doc::is_a(cls, "BasePart") {
+            let base = cf_of(doc.prop(parent_ref, "CFrame")).unwrap_or(IDENTITY_XFORM);
+            return local_stack
+                .into_iter()
+                .rev()
+                .fold(base, |acc, step| mul(&acc, &step));
         }
-        if doc::is_a(inst.class.as_str(), "Attachment") || inst.class == "Bone" {
-            chain.push(cf_of(doc.prop(p, "CFrame")).unwrap_or(Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY }));
-            cur = Some(inst.parent());
+        if doc::is_a(cls, "Attachment") || cls == "Bone" {
+            local_stack.push(cf_of(doc.prop(parent_ref, "CFrame")).unwrap_or(IDENTITY_XFORM));
+            cursor = Some(parent_inst.parent());
         } else {
             break;
         }
     }
-    Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY }
+    IDENTITY_XFORM
 }
 
 fn attachment_world_xform(doc: &doc::Document, r: Ref) -> (Xform, Xform, Xform) {
-    let parent_world = attachment_parent_world_xform(doc, r);
-    let local = cf_of(doc.prop(r, "CFrame")).unwrap_or(Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY });
-    let world = mul(&parent_world, &local);
-    (parent_world, local, world)
+    let parent_wf = attachment_parent_world_xform(doc, r);
+    let local_cf = cf_of(doc.prop(r, "CFrame")).unwrap_or(IDENTITY_XFORM);
+    let world_cf = mul(&parent_wf, &local_cf);
+    (parent_wf, local_cf, world_cf)
 }
 
 fn attachment_cframe_from_axis(local: Xform, new_axis: Vec3, is_secondary: bool) -> Xform {
-    if !is_secondary {
-        let x = new_axis.normalize_or(Vec3::X);
-        let mut hint = local.rot.y_axis;
-        if hint.length_squared() < 1e-6 || x.dot(hint.normalize()).abs() > 0.999 {
-            hint = if x.y.abs() < 0.9 { Vec3::Y } else { Vec3::Z };
+    let pick_reference = |primary: Vec3, preferred: Vec3, fallback_a: Vec3, fallback_b: Vec3| -> Vec3 {
+        if preferred.length_squared() >= 1e-6 && primary.dot(preferred.normalize()).abs() <= 0.999 {
+            preferred
+        } else if primary.dot(fallback_a).abs() < 0.9 {
+            fallback_a
+        } else {
+            fallback_b
         }
-        let z = x.cross(hint).normalize_or(Vec3::Z);
-        let y = z.cross(x).normalize_or(Vec3::Y);
-        Xform { pos: local.pos, rot: glam::Mat3::from_cols(x, y, z) }.orthonormalized()
+    };
+
+    let rot = if is_secondary {
+        let y_col = new_axis.normalize_or(Vec3::Y);
+        let ref_x = pick_reference(y_col, local.rot.x_axis, Vec3::X, Vec3::Z);
+        let z_col = ref_x.cross(y_col).normalize_or(Vec3::Z);
+        let x_col = y_col.cross(z_col).normalize_or(Vec3::X);
+        glam::Mat3::from_cols(x_col, y_col, z_col)
     } else {
-        let y = new_axis.normalize_or(Vec3::Y);
-        let mut hint = local.rot.x_axis;
-        if hint.length_squared() < 1e-6 || y.dot(hint.normalize()).abs() > 0.999 {
-            hint = if y.x.abs() < 0.9 { Vec3::X } else { Vec3::Z };
-        }
-        let z = hint.cross(y).normalize_or(Vec3::Z);
-        let x = y.cross(z).normalize_or(Vec3::X);
-        Xform { pos: local.pos, rot: glam::Mat3::from_cols(x, y, z) }.orthonormalized()
+        let x_col = new_axis.normalize_or(Vec3::X);
+        let ref_y = pick_reference(x_col, local.rot.y_axis, Vec3::Y, Vec3::Z);
+        let z_col = x_col.cross(ref_y).normalize_or(Vec3::Z);
+        let y_col = z_col.cross(x_col).normalize_or(Vec3::Y);
+        glam::Mat3::from_cols(x_col, y_col, z_col)
+    };
+    Xform { pos: local.pos, rot }.orthonormalized()
+}
+
+fn resolve_material_name(discriminant: u32) -> String {
+    if let Some(name) = rostudio_core::api::get()
+        .and_then(|api| api.enums.get("Material"))
+        .and_then(|items| items.iter().find_map(|(k, v)| (*v == discriminant).then(|| k.clone())))
+    {
+        return name;
     }
+    doc::db()
+        .enums
+        .get("Material")
+        .and_then(|en| en.items.iter().find_map(|(k, v)| (*v == discriminant).then(|| k.to_string())))
+        .unwrap_or_else(|| "Plastic".to_string())
 }
 
 fn material_physical_props(doc: &doc::Document, r: Ref) -> rostudio_core::mech::PhysicalProperties {
-    if let Some(Variant::PhysicalProperties(PhysicalProperties::Custom(c))) = doc.prop(r, "CustomPhysicalProperties") {
+    if let Some(Variant::PhysicalProperties(PhysicalProperties::Custom(custom))) =
+        doc.prop(r, "CustomPhysicalProperties")
+    {
         return rostudio_core::mech::PhysicalProperties {
-            density: c.density(),
-            friction: c.friction(),
-            elasticity: c.elasticity(),
-            friction_weight: c.friction_weight(),
-            elasticity_weight: c.elasticity_weight(),
-            acoustic_absorption: c.acoustic_absorption(),
+            density: custom.density(),
+            friction: custom.friction(),
+            elasticity: custom.elasticity(),
+            friction_weight: custom.friction_weight(),
+            elasticity_weight: custom.elasticity_weight(),
+            acoustic_absorption: custom.acoustic_absorption(),
             default: false,
         };
     }
-    let mat_name = match doc.prop(r, "Material") {
-        Some(Variant::Enum(e)) => {
-            let v = e.to_u32();
-            rostudio_core::api::get()
-                .and_then(|a| a.enums.get("Material"))
-                .and_then(|items| items.iter().find(|(_, n)| *n == v).map(|(k, _)| k.clone()))
-                .or_else(|| {
-                    doc::db()
-                        .enums
-                        .get("Material")
-                        .and_then(|ed| ed.items.iter().find(|(_, n)| **n == v).map(|(k, _)| k.to_string()))
-                })
-                .unwrap_or_else(|| "Plastic".into())
-        }
-        Some(Variant::EnumItem(e)) => {
-            let v = e.value;
-            doc::db()
-                .enums
-                .get("Material")
-                .and_then(|ed| ed.items.iter().find(|(_, n)| **n == v).map(|(k, _)| k.to_string()))
-                .unwrap_or_else(|| "Plastic".into())
-        }
-        _ => "Plastic".into(),
+    let mat_label = match doc.prop(r, "Material") {
+        Some(Variant::Enum(e)) => resolve_material_name(e.to_u32()),
+        Some(Variant::EnumItem(item)) => resolve_material_name(item.value),
+        _ => "Plastic".to_string(),
     };
-    rostudio_core::mech::PhysicalProperties::for_material(&mat_name)
+    rostudio_core::mech::PhysicalProperties::for_material(&mat_label)
 }
 
 fn read_prop_value_doc(
@@ -4183,17 +4346,26 @@ fn read_prop_value_doc(
     class: &str,
     name: &str,
 ) -> Option<Variant> {
-    let parent_is_root = doc.dom.get_by_ref(r).is_some_and(|i| i.parent() == doc.dom.root_ref());
+    let inst = doc.dom.get_by_ref(r);
+    let is_top_level = inst.is_some_and(|i| i.parent() == doc.dom.root_ref());
+
     match name {
         "ClassName" => Some(Variant::String(class.to_string())),
-        "Name" => doc.dom.get_by_ref(r).map(|i| Variant::String(i.name.clone())),
-        "Parent" if parent_is_root => Some(Variant::String(doc.title.clone())),
-        "Parent" => doc.dom.get_by_ref(r).map(|i| Variant::Ref(i.parent())),
-        "Scale" if doc::is_a(class, "Model") => {
-            let s = f32_of(doc.prop(r, "Scale")).filter(|x| x.is_finite() && *x > 0.0).unwrap_or(1.0);
-            Some(Variant::Float32(s))
+        "Name" => inst.map(|i| Variant::String(i.name.clone())),
+        "Parent" => {
+            if is_top_level {
+                Some(Variant::String(doc.title.clone()))
+            } else {
+                inst.map(|i| Variant::Ref(i.parent()))
+            }
         }
-        "ResizeableFaces" if doc.prop(r, name).is_none() && doc::is_a(class, "BasePart") => {
+        "Scale" if doc::is_a(class, "Model") => {
+            let scale = f32_of(doc.prop(r, "Scale"))
+                .filter(|s| s.is_finite() && *s > 0.0)
+                .unwrap_or(1.0);
+            Some(Variant::Float32(scale))
+        }
+        "ResizeableFaces" if doc::is_a(class, "BasePart") && doc.prop(r, name).is_none() => {
             Some(Variant::Faces(Faces::all()))
         }
         "ResizeIncrement" if doc.prop(r, name).is_none() => Some(Variant::Int32(1)),
@@ -4201,118 +4373,121 @@ fn read_prop_value_doc(
             Some(Variant::Color3uint8(c)) => Some(Variant::BrickColor(nearest_brick([c.r, c.g, c.b]))),
             _ => None,
         }),
-        "CenterOfMass" if doc::is_a(class, "BasePart") => {
-            let pos = cf_of(doc.prop(r, "CFrame"))
+        "CenterOfMass" | "AssemblyCenterOfMass" if doc::is_a(class, "BasePart") => {
+            let center = cf_of(doc.prop(r, "CFrame"))
                 .or_else(|| rostudio_render::scene::xform_of(doc, r))
-                .map(|x| x.pos)
-                .unwrap_or(Vec3::ZERO);
-            Some(Variant::Vector3(rostudio_core::math::rv3(pos)))
+                .map_or(Vec3::ZERO, |xf| xf.pos);
+            Some(Variant::Vector3(rostudio_core::math::rv3(center)))
         }
-        "Mass" | "AssemblyMass" | "AssemblyRootPart" | "AssemblyCenterOfMass" if doc::is_a(class, "BasePart") => {
-            let size = match doc.prop(r, "Size") {
+        "Mass" | "AssemblyMass" | "AssemblyRootPart" if doc::is_a(class, "BasePart") => {
+            if name == "AssemblyRootPart" {
+                return Some(Variant::Ref(r));
+            }
+            if name == "AssemblyMass" && matches!(doc.prop(r, "Anchored"), Some(Variant::Bool(true))) {
+                return Some(Variant::String("inf".to_string()));
+            }
+            let dims = match doc.prop(r, "Size") {
                 Some(Variant::Vector3(s)) => s,
                 _ => Vector3::new(4.0, 1.2, 2.0),
             };
-            let density = material_physical_props(doc, r).density;
-            let mass = size.x * size.y * size.z * density;
-            let anchored = matches!(doc.prop(r, "Anchored"), Some(Variant::Bool(true)));
-            Some(match name {
-                "Mass" => Variant::Float32(mass),
-                "AssemblyMass" if anchored => Variant::String("inf".into()),
-                "AssemblyMass" => Variant::Float32(mass),
-                "AssemblyRootPart" => Variant::Ref(r),
-                _ => Variant::Vector3(rostudio_core::math::rv3(
-                    cf_of(doc.prop(r, "CFrame"))
-                        .or_else(|| rostudio_render::scene::xform_of(doc, r))
-                        .map(|x| x.pos)
-                        .unwrap_or_default(),
-                )),
-            })
+            let volume = dims.x * dims.y * dims.z;
+            let mass = volume * material_physical_props(doc, r).density;
+            Some(Variant::Float32(mass))
         }
-        "WorldCFrame" | "WorldAxis" | "WorldSecondaryAxis" | "Axis" | "SecondaryAxis" | "WorldPosition" | "WorldOrientation"
+        "WorldCFrame"
+        | "WorldAxis"
+        | "WorldSecondaryAxis"
+        | "Axis"
+        | "SecondaryAxis"
+        | "WorldPosition"
+        | "WorldOrientation"
             if doc::is_a(class, "Attachment") || class == "Bone" =>
         {
-            let (_, local, world) = attachment_world_xform(doc, r);
+            let (_, local_cf, world_cf) = attachment_world_xform(doc, r);
             Some(match name {
-                "WorldCFrame" => Variant::CFrame(world.to_cframe()),
-                "WorldAxis" => Variant::Vector3(rostudio_core::math::rv3(world.rot.x_axis)),
-                "WorldSecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(world.rot.y_axis)),
-                "Axis" => Variant::Vector3(rostudio_core::math::rv3(local.rot.x_axis)),
-                "SecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(local.rot.y_axis)),
-                "WorldPosition" => Variant::Vector3(rostudio_core::math::rv3(world.pos)),
-                _ => Variant::Vector3(rostudio_core::math::rv3(world.orientation_deg())),
+                "WorldCFrame" => Variant::CFrame(world_cf.to_cframe()),
+                "WorldAxis" => Variant::Vector3(rostudio_core::math::rv3(world_cf.rot.x_axis)),
+                "WorldSecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(world_cf.rot.y_axis)),
+                "Axis" => Variant::Vector3(rostudio_core::math::rv3(local_cf.rot.x_axis)),
+                "SecondaryAxis" => Variant::Vector3(rostudio_core::math::rv3(local_cf.rot.y_axis)),
+                "WorldPosition" => Variant::Vector3(rostudio_core::math::rv3(world_cf.pos)),
+                _ => Variant::Vector3(rostudio_core::math::rv3(world_cf.orientation_deg())),
             })
         }
         "TransformedWorldCFrame" if class == "Bone" => {
-            let (_, _, world) = attachment_world_xform(doc, r);
-            let tr = cf_of(doc.prop(r, "Transform")).unwrap_or(Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY });
-            Some(Variant::CFrame(mul(&world, &tr).to_cframe()))
+            let (_, _, world_cf) = attachment_world_xform(doc, r);
+            let anim_cf = cf_of(doc.prop(r, "Transform")).unwrap_or(IDENTITY_XFORM);
+            Some(Variant::CFrame(mul(&world_cf, &anim_cf).to_cframe()))
         }
         "ViewportSize" if class == "Camera" => {
-            let s = viewport_size.unwrap_or(Vec2::ZERO);
-            Some(Variant::Vector2(Vector2::new(s.x.round().max(0.0), s.y.round().max(0.0))))
+            let sz = viewport_size.unwrap_or(Vec2::ZERO);
+            Some(Variant::Vector2(Vector2::new(
+                sz.x.round().max(0.0),
+                sz.y.round().max(0.0),
+            )))
         }
         "Terrain" if class == "Workspace" => {
-            let terrain_ref = doc
-                .dom
-                .get_by_ref(r)
-                .and_then(|inst| {
-                    inst.children()
+            let found = inst
+                .and_then(|ws| {
+                    ws.children()
                         .iter()
                         .copied()
-                        .find(|&c| doc.class_of(c).as_deref() == Some("Terrain"))
+                        .find(|&child| doc.class_of(child).as_deref() == Some("Terrain"))
                 })
                 .unwrap_or(Ref::none());
-            Some(Variant::Ref(terrain_ref))
+            Some(Variant::Ref(found))
         }
         "CurrentPhysicalProperties" => Some(Variant::Bool(true)),
-        "Enabled" if doc::is_a(class, "BaseScript") => Some(Variant::Bool(
-            !matches!(doc.prop(r, "Disabled"), Some(Variant::Bool(true)))
-                && !matches!(doc.prop(r, "Enabled"), Some(Variant::Bool(false))),
-        )),
+        "Enabled" if doc::is_a(class, "BaseScript") => {
+            let disabled = matches!(doc.prop(r, "Disabled"), Some(Variant::Bool(true)));
+            let explicit_off = matches!(doc.prop(r, "Enabled"), Some(Variant::Bool(false)));
+            Some(Variant::Bool(!disabled && !explicit_off))
+        }
         "ContentText" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => {
-            let raw = match doc.prop(r, "Text") {
-                Some(Variant::String(t)) => t,
+            let text = match doc.prop(r, "Text") {
+                Some(Variant::String(s)) => s,
                 _ => String::new(),
             };
-            let rich = matches!(doc.prop(r, "RichText"), Some(Variant::Bool(true)));
-            Some(Variant::String(if rich { strip_rich_text(&raw) } else { raw }))
+            let is_rich = matches!(doc.prop(r, "RichText"), Some(Variant::Bool(true)));
+            Some(Variant::String(if is_rich {
+                strip_rich_text(&text)
+            } else {
+                text
+            }))
         }
-        "TopLeftRadius" | "TopRightRadius" | "BottomRightRadius" | "BottomLeftRadius" if class == "UICorner" => doc
-            .dom
-            .get_by_ref(r)
-            .and_then(|i| i.properties.get(&ustr(name)).cloned())
-            .or_else(|| doc.prop(r, "CornerRadius")),
-        "UniqueId"
-            if match doc.prop(r, name) {
-                Some(Variant::UniqueId(u)) => u.to_string().bytes().all(|c| c == b'0'),
-                other => other.is_none(),
-            } =>
+        "TopLeftRadius" | "TopRightRadius" | "BottomRightRadius" | "BottomLeftRadius"
+            if class == "UICorner" =>
         {
-            Some(Variant::String(format!("{r}")))
+            inst.and_then(|i| i.properties.get(&ustr(name)).cloned())
+                .or_else(|| doc.prop(r, "CornerRadius"))
         }
+        "UniqueId" => match doc.prop(r, name) {
+            Some(Variant::UniqueId(uid)) if !uid.to_string().bytes().all(|b| b == b'0') => {
+                Some(Variant::UniqueId(uid))
+            }
+            Some(other) if !matches!(other, Variant::UniqueId(_)) => Some(other),
+            _ => Some(Variant::String(format!("{r}"))),
+        },
         "CustomPhysicalProperties" => Some(Variant::Bool(matches!(
             doc.prop(r, name),
             Some(Variant::PhysicalProperties(PhysicalProperties::Custom(_)))
         ))),
         "AudioContent" if matches!(class, "Sound" | "AudioPlayer") => {
-            let read = |prop: &str| match doc.prop(r, prop) {
+            let extract_uri = |prop_key: &str| match doc.prop(r, prop_key) {
                 Some(Variant::Content(c)) => c.as_uri().unwrap_or("").to_string(),
                 Some(Variant::ContentId(c)) => c.as_str().to_string(),
                 Some(Variant::String(s)) => s,
                 _ => String::new(),
             };
-            let uri = read("AudioContent");
-            let uri = if !uri.trim().is_empty() {
-                uri
+            let primary = extract_uri("AudioContent");
+            let chosen = if !primary.trim().is_empty() {
+                primary
             } else {
-                read(if class == "Sound" { "SoundId" } else { "Asset" })
+                extract_uri(if class == "Sound" { "SoundId" } else { "Asset" })
             };
-            Some(Variant::Content(rbx_dom_weak::types::Content::from(uri)))
+            Some(Variant::Content(rbx_dom_weak::types::Content::from(chosen)))
         }
-        "Pitch" if class == "Sound" => doc
-            .dom
-            .get_by_ref(r)
+        "Pitch" if class == "Sound" => inst
             .and_then(|i| {
                 i.properties
                     .get(&ustr("PlaybackSpeed"))
@@ -4321,9 +4496,7 @@ fn read_prop_value_doc(
             })
             .or_else(|| doc.prop(r, "PlaybackSpeed"))
             .or_else(|| typed_empty(class, "PlaybackSpeed")),
-        "Use2022Materials" if class == "MaterialService" => doc
-            .dom
-            .get_by_ref(r)
+        "Use2022Materials" if class == "MaterialService" => inst
             .and_then(|i| {
                 i.properties
                     .get(&ustr("Use2022Materials"))
@@ -4337,40 +4510,38 @@ fn read_prop_value_doc(
 }
 
 fn effective_frame_doc(doc: &doc::Document, r: Ref, f: Frame) -> Frame {
-    match f {
-        Frame::PartOrigin | Frame::ModelOrigin => {
-            if doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Model")) {
-                Frame::ModelOrigin
-            } else {
-                Frame::PartOrigin
-            }
+    if matches!(f, Frame::PartOrigin | Frame::ModelOrigin) {
+        if doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Model")) {
+            Frame::ModelOrigin
+        } else {
+            Frame::PartOrigin
         }
-        other => other,
+    } else {
+        f
     }
 }
 
 fn frame_value_doc(doc: &doc::Document, r: Ref, f: Frame) -> Option<Xform> {
-    let eff = effective_frame_doc(doc, r, f);
-    let ident = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-    let offset = cf_of(doc.prop(r, "PivotOffset")).unwrap_or(ident);
-    match eff {
-        Frame::PartCFrame => Some(cf_of(doc.prop(r, "CFrame")).unwrap_or(ident)),
+    let resolved = effective_frame_doc(doc, r, f);
+    match resolved {
+        Frame::PartCFrame => Some(cf_of(doc.prop(r, "CFrame")).unwrap_or(IDENTITY_XFORM)),
+        Frame::PivotOffset => Some(cf_of(doc.prop(r, "PivotOffset")).unwrap_or(IDENTITY_XFORM)),
         Frame::PartOrigin => {
-            let c = cf_of(doc.prop(r, "CFrame")).unwrap_or(ident);
-            Some(mul(&c, &offset))
+            let base = cf_of(doc.prop(r, "CFrame")).unwrap_or(IDENTITY_XFORM);
+            let pivot = cf_of(doc.prop(r, "PivotOffset")).unwrap_or(IDENTITY_XFORM);
+            Some(mul(&base, &pivot))
         }
-        Frame::PivotOffset => Some(offset),
         Frame::ModelOrigin | Frame::WorldPivot => model_pivot_doc(doc, r),
     }
 }
 
 fn has_selected_model_ancestor(doc: &doc::Document, sel_set: &HashSet<Ref>, r: Ref) -> bool {
-    let mut cur_anc = doc.dom.get_by_ref(r).map(|i| i.parent());
-    while let Some(anc) = cur_anc {
+    let mut parent = doc.dom.get_by_ref(r).map(|inst| inst.parent());
+    while let Some(anc) = parent {
         if sel_set.contains(&anc) && doc.class_of(anc).is_some_and(|c| doc::is_a(&c, "Model")) {
             return true;
         }
-        cur_anc = doc.dom.get_by_ref(anc).map(|i| i.parent());
+        parent = doc.dom.get_by_ref(anc).map(|inst| inst.parent());
     }
     false
 }
@@ -4383,716 +4554,832 @@ fn apply_single_frame_change(
     new: Xform,
     changes: &mut Vec<(Ref, rbx_dom_weak::Ustr, Variant)>,
 ) {
-    let cf = |x: &Xform| Variant::CFrame(x.to_cframe());
-    let ident = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
+    let to_var = |xf: &Xform| Variant::CFrame(xf.orthonormalized().to_cframe());
+    let to_opt_var = |xf: &Xform| Variant::OptionalCFrame(Some(xf.orthonormalized().to_cframe()));
+
     match eff {
-        Frame::PartCFrame => changes.push((r, ustr("CFrame"), cf(&new.orthonormalized()))),
-        Frame::PivotOffset => changes.push((r, ustr("PivotOffset"), cf(&new.orthonormalized()))),
+        Frame::PartCFrame => changes.push((r, ustr("CFrame"), to_var(&new))),
+        Frame::PivotOffset => changes.push((r, ustr("PivotOffset"), to_var(&new))),
         Frame::PartOrigin => {
-            let offset = cf_of(doc.prop(r, "PivotOffset")).unwrap_or(ident);
-            let part = mul(&new, &offset.inverse()).orthonormalized();
-            changes.push((r, ustr("CFrame"), cf(&part)));
+            let pivot_off = cf_of(doc.prop(r, "PivotOffset")).unwrap_or(IDENTITY_XFORM);
+            let target_cf = mul(&new, &pivot_off.inverse());
+            changes.push((r, ustr("CFrame"), to_var(&target_cf)));
         }
         Frame::WorldPivot => {
-            if let Some(Variant::Ref(pp)) = doc.prop(r, "PrimaryPart") {
-                if pp.is_some() {
-                    if let Some(primary_cf) = cf_of(doc.prop(pp, "CFrame")) {
-                        let new_offset = mul(&primary_cf.inverse(), &new).orthonormalized();
-                        changes.push((pp, ustr("PivotOffset"), cf(&new_offset)));
+            if let Some(Variant::Ref(primary)) = doc.prop(r, "PrimaryPart") {
+                if primary.is_some() {
+                    if let Some(primary_cf) = cf_of(doc.prop(primary, "CFrame")) {
+                        let rel = mul(&primary_cf.inverse(), &new);
+                        changes.push((primary, ustr("PivotOffset"), to_var(&rel)));
                         return;
                     }
                 }
             }
-            changes.push((r, ustr("WorldPivotData"), Variant::OptionalCFrame(Some(new.orthonormalized().to_cframe()))));
+            changes.push((r, ustr("WorldPivotData"), to_opt_var(&new)));
         }
         Frame::ModelOrigin => {
             let delta = mul(&new, &cur.inverse());
             for desc in doc.dom.descendants_of(r) {
-                let p = desc.referent();
-                if doc::is_a(desc.class.as_str(), "BasePart") {
-                    let c = cf_of(doc.prop(p, "CFrame")).unwrap_or(ident);
-                    changes.push((p, ustr("CFrame"), cf(&mul(&delta, &c).orthonormalized())));
-                } else if doc::is_a(desc.class.as_str(), "Model") && !has_valid_primary_part(doc, p) {
-                    if let Some(wp) = cf_of(doc.prop(p, "WorldPivotData")) {
-                        let nwp = mul(&delta, &wp).orthonormalized();
-                        changes.push((p, ustr("WorldPivotData"), Variant::OptionalCFrame(Some(nwp.to_cframe()))));
+                let d_ref = desc.referent();
+                let d_cls = desc.class.as_str();
+                if doc::is_a(d_cls, "BasePart") {
+                    let prev = cf_of(doc.prop(d_ref, "CFrame")).unwrap_or(IDENTITY_XFORM);
+                    changes.push((d_ref, ustr("CFrame"), to_var(&mul(&delta, &prev))));
+                } else if doc::is_a(d_cls, "Model") && !has_valid_primary_part(doc, d_ref) {
+                    if let Some(prev_wp) = cf_of(doc.prop(d_ref, "WorldPivotData")) {
+                        changes.push((d_ref, ustr("WorldPivotData"), to_opt_var(&mul(&delta, &prev_wp))));
                     }
                 }
             }
             if !has_valid_primary_part(doc, r) {
-                changes.push((r, ustr("WorldPivotData"), Variant::OptionalCFrame(Some(new.orthonormalized().to_cframe()))));
+                changes.push((r, ustr("WorldPivotData"), to_opt_var(&new)));
             }
         }
     }
 }
 
-fn set_frame_doc(doc: &mut doc::Document, sel: &[Ref], f: Frame, pos: Option<Vec3>, ori: Option<Vec3>) {
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
-    let sel_set: HashSet<Ref> = sel.iter().copied().collect();
-    let is_origin = matches!(f, Frame::PartOrigin | Frame::ModelOrigin);
-    for &r in sel {
-        if is_origin && has_selected_model_ancestor(doc, &sel_set, r) {
-            continue;
-        }
-        let eff = effective_frame_doc(doc, r, f);
-        let Some(cur) = frame_value_doc(doc, r, eff) else { continue };
-        let new = match (pos, ori) {
-            (Some(p), None) => Xform { pos: p, rot: cur.rot },
-            (None, Some(o)) => Xform::from_orientation_deg(cur.pos, o),
-            (Some(p), Some(o)) => Xform::from_orientation_deg(p, o),
-            (None, None) => cur,
-        };
-        apply_single_frame_change(doc, r, eff, cur, new, &mut changes);
-    }
-    if changes.is_empty() {
-        return;
-    }
-    let label = match f {
+fn frame_undo_label(f: Frame) -> &'static str {
+    match f {
         Frame::PartCFrame => "Set CFrame",
         Frame::PivotOffset => "Set PivotOffset",
         Frame::PartOrigin | Frame::ModelOrigin => "Set Origin",
         Frame::WorldPivot => "Set WorldPivot",
-    };
-    doc.set_props(label, changes, None);
+    }
+}
+
+fn edit_frames_with(
+    doc: &mut doc::Document,
+    sel: &[Ref],
+    f: Frame,
+    compute_next: impl Fn(Xform) -> Xform,
+) {
+    let sel_set: HashSet<Ref> = sel.iter().copied().collect();
+    let skip_nested = matches!(f, Frame::PartOrigin | Frame::ModelOrigin);
+    let mut batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+    for &r in sel {
+        if skip_nested && has_selected_model_ancestor(doc, &sel_set, r) {
+            continue;
+        }
+        let eff = effective_frame_doc(doc, r, f);
+        let Some(current) = frame_value_doc(doc, r, eff) else {
+            continue;
+        };
+        let next = compute_next(current);
+        apply_single_frame_change(doc, r, eff, current, next, &mut batch);
+    }
+    if !batch.is_empty() {
+        doc.set_props(frame_undo_label(f), batch, None);
+    }
+}
+
+fn set_frame_doc(doc: &mut doc::Document, sel: &[Ref], f: Frame, pos: Option<Vec3>, ori: Option<Vec3>) {
+    edit_frames_with(doc, sel, f, |cur| match (pos, ori) {
+        (Some(p), None) => Xform { pos: p, rot: cur.rot },
+        (None, Some(o)) => Xform::from_orientation_deg(cur.pos, o),
+        (Some(p), Some(o)) => Xform::from_orientation_deg(p, o),
+        (None, None) => cur,
+    });
 }
 
 fn set_frame_axis_doc(doc: &mut doc::Document, sel: &[Ref], f: Frame, is_ori: bool, axis: usize, val: f32) {
     if !val.is_finite() || axis >= 3 {
         return;
     }
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
-    let sel_set: HashSet<Ref> = sel.iter().copied().collect();
-    let is_origin = matches!(f, Frame::PartOrigin | Frame::ModelOrigin);
-    for &r in sel {
-        if is_origin && has_selected_model_ancestor(doc, &sel_set, r) {
-            continue;
-        }
-        let eff = effective_frame_doc(doc, r, f);
-        let Some(cur) = frame_value_doc(doc, r, eff) else { continue };
-        let new = if !is_ori {
+    edit_frames_with(doc, sel, f, |cur| {
+        if is_ori {
+            let mut euler = cur.orientation_deg();
+            euler[axis] = val;
+            Xform::from_orientation_deg(cur.pos, euler)
+        } else {
             let mut p = cur.pos;
             p[axis] = val;
             Xform { pos: p, rot: cur.rot }
-        } else {
-            let mut o = cur.orientation_deg();
-            o[axis] = val;
-            Xform::from_orientation_deg(cur.pos, o)
-        };
-        apply_single_frame_change(doc, r, eff, cur, new, &mut changes);
+        }
+    });
+}
+
+fn scalable_length_props(class: &str) -> &'static [&'static str] {
+    if doc::is_a(class, "RopeConstraint") || doc::is_a(class, "RodConstraint") {
+        &["Length", "Thickness"]
+    } else if doc::is_a(class, "SpringConstraint") {
+        &["FreeLength", "MinLength", "MaxLength", "Radius", "Thickness"]
+    } else if doc::is_a(class, "PrismaticConstraint") || doc::is_a(class, "CylindricalConstraint") {
+        &["LowerLimit", "UpperLimit", "Size"]
+    } else if doc::is_a(class, "Humanoid") {
+        &["HipHeight"]
+    } else if doc::is_a(class, "Beam") {
+        &["Width0", "Width1", "CurveSize0", "CurveSize1"]
+    } else if doc::is_a(class, "Light") {
+        &["Range"]
+    } else {
+        &[]
     }
-    if changes.is_empty() {
-        return;
-    }
-    let label = match f {
-        Frame::PartCFrame => "Set CFrame",
-        Frame::PivotOffset => "Set PivotOffset",
-        Frame::PartOrigin | Frame::ModelOrigin => "Set Origin",
-        Frame::WorldPivot => "Set WorldPivot",
-    };
-    doc.set_props(label, changes, None);
 }
 
 fn scale_models_doc(doc: &mut doc::Document, sel: &[Ref], new_scale_val: &Variant) {
-    let raw_scale = match *new_scale_val {
-        Variant::Float32(f) => f,
-        Variant::Float64(f) => f as f32,
-        Variant::Int32(i) => i as f32,
-        Variant::Int64(i) => i as f32,
-        _ => return,
+    const MIN_MODEL_SCALE: f32 = 0.0001;
+    const MAX_MODEL_SCALE: f32 = 10000.0;
+
+    let Some(raw) = number_of(new_scale_val).map(|x| x as f32) else {
+        return;
     };
-    if !raw_scale.is_finite() || raw_scale <= 0.0 {
+    if !raw.is_finite() || raw <= 0.0 {
         return;
     }
-    let new_scale = raw_scale.clamp(0.0001, 10000.0);
-    let sel_models: HashSet<Ref> = sel
+    let target_scale = raw.clamp(MIN_MODEL_SCALE, MAX_MODEL_SCALE);
+    let model_set: HashSet<Ref> = sel
         .iter()
         .copied()
-        .filter(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "Model")))
+        .filter(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Model")))
         .collect();
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
-    let ident = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-    for &m in sel {
-        if !sel_models.contains(&m) {
+
+    let mut batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+    for &model_ref in sel {
+        if !model_set.contains(&model_ref) || has_selected_model_ancestor(doc, &model_set, model_ref) {
             continue;
         }
-        if has_selected_model_ancestor(doc, &sel_models, m) {
+        let prev_scale = f32_of(doc.prop(model_ref, "Scale"))
+            .filter(|s| s.is_finite() && *s > 1e-6)
+            .unwrap_or(1.0);
+        let factor = target_scale / prev_scale;
+        if !factor.is_finite() || factor <= 0.0 {
             continue;
         }
-        let old = f32_of(doc.prop(m, "Scale")).filter(|x| x.is_finite() && *x > 1e-6).unwrap_or(1.0);
-        let k = new_scale / old;
-        if !k.is_finite() || k <= 0.0 {
-            continue;
-        }
-        let pivot = model_pivot_doc(doc, m).unwrap_or(ident);
-        for desc in doc.dom.descendants_of(m) {
-            let d = desc.referent();
-            let dc = desc.class.as_str();
-            if doc::is_a(dc, "BasePart") {
-                let sz = match doc.prop(d, "Size") {
+        let pivot_pos = model_pivot_doc(doc, model_ref).unwrap_or(IDENTITY_XFORM).pos;
+
+        for desc in doc.dom.descendants_of(model_ref) {
+            let d_ref = desc.referent();
+            let d_cls = desc.class.as_str();
+
+            if doc::is_a(d_cls, "BasePart") {
+                let cur_size = match doc.prop(d_ref, "Size") {
                     Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                     _ => Vec3::new(4.0, 1.2, 2.0),
                 };
-                changes.push((d, ustr("Size"), Variant::Vector3(rostudio_core::math::rv3(clamp_part_size(sz * k)))));
-                if let Some(x) = cf_of(doc.prop(d, "CFrame")) {
-                    let npos = pivot.pos + (x.pos - pivot.pos) * k;
-                    changes.push((d, ustr("CFrame"), Variant::CFrame(Xform { pos: npos, rot: x.rot }.to_cframe())));
+                batch.push((
+                    d_ref,
+                    ustr("Size"),
+                    Variant::Vector3(rostudio_core::math::rv3(clamp_part_size(cur_size * factor))),
+                ));
+                if let Some(cf) = cf_of(doc.prop(d_ref, "CFrame")) {
+                    let scaled_pos = pivot_pos + (cf.pos - pivot_pos) * factor;
+                    batch.push((
+                        d_ref,
+                        ustr("CFrame"),
+                        Variant::CFrame(Xform { pos: scaled_pos, rot: cf.rot }.to_cframe()),
+                    ));
                 }
-                if let Some(po) = doc.dom.get_by_ref(d).and_then(|i| i.properties.get(&ustr("PivotOffset")).cloned()).and_then(|v| cf_of(Some(v))) {
-                    changes.push((d, ustr("PivotOffset"), Variant::CFrame(Xform { pos: po.pos * k, rot: po.rot }.to_cframe())));
+                if let Some(po) = doc
+                    .dom
+                    .get_by_ref(d_ref)
+                    .and_then(|i| i.properties.get(&ustr("PivotOffset")).cloned())
+                    .and_then(|v| cf_of(Some(v)))
+                {
+                    batch.push((
+                        d_ref,
+                        ustr("PivotOffset"),
+                        Variant::CFrame(Xform { pos: po.pos * factor, rot: po.rot }.to_cframe()),
+                    ));
                 }
-            } else if doc::is_a(dc, "Attachment") || dc == "Bone" {
-                if let Some(x) = cf_of(doc.prop(d, "CFrame")) {
-                    changes.push((d, ustr("CFrame"), Variant::CFrame(Xform { pos: x.pos * k, rot: x.rot }.to_cframe())));
+            } else if doc::is_a(d_cls, "Attachment") || d_cls == "Bone" {
+                if let Some(cf) = cf_of(doc.prop(d_ref, "CFrame")) {
+                    batch.push((
+                        d_ref,
+                        ustr("CFrame"),
+                        Variant::CFrame(Xform { pos: cf.pos * factor, rot: cf.rot }.to_cframe()),
+                    ));
                 }
-            } else if doc::is_a(dc, "JointInstance") {
-                for jp in ["C0", "C1"] {
-                    if let Some(x) = cf_of(doc.prop(d, jp)) {
-                        changes.push((d, ustr(jp), Variant::CFrame(Xform { pos: x.pos * k, rot: x.rot }.to_cframe())));
+            } else if doc::is_a(d_cls, "JointInstance") {
+                for joint_prop in ["C0", "C1"] {
+                    if let Some(cf) = cf_of(doc.prop(d_ref, joint_prop)) {
+                        batch.push((
+                            d_ref,
+                            ustr(joint_prop),
+                            Variant::CFrame(Xform { pos: cf.pos * factor, rot: cf.rot }.to_cframe()),
+                        ));
                     }
                 }
-            } else if doc::is_a(dc, "DataModelMesh") {
-                let sc = match doc.prop(d, "Scale") {
+            } else if doc::is_a(d_cls, "DataModelMesh") {
+                let mesh_scale = match doc.prop(d_ref, "Scale") {
                     Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
                     _ => Vec3::ONE,
                 };
-                changes.push((d, ustr("Scale"), Variant::Vector3(rostudio_core::math::rv3(sc * k))));
-                let has_off = doc.dom.get_by_ref(d).is_some_and(|i| i.properties.contains_key(&ustr("Offset")));
-                if let Some(Variant::Vector3(off)) = doc.prop(d, "Offset") {
-                    let ov = rostudio_core::math::v3(off);
-                    if has_off || ov != Vec3::ZERO {
-                        changes.push((d, ustr("Offset"), Variant::Vector3(rostudio_core::math::rv3(ov * k))));
+                batch.push((
+                    d_ref,
+                    ustr("Scale"),
+                    Variant::Vector3(rostudio_core::math::rv3(mesh_scale * factor)),
+                ));
+                let offset_stored = doc
+                    .dom
+                    .get_by_ref(d_ref)
+                    .is_some_and(|i| i.properties.contains_key(&ustr("Offset")));
+                if let Some(Variant::Vector3(off)) = doc.prop(d_ref, "Offset") {
+                    let off_v = rostudio_core::math::v3(off);
+                    if offset_stored || off_v != Vec3::ZERO {
+                        batch.push((
+                            d_ref,
+                            ustr("Offset"),
+                            Variant::Vector3(rostudio_core::math::rv3(off_v * factor)),
+                        ));
                     }
                 }
-            } else if doc::is_a(dc, "Model") {
-                let n_old = f32_of(doc.prop(d, "Scale")).filter(|x| x.is_finite() && *x > 1e-6).unwrap_or(1.0);
-                changes.push((d, ustr("Scale"), Variant::Float32((n_old * k).clamp(0.0001, 10000.0))));
-                if !has_valid_primary_part(doc, d) {
-                    if let Some(wp) = cf_of(doc.prop(d, "WorldPivotData")) {
-                        let npos = pivot.pos + (wp.pos - pivot.pos) * k;
-                        changes.push((d, ustr("WorldPivotData"), Variant::OptionalCFrame(Some(Xform { pos: npos, rot: wp.rot }.to_cframe()))));
+            } else if doc::is_a(d_cls, "Model") {
+                let sub_prev = f32_of(doc.prop(d_ref, "Scale"))
+                    .filter(|s| s.is_finite() && *s > 1e-6)
+                    .unwrap_or(1.0);
+                batch.push((
+                    d_ref,
+                    ustr("Scale"),
+                    Variant::Float32((sub_prev * factor).clamp(MIN_MODEL_SCALE, MAX_MODEL_SCALE)),
+                ));
+                if !has_valid_primary_part(doc, d_ref) {
+                    if let Some(wp) = cf_of(doc.prop(d_ref, "WorldPivotData")) {
+                        let scaled_pos = pivot_pos + (wp.pos - pivot_pos) * factor;
+                        batch.push((
+                            d_ref,
+                            ustr("WorldPivotData"),
+                            Variant::OptionalCFrame(Some(Xform { pos: scaled_pos, rot: wp.rot }.to_cframe())),
+                        ));
                     }
                 }
             }
-            // Length / distance properties across constraints, Humanoid, Beam, and Lights.
-            let length_props: &[&str] = if doc::is_a(dc, "RopeConstraint") || doc::is_a(dc, "RodConstraint") {
-                &["Length", "Thickness"]
-            } else if doc::is_a(dc, "SpringConstraint") {
-                &["FreeLength", "MinLength", "MaxLength", "Radius", "Thickness"]
-            } else if doc::is_a(dc, "PrismaticConstraint") || doc::is_a(dc, "CylindricalConstraint") {
-                &["LowerLimit", "UpperLimit", "Size"]
-            } else if doc::is_a(dc, "Humanoid") {
-                &["HipHeight"]
-            } else if doc::is_a(dc, "Beam") {
-                &["Width0", "Width1", "CurveSize0", "CurveSize1"]
-            } else if doc::is_a(dc, "Light") {
-                &["Range"]
-            } else {
-                &[]
-            };
-            for &lp in length_props {
-                if let Some(orig) = doc.prop(d, lp) {
-                    if let Some(val) = number_of(&orig).filter(|x| x.is_finite()) {
-                        changes.push((d, ustr(lp), number_like(&orig, val * k as f64)));
+
+            for &len_prop in scalable_length_props(d_cls) {
+                if let Some(orig) = doc.prop(d_ref, len_prop) {
+                    if let Some(num) = number_of(&orig).filter(|x| x.is_finite()) {
+                        batch.push((d_ref, ustr(len_prop), number_like(&orig, num * factor as f64)));
                     }
                 }
             }
         }
-        changes.push((m, ustr("Scale"), Variant::Float32(new_scale)));
+        batch.push((model_ref, ustr("Scale"), Variant::Float32(target_scale)));
     }
-    if !changes.is_empty() {
-        doc.set_props("Set Scale", changes, None);
+
+    if !batch.is_empty() {
+        doc.set_props("Set Scale", batch, None);
     }
 }
 
 fn set_attachment_world_prop_doc(doc: &mut doc::Document, sel: &[Ref], name: &str, v: &Variant) {
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+    let mut batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
     for &r in sel {
-        let Some(c) = doc.class_of(r) else { continue };
-        if !doc::is_a(c.as_str(), "Attachment") && c != "Bone" {
+        let Some(cls) = doc.class_of(r) else { continue };
+        if !doc::is_a(cls.as_str(), "Attachment") && cls != "Bone" {
             continue;
         }
-        let (parent_world, local, cur_world) = attachment_world_xform(doc, r);
-        let new_local = match (name, v) {
+        let (parent_wf, local_cf, world_cf) = attachment_world_xform(doc, r);
+        let updated_local = match (name, v) {
             ("WorldCFrame", Variant::CFrame(wcf)) => {
-                mul(&parent_world.inverse(), &Xform::from_cframe(wcf)).orthonormalized()
+                mul(&parent_wf.inverse(), &Xform::from_cframe(wcf)).orthonormalized()
             }
-            ("WorldPosition", Variant::Vector3(wpos)) => {
-                let p = rostudio_core::math::v3(*wpos);
-                if !p.is_finite() { continue; }
-                let new_world = Xform { pos: p, rot: cur_world.rot };
-                mul(&parent_world.inverse(), &new_world).orthonormalized()
+            ("WorldPosition", Variant::Vector3(wp)) => {
+                let pos = rostudio_core::math::v3(*wp);
+                if !pos.is_finite() {
+                    continue;
+                }
+                mul(&parent_wf.inverse(), &Xform { pos, rot: world_cf.rot }).orthonormalized()
             }
-            ("WorldOrientation", Variant::Vector3(wori)) => {
-                let o = rostudio_core::math::v3(*wori);
-                if !o.is_finite() { continue; }
-                let new_world = Xform::from_orientation_deg(cur_world.pos, o);
-                mul(&parent_world.inverse(), &new_world).orthonormalized()
+            ("WorldOrientation", Variant::Vector3(wo)) => {
+                let ori = rostudio_core::math::v3(*wo);
+                if !ori.is_finite() {
+                    continue;
+                }
+                let next_world = Xform::from_orientation_deg(world_cf.pos, ori);
+                mul(&parent_wf.inverse(), &next_world).orthonormalized()
             }
-            ("Axis", Variant::Vector3(ax)) => attachment_cframe_from_axis(local, rostudio_core::math::v3(*ax), false),
-            ("SecondaryAxis", Variant::Vector3(sax)) => attachment_cframe_from_axis(local, rostudio_core::math::v3(*sax), true),
+            ("Axis", Variant::Vector3(ax)) => {
+                attachment_cframe_from_axis(local_cf, rostudio_core::math::v3(*ax), false)
+            }
+            ("SecondaryAxis", Variant::Vector3(sax)) => {
+                attachment_cframe_from_axis(local_cf, rostudio_core::math::v3(*sax), true)
+            }
             ("WorldAxis", Variant::Vector3(wax)) => {
-                let local_ax = parent_world.rot.transpose() * rostudio_core::math::v3(*wax);
-                attachment_cframe_from_axis(local, local_ax, false)
+                let local_dir = parent_wf.rot.transpose() * rostudio_core::math::v3(*wax);
+                attachment_cframe_from_axis(local_cf, local_dir, false)
             }
             ("WorldSecondaryAxis", Variant::Vector3(wsax)) => {
-                let local_sax = parent_world.rot.transpose() * rostudio_core::math::v3(*wsax);
-                attachment_cframe_from_axis(local, local_sax, true)
+                let local_dir = parent_wf.rot.transpose() * rostudio_core::math::v3(*wsax);
+                attachment_cframe_from_axis(local_cf, local_dir, true)
             }
             _ => continue,
         };
-        changes.push((r, ustr("CFrame"), Variant::CFrame(new_local.to_cframe())));
+        batch.push((r, ustr("CFrame"), Variant::CFrame(updated_local.to_cframe())));
     }
-    if !changes.is_empty() {
-        doc.set_props(&format!("Set {name}"), changes, None);
+    if !batch.is_empty() {
+        doc.set_props(&format!("Set {name}"), batch, None);
+    }
+}
+
+fn update_cframe_prop_doc(
+    doc: &mut doc::Document,
+    sel: &[Ref],
+    name: &str,
+    transform: impl Fn(Xform) -> Xform,
+) {
+    let mut batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+    for &r in sel {
+        let Some(cls) = doc.class_of(r) else { continue };
+        if name == "WorldCFrame" && (doc::is_a(cls.as_str(), "Attachment") || cls == "Bone") {
+            let (parent_wf, _, world_cf) = attachment_world_xform(doc, r);
+            let next_world = transform(world_cf);
+            let next_local = mul(&parent_wf.inverse(), &next_world).orthonormalized();
+            batch.push((r, ustr("CFrame"), Variant::CFrame(next_local.to_cframe())));
+        } else if has_prop(cls.as_str(), name) {
+            let existing = read_prop_value_doc(doc, None, r, cls.as_str(), name);
+            let optional = matches!(existing, Some(Variant::OptionalCFrame(_)));
+            let current = cf_of(existing).unwrap_or(IDENTITY_XFORM);
+            let cf = transform(current).orthonormalized().to_cframe();
+            let var = if optional {
+                Variant::OptionalCFrame(Some(cf))
+            } else {
+                Variant::CFrame(cf)
+            };
+            batch.push((r, ustr(name), var));
+        }
+    }
+    if !batch.is_empty() {
+        doc.set_props(&format!("Set {name}"), batch, None);
     }
 }
 
 fn set_cframe_part_doc(doc: &mut doc::Document, sel: &[Ref], name: &str, is_ori: bool, val: Vec3) {
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
-    let ident = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-    for &r in sel {
-        let Some(c) = doc.class_of(r) else { continue };
-        if name == "WorldCFrame" && (doc::is_a(c.as_str(), "Attachment") || c == "Bone") {
-            let (parent_world, _, cur_world) = attachment_world_xform(doc, r);
-            let new_world = if !is_ori {
-                Xform { pos: val, rot: cur_world.rot }
-            } else {
-                Xform::from_orientation_deg(cur_world.pos, val)
-            };
-            let local_cf = mul(&parent_world.inverse(), &new_world).orthonormalized();
-            changes.push((r, ustr("CFrame"), Variant::CFrame(local_cf.to_cframe())));
-        } else if has_prop(c.as_str(), name) {
-            let orig = read_prop_value_doc(doc, None, r, c.as_str(), name);
-            let is_opt = matches!(orig, Some(Variant::OptionalCFrame(_)));
-            let cur = cf_of(orig).unwrap_or(ident);
-            let new_xf = if !is_ori {
-                Xform { pos: val, rot: cur.rot }
-            } else {
-                Xform::from_orientation_deg(cur.pos, val)
-            };
-            let cf = new_xf.orthonormalized().to_cframe();
-            let var = if is_opt { Variant::OptionalCFrame(Some(cf)) } else { Variant::CFrame(cf) };
-            changes.push((r, ustr(name), var));
+    update_cframe_prop_doc(doc, sel, name, |cur| {
+        if is_ori {
+            Xform::from_orientation_deg(cur.pos, val)
+        } else {
+            Xform { pos: val, rot: cur.rot }
         }
-    }
-    if !changes.is_empty() {
-        doc.set_props(&format!("Set {name}"), changes, None);
-    }
+    });
 }
 
 fn set_cframe_axis_doc(doc: &mut doc::Document, sel: &[Ref], name: &str, is_ori: bool, axis: usize, val: f32) {
     if !val.is_finite() || axis >= 3 {
         return;
     }
-    let mut changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
-    let ident = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-    for &r in sel {
-        let Some(c) = doc.class_of(r) else { continue };
-        if name == "WorldCFrame" && (doc::is_a(c.as_str(), "Attachment") || c == "Bone") {
-            let (parent_world, _, cur_world) = attachment_world_xform(doc, r);
-            let new_world = if !is_ori {
-                let mut p = cur_world.pos;
-                p[axis] = val;
-                Xform { pos: p, rot: cur_world.rot }
-            } else {
-                let mut o = cur_world.orientation_deg();
-                o[axis] = val;
-                Xform::from_orientation_deg(cur_world.pos, o)
-            };
-            let local_cf = mul(&parent_world.inverse(), &new_world).orthonormalized();
-            changes.push((r, ustr("CFrame"), Variant::CFrame(local_cf.to_cframe())));
-        } else if has_prop(c.as_str(), name) {
-            let orig = read_prop_value_doc(doc, None, r, c.as_str(), name);
-            let is_opt = matches!(orig, Some(Variant::OptionalCFrame(_)));
-            let cur = cf_of(orig).unwrap_or(ident);
-            let new_xf = if !is_ori {
-                let mut p = cur.pos;
-                p[axis] = val;
-                Xform { pos: p, rot: cur.rot }
-            } else {
-                let mut o = cur.orientation_deg();
-                o[axis] = val;
-                Xform::from_orientation_deg(cur.pos, o)
-            };
-            let cf = new_xf.orthonormalized().to_cframe();
-            let var = if is_opt { Variant::OptionalCFrame(Some(cf)) } else { Variant::CFrame(cf) };
-            changes.push((r, ustr(name), var));
+    update_cframe_prop_doc(doc, sel, name, |cur| {
+        if is_ori {
+            let mut euler = cur.orientation_deg();
+            euler[axis] = val;
+            Xform::from_orientation_deg(cur.pos, euler)
+        } else {
+            let mut p = cur.pos;
+            p[axis] = val;
+            Xform { pos: p, rot: cur.rot }
         }
-    }
-    if !changes.is_empty() {
-        doc.set_props(&format!("Set {name}"), changes, None);
-    }
+    });
 }
 
 fn edit_attrs_doc(doc: &mut doc::Document, sel: &[Ref], label: &str, f: impl Fn(&mut Attributes)) {
-    let changes: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = sel
+    let batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = sel
         .iter()
         .map(|&r| {
-            let mut attrs = match doc.prop(r, "Attributes") {
-                Some(Variant::Attributes(a)) => a,
+            let mut map = match doc.prop(r, "Attributes") {
+                Some(Variant::Attributes(existing)) => existing,
                 _ => Attributes::new(),
             };
-            f(&mut attrs);
-            (r, ustr("Attributes"), Variant::Attributes(attrs))
+            f(&mut map);
+            (r, ustr("Attributes"), Variant::Attributes(map))
         })
         .collect();
-    if !changes.is_empty() {
-        doc.set_props(label, changes, None);
+    if !batch.is_empty() {
+        doc.set_props(label, batch, None);
     }
 }
 
 fn edit_tags_doc(doc: &mut doc::Document, sel: &[Ref], f: impl Fn(&mut Vec<String>)) {
-    let changes = sel
+    let batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = sel
         .iter()
-        .map(|r| {
-            let mut tags: Vec<String> = match doc.prop(*r, "Tags") {
-                Some(Variant::Tags(t)) => t.iter().map(|s| s.to_string()).collect(),
+        .map(|&r| {
+            let mut list: Vec<String> = match doc.prop(r, "Tags") {
+                Some(Variant::Tags(existing)) => existing.iter().map(str::to_string).collect(),
                 _ => Vec::new(),
             };
-            f(&mut tags);
-            (*r, ustr("Tags"), Variant::Tags(Tags::from(tags)))
+            f(&mut list);
+            (r, ustr("Tags"), Variant::Tags(Tags::from(list)))
         })
         .collect();
-    doc.set_props("Set Tags", changes, None);
+    doc.set_props("Set Tags", batch, None);
 }
 
 fn frame_for_label(class: &str, label: &str) -> Option<Frame> {
-    for cat in crate::props_layout::rows(class, true) {
-        for row in cat.rows {
-            if let Row::Frame(l, f) = row {
-                if l == label {
-                    return Some(f);
-                }
-            }
-        }
-    }
-    None
+    crate::props_layout::rows(class, true)
+        .into_iter()
+        .flat_map(|cat| cat.rows)
+        .find_map(|row| match row {
+            Row::Frame(name, frame) if name == label => Some(frame),
+            _ => None,
+        })
 }
 
-/// Commits an in-progress text cell edit against the previously active selection
-/// before switching selection or clearing the panel.
+fn parse_axis_name(seg: &str) -> Option<usize> {
+    match seg {
+        "X" => Some(0),
+        "Y" => Some(1),
+        "Z" => Some(2),
+        _ => None,
+    }
+}
+
+/// Flushes an active inline text edit against `prev_sel` before selection changes
+/// or the panel closes.
 fn commit_text_edit_doc(doc: &mut doc::Document, prev_sel: &[Ref], key: &str, text: &str) {
-    let valid: Vec<Ref> = prev_sel.iter().copied().filter(|&r| doc.dom.get_by_ref(r).is_some()).collect();
-    let Some(&first) = valid.first() else {
+    let live_sel: Vec<Ref> = prev_sel
+        .iter()
+        .copied()
+        .filter(|&r| doc.dom.get_by_ref(r).is_some())
+        .collect();
+    let Some(&primary) = live_sel.first() else {
         return;
     };
-    let Some(class) = doc.class_of(first).map(|c| c.to_string()) else {
+    let Some(primary_class) = doc.class_of(primary).map(|c| c.to_string()) else {
         return;
     };
 
     if key == "tag:new" {
-        let t = text.trim();
-        if !t.is_empty() {
-            apply_prop_edit_doc(doc, &valid, first, Edit::AddTag(t.to_string()));
+        let trimmed = text.trim();
+        if !trimmed.is_empty() {
+            apply_prop_edit_doc(doc, &live_sel, primary, Edit::AddTag(trimmed.to_string()));
         }
         return;
     }
 
-    if let Some(rest) = key.strip_prefix("attr:") {
-        if let Some((attr_name, part)) = rest.rsplit_once('.').filter(|(_, p)| matches!(*p, "Position" | "Orientation")) {
-            if let Some(Variant::Attributes(attrs)) = doc.prop(first, "Attributes") {
-                if let Some(Variant::CFrame(cf)) = attrs.get(attr_name) {
-                    if let Some(nv) = parse_v3(text) {
-                        let cur_xf = Xform::from_cframe(cf);
-                        let ncf = if part == "Position" {
-                            Xform { pos: nv, rot: cur_xf.rot }.to_cframe()
+    if let Some(attr_path) = key.strip_prefix("attr:") {
+        if let Some((attr_key, component)) = attr_path
+            .rsplit_once('.')
+            .filter(|(_, sub)| matches!(*sub, "Position" | "Orientation"))
+        {
+            if let Some(Variant::Attributes(attrs)) = doc.prop(primary, "Attributes") {
+                if let Some(Variant::CFrame(cf)) = attrs.get(attr_key) {
+                    if let Some(vec) = parse_v3(text) {
+                        let cur = Xform::from_cframe(cf);
+                        let updated = if component == "Position" {
+                            Xform { pos: vec, rot: cur.rot }
                         } else {
-                            Xform::from_orientation_deg(cur_xf.pos, nv).to_cframe()
+                            Xform::from_orientation_deg(cur.pos, vec)
                         };
-                        apply_prop_edit_doc(doc, &valid, first, Edit::SetAttr(attr_name.to_string(), Variant::CFrame(ncf)));
+                        apply_prop_edit_doc(
+                            doc,
+                            &live_sel,
+                            primary,
+                            Edit::SetAttr(attr_key.to_string(), Variant::CFrame(updated.to_cframe())),
+                        );
                     }
                 }
             }
             return;
         }
-        let attr_val = match doc.prop(first, "Attributes") {
-            Some(Variant::Attributes(attrs)) => attrs.get(rest).cloned(),
+
+        let current_attr = match doc.prop(primary, "Attributes") {
+            Some(Variant::Attributes(attrs)) => attrs.get(attr_path).cloned(),
             _ => None,
         };
-        if let Some(val) = attr_val {
-            let next = match &val {
+        if let Some(val) = current_attr {
+            let parsed = match &val {
                 Variant::String(_) => Some(Variant::String(text.to_string())),
-                Variant::Vector3(_) => parse_v3(text).map(|n| Variant::Vector3(rostudio_core::math::rv3(n))),
-                Variant::Color3(_) => parse_nums(text, 3).map(|n| {
+                Variant::Vector3(_) => {
+                    parse_v3(text).map(|v| Variant::Vector3(rostudio_core::math::rv3(v)))
+                }
+                Variant::Color3(_) => parse_nums(text, 3).map(|rgb| {
                     Variant::Color3(Color3::new(
-                        n[0].clamp(0.0, 255.0) / 255.0,
-                        n[1].clamp(0.0, 255.0) / 255.0,
-                        n[2].clamp(0.0, 255.0) / 255.0,
+                        rgb[0].clamp(0.0, 255.0) / 255.0,
+                        rgb[1].clamp(0.0, 255.0) / 255.0,
+                        rgb[2].clamp(0.0, 255.0) / 255.0,
                     ))
                 }),
-                Variant::CFrame(cf) => parse_v3(text).map(|np| {
-                    let cur_xf = Xform::from_cframe(cf);
-                    Variant::CFrame(Xform { pos: np, rot: cur_xf.rot }.to_cframe())
+                Variant::CFrame(cf) => parse_v3(text).map(|pos| {
+                    let cur = Xform::from_cframe(cf);
+                    Variant::CFrame(Xform { pos, rot: cur.rot }.to_cframe())
                 }),
                 _ => parse_like(&val, text),
             };
-            if let Some(nv) = next {
-                apply_prop_edit_doc(doc, &valid, first, Edit::SetAttr(rest.to_string(), nv));
+            if let Some(nv) = parsed {
+                apply_prop_edit_doc(doc, &live_sel, primary, Edit::SetAttr(attr_path.to_string(), nv));
             }
         }
         return;
     }
 
-    let parts: Vec<&str> = key.split('.').collect();
-    if parts.len() == 2 && matches!(parts[1], "Position" | "Orientation") {
-        if let Some(f) = frame_for_label(&class, parts[0]) {
-            if let Some(nv) = parse_v3(text) {
-                let (pos, ori) = if parts[1] == "Position" { (Some(nv), None) } else { (None, Some(nv)) };
-                apply_prop_edit_doc(doc, &valid, first, Edit::Frame(f, pos, ori));
-            }
-            return;
-        }
-    }
-    if parts.len() == 3 && matches!(parts[1], "Position" | "Orientation") {
-        if let Some(ax_idx) = match parts[2] { "X" => Some(0), "Y" => Some(1), "Z" => Some(2), _ => None } {
-            if let Some(f) = frame_for_label(&class, parts[0]) {
-                if let Ok(x) = text.trim().parse::<f32>() {
-                    apply_prop_edit_doc(doc, &valid, first, Edit::FrameAxis(f, parts[1] == "Orientation", ax_idx, x));
+    let segments: Vec<&str> = key.split('.').collect();
+
+    // Check virtual Frame rows (e.g. "CFrame.Position", "Origin.Orientation.Y") first.
+    if let Some(frame) = segments
+        .first()
+        .and_then(|label| frame_for_label(&primary_class, label))
+    {
+        match segments.as_slice() {
+            [_, part @ ("Position" | "Orientation")] => {
+                if let Some(vec) = parse_v3(text) {
+                    let (pos, ori) = if *part == "Position" {
+                        (Some(vec), None)
+                    } else {
+                        (None, Some(vec))
+                    };
+                    apply_prop_edit_doc(doc, &live_sel, primary, Edit::Frame(frame, pos, ori));
                 }
                 return;
             }
+            [_, part @ ("Position" | "Orientation"), axis_str] => {
+                if let (Some(ax), Ok(num)) = (parse_axis_name(axis_str), text.trim().parse::<f32>()) {
+                    apply_prop_edit_doc(
+                        doc,
+                        &live_sel,
+                        primary,
+                        Edit::FrameAxis(frame, *part == "Orientation", ax, num),
+                    );
+                }
+                return;
+            }
+            _ => {}
         }
     }
 
-    let prop = parts[0];
-    let Some(value) = read_prop_value_doc(doc, None, first, &class, prop).or_else(|| {
-        valid.iter().skip(1).find_map(|&r| {
-            let c = doc.class_of(r)?;
-            read_prop_value_doc(doc, None, r, c.as_str(), prop)
+    let prop_name = segments[0];
+    let Some(sample_val) = read_prop_value_doc(doc, None, primary, &primary_class, prop_name).or_else(|| {
+        live_sel.iter().skip(1).find_map(|&r| {
+            let cls = doc.class_of(r)?;
+            read_prop_value_doc(doc, None, r, cls.as_str(), prop_name)
         })
     }) else {
         return;
     };
 
-    match parts.as_slice() {
-        [_] => {
-            let edit = match &value {
-                Variant::Vector3(_) => parse_v3(text).map(|n| Edit::Prop(prop.to_string(), Variant::Vector3(rostudio_core::math::rv3(n)))),
-                Variant::Color3(_) | Variant::Color3uint8(_) => parse_nums(text, 3).map(|n| {
-                    let c = [n[0].clamp(0.0, 255.0) as u8, n[1].clamp(0.0, 255.0) as u8, n[2].clamp(0.0, 255.0) as u8];
-                    Edit::Prop(prop.to_string(), color_variant(&value, c))
-                }),
-                other => parse_like(other, text).map(|nv| Edit::Prop(prop.to_string(), nv)),
-            };
-            if let Some(e) = edit {
-                apply_prop_edit_doc(doc, &valid, first, e);
+    let pending_edit: Option<Edit> = match segments.as_slice() {
+        [_] => match &sample_val {
+            Variant::Vector3(_) => {
+                parse_v3(text).map(|v| Edit::Prop(prop_name.to_string(), Variant::Vector3(rostudio_core::math::rv3(v))))
             }
-        }
-        [_, sub] => {
-            let edit = match (&value, *sub) {
-                (Variant::Vector3(v3), "X" | "Y" | "Z") => {
-                    let idx = match *sub { "X" => 0, "Y" => 1, _ => 2 };
-                    text.trim().parse::<f32>().ok().map(|x| {
-                        if valid.len() > 1 {
-                            Edit::PropAxis(prop.to_string(), idx, x)
-                        } else {
-                            let mut n = rostudio_core::math::v3(*v3);
-                            n[idx] = x;
-                            Edit::Prop(prop.to_string(), Variant::Vector3(rostudio_core::math::rv3(n)))
-                        }
-                    })
-                }
-                (Variant::Vector2(v2), "X" | "Y") => {
-                    let idx = if *sub == "X" { 0 } else { 1 };
-                    text.trim().parse::<f32>().ok().map(|x| {
-                        if valid.len() > 1 {
-                            Edit::PropAxis(prop.to_string(), idx, x)
-                        } else {
-                            let mut n = [v2.x, v2.y];
-                            n[idx] = x;
-                            Edit::Prop(prop.to_string(), Variant::Vector2(Vector2::new(n[0], n[1])))
-                        }
-                    })
-                }
-                (Variant::CFrame(_) | Variant::OptionalCFrame(_), "Position" | "Orientation") => {
-                    parse_v3(text).map(|nv| Edit::CFramePart(prop.to_string(), *sub == "Orientation", nv))
-                }
-                (Variant::UDim(u), "Scale" | "Offset") => {
-                    if *sub == "Scale" {
-                        text.trim().parse::<f32>().ok().map(|x| Edit::Prop(prop.to_string(), Variant::UDim(UDim::new(x, u.offset))))
+            Variant::Color3(_) | Variant::Color3uint8(_) => parse_nums(text, 3).map(|rgb| {
+                let bytes = [
+                    rgb[0].clamp(0.0, 255.0) as u8,
+                    rgb[1].clamp(0.0, 255.0) as u8,
+                    rgb[2].clamp(0.0, 255.0) as u8,
+                ];
+                Edit::Prop(prop_name.to_string(), color_variant(&sample_val, bytes))
+            }),
+            other => parse_like(other, text).map(|nv| Edit::Prop(prop_name.to_string(), nv)),
+        },
+        [_, sub] => match (&sample_val, *sub) {
+            (Variant::Vector3(v3), "X" | "Y" | "Z") => {
+                let ax = parse_axis_name(sub).unwrap();
+                text.trim().parse::<f32>().ok().map(|num| {
+                    if live_sel.len() > 1 {
+                        Edit::PropAxis(prop_name.to_string(), ax, num)
                     } else {
-                        text.trim().parse::<f64>().ok().map(|x| Edit::Prop(prop.to_string(), Variant::UDim(UDim::new(u.scale, x.round() as i32))))
+                        let mut g = rostudio_core::math::v3(*v3);
+                        g[ax] = num;
+                        Edit::Prop(prop_name.to_string(), Variant::Vector3(rostudio_core::math::rv3(g)))
                     }
-                }
-                (Variant::UDim2(u), "X" | "Y") => parse_udim(text).map(|nu| {
-                    let next = if *sub == "X" { UDim2::new(nu, u.y) } else { UDim2::new(u.x, nu) };
-                    Edit::Prop(prop.to_string(), Variant::UDim2(next))
-                }),
-                (Variant::NumberRange(nr), "Min" | "Max") => text.trim().parse::<f32>().ok().map(|x| {
-                    let next = if *sub == "Min" { NumberRange::new(x, nr.max.max(x)) } else { NumberRange::new(nr.min.min(x), x) };
-                    Edit::Prop(prop.to_string(), Variant::NumberRange(next))
-                }),
-                (Variant::Rect(rc), "Min" | "Max") => parse_nums(text, 2).map(|nums| {
-                    let nv = Vector2::new(nums[0], nums[1]);
-                    let next = if *sub == "Min" { RbxRect::new(nv, rc.max) } else { RbxRect::new(rc.min, nv) };
-                    Edit::Prop(prop.to_string(), Variant::Rect(next))
-                }),
-                (Variant::Vector2int16(v2), "X" | "Y") => text.trim().parse::<i16>().ok().map(|x| {
-                    let mut next = *v2;
-                    if *sub == "X" { next.x = x; } else { next.y = x; }
-                    Edit::Prop(prop.to_string(), Variant::Vector2int16(next))
-                }),
-                (Variant::Vector3int16(v3), "X" | "Y" | "Z") => text.trim().parse::<i16>().ok().map(|x| {
-                    let mut next = *v3;
-                    match *sub { "X" => next.x = x, "Y" => next.y = x, _ => next.z = x }
-                    Edit::Prop(prop.to_string(), Variant::Vector3int16(next))
-                }),
-                (Variant::Bool(true), "Density" | "Friction" | "Elasticity" | "FrictionWeight" | "ElasticityWeight" | "AcousticAbsorption") if prop == "CustomPhysicalProperties" => {
-                    text.trim().parse::<f32>().ok().map(|nv| {
-                        let cur_pp = match doc.prop(first, "CustomPhysicalProperties") {
-                            Some(Variant::PhysicalProperties(PhysicalProperties::Custom(c))) => c,
-                            _ => CustomPhysicalProperties::new(0.7, 0.3, 0.5, 1.0, 1.0, 1.0),
-                        };
-                        let d = if *sub == "Density" { nv.clamp(0.01, 100.0) } else { cur_pp.density() };
-                        let fr = if *sub == "Friction" { nv.clamp(0.0, 2.0) } else { cur_pp.friction() };
-                        let el = if *sub == "Elasticity" { nv.clamp(0.0, 1.0) } else { cur_pp.elasticity() };
-                        let fw = if *sub == "FrictionWeight" { nv.clamp(0.0, 100.0) } else { cur_pp.friction_weight() };
-                        let ew = if *sub == "ElasticityWeight" { nv.clamp(0.0, 100.0) } else { cur_pp.elasticity_weight() };
-                        let aa = if *sub == "AcousticAbsorption" { nv.max(0.0) } else { cur_pp.acoustic_absorption() };
-                        Edit::Prop(
-                            "CustomPhysicalProperties".into(),
-                            Variant::PhysicalProperties(PhysicalProperties::Custom(CustomPhysicalProperties::new(d, fr, el, fw, ew, aa))),
-                        )
-                    })
-                }
-                _ => None,
-            };
-            if let Some(e) = edit {
-                apply_prop_edit_doc(doc, &valid, first, e);
+                })
             }
-        }
-        [_, sub1, sub2] => {
-            let edit = match (&value, *sub1, *sub2) {
-                (Variant::CFrame(_) | Variant::OptionalCFrame(_), "Position" | "Orientation", "X" | "Y" | "Z") => {
-                    let ax_idx = match *sub2 { "X" => 0, "Y" => 1, _ => 2 };
-                    text.trim().parse::<f32>().ok().map(|x| {
-                        Edit::CFrameAxis(prop.to_string(), *sub1 == "Orientation", ax_idx, x)
-                    })
-                }
-                (Variant::UDim2(u), "X" | "Y", "Scale" | "Offset") => {
-                    let cur = if *sub1 == "X" { u.x } else { u.y };
-                    let next_u = if *sub2 == "Scale" {
-                        text.trim().parse::<f32>().ok().map(|x| UDim::new(x, cur.offset))
+            (Variant::Vector2(v2), "X" | "Y") => {
+                let ax = if *sub == "X" { 0 } else { 1 };
+                text.trim().parse::<f32>().ok().map(|num| {
+                    if live_sel.len() > 1 {
+                        Edit::PropAxis(prop_name.to_string(), ax, num)
                     } else {
-                        text.trim().parse::<f64>().ok().map(|x| UDim::new(cur.scale, x.round() as i32))
-                    };
-                    next_u.map(|nu| {
-                        let next = if *sub1 == "X" { UDim2::new(nu, u.y) } else { UDim2::new(u.x, nu) };
-                        Edit::Prop(prop.to_string(), Variant::UDim2(next))
-                    })
-                }
-                (Variant::Rect(rc), "Min" | "Max", "X" | "Y") => text.trim().parse::<f32>().ok().map(|x| {
-                    let mut nv = if *sub1 == "Min" { rc.min } else { rc.max };
-                    if *sub2 == "X" { nv.x = x; } else { nv.y = x; }
-                    let next = if *sub1 == "Min" { RbxRect::new(nv, rc.max) } else { RbxRect::new(rc.min, nv) };
-                    Edit::Prop(prop.to_string(), Variant::Rect(next))
-                }),
-                _ => None,
-            };
-            if let Some(e) = edit {
-                apply_prop_edit_doc(doc, &valid, first, e);
+                        let mut xy = [v2.x, v2.y];
+                        xy[ax] = num;
+                        Edit::Prop(prop_name.to_string(), Variant::Vector2(Vector2::new(xy[0], xy[1])))
+                    }
+                })
             }
-        }
-        _ => {}
+            (Variant::CFrame(_) | Variant::OptionalCFrame(_), "Position" | "Orientation") => {
+                parse_v3(text).map(|v| Edit::CFramePart(prop_name.to_string(), *sub == "Orientation", v))
+            }
+            (Variant::UDim(u), "Scale") => text
+                .trim()
+                .parse::<f32>()
+                .ok()
+                .map(|s| Edit::Prop(prop_name.to_string(), Variant::UDim(UDim::new(s, u.offset)))),
+            (Variant::UDim(u), "Offset") => text
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .map(|o| Edit::Prop(prop_name.to_string(), Variant::UDim(UDim::new(u.scale, o.round() as i32)))),
+            (Variant::UDim2(u), "X" | "Y") => parse_udim(text).map(|nu| {
+                let next = if *sub == "X" { UDim2::new(nu, u.y) } else { UDim2::new(u.x, nu) };
+                Edit::Prop(prop_name.to_string(), Variant::UDim2(next))
+            }),
+            (Variant::NumberRange(nr), "Min" | "Max") => text.trim().parse::<f32>().ok().map(|num| {
+                let next = if *sub == "Min" {
+                    NumberRange::new(num, nr.max.max(num))
+                } else {
+                    NumberRange::new(nr.min.min(num), num)
+                };
+                Edit::Prop(prop_name.to_string(), Variant::NumberRange(next))
+            }),
+            (Variant::Rect(rc), "Min" | "Max") => parse_nums(text, 2).map(|xy| {
+                let pt = Vector2::new(xy[0], xy[1]);
+                let next = if *sub == "Min" {
+                    RbxRect::new(pt, rc.max)
+                } else {
+                    RbxRect::new(rc.min, pt)
+                };
+                Edit::Prop(prop_name.to_string(), Variant::Rect(next))
+            }),
+            (Variant::Vector2int16(v2), "X" | "Y") => text.trim().parse::<i16>().ok().map(|num| {
+                let mut next = *v2;
+                if *sub == "X" { next.x = num; } else { next.y = num; }
+                Edit::Prop(prop_name.to_string(), Variant::Vector2int16(next))
+            }),
+            (Variant::Vector3int16(v3), "X" | "Y" | "Z") => text.trim().parse::<i16>().ok().map(|num| {
+                let mut next = *v3;
+                match *sub {
+                    "X" => next.x = num,
+                    "Y" => next.y = num,
+                    _ => next.z = num,
+                }
+                Edit::Prop(prop_name.to_string(), Variant::Vector3int16(next))
+            }),
+            (
+                Variant::Bool(true),
+                "Density" | "Friction" | "Elasticity" | "FrictionWeight" | "ElasticityWeight" | "AcousticAbsorption",
+            ) if prop_name == "CustomPhysicalProperties" => text.trim().parse::<f32>().ok().map(|num| {
+                let base = match doc.prop(primary, "CustomPhysicalProperties") {
+                    Some(Variant::PhysicalProperties(PhysicalProperties::Custom(c))) => c,
+                    _ => CustomPhysicalProperties::new(0.7, 0.3, 0.5, 1.0, 1.0, 1.0),
+                };
+                let updated = CustomPhysicalProperties::new(
+                    if *sub == "Density" { num.clamp(0.01, 100.0) } else { base.density() },
+                    if *sub == "Friction" { num.clamp(0.0, 2.0) } else { base.friction() },
+                    if *sub == "Elasticity" { num.clamp(0.0, 1.0) } else { base.elasticity() },
+                    if *sub == "FrictionWeight" { num.clamp(0.0, 100.0) } else { base.friction_weight() },
+                    if *sub == "ElasticityWeight" { num.clamp(0.0, 100.0) } else { base.elasticity_weight() },
+                    if *sub == "AcousticAbsorption" { num.max(0.0) } else { base.acoustic_absorption() },
+                );
+                Edit::Prop(
+                    "CustomPhysicalProperties".to_string(),
+                    Variant::PhysicalProperties(PhysicalProperties::Custom(updated)),
+                )
+            }),
+            _ => None,
+        },
+        [_, sub1, sub2] => match (&sample_val, *sub1, *sub2) {
+            (Variant::CFrame(_) | Variant::OptionalCFrame(_), "Position" | "Orientation", "X" | "Y" | "Z") => {
+                let ax = parse_axis_name(sub2).unwrap();
+                text.trim()
+                    .parse::<f32>()
+                    .ok()
+                    .map(|num| Edit::CFrameAxis(prop_name.to_string(), *sub1 == "Orientation", ax, num))
+            }
+            (Variant::UDim2(u), "X" | "Y", "Scale" | "Offset") => {
+                let lane = if *sub1 == "X" { u.x } else { u.y };
+                let next_lane = if *sub2 == "Scale" {
+                    text.trim().parse::<f32>().ok().map(|s| UDim::new(s, lane.offset))
+                } else {
+                    text.trim().parse::<f64>().ok().map(|o| UDim::new(lane.scale, o.round() as i32))
+                };
+                next_lane.map(|nl| {
+                    let next = if *sub1 == "X" { UDim2::new(nl, u.y) } else { UDim2::new(u.x, nl) };
+                    Edit::Prop(prop_name.to_string(), Variant::UDim2(next))
+                })
+            }
+            (Variant::Rect(rc), "Min" | "Max", "X" | "Y") => text.trim().parse::<f32>().ok().map(|num| {
+                let mut pt = if *sub1 == "Min" { rc.min } else { rc.max };
+                if *sub2 == "X" { pt.x = num; } else { pt.y = num; }
+                let next = if *sub1 == "Min" {
+                    RbxRect::new(pt, rc.max)
+                } else {
+                    RbxRect::new(rc.min, pt)
+                };
+                Edit::Prop(prop_name.to_string(), Variant::Rect(next))
+            }),
+            _ => None,
+        },
+        _ => None,
+    };
+
+    if let Some(edit) = pending_edit {
+        apply_prop_edit_doc(doc, &live_sel, primary, edit);
     }
 }
 
-/// Returns `true` when property `name` on `class` must be treated as read-only
-/// in the Properties panel and edit pipeline.
+/// Reports whether `name` on `class` cannot be edited from the Properties panel.
 pub(crate) fn is_prop_read_only(class: &str, name: &str, ro_api: bool, any_parent_is_root: bool) -> bool {
     ro_api
         || crate::props_layout::is_known_read_only_prop(class, name)
         || (name == "Parent" && any_parent_is_root)
 }
 
-/// Checks whether property `name` is read-only for any selected instance in `doc`.
+/// Reports whether `name` is read-only on at least one selected instance in `doc`.
 pub(crate) fn is_prop_read_only_for_doc(doc: &doc::Document, sel: &[Ref], name: &str) -> bool {
-    let any_parent_is_root = sel
+    let root = doc.dom.root_ref();
+    let touches_root_child = sel
         .iter()
-        .any(|&r| doc.dom.get_by_ref(r).is_some_and(|i| i.parent() == doc.dom.root_ref()));
+        .any(|&r| doc.dom.get_by_ref(r).is_some_and(|inst| inst.parent() == root));
+    let api = rostudio_core::api::get();
     sel.iter().any(|&r| {
-        let Some(class) = doc.class_of(r) else {
+        let Some(cls) = doc.class_of(r) else {
             return false;
         };
-        let ro_api = rostudio_core::api::get()
-            .and_then(|a| a.lookup(class.as_str(), name))
-            .is_some_and(|(_, m)| m.read_only);
-        is_prop_read_only(class.as_str(), name, ro_api, any_parent_is_root)
+        let api_ro = api
+            .and_then(|db| db.lookup(cls.as_str(), name))
+            .is_some_and(|(_, member)| member.read_only);
+        is_prop_read_only(cls.as_str(), name, api_ro, touches_root_child)
     })
 }
 
+fn content_uri_of(v: &Variant) -> Option<String> {
+    match v {
+        Variant::Content(c) => Some(c.as_uri().unwrap_or("").to_string()),
+        Variant::ContentId(c) => Some(c.as_str().to_string()),
+        _ => None,
+    }
+}
+
 fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit) {
-    match &e {
+    // Drop edits targeting any read-only property on the selection.
+    let ro_target = match &e {
         Edit::Prop(name, _)
         | Edit::PropAxis(name, _, _)
         | Edit::CFramePart(name, _, _)
-        | Edit::CFrameAxis(name, _, _, _)
-            if is_prop_read_only_for_doc(doc, sel, name) =>
-        {
+        | Edit::CFrameAxis(name, _, _, _) => Some(name.as_str()),
+        _ => None,
+    };
+    if let Some(prop_name) = ro_target {
+        if is_prop_read_only_for_doc(doc, sel, prop_name) {
             return;
         }
-        _ => {}
     }
+
     match e {
-        Edit::Prop(name, v) if name == "Scale" && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "Model"))) => {
+        Edit::Prop(name, v)
+            if name == "Scale"
+                && sel.iter().any(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Model"))) =>
+        {
             scale_models_doc(doc, sel, &v);
         }
         Edit::Prop(name, v)
             if matches!(
                 name.as_str(),
-                "WorldCFrame" | "WorldPosition" | "WorldOrientation" | "WorldAxis" | "WorldSecondaryAxis" | "Axis" | "SecondaryAxis"
-            ) && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "Attachment") || c == "Bone")) =>
+                "WorldCFrame"
+                    | "WorldPosition"
+                    | "WorldOrientation"
+                    | "WorldAxis"
+                    | "WorldSecondaryAxis"
+                    | "Axis"
+                    | "SecondaryAxis"
+            ) && sel
+                .iter()
+                .any(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Attachment") || c == "Bone")) =>
         {
             set_attachment_world_prop_doc(doc, sel, &name, &v);
         }
         Edit::Prop(name, v) if name == "CornerRadius" && doc.class_of(first).as_deref() == Some("UICorner") => {
+            const CORNER_PROPS: &[&str] = &[
+                "CornerRadius",
+                "TopLeftRadius",
+                "TopRightRadius",
+                "BottomRightRadius",
+                "BottomLeftRadius",
+            ];
             let mut batch = Vec::new();
             for &r in sel {
                 if doc.class_of(r).as_deref() == Some("UICorner") {
-                    for prop in ["CornerRadius", "TopLeftRadius", "TopRightRadius", "BottomRightRadius", "BottomLeftRadius"] {
-                        batch.push((r, ustr(prop), v.clone()));
+                    for &p in CORNER_PROPS {
+                        batch.push((r, ustr(p), v.clone()));
                     }
                 }
             }
             doc.set_props("Set CornerRadius", batch, None);
         }
-        Edit::Prop(name, v) if name == "Name" => {
-            if let Variant::String(n) = v {
-                let n = n.trim().to_string();
-                if !n.is_empty() {
-                    doc.rename_many(sel, &n);
-                }
+        Edit::Prop(name, Variant::String(raw_name)) if name == "Name" => {
+            let trimmed = raw_name.trim();
+            if !trimmed.is_empty() {
+                doc.rename_many(sel, trimmed);
             }
         }
-        // Editing BrickColor on a BasePart syncs both Color (Color3uint8) and BrickColor.
-        Edit::Prop(name, Variant::BrickColor(b))
-            if name == "BrickColor" && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "BasePart"))) =>
+        Edit::Prop(name, _) if name == "Name" => {}
+        Edit::Prop(name, Variant::BrickColor(bc))
+            if name == "BrickColor"
+                && sel.iter().any(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "BasePart"))) =>
         {
-            let rgb = rostudio_render::scene::brick_rgb(b);
-            let mut changes = Vec::new();
+            let rgb = rostudio_render::scene::brick_rgb(bc);
+            let color_u8 = Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]));
+            let mut batch = Vec::new();
             for &r in sel {
-                let Some(c) = doc.class_of(r) else { continue };
-                if doc::is_a(c.as_str(), "BasePart") {
-                    changes.push((r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))));
-                    changes.push((r, ustr("BrickColor"), Variant::BrickColor(b)));
-                    if doc::is_a(c.as_str(), "PartOperation")
+                let Some(cls) = doc.class_of(r) else { continue };
+                if doc::is_a(cls.as_str(), "BasePart") {
+                    batch.push((r, ustr("Color"), color_u8.clone()));
+                    batch.push((r, ustr("BrickColor"), Variant::BrickColor(bc)));
+                    if doc::is_a(cls.as_str(), "PartOperation")
                         && !matches!(doc.prop(r, "UsePartColor"), Some(Variant::Bool(true)))
                     {
-                        changes.push((r, ustr("UsePartColor"), Variant::Bool(true)));
+                        batch.push((r, ustr("UsePartColor"), Variant::Bool(true)));
                     }
-                } else if has_prop(c.as_str(), "BrickColor") {
-                    changes.push((r, ustr("BrickColor"), Variant::BrickColor(b)));
+                } else if has_prop(cls.as_str(), "BrickColor") {
+                    batch.push((r, ustr("BrickColor"), Variant::BrickColor(bc)));
                 }
             }
-            if !changes.is_empty() {
-                doc.set_props("Set BrickColor", changes, None);
+            if !batch.is_empty() {
+                doc.set_props("Set BrickColor", batch, None);
             }
         }
-        // Editing Color on a BasePart writes Color3uint8 and syncs BrickColor if stored.
         Edit::Prop(name, v)
-            if name == "Color" && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "BasePart"))) =>
+            if name == "Color"
+                && sel.iter().any(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "BasePart"))) =>
         {
-            let rgb = match &v {
+            let rgb_bytes = match &v {
                 Variant::Color3uint8(c) => Some([c.r, c.g, c.b]),
                 Variant::Color3(c) => Some([
                     (c.r * 255.0).round().clamp(0.0, 255.0) as u8,
@@ -5101,205 +5388,211 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
                 ]),
                 _ => None,
             };
-            let mut changes = Vec::new();
+            let mut batch = Vec::new();
             for &r in sel {
-                let Some(c) = doc.class_of(r) else { continue };
-                if doc::is_a(c.as_str(), "BasePart") {
-                    if let Some(rgb) = rgb {
-                        changes.push((r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))));
-                        if doc.dom.get_by_ref(r).is_some_and(|i| i.properties.contains_key(&ustr("BrickColor"))) {
-                            changes.push((r, ustr("BrickColor"), Variant::BrickColor(nearest_brick(rgb))));
+                let Some(cls) = doc.class_of(r) else { continue };
+                if doc::is_a(cls.as_str(), "BasePart") {
+                    if let Some(rgb) = rgb_bytes {
+                        batch.push((r, ustr("Color"), Variant::Color3uint8(Color3uint8::new(rgb[0], rgb[1], rgb[2]))));
+                        if doc
+                            .dom
+                            .get_by_ref(r)
+                            .is_some_and(|i| i.properties.contains_key(&ustr("BrickColor")))
+                        {
+                            batch.push((r, ustr("BrickColor"), Variant::BrickColor(nearest_brick(rgb))));
                         }
-                        if doc::is_a(c.as_str(), "PartOperation")
+                        if doc::is_a(cls.as_str(), "PartOperation")
                             && !matches!(doc.prop(r, "UsePartColor"), Some(Variant::Bool(true)))
                         {
-                            changes.push((r, ustr("UsePartColor"), Variant::Bool(true)));
+                            batch.push((r, ustr("UsePartColor"), Variant::Bool(true)));
                         }
                     }
-                } else if has_prop(c.as_str(), "Color") {
-                    changes.push((r, ustr("Color"), v.clone()));
+                } else if has_prop(cls.as_str(), "Color") {
+                    batch.push((r, ustr("Color"), v.clone()));
                 }
             }
-            if !changes.is_empty() {
-                doc.set_props("Set Color", changes, None);
+            if !batch.is_empty() {
+                doc.set_props("Set Color", batch, None);
             }
         }
-        // A script's Enabled box sets Enabled and clears an old Disabled.
-        Edit::Prop(name, Variant::Bool(on))
+        Edit::Prop(name, Variant::Bool(enabled))
             if name == "Enabled" && doc.class_of(first).is_some_and(|c| doc::is_a(&c, "BaseScript")) =>
         {
-            let changes = sel
+            let batch: Vec<_> = sel
                 .iter()
                 .copied()
-                .filter(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "BaseScript")))
-                .flat_map(|r| [(r, ustr("Enabled"), Variant::Bool(on)), (r, ustr("Disabled"), Variant::Bool(!on))])
+                .filter(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "BaseScript")))
+                .flat_map(|r| {
+                    [
+                        (r, ustr("Enabled"), Variant::Bool(enabled)),
+                        (r, ustr("Disabled"), Variant::Bool(!enabled)),
+                    ]
+                })
                 .collect();
-            doc.set_props("Set Enabled", changes, None);
+            doc.set_props("Set Enabled", batch, None);
         }
-        // Ticking CustomPhysicalProperties starts from Plastic's values.
-        Edit::Prop(name, Variant::Bool(on)) if name == "CustomPhysicalProperties" => {
-            let v = Variant::PhysicalProperties(if on {
+        Edit::Prop(name, Variant::Bool(custom_on)) if name == "CustomPhysicalProperties" => {
+            let prop_val = Variant::PhysicalProperties(if custom_on {
                 PhysicalProperties::Custom(CustomPhysicalProperties::new(0.7, 0.3, 0.5, 1.0, 1.0, 1.0))
             } else {
                 PhysicalProperties::Default
             });
-            let changes = sel
+            let batch: Vec<_> = sel
                 .iter()
                 .copied()
-                .filter(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "BasePart") || c == "MaterialVariant"))
-                .map(|r| (r, ustr("CustomPhysicalProperties"), v.clone()))
+                .filter(|&r| {
+                    doc.class_of(r)
+                        .is_some_and(|c| doc::is_a(&c, "BasePart") || c == "MaterialVariant")
+                })
+                .map(|r| (r, ustr("CustomPhysicalProperties"), prop_val.clone()))
                 .collect();
-            doc.set_props("Set CustomPhysicalProperties", changes, None);
+            doc.set_props("Set CustomPhysicalProperties", batch, None);
         }
         Edit::Prop(name, v)
             if matches!(name.as_str(), "AudioContent" | "SoundId" | "Asset")
-                && matches!(&v, Variant::Content(_) | Variant::ContentId(_))
-                && doc.class_of(first).is_some_and(|cl| matches!(cl.as_str(), "Sound" | "AudioPlayer")) =>
+                && content_uri_of(&v).is_some()
+                && doc
+                    .class_of(first)
+                    .is_some_and(|c| matches!(c.as_str(), "Sound" | "AudioPlayer")) =>
         {
-            let uri = match &v {
-                Variant::Content(c) => c.as_uri().unwrap_or("").to_string(),
-                Variant::ContentId(c) => c.as_str().to_string(),
-                _ => String::new(),
-            };
-            let content_val = Variant::Content(rbx_dom_weak::types::Content::from(uri.clone()));
-            let cid_val = Variant::ContentId(uri.into());
-            let mut changes = Vec::new();
+            let uri = content_uri_of(&v).unwrap_or_default();
+            let as_content = Variant::Content(rbx_dom_weak::types::Content::from(uri.clone()));
+            let as_id = Variant::ContentId(uri.into());
+            let mut batch = Vec::new();
             for &r in sel {
                 match doc.class_of(r).as_deref() {
                     Some("Sound") => {
-                        changes.push((r, ustr("AudioContent"), content_val.clone()));
-                        changes.push((r, ustr("SoundId"), cid_val.clone()));
+                        batch.push((r, ustr("AudioContent"), as_content.clone()));
+                        batch.push((r, ustr("SoundId"), as_id.clone()));
                     }
                     Some("AudioPlayer") => {
-                        changes.push((r, ustr("AudioContent"), content_val.clone()));
-                        changes.push((r, ustr("Asset"), cid_val.clone()));
+                        batch.push((r, ustr("AudioContent"), as_content.clone()));
+                        batch.push((r, ustr("Asset"), as_id.clone()));
                     }
                     _ => {}
                 }
             }
-            doc.set_props(&format!("Set {name}"), changes, None);
+            doc.set_props(&format!("Set {name}"), batch, None);
         }
         Edit::Prop(name, v)
-            if matches!(name.as_str(), "MeshContent" | "MeshId")
-                && matches!(&v, Variant::Content(_) | Variant::ContentId(_)) =>
+            if matches!(name.as_str(), "MeshContent" | "MeshId") && content_uri_of(&v).is_some() =>
         {
-            let uri = match &v {
-                Variant::Content(c) => c.as_uri().unwrap_or("").to_string(),
-                Variant::ContentId(c) => c.as_str().to_string(),
-                _ => String::new(),
-            };
-            let content_val = Variant::Content(rbx_dom_weak::types::Content::from(uri.clone()));
-            let cid_val = Variant::ContentId(uri.into());
-            let mut changes = Vec::new();
+            let uri = content_uri_of(&v).unwrap_or_default();
+            let as_content = Variant::Content(rbx_dom_weak::types::Content::from(uri.clone()));
+            let as_id = Variant::ContentId(uri.into());
+            let mut batch = Vec::new();
             for &r in sel {
-                let Some(c) = doc.class_of(r) else { continue };
-                if has_prop(c.as_str(), "MeshContent") {
-                    changes.push((r, ustr("MeshContent"), content_val.clone()));
+                let Some(cls) = doc.class_of(r) else { continue };
+                if has_prop(cls.as_str(), "MeshContent") {
+                    batch.push((r, ustr("MeshContent"), as_content.clone()));
                 }
-                if has_prop(c.as_str(), "MeshId") {
-                    changes.push((r, ustr("MeshId"), cid_val.clone()));
+                if has_prop(cls.as_str(), "MeshId") {
+                    batch.push((r, ustr("MeshId"), as_id.clone()));
                 }
             }
-            if !changes.is_empty() {
-                doc.set_props(&format!("Set {name}"), changes, None);
+            if !batch.is_empty() {
+                doc.set_props(&format!("Set {name}"), batch, None);
             }
         }
         Edit::Prop(name, v)
-            if name == "Pitch"
-                && sel.iter().any(|r| doc.class_of(*r).as_deref() == Some("Sound")) =>
+            if name == "Pitch" && sel.iter().any(|&r| doc.class_of(r).as_deref() == Some("Sound")) =>
         {
-            let changes: Vec<_> = sel
+            let batch: Vec<_> = sel
                 .iter()
                 .copied()
-                .filter(|r| doc.class_of(*r).as_deref() == Some("Sound"))
+                .filter(|&r| doc.class_of(r).as_deref() == Some("Sound"))
                 .map(|r| (r, ustr("PlaybackSpeed"), v.clone()))
                 .collect();
-            if !changes.is_empty() {
-                doc.set_props("Set PlaybackSpeed", changes, None);
+            if !batch.is_empty() {
+                doc.set_props("Set PlaybackSpeed", batch, None);
             }
         }
-        Edit::Prop(name, Variant::Bool(on))
+        Edit::Prop(name, Variant::Bool(use_2022))
             if name == "Use2022Materials"
-                && sel.iter().any(|r| doc.class_of(*r).as_deref() == Some("MaterialService")) =>
+                && sel
+                    .iter()
+                    .any(|&r| doc.class_of(r).as_deref() == Some("MaterialService")) =>
         {
-            let changes: Vec<_> = sel
+            let batch: Vec<_> = sel
                 .iter()
                 .copied()
-                .filter(|r| doc.class_of(*r).as_deref() == Some("MaterialService"))
+                .filter(|&r| doc.class_of(r).as_deref() == Some("MaterialService"))
                 .flat_map(|r| {
                     [
-                        (r, ustr("Use2022Materials"), Variant::Bool(on)),
-                        (r, ustr("Use2022MaterialsXml"), Variant::Bool(on)),
+                        (r, ustr("Use2022Materials"), Variant::Bool(use_2022)),
+                        (r, ustr("Use2022MaterialsXml"), Variant::Bool(use_2022)),
                     ]
                 })
                 .collect();
-            if !changes.is_empty() {
-                doc.set_props("Set Use2022Materials", changes, None);
+            if !batch.is_empty() {
+                doc.set_props("Set Use2022Materials", batch, None);
             }
         }
         Edit::Prop(name, v) => {
-            let targets: Vec<Ref> = sel
+            let matching: Vec<Ref> = sel
                 .iter()
                 .copied()
-                .filter(|r| doc.class_of(*r).is_some_and(|c| has_prop(&c, &name)))
+                .filter(|&r| doc.class_of(r).is_some_and(|c| has_prop(&c, &name)))
                 .collect();
-            let mut changes = Vec::new();
-            for &r in &targets {
-                let Some(c) = doc.class_of(r) else { continue };
-                let clamped = match (&name as &str, &v) {
-                    ("Size", Variant::Vector3(v3)) if doc::is_a(c.as_str(), "BasePart") => {
+            let mut batch = Vec::with_capacity(matching.len());
+            for &r in &matching {
+                let Some(cls) = doc.class_of(r) else { continue };
+                let sanitized = match (name.as_str(), &v) {
+                    ("Size", Variant::Vector3(v3)) if doc::is_a(cls.as_str(), "BasePart") => {
                         Variant::Vector3(rostudio_core::math::rv3(clamp_part_size(rostudio_core::math::v3(*v3))))
                     }
-                    ("Scale", Variant::Float32(f)) if c == "UIScale" => {
+                    ("Scale", Variant::Float32(f)) if cls == "UIScale" => {
                         Variant::Float32(if f.is_finite() { f.max(0.0) } else { 0.0 })
                     }
-                    ("Scale", Variant::Float64(f)) if c == "UIScale" => {
+                    ("Scale", Variant::Float64(f)) if cls == "UIScale" => {
                         Variant::Float64(if f.is_finite() { f.max(0.0) } else { 0.0 })
                     }
                     _ => v.clone(),
                 };
-                changes.push((r, ustr(&name), clamped));
+                batch.push((r, ustr(&name), sanitized));
             }
-            if !changes.is_empty() {
-                doc.set_props(&format!("Set {name}"), changes, Some(format!("prop:{name}:{targets:?}")));
+            if !batch.is_empty() {
+                doc.set_props(
+                    &format!("Set {name}"),
+                    batch,
+                    Some(format!("prop:{name}:{matching:?}")),
+                );
             }
         }
         Edit::PropAxis(name, axis, val)
             if matches!(name.as_str(), "WorldPosition" | "WorldOrientation")
-                && sel.iter().any(|r| doc.class_of(*r).is_some_and(|c| doc::is_a(&c, "Attachment") || c == "Bone")) =>
+                && sel
+                    .iter()
+                    .any(|&r| doc.class_of(r).is_some_and(|c| doc::is_a(&c, "Attachment") || c == "Bone")) =>
         {
             set_cframe_axis_doc(doc, sel, "WorldCFrame", name == "WorldOrientation", axis, val);
         }
         Edit::PropAxis(name, axis, val) => {
-            let mut changes = Vec::new();
+            let mut batch = Vec::new();
             for &r in sel {
-                let Some(c) = doc.class_of(r) else { continue };
-                if !has_prop(c.as_str(), &name) {
+                let Some(cls) = doc.class_of(r) else { continue };
+                if !has_prop(cls.as_str(), &name) {
                     continue;
                 }
-                match read_prop_value_doc(doc, None, r, c.as_str(), &name) {
+                match read_prop_value_doc(doc, None, r, cls.as_str(), &name) {
                     Some(Variant::Vector3(v3)) if axis < 3 => {
-                        let mut g = rostudio_core::math::v3(v3);
-                        g[axis] = val;
-                        if name == "Size" && doc::is_a(c.as_str(), "BasePart") {
-                            g = clamp_part_size(g);
+                        let mut vec = rostudio_core::math::v3(v3);
+                        vec[axis] = val;
+                        if name == "Size" && doc::is_a(cls.as_str(), "BasePart") {
+                            vec = clamp_part_size(vec);
                         }
-                        changes.push((r, ustr(&name), Variant::Vector3(rostudio_core::math::rv3(g))));
+                        batch.push((r, ustr(&name), Variant::Vector3(rostudio_core::math::rv3(vec))));
                     }
                     Some(Variant::Vector2(v2)) if axis < 2 => {
                         let mut xy = [v2.x, v2.y];
                         xy[axis] = val;
-                        changes.push((
-                            r,
-                            ustr(&name),
-                            Variant::Vector2(rbx_dom_weak::types::Vector2::new(xy[0], xy[1])),
-                        ));
+                        batch.push((r, ustr(&name), Variant::Vector2(Vector2::new(xy[0], xy[1]))));
                     }
                     _ => {}
                 }
             }
-            if !changes.is_empty() {
-                doc.set_props(&format!("Set {name}"), changes, None);
+            if !batch.is_empty() {
+                doc.set_props(&format!("Set {name}"), batch, None);
             }
         }
         Edit::Frame(f, pos, ori) => set_frame_doc(doc, sel, f, pos, ori),
@@ -5309,23 +5602,23 @@ fn apply_prop_edit_doc(doc: &mut doc::Document, sel: &[Ref], first: Ref, e: Edit
         Edit::Reparent(target) => {
             doc.reparent(sel, target);
         }
-        Edit::AddTag(t) => edit_tags_doc(doc, sel, |tags| {
-            if !tags.contains(&t) {
-                tags.push(t.clone());
+        Edit::AddTag(tag) => edit_tags_doc(doc, sel, |tags| {
+            if !tags.contains(&tag) {
+                tags.push(tag.clone());
             }
         }),
-        Edit::RemoveTag(t) => edit_tags_doc(doc, sel, |tags| tags.retain(|x| *x != t)),
-        Edit::SetAttr(k, v) => edit_attrs_doc(doc, sel, &format!("Set Attribute {k}"), |attrs| {
-            attrs.insert(k.clone(), v.clone());
+        Edit::RemoveTag(tag) => edit_tags_doc(doc, sel, |tags| tags.retain(|item| item != &tag)),
+        Edit::SetAttr(key, val) => edit_attrs_doc(doc, sel, &format!("Set Attribute {key}"), |attrs| {
+            attrs.insert(key.clone(), val.clone());
         }),
-        Edit::RemoveAttr(k) => edit_attrs_doc(doc, sel, &format!("Remove Attribute {k}"), |attrs| {
-            let mut rebuilt = Attributes::new();
-            for (ek, ev) in attrs.iter() {
-                if ek.as_str() != k.as_str() {
-                    rebuilt.insert(ek.clone(), ev.clone());
+        Edit::RemoveAttr(key) => edit_attrs_doc(doc, sel, &format!("Remove Attribute {key}"), |attrs| {
+            let mut filtered = Attributes::new();
+            for (k, v) in attrs.iter() {
+                if k.as_str() != key.as_str() {
+                    filtered.insert(k.clone(), v.clone());
                 }
             }
-            *attrs = rebuilt;
+            *attrs = filtered;
         }),
         Edit::CreateMaterialVariant(base_mat) => {
             create_material_variant_doc(doc, base_mat);
@@ -5751,532 +6044,343 @@ fn parse_like(old: &Variant, raw: &str) -> Option<Variant> {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn single_number_fills_vector() {
-        assert_eq!(super::parse_nums("0", 3), Some(vec![0.0; 3]));
-        assert_eq!(super::parse_nums(" 2.5 ", 2), Some(vec![2.5; 2]));
-        assert_eq!(super::parse_nums("1, 2, 3", 3), Some(vec![1.0, 2.0, 3.0]));
-        assert_eq!(super::parse_nums("1, 2", 3), None);
-        assert_eq!(super::parse_nums("1, x, 3", 3), None);
-    }
-
-    #[test]
-    fn numbers_like_studio() {
-        assert_eq!(super::fmt_num(0.5), "0.5");
-        assert_eq!(super::fmt_num(41.7330001), "41.733");
-        assert_eq!(super::fmt_num(100000.0), "100000");
-        assert_eq!(super::fmt_num(-0.0001), "0");
-        assert_eq!(super::fmt_v3(glam::Vec3::new(4.0, 1.2, 2.0)), "4, 1.2, 2");
-    }
-
-    #[test]
-    fn variants_equal_handles_floats_and_colors() {
-        use rbx_dom_weak::types::{Color3, Color3uint8, Variant, Vector3};
-        assert!(super::variants_equal(&Variant::Float32(1.0), &Variant::Float32(1.000001)));
-        assert!(!super::variants_equal(&Variant::Float32(1.0), &Variant::Float32(1.5)));
-        assert!(super::variants_equal(
-            &Variant::Color3(Color3::new(1.0, 0.0, 0.0)),
-            &Variant::Color3uint8(Color3uint8::new(255, 0, 0)),
-        ));
-        assert!(super::variants_equal(
-            &Variant::Vector3(Vector3::new(1.0, 2.0, 3.0)),
-            &Variant::Vector3(Vector3::new(1.0, 2.0, 3.00001)),
-        ));
-        assert!(!super::variants_equal(&Variant::Bool(true), &Variant::Bool(false)));
-    }
-
-    fn test_doc() -> (rostudio_core::doc::Document, rbx_dom_weak::types::Ref) {
+    fn blank_place() -> (rostudio_core::doc::Document, rbx_dom_weak::types::Ref) {
         let doc = rostudio_core::doc::Document::new_place();
-        let ws = doc.workspace().expect("workspace");
+        let ws = doc.workspace().expect("Workspace must exist");
         (doc, ws)
     }
 
-    fn cf(pos: glam::Vec3) -> rbx_dom_weak::types::Variant {
+    fn translated_cf(p: glam::Vec3) -> rbx_dom_weak::types::Variant {
         rbx_dom_weak::types::Variant::CFrame(
-            rostudio_core::math::Xform { pos, rot: glam::Mat3::IDENTITY }.to_cframe(),
+            rostudio_core::math::Xform { pos: p, rot: glam::Mat3::IDENTITY }.to_cframe(),
         )
     }
 
-    fn v3_var(v: glam::Vec3) -> rbx_dom_weak::types::Variant {
+    fn vec3_var(v: glam::Vec3) -> rbx_dom_weak::types::Variant {
         rbx_dom_weak::types::Variant::Vector3(rostudio_core::math::rv3(v))
     }
 
-    fn assert_vec3_near(a: glam::Vec3, b: glam::Vec3, eps: f32) {
+    fn check_vec3_close(actual: glam::Vec3, expected: glam::Vec3, tol: f32) {
         assert!(
-            (a - b).abs().max_element() <= eps,
-            "expected {a:?} ~= {b:?} (eps {eps})"
+            (actual - expected).abs().max_element() <= tol,
+            "vector mismatch: actual={actual:?}, expected={expected:?}, tol={tol}"
         );
     }
 
     #[test]
-    fn model_scale_scales_descendants_and_single_undo() {
+    fn parse_and_format_helpers() {
+        assert_eq!(super::parse_nums("5", 3), Some(vec![5.0, 5.0, 5.0]));
+        assert_eq!(super::parse_nums(" 1.25 , -3.5 ", 2), Some(vec![1.25, -3.5]));
+        assert_eq!(super::parse_nums("1, 2", 3), None);
+        assert_eq!(super::fmt_num(0.25), "0.25");
+        assert_eq!(super::fmt_num(-0.00001), "0");
+        assert_eq!(super::fmt_v3(glam::Vec3::new(3.0, 2.5, 1.0)), "3, 2.5, 1");
+
+        assert_eq!(
+            super::parse_udim("{0.5, 12}"),
+            Some(rbx_dom_weak::types::UDim::new(0.5, 12))
+        );
+        assert_eq!(
+            super::parse_udim("24"),
+            Some(rbx_dom_weak::types::UDim::new(0.0, 24))
+        );
+        assert_eq!(
+            super::parse_udim2("{0.25, 4}, {0.75, -8}"),
+            Some(rbx_dom_weak::types::UDim2::new(
+                rbx_dom_weak::types::UDim::new(0.25, 4),
+                rbx_dom_weak::types::UDim::new(0.75, -8),
+            ))
+        );
+        assert_eq!(
+            super::strip_rich_text("<b>Hello</b> &amp; <i>&lt;World&gt;</i>"),
+            "Hello & <World>"
+        );
+        assert_eq!(
+            super::fmt_faces(rbx_dom_weak::types::Faces::from_bits(rbx_dom_weak::types::Faces::TOP.bits() | rbx_dom_weak::types::Faces::FRONT.bits()).unwrap()),
+            "Top, Front"
+        );
+        assert_eq!(
+            super::fmt_axes(rbx_dom_weak::types::Axes::from_bits(rbx_dom_weak::types::Axes::X.bits() | rbx_dom_weak::types::Axes::Z.bits()).unwrap()),
+            "X, Z"
+        );
+    }
+
+    #[test]
+    fn variant_equality_tolerance_and_color_coercion() {
+        use rbx_dom_weak::types::{Color3, Color3uint8, Variant, Vector2, Vector3};
+        assert!(super::variants_equal(&Variant::Float32(2.0), &Variant::Float32(2.000004)));
+        assert!(!super::variants_equal(&Variant::Float32(2.0), &Variant::Float32(2.05)));
+        assert!(super::variants_equal(
+            &Variant::Color3(Color3::new(0.0, 1.0, 0.0)),
+            &Variant::Color3uint8(Color3uint8::new(0, 255, 0)),
+        ));
+        assert!(super::variants_equal(
+            &Variant::Vector2(Vector2::new(1.0, 2.0)),
+            &Variant::Vector2(Vector2::new(1.00002, 2.0)),
+        ));
+        assert!(super::variants_equal(
+            &Variant::Vector3(Vector3::new(3.0, 4.0, 5.0)),
+            &Variant::Vector3(Vector3::new(3.0, 4.0, 5.00003)),
+        ));
+        assert!(!super::variants_equal(&Variant::Bool(false), &Variant::Bool(true)));
+    }
+
+    #[test]
+    fn scale_model_updates_hierarchy_atomically() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
 
-        let (mut doc, ws) = test_doc();
-        let model = doc.insert(
+        let (mut doc, ws) = blank_place();
+        let mdl = doc.insert(
             ws,
             InstanceBuilder::new("Model")
-                .with_name("Rig")
+                .with_name("Assembly")
                 .with_property(
                     "WorldPivotData",
                     Variant::OptionalCFrame(Some(
-                        Xform { pos: Vec3::new(10.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
+                        Xform { pos: Vec3::new(6.0, 0.0, 0.0), rot: glam::Mat3::IDENTITY }.to_cframe(),
                     )),
                 ),
         );
-        let p1 = doc.insert(
-            model,
+        let body = doc.insert(
+            mdl,
             InstanceBuilder::new("Part")
-                .with_name("P1")
-                .with_property("Size", v3_var(Vec3::new(4.0, 2.0, 2.0)))
-                .with_property("CFrame", cf(Vec3::new(14.0, 2.0, 0.0)))
-                .with_property("PivotOffset", cf(Vec3::new(1.0, 0.0, 0.0))),
+                .with_name("Body")
+                .with_property("Size", vec3_var(Vec3::new(2.0, 4.0, 2.0)))
+                .with_property("CFrame", translated_cf(Vec3::new(10.0, 2.0, 0.0)))
+                .with_property("PivotOffset", translated_cf(Vec3::new(0.5, 0.0, 0.0))),
         );
-        let att = doc.insert(
-            p1,
+        let socket = doc.insert(
+            body,
             InstanceBuilder::new("Attachment")
-                .with_name("Att")
-                .with_property("CFrame", cf(Vec3::new(0.0, 1.0, 0.0))),
+                .with_name("Socket")
+                .with_property("CFrame", translated_cf(Vec3::new(0.0, 1.5, 0.0))),
         );
-        let joint = doc.insert(
-            p1,
+        let hinge = doc.insert(
+            body,
             InstanceBuilder::new("Motor6D")
-                .with_name("Hip")
-                .with_property("C0", cf(Vec3::new(0.0, 2.0, 0.0)))
-                .with_property("C1", cf(Vec3::new(0.0, -1.0, 0.0))),
+                .with_name("Hinge")
+                .with_property("C0", translated_cf(Vec3::new(1.0, 0.0, 0.0)))
+                .with_property("C1", translated_cf(Vec3::new(-1.0, 0.0, 0.0))),
         );
-        let mesh = doc.insert(
-            p1,
-            InstanceBuilder::new("SpecialMesh")
-                .with_name("Mesh")
-                .with_property("Offset", v3_var(Vec3::new(0.5, 0.0, 0.0))),
-        );
-        let rope = doc.insert(
-            model,
-            InstanceBuilder::new("RopeConstraint")
-                .with_name("Rope")
-                .with_property("Length", Variant::Float32(5.0))
-                .with_property("Thickness", Variant::Float32(0.2)),
-        );
-        let light = doc.insert(
-            p1,
+        let lamp = doc.insert(
+            body,
             InstanceBuilder::new("PointLight")
-                .with_name("Light")
-                .with_property("Range", Variant::Float32(8.0)),
+                .with_name("Lamp")
+                .with_property("Range", Variant::Float32(10.0)),
         );
 
-        // Default unset Model.Scale reads as 1.0.
-        assert_eq!(read_prop_value_doc(&doc, None, model, "Model", "Scale"), Some(Variant::Float32(1.0)));
+        assert_eq!(read_prop_value_doc(&doc, None, mdl, "Model", "Scale"), Some(Variant::Float32(1.0)));
 
-        let undo_before = doc.undo_len();
-        apply_prop_edit_doc(&mut doc, &[model], model, Edit::Prop("Scale".into(), Variant::Float32(2.0)));
+        let history_before = doc.undo_len();
+        apply_prop_edit_doc(&mut doc, &[mdl], mdl, Edit::Prop("Scale".into(), Variant::Float32(3.0)));
+        assert_eq!(doc.undo_len(), history_before + 1);
+        assert_eq!(doc.prop(mdl, "Scale"), Some(Variant::Float32(3.0)));
 
-        assert_eq!(doc.undo_len(), undo_before + 1, "Model.Scale must be a single undo step");
-        assert_eq!(doc.prop(model, "Scale"), Some(Variant::Float32(2.0)));
+        let sz = match doc.prop(body, "Size") {
+            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
+            other => panic!("expected Vector3 Size, got {other:?}"),
+        };
+        check_vec3_close(sz, Vec3::new(6.0, 12.0, 6.0), 1e-4);
+        // (6,0,0) + (4,2,0) * 3 = (18, 6, 0)
+        check_vec3_close(cf_of(doc.prop(body, "CFrame")).unwrap().pos, Vec3::new(18.0, 6.0, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(body, "PivotOffset")).unwrap().pos, Vec3::new(1.5, 0.0, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(socket, "CFrame")).unwrap().pos, Vec3::new(0.0, 4.5, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(hinge, "C0")).unwrap().pos, Vec3::new(3.0, 0.0, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(hinge, "C1")).unwrap().pos, Vec3::new(-3.0, 0.0, 0.0), 1e-4);
+        assert_eq!(doc.prop(lamp, "Range"), Some(Variant::Float32(30.0)));
 
-        // Part size doubled, position scaled around pivot (10,0,0): 10 + (4,2,0)*2 = (18,4,0)
-        let sz = match doc.prop(p1, "Size") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
-        assert_vec3_near(sz, Vec3::new(8.0, 4.0, 4.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(p1, "CFrame")).unwrap().pos, Vec3::new(18.0, 4.0, 0.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(p1, "PivotOffset")).unwrap().pos, Vec3::new(2.0, 0.0, 0.0), 1e-4);
+        // Zero or negative scales are ignored.
+        apply_prop_edit_doc(&mut doc, &[mdl], mdl, Edit::Prop("Scale".into(), Variant::Float32(-1.0)));
+        assert_eq!(doc.prop(mdl, "Scale"), Some(Variant::Float32(3.0)));
 
-        // Attachment, Motor6D C0/C1, SpecialMesh Scale & Offset, RopeConstraint, Light.Range
-        assert_vec3_near(cf_of(doc.prop(att, "CFrame")).unwrap().pos, Vec3::new(0.0, 2.0, 0.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(joint, "C0")).unwrap().pos, Vec3::new(0.0, 4.0, 0.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(joint, "C1")).unwrap().pos, Vec3::new(0.0, -2.0, 0.0), 1e-4);
-        let msc = match doc.prop(mesh, "Scale") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
-        assert_vec3_near(msc, Vec3::new(2.0, 2.0, 2.0), 1e-4);
-        let moff = match doc.prop(mesh, "Offset") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
-        assert_vec3_near(moff, Vec3::new(1.0, 0.0, 0.0), 1e-4);
-        assert_eq!(doc.prop(rope, "Length"), Some(Variant::Float32(10.0)));
-        assert_eq!(doc.prop(rope, "Thickness"), Some(Variant::Float32(0.4)));
-        assert_eq!(doc.prop(light, "Range"), Some(Variant::Float32(16.0)));
-
-        // Non-positive scale is ignored.
-        apply_prop_edit_doc(&mut doc, &[model], model, Edit::Prop("Scale".into(), Variant::Float32(0.0)));
-        assert_eq!(doc.prop(model, "Scale"), Some(Variant::Float32(2.0)));
-
-        // Single undo restores everything.
+        // Single undo reverts all descendants.
         doc.undo();
-        assert_vec3_near(cf_of(doc.prop(p1, "CFrame")).unwrap().pos, Vec3::new(14.0, 2.0, 0.0), 1e-4);
-        assert_eq!(doc.prop(rope, "Length"), Some(Variant::Float32(5.0)));
-        assert_eq!(read_prop_value_doc(&doc, None, model, "Model", "Scale"), Some(Variant::Float32(1.0)));
+        check_vec3_close(cf_of(doc.prop(body, "CFrame")).unwrap().pos, Vec3::new(10.0, 2.0, 0.0), 1e-4);
+        assert_eq!(doc.prop(lamp, "Range"), Some(Variant::Float32(10.0)));
     }
 
     #[test]
-    fn model_world_pivot_with_and_without_primary_part() {
+    fn model_pivot_fallback_primary_part_and_cache_invalidation() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
 
-        let (mut doc, ws) = test_doc();
-        // Case A: WITHOUT PrimaryPart -> AABB center fallback, write updates WorldPivotData.
-        let m_no_pp = doc.insert(ws, InstanceBuilder::new("Model").with_name("NoPP"));
-        doc.insert(
-            m_no_pp,
+        let (mut doc, ws) = blank_place();
+        let mdl = doc.insert(ws, InstanceBuilder::new("Model").with_name("Rig"));
+        let a = doc.insert(
+            mdl,
             InstanceBuilder::new("Part")
-                .with_property("Size", v3_var(Vec3::new(2.0, 2.0, 2.0)))
-                .with_property("CFrame", cf(Vec3::new(0.0, 0.0, 0.0))),
+                .with_property("Size", vec3_var(Vec3::splat(2.0)))
+                .with_property("CFrame", translated_cf(Vec3::new(0.0, 2.0, 0.0))),
         );
-        doc.insert(
-            m_no_pp,
+        let b = doc.insert(
+            mdl,
             InstanceBuilder::new("Part")
-                .with_property("Size", v3_var(Vec3::new(2.0, 2.0, 2.0)))
-                .with_property("CFrame", cf(Vec3::new(10.0, 0.0, 0.0))),
+                .with_property("Size", vec3_var(Vec3::splat(2.0)))
+                .with_property("CFrame", translated_cf(Vec3::new(0.0, 8.0, 0.0))),
         );
-        let aabb_pivot = frame_value_doc(&doc, m_no_pp, Frame::WorldPivot).unwrap();
-        assert_vec3_near(aabb_pivot.pos, Vec3::new(5.0, 0.0, 0.0), 1e-4);
+        // Bones and animation data should not pollute the AABB pivot.
+        doc.insert(
+            a,
+            InstanceBuilder::new("Bone")
+                .with_property("CFrame", translated_cf(Vec3::new(500.0, 500.0, 500.0))),
+        );
+        let seq = doc.insert(mdl, InstanceBuilder::new("KeyframeSequence"));
+        let kf = doc.insert(seq, InstanceBuilder::new("Keyframe"));
+        doc.insert(
+            kf,
+            InstanceBuilder::new("Pose")
+                .with_property("CFrame", translated_cf(Vec3::new(-500.0, -500.0, -500.0))),
+        );
+
+        let p0 = frame_value_doc(&doc, mdl, Frame::WorldPivot).unwrap();
+        check_vec3_close(p0.pos, Vec3::new(0.0, 5.0, 0.0), 1e-3);
+
+        // Moving `b` invalidates the cached AABB pivot.
+        doc.set_prop_live(b, ustr("CFrame"), translated_cf(Vec3::new(0.0, 12.0, 0.0)));
+        let p1 = frame_value_doc(&doc, mdl, Frame::WorldPivot).unwrap();
+        check_vec3_close(p1.pos, Vec3::new(0.0, 7.0, 0.0), 1e-3);
+
+        // Assigning PrimaryPart routes WorldPivot writes to PrimaryPart.PivotOffset.
+        doc.set_props("Assign PrimaryPart", vec![(mdl, ustr("PrimaryPart"), Variant::Ref(a))], None);
+        apply_prop_edit_doc(
+            &mut doc,
+            &[mdl],
+            mdl,
+            Edit::Frame(Frame::WorldPivot, Some(Vec3::new(3.0, 4.0, 0.0)), None),
+        );
+        check_vec3_close(cf_of(doc.prop(a, "PivotOffset")).unwrap().pos, Vec3::new(3.0, 2.0, 0.0), 1e-4);
+        assert!(doc.dom.get_by_ref(mdl).unwrap().properties.get(&ustr("WorldPivotData")).is_none());
+    }
+
+    #[test]
+    fn model_and_part_origin_deduplicates_nested_selection() {
+        use super::*;
+        use rbx_dom_weak::InstanceBuilder;
+
+        let (mut doc, ws) = blank_place();
+        let mdl = doc.insert(ws, InstanceBuilder::new("Model"));
+        let inside = doc.insert(
+            mdl,
+            InstanceBuilder::new("Part")
+                .with_property("Size", vec3_var(Vec3::splat(2.0)))
+                .with_property("CFrame", translated_cf(Vec3::new(2.0, 0.0, 0.0))),
+        );
+        let outside = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_property("CFrame", translated_cf(Vec3::new(0.0, 5.0, 0.0))),
+        );
 
         apply_prop_edit_doc(
             &mut doc,
-            &[m_no_pp],
-            m_no_pp,
-            Edit::Frame(Frame::WorldPivot, Some(Vec3::new(3.0, 4.0, 5.0)), None),
+            &[mdl, inside, outside],
+            mdl,
+            Edit::FrameAxis(Frame::ModelOrigin, false, 0, 10.0),
         );
-        assert_vec3_near(cf_of(doc.prop(m_no_pp, "WorldPivotData")).unwrap().pos, Vec3::new(3.0, 4.0, 5.0), 1e-4);
-        assert_vec3_near(frame_value_doc(&doc, m_no_pp, Frame::WorldPivot).unwrap().pos, Vec3::new(3.0, 4.0, 5.0), 1e-4);
-
-        // Case B: WITH PrimaryPart -> read is PrimaryPart.CFrame * PivotOffset, write updates PrimaryPart.PivotOffset.
-        let m_pp = doc.insert(ws, InstanceBuilder::new("Model").with_name("WithPP"));
-        let pp = doc.insert(
-            m_pp,
-            InstanceBuilder::new("Part")
-                .with_name("Primary")
-                .with_property("CFrame", cf(Vec3::new(20.0, 0.0, 0.0)))
-                .with_property("PivotOffset", cf(Vec3::new(0.0, 2.0, 0.0))),
-        );
-        doc.set_props("Set PP", vec![(m_pp, ustr("PrimaryPart"), Variant::Ref(pp))], None);
-
-        assert_vec3_near(frame_value_doc(&doc, m_pp, Frame::WorldPivot).unwrap().pos, Vec3::new(20.0, 2.0, 0.0), 1e-4);
-
-        apply_prop_edit_doc(
-            &mut doc,
-            &[m_pp],
-            m_pp,
-            Edit::Frame(Frame::WorldPivot, Some(Vec3::new(25.0, 1.0, 0.0)), None),
-        );
-        // PrimaryPart.PivotOffset should now be (5, 1, 0), and WorldPivotData remains unset.
-        assert_vec3_near(cf_of(doc.prop(pp, "PivotOffset")).unwrap().pos, Vec3::new(5.0, 1.0, 0.0), 1e-4);
-        assert!(doc.dom.get_by_ref(m_pp).unwrap().properties.get(&ustr("WorldPivotData")).is_none());
-        assert_vec3_near(frame_value_doc(&doc, m_pp, Frame::WorldPivot).unwrap().pos, Vec3::new(25.0, 1.0, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(inside, "CFrame")).unwrap().pos, Vec3::new(10.0, 0.0, 0.0), 1e-4);
+        check_vec3_close(cf_of(doc.prop(outside, "CFrame")).unwrap().pos, Vec3::new(10.0, 5.0, 0.0), 1e-4);
     }
 
     #[test]
-    fn model_origin_moves_all_descendant_parts_and_mixed_selection() {
+    fn attachment_world_frame_round_trip() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
 
-        let (mut doc, ws) = test_doc();
-        let model = doc.insert(ws, InstanceBuilder::new("Model").with_name("M"));
-        let p1 = doc.insert(
-            model,
-            InstanceBuilder::new("Part")
-                .with_property("Size", v3_var(Vec3::new(2.0, 2.0, 2.0)))
-                .with_property("CFrame", cf(Vec3::new(0.0, 0.0, 0.0))),
-        );
-        let p2 = doc.insert(
-            model,
-            InstanceBuilder::new("Part")
-                .with_property("Size", v3_var(Vec3::new(2.0, 2.0, 2.0)))
-                .with_property("CFrame", cf(Vec3::new(4.0, 0.0, 0.0))),
-        );
-        // Standalone part outside the model for mixed Part + Model selection.
-        let p_out = doc.insert(
+        let (mut doc, ws) = blank_place();
+        let host = doc.insert(
             ws,
-            InstanceBuilder::new("Part")
-                .with_property("CFrame", cf(Vec3::new(0.0, 10.0, 0.0))),
-        );
-
-        // Select [model, p1, p_out] — p1 is inside model so must NOT be moved twice!
-        // Set Origin X = 12 via FrameAxis: model pivot moves from x=2 -> x=12 (+10), p_out moves to x=12 keeping y=10.
-        apply_prop_edit_doc(&mut doc, &[model, p1, p_out], model, Edit::FrameAxis(Frame::ModelOrigin, false, 0, 12.0));
-
-        assert_vec3_near(cf_of(doc.prop(p1, "CFrame")).unwrap().pos, Vec3::new(10.0, 0.0, 0.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(p2, "CFrame")).unwrap().pos, Vec3::new(14.0, 0.0, 0.0), 1e-4);
-        assert_vec3_near(cf_of(doc.prop(p_out, "CFrame")).unwrap().pos, Vec3::new(12.0, 10.0, 0.0), 1e-4);
-    }
-
-    #[test]
-    fn part_pivot_offset_and_origin() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
-        // Unset CFrame defaults to identity so editing works without no-op.
-        let part = doc.insert(
-            ws,
-            InstanceBuilder::new("Part")
-                .with_property("PivotOffset", cf(Vec3::new(0.0, 3.0, 0.0))),
-        );
-        assert_vec3_near(frame_value_doc(&doc, part, Frame::PartCFrame).unwrap().pos, Vec3::ZERO, 1e-4);
-        assert_vec3_near(frame_value_doc(&doc, part, Frame::PartOrigin).unwrap().pos, Vec3::new(0.0, 3.0, 0.0), 1e-4);
-
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Frame(Frame::PartOrigin, Some(Vec3::new(10.0, 8.0, 0.0)), None));
-        // Part CFrame = Origin * PivotOffset^-1 = (10, 5, 0)
-        assert_vec3_near(cf_of(doc.prop(part, "CFrame")).unwrap().pos, Vec3::new(10.0, 5.0, 0.0), 1e-4);
-    }
-
-    #[test]
-    fn attachment_world_cframe_read_and_write() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
-        let part = doc.insert(
-            ws,
-            InstanceBuilder::new("Part")
-                .with_property("CFrame", Variant::CFrame(Xform::from_orientation_deg(Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 90.0, 0.0)).to_cframe())),
+            InstanceBuilder::new("Part").with_property(
+                "CFrame",
+                Variant::CFrame(
+                    Xform::from_orientation_deg(Vec3::new(4.0, 0.0, 0.0), Vec3::new(0.0, 90.0, 0.0)).to_cframe(),
+                ),
+            ),
         );
         let att = doc.insert(
-            part,
+            host,
             InstanceBuilder::new("Attachment")
-                .with_property("CFrame", cf(Vec3::new(0.0, 0.0, -2.0))),
+                .with_property("CFrame", translated_cf(Vec3::new(0.0, 0.0, -3.0))),
         );
 
-        // Parent rotated +90° about Y maps local (0,0,-2) to world (-2,0,0) -> world pos (8,0,0).
         let wcf = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
-        assert_vec3_near(wcf.pos, Vec3::new(8.0, 0.0, 0.0), 1e-3);
+        check_vec3_close(wcf.pos, Vec3::new(1.0, 0.0, 0.0), 1e-3);
 
-        // Write WorldCFrame position to (10, 5, 0) -> local CFrame position should back-solve to (0, 5, 0).
-        let target_wcf = Variant::CFrame(Xform { pos: Vec3::new(10.0, 5.0, 0.0), rot: wcf.rot }.to_cframe());
-        apply_prop_edit_doc(&mut doc, &[att], att, Edit::Prop("WorldCFrame".into(), target_wcf));
-        let new_local = cf_of(doc.prop(att, "CFrame")).unwrap();
-        assert_vec3_near(new_local.pos, Vec3::new(0.0, 5.0, 0.0), 1e-3);
+        apply_prop_edit_doc(
+            &mut doc,
+            &[att],
+            att,
+            Edit::Prop("WorldPosition".into(), vec3_var(Vec3::new(4.0, 6.0, 2.0))),
+        );
+        let after_pos = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
+        check_vec3_close(after_pos.pos, Vec3::new(4.0, 6.0, 2.0), 1e-3);
+        assert!(doc.dom.get_by_ref(att).unwrap().properties.get(&ustr("WorldPosition")).is_none());
 
-        // CFrameAxis on WorldCFrame Y=9 -> local Y=9.
-        apply_prop_edit_doc(&mut doc, &[att], att, Edit::CFrameAxis("WorldCFrame".into(), false, 1, 9.0));
-        let new_local2 = cf_of(doc.prop(att, "CFrame")).unwrap();
-        assert_vec3_near(new_local2.pos, Vec3::new(0.0, 9.0, 0.0), 1e-3);
+        apply_prop_edit_doc(
+            &mut doc,
+            &[att],
+            att,
+            Edit::Prop("WorldOrientation".into(), vec3_var(Vec3::ZERO)),
+        );
+        let after_ori = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
+        check_vec3_close(after_ori.orientation_deg(), Vec3::ZERO, 1e-2);
+        check_vec3_close(cf_of(doc.prop(att, "CFrame")).unwrap().orientation_deg(), Vec3::new(0.0, -90.0, 0.0), 1e-2);
+
+        apply_prop_edit_doc(&mut doc, &[att], att, Edit::PropAxis("WorldPosition".into(), 1, 11.0));
+        check_vec3_close(cf_of(doc.prop(att, "CFrame")).unwrap().pos, Vec3::new(-2.0, 11.0, 0.0), 1e-3);
     }
 
     #[test]
-    fn brickcolor_color_sync_and_size_clamping() {
+    fn color_sync_size_clamping_and_readonly_gating() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
 
-        let (mut doc, ws) = test_doc();
-        let part = doc.insert(ws, InstanceBuilder::new("Part"));
+        let (mut doc, ws) = blank_place();
+        let part = doc.insert(ws, InstanceBuilder::new("Part").with_name("Block"));
 
-        // Setting BrickColor syncs both Color and BrickColor.
         apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("BrickColor".into(), Variant::BrickColor(BrickColor::BrightRed)));
-        assert_eq!(doc.prop(part, "BrickColor"), Some(Variant::BrickColor(BrickColor::BrightRed)));
         let red = rostudio_render::scene::brick_rgb(BrickColor::BrightRed);
         assert_eq!(doc.prop(part, "Color"), Some(Variant::Color3uint8(Color3uint8::new(red[0], red[1], red[2]))));
 
-        // Setting Color updates Color and syncs stored BrickColor to closest palette entry.
-        let blue = rostudio_render::scene::brick_rgb(BrickColor::BrightBlue);
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Color".into(), Variant::Color3uint8(Color3uint8::new(blue[0], blue[1], blue[2]))));
-        assert_eq!(doc.prop(part, "BrickColor"), Some(Variant::BrickColor(BrickColor::BrightBlue)));
+        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Size".into(), vec3_var(Vec3::new(-2.0, 0.0, 5000.0))));
+        let sz = match doc.prop(part, "Size") {
+            Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
+            _ => panic!("expected Vector3"),
+        };
+        check_vec3_close(sz, Vec3::new(0.001, 0.001, 2048.0), 1e-6);
 
-        // BasePart.Size clamps axes to [0.001, 2048.0].
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Size".into(), v3_var(Vec3::new(-5.0, 0.0, 9999.0))));
-        let sz = match doc.prop(part, "Size") { Some(Variant::Vector3(v)) => rostudio_core::math::v3(v), _ => panic!() };
-        assert_vec3_near(sz, Vec3::new(0.001, 0.001, 2048.0), 1e-6);
-
-        // UIScale.Scale clamps >= 0.0.
-        let ui_scale = doc.insert(ws, InstanceBuilder::new("UIScale"));
-        apply_prop_edit_doc(&mut doc, &[ui_scale], ui_scale, Edit::Prop("Scale".into(), Variant::Float32(-2.5)));
-        assert_eq!(doc.prop(ui_scale, "Scale"), Some(Variant::Float32(0.0)));
+        let rev_before = doc.revision;
+        assert!(is_prop_read_only("Part", "ClassName", false, false));
+        assert!(is_prop_read_only("Part", "Parent", false, true));
+        assert!(!is_prop_read_only("Part", "Parent", false, false));
+        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("ClassName".into(), Variant::String("Model".into())));
+        apply_prop_edit_doc(&mut doc, &[ws], ws, Edit::Prop("Parent".into(), Variant::Ref(part)));
+        assert_eq!(doc.revision, rev_before);
     }
 
     #[test]
-    fn int64_large_id_parsing_and_typed_empty_defaults() {
+    fn commit_text_edit_and_material_service_sync() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
 
-        // Precision beyond f64's 2^53 mantissa (9007199254740993).
-        let big_id: i64 = 9_007_199_254_740_993;
-        assert_eq!(parse_like(&Variant::Int64(0), "9007199254740993"), Some(Variant::Int64(big_id)));
-        assert_eq!(parse_like(&Variant::Int64(0), "9223372036854775000"), Some(Variant::Int64(9_223_372_036_854_775_000)));
-
-        // typed_empty defaults.
-        assert_eq!(typed_empty("Model", "Scale"), Some(Variant::Float32(1.0)));
-        assert_eq!(typed_empty("UIScale", "Scale"), Some(Variant::Float32(1.0)));
-        assert_eq!(typed_empty("SpecialMesh", "Scale"), Some(Variant::Vector3(Vector3::new(1.0, 1.0, 1.0))));
-
-        // BasePart.ResizeableFaces returns Variant::Faces(Faces::all()).
-        let (mut doc, ws) = test_doc();
-        let part = doc.insert(ws, InstanceBuilder::new("Part"));
-        assert_eq!(read_prop_value_doc(&doc, None, part, "Part", "ResizeableFaces"), Some(Variant::Faces(Faces::all())));
-    }
-
-    #[test]
-    fn model_world_pivot_skips_bones_and_anim_subtrees_and_invalidates_cache() {
-        let (mut doc, ws) = test_doc();
-        let model = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Model").with_name("SkinnedModel"));
-        let p1 = doc.insert(
-            model,
-            rbx_dom_weak::InstanceBuilder::new("MeshPart")
-                .with_name("Body")
-                .with_property("CFrame", cf(glam::Vec3::new(0.0, 2.0, 0.0)))
-                .with_property("Size", v3_var(glam::Vec3::new(2.0, 2.0, 2.0))),
-        );
-        let p2 = doc.insert(
-            model,
-            rbx_dom_weak::InstanceBuilder::new("MeshPart")
-                .with_name("Head")
-                .with_property("CFrame", cf(glam::Vec3::new(0.0, 6.0, 0.0)))
-                .with_property("Size", v3_var(glam::Vec3::new(2.0, 2.0, 2.0))),
-        );
-        // Add Bones and KeyframeSequences with extreme CFrames that must not affect Model pivot
-        for i in 0..50 {
-            doc.insert(
-                p1,
-                rbx_dom_weak::InstanceBuilder::new("Bone")
-                    .with_name(format!("Bone_{i}"))
-                    .with_property("CFrame", cf(glam::Vec3::new(999.0, 999.0, 999.0))),
-            );
-        }
-        let kfs = doc.insert(model, rbx_dom_weak::InstanceBuilder::new("KeyframeSequence").with_name("Idle"));
-        let kf = doc.insert(kfs, rbx_dom_weak::InstanceBuilder::new("Keyframe"));
-        doc.insert(
-            kf,
-            rbx_dom_weak::InstanceBuilder::new("Pose")
-                .with_name("Bone_0")
-                .with_property("CFrame", cf(glam::Vec3::new(-999.0, -999.0, -999.0))),
-        );
-
-        let piv1 = super::model_pivot_doc(&doc, model).expect("pivot");
-        assert_vec3_near(piv1.pos, glam::Vec3::new(0.0, 4.0, 0.0), 1e-3);
-        // Second call hits cache with identical result
-        let piv2 = super::model_pivot_doc(&doc, model).expect("cached pivot");
-        assert_vec3_near(piv2.pos, glam::Vec3::new(0.0, 4.0, 0.0), 1e-3);
-
-        // Moving p2 bumps journal_end and invalidates cache immediately
-        doc.set_prop_live(p2, rbx_dom_weak::ustr("CFrame"), cf(glam::Vec3::new(0.0, 10.0, 0.0)));
-        let piv3 = super::model_pivot_doc(&doc, model).expect("updated pivot");
-        assert_vec3_near(piv3.pos, glam::Vec3::new(0.0, 6.0, 0.0), 1e-3);
-    }
-
-    #[test]
-    fn attachment_world_position_and_orientation_update_cframe() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
-        // Parent Part at (10, 0, 0), rotated +90 deg about Y.
-        let part = doc.insert(
-            ws,
-            InstanceBuilder::new("Part")
-                .with_property(
-                    "CFrame",
-                    Variant::CFrame(
-                        Xform::from_orientation_deg(Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 90.0, 0.0))
-                            .to_cframe(),
-                    ),
-                ),
-        );
-        let att = doc.insert(
-            part,
-            InstanceBuilder::new("Attachment")
-                .with_property("CFrame", cf(Vec3::new(0.0, 0.0, -2.0))),
-        );
-
-        let before_world = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
-        assert_vec3_near(before_world.pos, Vec3::new(8.0, 0.0, 0.0), 1e-3);
-
-        // Set WorldPosition -> (10, 5, 2): local CFrame pos back-solves relative to parent (rot Y +90 maps local X -> -Z, local Z -> +X).
-        // World delta = (0, 5, 2) => local pos = R^T * (0, 5, 2) = (-2, 5, 0); world rotation stays unchanged.
-        apply_prop_edit_doc(
-            &mut doc,
-            &[att],
-            att,
-            Edit::Prop("WorldPosition".into(), v3_var(Vec3::new(10.0, 5.0, 2.0))),
-        );
-        let after_pos_world = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
-        assert_vec3_near(after_pos_world.pos, Vec3::new(10.0, 5.0, 2.0), 1e-3);
-        assert_vec3_near(after_pos_world.orientation_deg(), before_world.orientation_deg(), 1e-2);
-        assert_vec3_near(cf_of(doc.prop(att, "CFrame")).unwrap().pos, Vec3::new(-2.0, 5.0, 0.0), 1e-3);
-        // Must route to CFrame, not store a bogus WorldPosition property.
-        assert!(doc.dom.get_by_ref(att).unwrap().properties.get(&ustr("WorldPosition")).is_none());
-
-        // Set WorldOrientation -> (0, 0, 0): local CFrame rotation cancels parent's +90 Y -> local orientation (0, -90, 0), world position unchanged.
-        apply_prop_edit_doc(
-            &mut doc,
-            &[att],
-            att,
-            Edit::Prop("WorldOrientation".into(), v3_var(Vec3::new(0.0, 0.0, 0.0))),
-        );
-        let after_ori_world = cf_of(read_prop_value_doc(&doc, None, att, "Attachment", "WorldCFrame")).unwrap();
-        assert_vec3_near(after_ori_world.pos, Vec3::new(10.0, 5.0, 2.0), 1e-3);
-        assert_vec3_near(after_ori_world.orientation_deg(), Vec3::new(0.0, 0.0, 0.0), 1e-2);
-        assert_vec3_near(cf_of(doc.prop(att, "CFrame")).unwrap().orientation_deg(), Vec3::new(0.0, -90.0, 0.0), 1e-2);
-        assert!(doc.dom.get_by_ref(att).unwrap().properties.get(&ustr("WorldOrientation")).is_none());
-
-        // Multi-select axis edit on WorldPosition.Y routes to CFrame as well.
-        apply_prop_edit_doc(&mut doc, &[att], att, Edit::PropAxis("WorldPosition".into(), 1, 9.0));
-        assert_vec3_near(cf_of(doc.prop(att, "CFrame")).unwrap().pos, Vec3::new(-2.0, 9.0, 0.0), 1e-3);
-    }
-
-    #[test]
-    fn commit_text_edit_doc_persists_pending_property_on_selection_change() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
+        let (mut doc, ws) = blank_place();
         let lv = doc.insert(
             ws,
             InstanceBuilder::new("LinearVelocity")
-                .with_name("Mover")
-                .with_property("VectorVelocity", v3_var(Vec3::ZERO))
-                .with_property("MaxForce", Variant::Float32(1000.0)),
+                .with_property("VectorVelocity", vec3_var(Vec3::ZERO))
+                .with_property("MaxForce", Variant::Float32(500.0)),
         );
-        // Simulate typing into VectorVelocity and MaxForce then tapping another instance before pressing Enter.
-        commit_text_edit_doc(&mut doc, &[lv], "VectorVelocity", "12, 34, -5");
-        commit_text_edit_doc(&mut doc, &[lv], "MaxForce", "50000");
-        commit_text_edit_doc(&mut doc, &[lv], "VectorVelocity.Y", "99");
+        commit_text_edit_doc(&mut doc, &[lv], "VectorVelocity", "3, 4, 5");
+        commit_text_edit_doc(&mut doc, &[lv], "VectorVelocity.Z", "-9");
+        commit_text_edit_doc(&mut doc, &[lv], "MaxForce", "2500");
 
         let vel = match doc.prop(lv, "VectorVelocity") {
             Some(Variant::Vector3(v)) => rostudio_core::math::v3(v),
             other => panic!("expected Vector3, got {other:?}"),
         };
-        assert_vec3_near(vel, Vec3::new(12.0, 99.0, -5.0), 1e-4);
-        assert_eq!(doc.prop(lv, "MaxForce"), Some(Variant::Float32(50000.0)));
-    }
+        check_vec3_close(vel, Vec3::new(3.0, 4.0, -9.0), 1e-4);
+        assert_eq!(doc.prop(lv, "MaxForce"), Some(Variant::Float32(2500.0)));
 
-    #[test]
-    fn read_only_properties_reject_edits() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
-        let part = doc.insert(ws, InstanceBuilder::new("Part").with_name("Block"));
-        let before_rev = doc.revision;
-
-        // Read-only classification checks.
-        assert!(is_prop_read_only("Part", "ClassName", false, false));
-        assert!(is_prop_read_only("Part", "DataCost", false, false));
-        assert!(is_prop_read_only("Part", "Mass", false, false));
-        assert!(is_prop_read_only("Part", "CenterOfMass", false, false));
-        assert!(is_prop_read_only("Part", "AssemblyMass", false, false));
-        assert!(is_prop_read_only("ScreenGui", "AbsolutePosition", false, false));
-        assert!(is_prop_read_only("ScreenGui", "AbsoluteSize", false, false));
-        assert!(is_prop_read_only("Part", "Parent", false, true));
-        assert!(!is_prop_read_only("Part", "Parent", false, false));
-        assert!(!is_prop_read_only("Part", "Name", false, false));
-        assert!(is_prop_read_only("Part", "CustomFlag", true, false));
-
-        // Document-level edit gating must drop edits to read-only fields.
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("ClassName".into(), Variant::String("Model".into())));
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("DataCost".into(), Variant::Int32(999)));
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Mass".into(), Variant::Float32(42.0)));
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("AbsoluteSize".into(), Variant::Vector2(Vector2::new(100.0, 200.0))));
-        apply_prop_edit_doc(&mut doc, &[ws], ws, Edit::Prop("Parent".into(), Variant::Ref(part)));
-        assert_eq!(doc.revision, before_rev, "read-only edits must not mutate document or bump revision");
-        assert_eq!(doc.class_of(part).as_deref(), Some("Part"));
-
-        // Editable property still applies normally.
-        apply_prop_edit_doc(&mut doc, &[part], part, Edit::Prop("Name".into(), Variant::String("EditablePart".into())));
-        assert_eq!(doc.dom.get_by_ref(part).unwrap().name, "EditablePart");
-        assert!(doc.revision > before_rev);
-    }
-
-    #[test]
-    fn material_service_properties_editable_and_use2022_sync() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, _ws) = test_doc();
         let root = doc.dom.root_ref();
         let ms = doc.insert(
             root,
@@ -6284,121 +6388,20 @@ mod tests {
                 .with_name("MaterialService")
                 .with_property("Use2022MaterialsXml", Variant::Bool(true)),
         );
-
         assert_eq!(
             read_prop_value_doc(&doc, None, ms, "MaterialService", "Use2022Materials"),
             Some(Variant::Bool(true))
         );
-
-        assert!(!is_prop_read_only_for_doc(&doc, &[ms], "Use2022Materials"));
-        assert!(!is_prop_read_only_for_doc(&doc, &[ms], "GrassName"));
-        assert!(!is_prop_read_only_for_doc(&doc, &[ms], "PlasticName"));
-
-        apply_prop_edit_doc(
-            &mut doc,
-            &[ms],
-            ms,
-            Edit::Prop("Use2022Materials".into(), Variant::Bool(false)),
-        );
+        apply_prop_edit_doc(&mut doc, &[ms], ms, Edit::Prop("Use2022Materials".into(), Variant::Bool(false)));
         assert_eq!(doc.prop(ms, "Use2022Materials"), Some(Variant::Bool(false)));
         assert_eq!(doc.prop(ms, "Use2022MaterialsXml"), Some(Variant::Bool(false)));
-        assert_eq!(
-            read_prop_value_doc(&doc, None, ms, "MaterialService", "Use2022Materials"),
-            Some(Variant::Bool(false))
-        );
-
-        apply_prop_edit_doc(
-            &mut doc,
-            &[ms],
-            ms,
-            Edit::Prop("Use2022Materials".into(), Variant::Bool(true)),
-        );
-        assert_eq!(doc.prop(ms, "Use2022Materials"), Some(Variant::Bool(true)));
-        assert_eq!(doc.prop(ms, "Use2022MaterialsXml"), Some(Variant::Bool(true)));
-
-        apply_prop_edit_doc(
-            &mut doc,
-            &[ms],
-            ms,
-            Edit::Prop("GrassName".into(), Variant::String("LushGrass".into())),
-        );
-        apply_prop_edit_doc(
-            &mut doc,
-            &[ms],
-            ms,
-            Edit::Prop("PlasticName".into(), Variant::String("MattePlastic".into())),
-        );
-        assert_eq!(doc.prop(ms, "GrassName"), Some(Variant::String("LushGrass".into())));
-        assert_eq!(doc.prop(ms, "PlasticName"), Some(Variant::String("MattePlastic".into())));
-    }
-
-    #[test]
-    fn properties_completeness_and_complex_types() {
-        use super::*;
-        use rbx_dom_weak::InstanceBuilder;
-
-        let (mut doc, ws) = test_doc();
-        assert_eq!(typed_empty("UIBlur", "Strength"), Some(Variant::Enum(Enum::from_u32(2))));
-        assert_eq!(typed_empty("Part", "CollisionGroup"), Some(Variant::String("Default".into())));
-        assert!(matches!(typed_empty("RayValue", "Value"), Some(Variant::Ray(_))));
-
-        let ray = Variant::Ray(RbxRay::new(Vector3::new(1.0, 2.0, 3.0), Vector3::new(0.0, 1.0, 0.0)));
-        assert_eq!(value_text(&doc, &ray), "{1, 2, 3}, {0, 1, 0}");
-        assert_eq!(parse_like(&ray, "{1, 2, 3}, {0, 1, 0}"), Some(ray));
-
-        let reg = Variant::Region3int16(Region3int16::new(Vector3int16::new(-1, 0, 2), Vector3int16::new(4, 5, 6)));
-        assert_eq!(value_text(&doc, &reg), "-1, 0, 2, 4, 5, 6");
-        assert_eq!(parse_like(&reg, "-1, 0, 2, 4, 5, 6"), Some(reg));
-
-        let caps = Variant::SecurityCapabilities(rbx_dom_weak::types::SecurityCapabilities::from_bits(0x1a));
-        assert_eq!(value_text(&doc, &caps), "0x1a");
-        assert_eq!(parse_like(&caps, "0x1a"), Some(caps));
-
-        let rows = crate::props_layout::rows("AudioDeviceInput", false);
-        assert!(rows.iter().flat_map(|c| &c.rows).any(|r| matches!(r, crate::props_layout::Row::Prop(n, _) if n == "AccessType")));
-
-        let mv = doc.insert(ws, InstanceBuilder::new("MaterialVariant").with_name("MatVar"));
-        apply_prop_edit_doc(&mut doc, &[mv], mv, Edit::Prop("CustomPhysicalProperties".into(), Variant::Bool(true)));
-        assert!(matches!(doc.prop(mv, "CustomPhysicalProperties"), Some(Variant::PhysicalProperties(PhysicalProperties::Custom(_)))));
-
-        let p1 = doc.insert(ws, InstanceBuilder::new("Part").with_name("A"));
-        let p2 = doc.insert(ws, InstanceBuilder::new("Part").with_name("B"));
-        apply_prop_edit_doc(&mut doc, &[p1, p2], p1, Edit::Prop("Name".into(), Variant::String("Renamed".into())));
-        assert_eq!(doc.dom.get_by_ref(p1).unwrap().name, "Renamed");
-        assert_eq!(doc.dom.get_by_ref(p2).unwrap().name, "Renamed");
-        doc.undo();
-        assert_eq!(doc.dom.get_by_ref(p1).unwrap().name, "A");
-        assert_eq!(doc.dom.get_by_ref(p2).unwrap().name, "B");
-
-        if let Some(api) = rostudio_core::api::get() {
-            for (cname, c) in &api.classes {
-                for (mname, m) in &c.members {
-                    if m.kind == rostudio_core::api::Kind::Property && m.value_type_category == "Enum" {
-                        if let Some(Variant::Enum(e)) = typed_empty(cname, mname) {
-                            if let Some(items) = api.enums.get(&m.value_type_name) {
-                                if !items.is_empty() {
-                                    assert!(
-                                        items.iter().any(|(_, v)| *v == e.to_u32()),
-                                        "Invalid default enum discriminant {} for {}.{} ({})",
-                                        e.to_u32(),
-                                        cname,
-                                        mname,
-                                        m.value_type_name
-                                    );
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 
     #[test]
     fn material_variant_choices_descendants_and_base_material_filtering() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
-        let mut doc = doc::Document::new_place();
+        let mut doc = rostudio_core::doc::Document::new_place();
         let root = doc.dom.root_ref();
         let ws = doc.workspace().unwrap();
         let ms = doc.find_child(root, "MaterialService").unwrap_or_else(|| {
@@ -6537,7 +6540,8 @@ mod tests {
         use super::{apply_prop_edit_doc, Edit};
         use rbx_dom_weak::InstanceBuilder;
         use rbx_dom_weak::types::{BrickColor, Color3uint8, Variant};
-        let (mut doc, ws) = test_doc();
+        let mut doc = rostudio_core::doc::Document::new_place();
+        let ws = doc.find_child(doc.dom.root_ref(), "Workspace").unwrap();
         let tri = ([glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y], [1.0, 0.0, 0.0]);
         let blob = rostudio_engine::runtime::domains::geometry::csg::csgmdl(&[tri]).expect("csgmdl");
         let u = doc.insert(

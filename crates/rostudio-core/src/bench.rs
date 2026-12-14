@@ -3,23 +3,22 @@
 
 use std::cell::RefCell;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// Whether section timing (`bench::scope` / `bench::add`) is active for an
-/// ongoing `Bench` measurement window.
-static SECTIONS_ON: AtomicBool = AtomicBool::new(false);
-/// Reference count of `Bench` instances currently in their measurement window.
+/// Active measurement-window reference count across live `Bench` sessions.
 static BENCH_ACTIVE: AtomicUsize = AtomicUsize::new(0);
 
+/// Returns true when section timing should record durations: either at least
+/// one `Bench` session is measuring or an env diagnostic flag is enabled.
 #[inline]
-fn sections_on() -> bool {
-    if SECTIONS_ON.load(Ordering::Relaxed) {
+fn timing_enabled() -> bool {
+    if BENCH_ACTIVE.load(Ordering::Acquire) > 0 {
         return true;
     }
-    static ENV_ON: OnceLock<bool> = OnceLock::new();
-    *ENV_ON.get_or_init(|| totals_on() || instr_on())
+    static ENV_TIMING: OnceLock<bool> = OnceLock::new();
+    *ENV_TIMING.get_or_init(|| totals_on() || instr_on())
 }
 
 thread_local! {
@@ -39,7 +38,7 @@ pub struct Scope {
 #[track_caller]
 pub fn scope(name: &'static str) -> Scope {
     let _prof = crate::profiler::scope(name, crate::profiler::Cat::Auto);
-    if !sections_on() && name != "p3_physics_step" {
+    if !timing_enabled() && name != "p3_physics_step" {
         return Scope { name, t0: None, i0: 0, _prof };
     }
     Scope {
@@ -387,7 +386,7 @@ pub fn measure<R>(f: impl FnOnce() -> R) -> (R, f64) {
 }
 
 pub fn add(name: &'static str, ms: f64, calls: u64) {
-    if !sections_on() && name != "p3_physics_step" {
+    if !timing_enabled() && name != "p3_physics_step" {
         return;
     }
     SECTIONS.with(|s| {
@@ -496,12 +495,12 @@ pub struct Bench {
     /// bench's unit. Written beside the report as OUT.frames.json.
     per_frame: Vec<(f64, f32, Vec<(&'static str, f64)>)>,
     instr_last: u64,
-    sections_active: bool,
+    active_guard: bool,
 }
 
 impl Drop for Bench {
     fn drop(&mut self) {
-        self.stop_sections();
+        self.release_timing_ref();
     }
 }
 
@@ -532,16 +531,21 @@ impl Bench {
             cpu_ms: 0.0,
             per_frame: Vec::new(),
             instr_last: 0,
-            sections_active: false,
+            active_guard: false,
         }
     }
 
-    fn stop_sections(&mut self) {
-        if self.sections_active {
-            self.sections_active = false;
-            if BENCH_ACTIVE.fetch_sub(1, Ordering::AcqRel) == 1 {
-                SECTIONS_ON.store(false, Ordering::Release);
-            }
+    fn acquire_timing_ref(&mut self) {
+        if !self.active_guard {
+            self.active_guard = true;
+            BENCH_ACTIVE.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
+    fn release_timing_ref(&mut self) {
+        if self.active_guard {
+            self.active_guard = false;
+            BENCH_ACTIVE.fetch_sub(1, Ordering::AcqRel);
         }
     }
 
@@ -573,11 +577,7 @@ impl Bench {
             if let Some(note) = instr_note() {
                 eprintln!("ROSTUDIO_BENCH_INSTR: sections are in {note}");
             }
-            if !self.sections_active {
-                self.sections_active = true;
-                BENCH_ACTIVE.fetch_add(1, Ordering::AcqRel);
-                SECTIONS_ON.store(true, Ordering::Release);
-            }
+            self.acquire_timing_ref();
             self.measuring = Some(clock);
             self.last = Some(now);
             self.instr_last = instructions();
@@ -648,7 +648,7 @@ impl Bench {
         self.last = Some(now);
         if clock.duration_since(self.measuring.unwrap()).as_secs_f32() >= self.seconds {
             self.done = true;
-            self.stop_sections();
+            self.release_timing_ref();
             self.cpu_ms = thread_cpu_ms() - self.cpu0;
             LUA_ON.with(|c| c.set(false));
             self.lua = take_lua();

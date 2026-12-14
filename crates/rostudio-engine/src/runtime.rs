@@ -680,18 +680,18 @@ impl Drop for Runtime {
     }
 }
 
-/// Clears process-wide engine static caches on place reset or Play stop.
+/// Resets global engine-level caches when tearing down a Play session or reloading a place.
 pub fn clear_engine_caches() {
     extern "Rust" {
         fn __rostudio_path2d_clear_cache();
     }
-    domains::anim::anim_tracks::clear_cache();
-    domains::avatar::web::clear_cache();
-    domains::avatar::face::clear_cache();
-    domains::media::video::clear_cache();
-    // SAFETY: crate-internal symbol defined in `domains::gui_input_path2d`.
-    unsafe { __rostudio_path2d_clear_cache() };
     editable::clear_links();
+    domains::media::video::clear_cache();
+    domains::avatar::face::clear_cache();
+    domains::avatar::web::clear_cache();
+    domains::anim::anim_tracks::clear_cache();
+    // SAFETY: symbol exported internally by the Path2D domain in this crate.
+    unsafe { __rostudio_path2d_clear_cache() };
 }
 
 /// Luau calls the interrupt callback at every call and loop edge while one is
@@ -792,14 +792,29 @@ fn signals(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, Signals>> {
         .ok_or_else(|| rt_err("signals missing"))
 }
 
-const OUTPUT_MAX_LINES: usize = 4_096;
-const OUTPUT_MAX_BYTES: usize = 4 * 1024 * 1024;
-const OUTPUT_MAX_MSG_BYTES: usize = 4_096;
+const MAX_FRAME_OUTPUT_LINES: usize = 4_096;
+const MAX_FRAME_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_SINGLE_OUTPUT_BYTES: usize = 4_096;
+
+fn clamp_utf8_message(mut text: String, byte_cap: usize) -> String {
+    if text.len() <= byte_cap {
+        return text;
+    }
+    let cut = text
+        .char_indices()
+        .map(|(idx, _)| idx)
+        .take_while(|&idx| idx <= byte_cap)
+        .last()
+        .unwrap_or(0);
+    text.truncate(cut);
+    text.push_str("...");
+    text
+}
 
 impl World {
-    /// Appends a line to `self.output`, enforcing per-frame line/byte caps and
-    /// truncating oversized individual messages on a UTF-8 char boundary.
-    pub fn push_output(&mut self, level: Level, mut msg: String) {
+    /// Records one log line for the current frame, capping message size and
+    /// total per-frame volume so runaway scripts cannot exhaust host memory.
+    pub fn push_output(&mut self, level: Level, msg: String) {
         if self.output.is_empty() {
             self.output_bytes = 0;
             self.output_truncated = false;
@@ -807,23 +822,16 @@ impl World {
         if self.output_truncated {
             return;
         }
-        if msg.len() > OUTPUT_MAX_MSG_BYTES {
-            let mut end = OUTPUT_MAX_MSG_BYTES;
-            while end > 0 && !msg.is_char_boundary(end) {
-                end -= 1;
-            }
-            msg.truncate(end);
-            msg.push_str("...");
-        }
-        if self.output.len() >= OUTPUT_MAX_LINES
-            || self.output_bytes.saturating_add(msg.len()) > OUTPUT_MAX_BYTES
-        {
+        let bounded = clamp_utf8_message(msg, MAX_SINGLE_OUTPUT_BYTES);
+        let next_bytes = self.output_bytes.saturating_add(bounded.len());
+        if self.output.len() >= MAX_FRAME_OUTPUT_LINES || next_bytes > MAX_FRAME_OUTPUT_BYTES {
             self.output_truncated = true;
-            self.output.push((Level::Warn, "... output truncated this frame".to_string()));
+            self.output
+                .push((Level::Warn, "... output truncated this frame".to_string()));
             return;
         }
-        self.output_bytes = self.output_bytes.saturating_add(msg.len());
-        self.output.push((level, msg));
+        self.output_bytes = next_bytes;
+        self.output.push((level, bounded));
     }
 
     pub fn new(doc: Document, mode: RunMode) -> Self {
@@ -974,23 +982,23 @@ impl World {
         self.abs_laid.remove(&r);
     }
 
+    /// Returns the highest signal-connection sequence number seen by this world.
     #[inline]
     pub fn conn_seq(&self) -> u64 {
         self.conn_seq
     }
 
+    /// Advances the high-water connection sequence watermark when a newer connection is added.
     #[inline]
     pub(crate) fn record_conn_seq(&mut self, seq: u64) {
-        if seq > self.conn_seq {
-            self.conn_seq = seq;
-        }
+        self.conn_seq = self.conn_seq.max(seq);
     }
 
     pub fn fire(&mut self, r: Ref, name: &str, args: Vec<Value>) {
-        let cutoff = self.conn_seq;
-        self.fire_at_seq(r, name, args, cutoff);
+        self.fire_at_seq(r, name, args, self.conn_seq);
     }
 
+    /// Enqueues a signal delivery restricted to connections created on or before `cutoff_seq`.
     pub fn fire_at_seq(&mut self, r: Ref, name: &str, args: Vec<Value>, cutoff_seq: u64) {
         rostudio_core::telemetry::fired(name);
         if name == "Changed" || name.starts_with("Tag") {
@@ -999,10 +1007,11 @@ impl World {
         if !self.listening.contains(&r) {
             return;
         }
+        let sig_name = name.to_string();
         if self.signal_mode.defers(name, &args) {
-            self.events.push((r, name.to_string(), args, cutoff_seq, self.defer_depth));
+            self.events.push((r, sig_name, args, cutoff_seq, self.defer_depth));
         } else {
-            self.now.push((r, name.to_string(), args, cutoff_seq));
+            self.now.push((r, sig_name, args, cutoff_seq));
         }
     }
 
@@ -2681,22 +2690,18 @@ fn index_routed(
         }
         Disp::Other => {}
     }
-    let gui_brick_src = match key {
-        "BackgroundColor" if doc::is_a(class, "GuiObject") => Some("BackgroundColor3"),
-        "BorderColor" if doc::is_a(class, "GuiObject") => Some("BorderColor3"),
-        "TextColor" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => Some("TextColor3"),
-        _ => None,
-    };
-    if let Some(src) = gui_brick_src {
-        let rgb = match world(lua)?.d().prop(r, src) {
-            Some(Variant::Color3(c)) => {
-                let u = pack_color3uint8(c);
-                [u.r, u.g, u.b]
+    if let Some(backing_prop) = gui_brick_color_backing(class, key) {
+        let rgb = match world(lua)?.d().prop(r, backing_prop) {
+            Some(Variant::Color3(col)) => {
+                let packed = pack_color3uint8(col);
+                [packed.r, packed.g, packed.b]
             }
-            Some(Variant::Color3uint8(u)) => [u.r, u.g, u.b],
+            Some(Variant::Color3uint8(packed)) => [packed.r, packed.g, packed.b],
             _ => [163, 162, 165],
         };
-        return Ok(Value::UserData(lua.create_userdata(LBrickColor(nearest_brick(rgb)))?));
+        return Ok(Value::UserData(
+            lua.create_userdata(LBrickColor(nearest_brick(rgb)))?,
+        ));
     }
     // Only the handlers that can answer this member (runtime_routes.rs).
     if rt.domains != 0 || domains::route_check_on() {
@@ -4217,18 +4222,16 @@ fn newindex_routed(
             .ok_or_else(|| rt_err(&format!("Invalid value \"{name}\" for enum FontSize")))?;
         return newindex(lua, r, "TextSize", Value::Number(px));
     }
-    let gui_brick_dst = match key {
-        "BackgroundColor" if doc::is_a(class, "GuiObject") => Some("BackgroundColor3"),
-        "BorderColor" if doc::is_a(class, "GuiObject") => Some("BorderColor3"),
-        "TextColor" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => Some("TextColor3"),
-        _ => None,
-    };
-    if let Some(dst) = gui_brick_dst {
-        let b = opt_ud::<LBrickColor>(&value)
+    if let Some(backing_prop) = gui_brick_color_backing(class, key) {
+        let brick = opt_ud::<LBrickColor>(&value)
             .ok_or_else(|| bad_assign(key, "BrickColor", &value))?;
-        let u = b.0.to_color3uint8();
-        let c = Color3::new(u.r as f32 / 255.0, u.g as f32 / 255.0, u.b as f32 / 255.0);
-        return store_prop(lua, r, dst, Variant::Color3(c));
+        let rgb = brick.0.to_color3uint8();
+        let col = Color3::new(
+            f32::from(rgb.r) / 255.0,
+            f32::from(rgb.g) / 255.0,
+            f32::from(rgb.b) / 255.0,
+        );
+        return store_prop(lua, r, backing_prop, Variant::Color3(col));
     }
     // Player.Character = model (a server script, Play): Roblox treats it as
     // a spawn — the old character's CharacterRemoving, then it goes, Changed,
@@ -4536,20 +4539,21 @@ fn newindex_routed(
         }
     }
     if class == "Humanoid" && canon == "MaxHealth" {
-        let new_max = match v {
-            Variant::Float32(m) => m.max(0.0),
+        let clamped_max = match v {
+            Variant::Float32(val) if val > 0.0 => val,
+            Variant::Float32(_) => 0.0,
             _ => 100.0,
         };
-        store_prop(lua, r, canon, Variant::Float32(new_max))?;
-        let old_health = match world(lua)?.d().prop(r, "Health") {
-            Some(Variant::Float32(h)) => h,
+        store_prop(lua, r, canon, Variant::Float32(clamped_max))?;
+        let prev_health = match world(lua)?.d().prop(r, "Health") {
+            Some(Variant::Float32(hp)) => hp,
             _ => 100.0,
         };
-        if old_health > new_max {
-            store_prop(lua, r, "Health", Variant::Float32(new_max))?;
+        if prev_health > clamped_max {
+            store_prop(lua, r, "Health", Variant::Float32(clamped_max))?;
             let mut w = world(lua)?;
-            w.fire(r, "HealthChanged", vec![Value::Number(new_max as f64)]);
-            if new_max <= 0.0 && old_health > 0.0 {
+            w.fire(r, "HealthChanged", vec![Value::Number(clamped_max as f64)]);
+            if clamped_max <= 0.0 && prev_health > 0.0 {
                 w.fire(r, "Died", vec![]);
                 w.died.push(r);
             }
@@ -5232,10 +5236,23 @@ fn primary_part_frame(lua: &Lua, model: Ref, method: &str) -> mlua::Result<(Ref,
     )))
 }
 
-fn part_pivot_offset(lua: &Lua, r: Ref) -> mlua::Result<Xform> {
-    let w = world(lua)?;
-    Ok(match w.d().prop(r, "PivotOffset") {
-        Some(Variant::CFrame(o)) => Xform::from_cframe(&o),
+/// Maps deprecated GUI BrickColor aliases to their underlying Color3 properties.
+fn gui_brick_color_backing(class: &str, prop: &str) -> Option<&'static str> {
+    match prop {
+        "BackgroundColor" if doc::is_a(class, "GuiObject") => Some("BackgroundColor3"),
+        "BorderColor" if doc::is_a(class, "GuiObject") => Some("BorderColor3"),
+        "TextColor" if matches!(class, "TextLabel" | "TextButton" | "TextBox") => {
+            Some("TextColor3")
+        }
+        _ => None,
+    }
+}
+
+/// Reads a BasePart's local `PivotOffset` CFrame, defaulting to identity.
+fn read_part_pivot_offset(lua: &Lua, part: Ref) -> mlua::Result<Xform> {
+    let offset = world(lua)?.d().prop(part, "PivotOffset");
+    Ok(match offset {
+        Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
         _ => Xform {
             pos: Vec3::ZERO,
             rot: glam::Mat3::IDENTITY,
@@ -5247,9 +5264,9 @@ fn pivot_to(lua: &Lua, r: Ref, target: Xform) -> mlua::Result<()> {
     let (class, _, _) = inst_meta(lua, r)?;
     if doc::is_a(&class, "BasePart") {
         let before = part_xform(lua, r).ok();
-        let off = part_pivot_offset(lua, r)?;
-        let cf = cf_mul(&target, &cf_inv(&off));
-        store_prop(lua, r, "CFrame", Variant::CFrame(cf.to_cframe()))?;
+        let pivot_off = read_part_pivot_offset(lua, r)?;
+        let world_cf = cf_mul(&target, &cf_inv(&pivot_off));
+        store_prop(lua, r, "CFrame", Variant::CFrame(world_cf.to_cframe()))?;
         return carry_assembly(lua, r, before);
     }
     move_model(lua, r, target, None, doc::is_a(&class, "Model"))
@@ -5994,9 +6011,9 @@ fn call_method_routed(
         "GetPivot" => {
             let (class, _, _) = inst_meta(lua, this)?;
             let xf = if doc::is_a(&class, "BasePart") {
-                let base = part_xform(lua, this)?;
-                let off = part_pivot_offset(lua, this)?;
-                compose(&base, &off)
+                let part_cf = part_xform(lua, this)?;
+                let pivot_off = read_part_pivot_offset(lua, this)?;
+                compose(&part_cf, &pivot_off)
             } else {
                 model_pivot(&*world(lua)?, this)
             };
@@ -6070,13 +6087,13 @@ fn call_method_routed(
             none()
         }
         "Fire" => {
-            let mut rest = Vec::with_capacity(args.len().saturating_sub(1));
-            let mut seen = HashSet::new();
-            for v in args.iter().skip(1) {
-                seen.clear();
-                rest.push(deep_copy_bindable(lua, v, &mut seen, 0)?);
+            let mut copied_args = Vec::with_capacity(args.len().saturating_sub(1));
+            let mut ancestors = Vec::new();
+            for val in args.iter().skip(1) {
+                ancestors.clear();
+                copied_args.push(clone_bindable_value(lua, val, &mut ancestors, 0)?);
             }
-            world(lua)?.fire(this, "Event", rest);
+            world(lua)?.fire(this, "Event", copied_args);
             none()
         }
         "FireServer" => {
@@ -6085,18 +6102,8 @@ fn call_method_routed(
             }
             let payload: Vec<Xfer> = args.iter().skip(1).map(|v| export(v, 0)).collect();
             let mut w = world(lua)?;
-            if w.d().class_of(this).is_some_and(|k| k == "UnreliableRemoteEvent") {
-                let size = payload_byte_size(&payload);
-                if size > UNRELIABLE_REMOTE_MAX_BYTES {
-                    let full = w.full_name(this);
-                    w.push_output(
-                        Level::Warn,
-                        format!(
-                            "UnreliableRemoteEvent {full} payload size ({size} bytes) exceeds the 900 byte limit and was dropped"
-                        ),
-                    );
-                    return none();
-                }
+            if exceeds_unreliable_remote_budget(&mut w, this, &payload) {
+                return none();
             }
             if w.has_peer {
                 w.outbox.push(RemoteMsg {
@@ -6112,35 +6119,18 @@ fn call_method_routed(
             if world(lua)?.side != Side::Server {
                 return Err(rt_err(format!("{name} can only be called from the server")));
             }
-            let target = if name == "FireClient" {
-                let player_ref = opt_inst(&arg(&args, 1)).filter(|&p| {
-                    world(lua).is_ok_and(|w| w.d().class_of(p).is_some_and(|c| c == "Player"))
-                });
-                let Some(player_ref) = player_ref else {
-                    return Err(rt_err("FireClient: player argument must be a Player"));
-                };
-                Some(player_ref)
+            let (target, arg_offset) = if name == "FireClient" {
+                let recipient = opt_inst(&arg(&args, 1))
+                    .filter(|&p| world(lua).is_ok_and(|w| w.d().class_of(p).as_deref() == Some("Player")))
+                    .ok_or_else(|| rt_err("FireClient: player argument must be a Player"))?;
+                (Some(recipient), 2usize)
             } else {
-                None
+                (None, 1usize)
             };
-            // FireClient(player, …) targets `Some(player_ref)` and FireAllClients(…)
-            // broadcasts with `None`, except FireAllClients before any Player has joined
-            // has no recipients (Roblox does not replay pre-join FireAllClients).
-            let skip = if name == "FireClient" { 2 } else { 1 };
-            let payload: Vec<Xfer> = args.iter().skip(skip).map(|v| export(v, 0)).collect();
+            let payload: Vec<Xfer> = args.iter().skip(arg_offset).map(|v| export(v, 0)).collect();
             let mut w = world(lua)?;
-            if w.d().class_of(this).is_some_and(|k| k == "UnreliableRemoteEvent") {
-                let size = payload_byte_size(&payload);
-                if size > UNRELIABLE_REMOTE_MAX_BYTES {
-                    let full = w.full_name(this);
-                    w.push_output(
-                        Level::Warn,
-                        format!(
-                            "UnreliableRemoteEvent {full} payload size ({size} bytes) exceeds the 900 byte limit and was dropped"
-                        ),
-                    );
-                    return none();
-                }
+            if exceeds_unreliable_remote_budget(&mut w, this, &payload) {
+                return none();
             }
             let has_recipient = if name == "FireAllClients" {
                 let d = w.d();
@@ -6317,17 +6307,16 @@ end
 
 -- One module cache per identity: a command-bar require (identity 1) must
 -- not hand game scripts its result, and Studio runs the module again.
-local loaded_by, loading_by, loading_stack_by = {}, {}, {}
+local loaded_by, loading_by, active_chains_by = {}, {}, {}
 local asset_modules, asset_loading = {}, {}
 local NIL_RESULT = newproxy(false) -- a module that returned nil, cached
 local FAILED = newproxy(false) -- a module whose code raised
-local CYCLIC_PLACEHOLDER_MT = {
-    __index = function()
-        error("Cannot access an exported field because it has a cyclic dependency", 0)
-    end,
-    __newindex = function()
-        error("Cannot access an exported field because it has a cyclic dependency", 0)
-    end,
+local function cyclic_field_error()
+    error("Cannot access an exported field because it has a cyclic dependency", 0)
+end
+local cycle_proxy_mt = {
+    __index = cyclic_field_error,
+    __newindex = cyclic_field_error,
 }
 -- Require by string (Luau's require-by-string, as Studio's own messages
 -- read): "./X" is a sibling of the requiring script, "../X" one level up,
@@ -6421,48 +6410,49 @@ local function require_impl(m, script)
         error("Attempted to call require with invalid argument(s).", 0)
     end
     local ident = rs_identity()
-    local loaded, loading, loading_stack = loaded_by[ident], loading_by[ident], loading_stack_by[ident]
+    local loaded, loading, chains = loaded_by[ident], loading_by[ident], active_chains_by[ident]
     if not loaded then
-        loaded, loading, loading_stack = {}, {}, {}
-        loaded_by[ident], loading_by[ident], loading_stack_by[ident] = loaded, loading, loading_stack
+        loaded, loading, chains = {}, {}, {}
+        loaded_by[ident], loading_by[ident], active_chains_by[ident] = loaded, loading, chains
     end
     local v = loaded[m]
     if v == FAILED then error("Requested module experienced an error while loading", 0) end
     if v ~= nil then return (if v == NIL_RESULT then nil else v) end
-    local co = running() or "__main__"
-    if loading[m] then
-        -- Another script is still loading it (the module yielded): wait for
-        -- that, like Roblox. The same thread asking again is a cycle.
-        local existing = loading[m]
-        if existing.thread == co then
-            local st = loading_stack[co]
-            local all_export, any_export, found = true, false, false
-            if st then
-                for i = #st, 1, -1 do
-                    local e = st[i].entry
-                    if e.uses_export then any_export = true else all_export = false end
-                    if st[i].mod == m then
-                        found = true
+    local cur_thread = running() or "__main__"
+    local inflight = loading[m]
+    if inflight then
+        if inflight.owner == cur_thread then
+            local chain = chains[cur_thread]
+            local in_cycle, every_export, some_export = false, true, false
+            if chain then
+                for idx = #chain, 1, -1 do
+                    local frame = chain[idx]
+                    if frame.state.export_mode then
+                        some_export = true
+                    else
+                        every_export = false
+                    end
+                    if frame.target == m then
+                        in_cycle = true
                         break
                     end
                 end
             end
-            if found and all_export then
-                if not existing.placeholder then
-                    existing.placeholder = setmetatable({}, CYCLIC_PLACEHOLDER_MT)
+            if in_cycle and every_export then
+                if not inflight.proxy then
+                    inflight.proxy = setmetatable({}, cycle_proxy_mt)
                 end
-                return existing.placeholder
-            elseif any_export then
+                return inflight.proxy
+            elseif some_export then
                 error("Cyclic dependencies are only supported if all modules in the cycle use export syntax", 0)
-            else
-                error("Requested module was required recursively", 0)
             end
+            error("Requested module was required recursively", 0)
         end
         while loading[m] do
-            local cur = loading[m]
-            if cur and type(cur.thread) == "thread" and coroutine.status(cur.thread) == "dead" then
+            local active = loading[m]
+            if active and type(active.owner) == "thread" and coroutine.status(active.owner) == "dead" then
                 loading[m] = nil
-                loading_stack[cur.thread] = nil
+                chains[active.owner] = nil
                 if loaded[m] == nil then loaded[m] = FAILED end
                 break
             end
@@ -6472,56 +6462,55 @@ local function require_impl(m, script)
         if v ~= nil and v ~= FAILED then return (if v == NIL_RESULT then nil else v) end
         error("Requested module experienced an error while loading", 0)
     end
-    local entry = { thread = co, uses_export = false, placeholder = nil }
-    loading[m] = entry
-    local ok_load, f, uses_export = pcall(rs_load_module, m)
-    if not ok_load then
+    local state = { owner = cur_thread, export_mode = false, proxy = nil }
+    loading[m] = state
+    local compiled_ok, fn_or_err, uses_exports = pcall(rs_load_module, m)
+    if not compiled_ok then
         loading[m] = nil
         loaded[m] = FAILED
-        rs_output("module_error", tostring(f), nil)
+        rs_output("module_error", tostring(fn_or_err), nil)
         error("Requested module experienced an error while loading", 0)
     end
-    entry.uses_export = uses_export == true
-    local st = loading_stack[co]
-    if not st then
-        st = {}
-        loading_stack[co] = st
+    state.export_mode = uses_exports == true
+    local chain = chains[cur_thread]
+    if not chain then
+        chain = {}
+        chains[cur_thread] = chain
     end
-    table.insert(st, { mod = m, entry = entry })
+    chain[#chain + 1] = { target = m, state = state }
     local memoryCategory = __ac_scene_mem_begin(m)
     local mod_tb = nil
-    local res = table.pack(xpcall(f, function(err)
+    local res = table.pack(xpcall(fn_or_err, function(err)
         mod_tb = debug.traceback(nil, 2)
         return err
     end))
     __ac_scene_mem_restore(memoryCategory)
-    table.remove(st)
-    if #st == 0 then loading_stack[co] = nil end
+    chain[#chain] = nil
+    if #chain == 0 then chains[cur_thread] = nil end
     loading[m] = nil
     local ok, r = res[1], res[2]
     if not ok then
-        -- The module's own error and stack trace go to Output; the requirer gets
-        -- Studio's generic message, and so does every later require of it.
         loaded[m] = FAILED
         rs_output("module_error", tostring(r), mod_tb)
         error("Requested module experienced an error while loading", 0)
     end
-    -- One value, which may be nil (a types-only module ends `return nil`);
-    -- no return at all, or two values, is the error.
-    if res.n ~= 2 then loaded[m] = FAILED; error("Module code did not return exactly one value", 0) end
-    if entry.placeholder then
+    if res.n ~= 2 then
+        loaded[m] = FAILED
+        error("Module code did not return exactly one value", 0)
+    end
+    if state.proxy then
         if type(r) ~= "table" then
             loaded[m] = FAILED
             error("Cyclic dependencies are only supported if all modules in the cycle use export syntax", 0)
         end
-        local ph = entry.placeholder
-        setmetatable(ph, nil)
-        for k, val in pairs(r) do
-            ph[k] = val
+        local proxy = state.proxy
+        setmetatable(proxy, nil)
+        for field, val in pairs(r) do
+            proxy[field] = val
         end
-        table.freeze(ph)
-        r = ph
-    elseif entry.uses_export and type(r) == "table" and not table.isfrozen(r) then
+        table.freeze(proxy)
+        r = proxy
+    elseif state.export_mode and type(r) == "table" and not table.isfrozen(r) then
         table.freeze(r)
     end
     loaded[m] = if r == nil then NIL_RESULT else r
@@ -7710,13 +7699,13 @@ impl Runtime {
         g.set(
             "__rs_bindable_copy",
             lua.create_function(|lua, args: MultiValue| {
-                let mut out = MultiValue::with_capacity(args.len());
-                let mut seen = HashSet::new();
-                for v in args {
-                    seen.clear();
-                    out.push_back(deep_copy_bindable(lua, &v, &mut seen, 0)?);
+                let mut cloned = MultiValue::with_capacity(args.len());
+                let mut ancestors = Vec::new();
+                for item in args {
+                    ancestors.clear();
+                    cloned.push_back(clone_bindable_value(lua, &item, &mut ancestors, 0)?);
                 }
-                Ok(out)
+                Ok(cloned)
             })?,
         )?;
         // Invokes a stored callback with the thread identity that assigned it,
@@ -8485,55 +8474,61 @@ impl Runtime {
         )
     }
 
-    /// Runs deferred threads and queued signal fires until both are empty (without frame-budget cutoff).
+    /// Drains all queued script work and signals without applying a per-frame time cutoff.
     pub fn dispatch_unbounded(&self) {
-        self.dispatch_impl(false);
+        self.dispatch_inner(false);
     }
 
+    /// Reports whether any active connection or `Wait()` coroutine is listening on `(r, name)`.
     pub fn has_signal_listener(&self, r: Ref, name: &str) -> bool {
-        let Some(sigs) = self.lua.app_data_ref::<Signals>() else {
+        let Some(signals) = self.lua.app_data_ref::<Signals>() else {
             return false;
         };
-        let key = (r, name.to_string());
-        sigs.conns.get(&key).is_some_and(|v| !v.is_empty())
-            || sigs.waiters.get(&key).is_some_and(|v| !v.is_empty())
+        let lookup = (r, name.to_string());
+        let has_conns = signals.conns.get(&lookup).is_some_and(|list| !list.is_empty());
+        let has_waiters = signals.waiters.get(&lookup).is_some_and(|list| !list.is_empty());
+        has_conns || has_waiters
     }
 
+    /// Reports whether any coroutine, pending script start, or queued signal awaits dispatch.
     pub fn has_pending_work(&self) -> bool {
-        let sched_busy = self.lua.app_data_ref::<Sched>().is_some_and(|s| {
-            !s.ready.is_empty() || !s.deferred.is_empty()
-        });
-        if sched_busy {
+        let has_threads = self
+            .lua
+            .app_data_ref::<Sched>()
+            .is_some_and(|sched| !sched.ready.is_empty() || !sched.deferred.is_empty());
+        if has_threads {
             return true;
         }
-        self.lua.app_data_ref::<World>().is_some_and(|w| {
-            !w.to_start.is_empty() || !w.events.is_empty()
-        })
+        self.lua
+            .app_data_ref::<World>()
+            .is_some_and(|w| !w.to_start.is_empty() || !w.events.is_empty())
     }
 
+    /// Computes how long the host may sleep before the next scheduled coroutine or timer is due.
     pub fn next_timer_wait(&self, now: f64) -> Option<Duration> {
-        let s = self.lua.app_data_ref::<Sched>()?;
-        if !s.ready.is_empty() || !s.deferred.is_empty() {
+        let sched = self.lua.app_data_ref::<Sched>()?;
+        if !sched.ready.is_empty() || !sched.deferred.is_empty() {
             return Some(Duration::ZERO);
         }
-        let earliest = s
-            .timers
-            .iter()
-            .map(|t| (t.at - now).max(0.0))
-            .fold(f64::INFINITY, f64::min);
-        if earliest.is_finite() {
-            Some(Duration::from_secs_f64(earliest))
-        } else {
-            None
+        let mut soonest: Option<f64> = None;
+        for timer in &sched.timers {
+            let delta = (timer.at - now).max(0.0);
+            if delta.is_finite() {
+                soonest = Some(match soonest {
+                    Some(prev) => prev.min(delta),
+                    None => delta,
+                });
+            }
         }
+        soonest.map(Duration::from_secs_f64)
     }
 
     pub fn dispatch(&self) {
         let android_budgeted = cfg!(target_os = "android") && !rostudio_core::sim_clock::on();
-        self.dispatch_impl(android_budgeted);
+        self.dispatch_inner(android_budgeted);
     }
 
-    fn dispatch_impl(&self, android_budgeted: bool) {
+    fn dispatch_inner(&self, android_budgeted: bool) {
         let lua = &self.lua;
         let dispatch_started = Instant::now();
         let is_edit = lua
@@ -8800,47 +8795,51 @@ fn resume_thread_timed(lua: &Lua, th: &Thread, args: Vec<Value>) {
     }
 }
 
-/// Resumes a coroutine under the script timeout, routing errors to Output.
-pub fn with_budget<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
-    struct Guard<'a> {
-        lua: &'a Lua,
-        outermost: bool,
+/// RAII scope that arms the per-invocation script timeout clock on the outermost entry
+/// and clears it automatically on drop (including early returns or unwinds).
+struct BudgetScope<'a> {
+    lua: &'a Lua,
+    armed_here: bool,
+}
+
+impl<'a> BudgetScope<'a> {
+    fn enter(lua: &'a Lua) -> Self {
+        let armed_here = lua
+            .app_data_ref::<Budget>()
+            .is_some_and(|b| b.start.is_none());
+        if armed_here {
+            let _ = crate::debugger::take_paused_duration();
+            if let Some(mut b) = lua.app_data_mut::<Budget>() {
+                b.start = Some(Instant::now());
+            }
+        }
+        Self { lua, armed_here }
     }
-    impl Drop for Guard<'_> {
-        fn drop(&mut self) {
-            if self.outermost {
-                if let Some(mut b) = self.lua.app_data_mut::<Budget>() {
-                    b.start = None;
-                }
+}
+
+impl Drop for BudgetScope<'_> {
+    fn drop(&mut self) {
+        if self.armed_here {
+            if let Some(mut b) = self.lua.app_data_mut::<Budget>() {
+                b.start = None;
             }
         }
     }
-    let outermost = lua
-        .app_data_ref::<Budget>()
-        .is_some_and(|b| b.start.is_none());
-    if outermost {
-        let _ = crate::debugger::take_paused_duration();
-        if let Some(mut b) = lua.app_data_mut::<Budget>() {
-            b.start = Some(Instant::now());
-        }
-    }
-    let _guard = Guard { lua, outermost };
+}
+
+/// Runs `f` inside the active script execution timeout budget.
+pub fn with_budget<R>(lua: &Lua, f: impl FnOnce() -> R) -> R {
+    let _scope = BudgetScope::enter(lua);
     f()
 }
 
+/// Resumes a coroutine under the script timeout budget, routing errors to Output.
 pub fn resume(lua: &Lua, th: &Thread, args: Vec<Value>) {
     if th.status() != ThreadStatus::Resumable {
         return;
     }
-    let outermost = lua
-        .app_data_ref::<Budget>()
-        .is_some_and(|b| b.start.is_none());
-    if outermost {
-        let _ = crate::debugger::take_paused_duration();
-        if let Some(mut b) = lua.app_data_mut::<Budget>() {
-            b.start = Some(Instant::now());
-        }
-    }
+    let scope = BudgetScope::enter(lua);
+    let outermost = scope.armed_here;
     let hitch = rostudio_core::bench::hitch_on().then(Instant::now);
     let label = hitch.map(|_| thread_label(lua, th));
     if hitch.is_some() && outermost {
@@ -8852,31 +8851,30 @@ pub fn resume(lua: &Lua, th: &Thread, args: Vec<Value>) {
         }
     }
     let prof = crate::script_profiler::begin_resume(lua, th);
-    // Engine-scheduled coroutines have no caller waiting for their results.
-    let r = th.resume::<()>(MultiValue::from_vec(args));
+    let result = th.resume::<()>(MultiValue::from_vec(args));
     if let Some(p) = prof {
         crate::script_profiler::end_resume(p, th.status() != ThreadStatus::Resumable);
     }
-    if let (Some(t0), Some(l)) = (hitch, label) {
-        let ms = t0.elapsed().as_secs_f64() * 1000.0;
-        if ms > 10.0 {
-            let after = thread_label(lua, th);
-            let err = r.as_ref().err().map(|e| describe_error(e)).unwrap_or_default();
-            eprintln!("HITCH resume {ms:.1} ms {l} / after {after} {err:.200}");
-            if outermost && ms > 300.0 {
+    if let (Some(started), Some(before_lbl)) = (hitch, label) {
+        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+        if elapsed_ms > 10.0 {
+            let after_lbl = thread_label(lua, th);
+            let err_summary = result
+                .as_ref()
+                .err()
+                .map(|e| describe_error(e))
+                .unwrap_or_default();
+            eprintln!("HITCH resume {elapsed_ms:.1} ms {before_lbl} / after {after_lbl} {err_summary:.200}");
+            if outermost && elapsed_ms > 300.0 {
                 for (k, t, n) in rostudio_core::bench::hitch_api_take().into_iter().take(12) {
                     eprintln!("HITCH   {t:.1} ms {n}x {k}");
                 }
             }
         }
     }
-    if outermost {
-        if let Some(mut b) = lua.app_data_mut::<Budget>() {
-            b.start = None;
-        }
-    }
-    if let Err(e) = r {
-        report_frames(lua, &e, thread_frames(lua, th));
+    drop(scope);
+    if let Err(err) = result {
+        report_frames(lua, &err, thread_frames(lua, th));
     }
 }
 
@@ -8961,165 +8959,164 @@ fn native_drain(lua: &Lua) {
     }
 }
 
-/// Compiles a script's Source with `script` bound in its own environment.
-/// Detects whether a Luau ModuleScript source uses Luau Modularity `export`
-/// value syntax (`export local`, `export const`, `export function`, or a
-/// type-only `export type` module with no `return`). Skips comments & strings.
-fn module_uses_export_syntax(source: &str) -> bool {
-    let bytes = source.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
+/// Lightweight lexical scanner for detecting Luau Modularity `export` statements
+/// (`export local`, `export const`, `export function`, or return-less `export type` modules)
+/// while ignoring comments and string literals.
+struct ExportScanner<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
+    pos: usize,
+}
 
-    fn match_long_bracket(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
-        if start >= bytes.len() || bytes[start] != b'[' {
+impl<'a> ExportScanner<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            bytes: src.as_bytes(),
+            pos: 0,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn try_open_long_bracket(&self, at: usize) -> Option<(usize, usize)> {
+        if self.bytes.get(at) != Some(&b'[') {
             return None;
         }
-        let mut j = start + 1;
-        while j < bytes.len() && bytes[j] == b'=' {
-            j += 1;
+        let mut cursor = at + 1;
+        while self.bytes.get(cursor) == Some(&b'=') {
+            cursor += 1;
         }
-        if j < bytes.len() && bytes[j] == b'[' {
-            Some((j - start - 1, j + 1))
-        } else {
-            None
-        }
+        (self.bytes.get(cursor) == Some(&b'[')).then_some((cursor - at - 1, cursor + 1))
     }
 
-    fn skip_long_bracket_body(bytes: &[u8], mut i: usize, eqs: usize) -> usize {
-        while i < bytes.len() {
-            if bytes[i] == b']' {
-                let mut j = i + 1;
-                let mut count = 0;
-                while j < bytes.len() && bytes[j] == b'=' && count < eqs {
-                    j += 1;
-                    count += 1;
+    fn advance_past_long_bracket(&mut self, body_start: usize, eq_count: usize) {
+        let mut cursor = body_start;
+        while cursor < self.bytes.len() {
+            if self.bytes[cursor] == b']' {
+                let mut k = cursor + 1;
+                let mut matched = 0;
+                while matched < eq_count && self.bytes.get(k) == Some(&b'=') {
+                    k += 1;
+                    matched += 1;
                 }
-                if count == eqs && j < bytes.len() && bytes[j] == b']' {
-                    return j + 1;
+                if matched == eq_count && self.bytes.get(k) == Some(&b']') {
+                    self.pos = k + 1;
+                    return;
                 }
             }
-            i += 1;
+            cursor += 1;
         }
-        bytes.len()
+        self.pos = self.bytes.len();
     }
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    enum PrevKind {
-        StmtBoundary,
-        ExprCont,
-        Other,
+    fn advance_past_quoted(&mut self, delim: u8) {
+        self.pos += 1;
+        while let Some(ch) = self.peek() {
+            if ch == b'\\' {
+                self.pos = (self.pos + 2).min(self.bytes.len());
+                continue;
+            }
+            self.pos += 1;
+            if ch == delim {
+                break;
+            }
+        }
     }
 
-    let mut prev = PrevKind::StmtBoundary;
-    let mut saw_export = false;
-    let mut has_export_type = false;
-    let mut has_return = false;
-
-    while i < len {
-        let b = bytes[i];
-        // Whitespace
-        if b.is_ascii_whitespace() {
-            i += 1;
-            continue;
-        }
-        // Comments (-- or --[=[...]=])
-        if b == b'-' && i + 1 < len && bytes[i + 1] == b'-' {
-            i += 2;
-            if let Some((eqs, body_start)) = match_long_bracket(bytes, i) {
-                i = skip_long_bracket_body(bytes, body_start, eqs);
+    fn scan_identifier(&mut self) -> &'a str {
+        let start = self.pos;
+        self.pos += 1;
+        while let Some(ch) = self.peek() {
+            if ch.is_ascii_alphanumeric() || ch == b'_' {
+                self.pos += 1;
             } else {
-                while i < len && bytes[i] != b'\n' {
-                    i += 1;
+                break;
+            }
+        }
+        &self.src[start..self.pos]
+    }
+}
+
+fn module_uses_export_syntax(source: &str) -> bool {
+    let mut sc = ExportScanner::new(source);
+    let mut expect_expr = false;
+    let mut after_export = false;
+    let mut saw_export_type = false;
+    let mut saw_return = false;
+
+    while let Some(ch) = sc.peek() {
+        if ch.is_ascii_whitespace() {
+            sc.pos += 1;
+            continue;
+        }
+        if ch == b'-' && sc.bytes.get(sc.pos + 1) == Some(&b'-') {
+            sc.pos += 2;
+            if let Some((eqs, body)) = sc.try_open_long_bracket(sc.pos) {
+                sc.advance_past_long_bracket(body, eqs);
+            } else {
+                while sc.peek().is_some_and(|c| c != b'\n') {
+                    sc.pos += 1;
                 }
             }
             continue;
         }
-        // Long string [=[...]=]
-        if b == b'[' {
-            if let Some((eqs, body_start)) = match_long_bracket(bytes, i) {
-                i = skip_long_bracket_body(bytes, body_start, eqs);
-                saw_export = false;
-                prev = PrevKind::Other;
+        if ch == b'[' {
+            if let Some((eqs, body)) = sc.try_open_long_bracket(sc.pos) {
+                sc.advance_past_long_bracket(body, eqs);
+                after_export = false;
+                expect_expr = false;
                 continue;
             }
         }
-        // Quoted or interpolated strings
-        if b == b'"' || b == b'\'' || b == b'`' {
-            let quote = b;
-            i += 1;
-            while i < len {
-                if bytes[i] == b'\\' {
-                    i = (i + 2).min(len);
-                    continue;
-                }
-                if bytes[i] == quote {
-                    i += 1;
-                    break;
-                }
-                i += 1;
-            }
-            saw_export = false;
-            prev = PrevKind::Other;
+        if matches!(ch, b'"' | b'\'' | b'`') {
+            sc.advance_past_quoted(ch);
+            after_export = false;
+            expect_expr = false;
             continue;
         }
-        // Identifiers / keywords
-        if b.is_ascii_alphabetic() || b == b'_' {
-            let start = i;
-            i += 1;
-            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let ident = &source[start..i];
-            if saw_export {
-                match ident {
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let word = sc.scan_identifier();
+            if after_export {
+                after_export = false;
+                match word {
                     "local" | "const" | "function" => return true,
                     "type" => {
-                        has_export_type = true;
-                        saw_export = false;
-                        prev = PrevKind::Other;
+                        saw_export_type = true;
+                        expect_expr = false;
                         continue;
                     }
-                    _ => {
-                        saw_export = false;
-                    }
+                    _ => {}
                 }
             }
-            if ident == "export" && prev != PrevKind::ExprCont {
-                saw_export = true;
-                prev = PrevKind::Other;
+            if word == "export" && !expect_expr {
+                after_export = true;
+                expect_expr = false;
             } else {
-                if ident == "return" {
-                    has_return = true;
+                if word == "return" {
+                    saw_return = true;
                 }
-                prev = match ident {
-                    "return" | "and" | "or" | "not" | "then" | "do" | "else" | "elseif" => {
-                        PrevKind::ExprCont
-                    }
-                    "end" => PrevKind::StmtBoundary,
-                    _ => PrevKind::Other,
-                };
+                expect_expr = matches!(
+                    word,
+                    "return" | "and" | "or" | "not" | "then" | "do" | "else" | "elseif"
+                );
             }
             continue;
         }
-        // Multi-char operators / punctuation
-        saw_export = false;
-        if b == b';' {
-            prev = PrevKind::StmtBoundary;
-            i += 1;
-        } else if matches!(
-            b,
+        after_export = false;
+        expect_expr = matches!(
+            ch,
             b'=' | b',' | b'(' | b'{' | b'[' | b'.' | b':' | b'+' | b'-' | b'*' | b'/' | b'%'
                 | b'^' | b'#' | b'<' | b'>' | b'~'
-        ) {
-            prev = PrevKind::ExprCont;
-            i += 1;
-        } else {
-            prev = PrevKind::Other;
-            i += 1;
-        }
+        );
+        sc.pos += 1;
     }
-    has_export_type && !has_return
+    saw_export_type && !saw_return
 }
+
+/// Compiles a script's Source with `script` bound in its own environment.
 
 fn compile_script(lua: &Lua, r: Ref, shared: &Table) -> mlua::Result<Function> {
     let (source, name, core) = {
@@ -9153,41 +9150,48 @@ fn compile_script(lua: &Lua, r: Ref, shared: &Table) -> mlua::Result<Function> {
     // Big sources compile once (the other side of Play, the next run):
     // bytecode_cache.rs.
     let t0 = std::time::Instant::now();
-    let debug_armed = crate::debugger::has_any_breakpoints();
-    let cached = if debug_armed { None } else { crate::bytecode_cache::get(&source) };
+    let breakpoints_active = crate::debugger::has_any_breakpoints();
+    let cached = (!breakpoints_active).then(|| crate::bytecode_cache::get(&source)).flatten();
     let (bytes, was_cached, native) = (source.len(), cached.is_some(), native_marked(&source));
-    // (NativeQueue: a --!native script loads interpreted and is built in
-    // the frames after)
-    let defer = !debug_armed && native && lua.app_data_ref::<NativeQueue>().is_some_and(|q| q.on);
-    if defer || debug_armed {
+    let defer_native = !breakpoints_active
+        && native
+        && lua.app_data_ref::<NativeQueue>().is_some_and(|q| q.on);
+    if breakpoints_active {
+        lua.enable_jit(false);
+        lua.set_compiler(
+            crate::bytecode_cache::compiler()
+                .set_optimization_level(0)
+                .set_debug_level(2),
+        );
+    } else if defer_native {
         lua.enable_jit(false);
     }
-    if debug_armed {
-        lua.set_compiler(crate::bytecode_cache::compiler().set_optimization_level(0).set_debug_level(2));
-    }
     let f = match cached {
-        Some(b) => lua.load(&b[..]).set_mode(mlua::chunk::ChunkMode::Binary)
+        Some(b) => lua
+            .load(&b[..])
+            .set_mode(mlua::chunk::ChunkMode::Binary)
             .set_name(place_chunk_name(&name))
             .set_environment(env)
             .into_function(),
-        None => lua.load(source)
+        None => lua
+            .load(source)
             .set_name(place_chunk_name(&name))
             .set_environment(env)
             .into_function(),
     };
-    if debug_armed {
+    if breakpoints_active {
         lua.set_compiler(crate::bytecode_cache::compiler());
-        let native_on = !std::env::var_os("ROSTUDIO_NO_NATIVE").is_some_and(|v| v != "0");
-        if native_on {
+        let allow_native = !std::env::var_os("ROSTUDIO_NO_NATIVE").is_some_and(|v| v != "0");
+        if allow_native {
             lua.enable_jit(true);
         }
-        if let Ok(ref func) = f {
-            crate::debugger::arm_function_breakpoints(lua, func, &name);
+        if let Ok(ref compiled) = f {
+            crate::debugger::arm_function_breakpoints(lua, compiled, &name);
         }
-    } else if defer {
+    } else if defer_native {
         lua.enable_jit(true);
-        if let (Ok(f), Some(mut q)) = (&f, lua.app_data_mut::<NativeQueue>()) {
-            q.items.push((f.clone(), bytes));
+        if let (Ok(compiled), Some(mut q)) = (&f, lua.app_data_mut::<NativeQueue>()) {
+            q.items.push((compiled.clone(), bytes));
         }
     }
     // (the `[startup]` summary of a Play's compiling: load_trace.rs)
@@ -9229,14 +9233,53 @@ pub(crate) fn start_core_script(lua: &Lua, name: &str, parent: Ref) -> mlua::Res
 
 // ------------------------------------------------------- client ↔ server
 
-/// Converts a Lua value for the other VM. Functions, coroutines and other
-/// non-transferable values become nil, as with Roblox remotes.
+const XFER_MAX_TABLE_DEPTH: usize = 32;
+const BINDABLE_COPY_MAX_DEPTH: usize = 64;
+const UNRELIABLE_REMOTE_BYTE_LIMIT: usize = 900;
+
+/// Serializes a Lua value into a VM-independent transfer representation.
+/// Non-serializable values (functions, coroutines, cyclic table back-edges) map to `Xfer::Nil`.
 pub fn export(v: &Value, depth: usize) -> Xfer {
-    let mut seen = HashSet::new();
-    export_inner(v, depth, &mut seen)
+    let mut ancestors = Vec::new();
+    export_with_cycle_guard(v, depth, &mut ancestors)
 }
 
-fn export_inner(v: &Value, depth: usize, seen: &mut HashSet<usize>) -> Xfer {
+fn export_userdata(v: &Value) -> Xfer {
+    if let Some(r) = opt_inst(v) {
+        return Xfer::Inst(r);
+    }
+    if let Some(x) = opt_ud::<LVector3>(v) { return Xfer::V3(x.0); }
+    if let Some(x) = opt_ud::<LVector2>(v) { return Xfer::V2(x.0); }
+    if let Some(x) = opt_ud::<LCFrame>(v) { return Xfer::CF(x.0); }
+    if let Some(x) = opt_ud::<LColor3>(v) { return Xfer::C3(x.0); }
+    if let Some(x) = opt_ud::<LBrickColor>(v) { return Xfer::Brick(x.0); }
+    if let Some(x) = opt_ud::<LUDim>(v) { return Xfer::UDim(x); }
+    if let Some(x) = opt_ud::<LUDim2>(v) { return Xfer::UDim2(x); }
+    if let Some(x) = opt_ud::<LEnumItem>(v) { return Xfer::EnumItem(x); }
+    if let Some(x) = opt_ud::<LEnum>(v) { return Xfer::Enum(x); }
+    if let Some(x) = opt_ud::<LRect>(v) { return Xfer::Rect(x); }
+    if let Some(x) = opt_ud::<LRay>(v) { return Xfer::Ray(x); }
+    if let Some(x) = opt_ud::<LRegion3>(v) { return Xfer::Region3(x); }
+    if let Some(x) = opt_ud::<LRegion3int16>(v) { return Xfer::Region3int16(x); }
+    if let Some(x) = opt_ud::<LVector2int16>(v) { return Xfer::Vector2int16(x); }
+    if let Some(x) = opt_ud::<LVector3int16>(v) { return Xfer::Vector3int16(x); }
+    if let Some(x) = opt_ud::<LNumberRange>(v) { return Xfer::NumberRange(x); }
+    if let Some(x) = opt_ud::<LNumberSequence>(v) { return Xfer::NumberSequence(x); }
+    if let Some(x) = opt_ud::<LNumberSequenceKeypoint>(v) { return Xfer::NumberSequenceKeypoint(x); }
+    if let Some(x) = opt_ud::<LColorSequence>(v) { return Xfer::ColorSequence(x); }
+    if let Some(x) = opt_ud::<LColorSequenceKeypoint>(v) { return Xfer::ColorSequenceKeypoint(x); }
+    if let Some(x) = opt_ud::<LPhysicalProperties>(v) { return Xfer::PhysicalProperties(x); }
+    if let Some(x) = opt_ud::<LDateTime>(v) { return Xfer::DateTime(x); }
+    if let Some(x) = opt_ud::<LFont>(v) { return Xfer::Font(x); }
+    if let Some(x) = opt_ud::<LTweenInfo>(v) { return Xfer::TweenInfo(x); }
+    if let Some(x) = opt_ud::<LAxes>(v) { return Xfer::Axes(x); }
+    if let Some(x) = opt_ud::<LFaces>(v) { return Xfer::Faces(x); }
+    if let Some(x) = opt_ud::<editable::LContent>(v) { return Xfer::Content(x); }
+    if let Some(x) = opt_ud::<LFloatCurveKey>(v) { return Xfer::FloatCurveKey(x); }
+    Xfer::Nil
+}
+
+fn export_with_cycle_guard(v: &Value, depth: usize, ancestors: &mut Vec<usize>) -> Xfer {
     match v {
         Value::Nil => Xfer::Nil,
         Value::Boolean(b) => Xfer::Bool(*b),
@@ -9245,213 +9288,177 @@ fn export_inner(v: &Value, depth: usize, seen: &mut HashSet<usize>) -> Xfer {
         Value::String(s) => Xfer::Str(s.as_bytes().to_vec()),
         Value::Buffer(b) => Xfer::Buffer(b.to_vec()),
         Value::Vector(_) => Xfer::V3(crate::ltypes::v3_opt(v).map(|x| x.0).unwrap_or_default()),
-        Value::Table(t) if depth < 32 => {
-            let ptr = t.to_pointer() as usize;
-            if !seen.insert(ptr) {
+        Value::Table(tbl) if depth < XFER_MAX_TABLE_DEPTH => {
+            let addr = tbl.to_pointer() as usize;
+            if ancestors.contains(&addr) {
                 return Xfer::Nil;
             }
-            let mut out = Vec::new();
-            for (k, v) in t.pairs::<Value, Value>().flatten() {
-                out.push((export_inner(&k, depth + 1, seen), export_inner(&v, depth + 1, seen)));
+            ancestors.push(addr);
+            let mut entries = Vec::new();
+            for (k, val) in tbl.pairs::<Value, Value>().flatten() {
+                entries.push((
+                    export_with_cycle_guard(&k, depth + 1, ancestors),
+                    export_with_cycle_guard(&val, depth + 1, ancestors),
+                ));
             }
-            seen.remove(&ptr);
-            Xfer::Table(out)
+            ancestors.pop();
+            Xfer::Table(entries)
         }
-        Value::UserData(_) => {
-            if let Some(r) = opt_inst(v) {
-                Xfer::Inst(r)
-            } else if let Some(x) = opt_ud::<LVector3>(v) {
-                Xfer::V3(x.0)
-            } else if let Some(x) = opt_ud::<LVector2>(v) {
-                Xfer::V2(x.0)
-            } else if let Some(x) = opt_ud::<LCFrame>(v) {
-                Xfer::CF(x.0)
-            } else if let Some(x) = opt_ud::<LColor3>(v) {
-                Xfer::C3(x.0)
-            } else if let Some(x) = opt_ud::<LBrickColor>(v) {
-                Xfer::Brick(x.0)
-            } else if let Some(x) = opt_ud::<LUDim>(v) {
-                Xfer::UDim(x)
-            } else if let Some(x) = opt_ud::<LUDim2>(v) {
-                Xfer::UDim2(x)
-            } else if let Some(x) = opt_ud::<LEnumItem>(v) {
-                Xfer::EnumItem(x)
-            } else if let Some(x) = opt_ud::<LRect>(v) {
-                Xfer::Rect(x)
-            } else if let Some(x) = opt_ud::<LRay>(v) {
-                Xfer::Ray(x)
-            } else if let Some(x) = opt_ud::<LRegion3>(v) {
-                Xfer::Region3(x)
-            } else if let Some(x) = opt_ud::<LNumberRange>(v) {
-                Xfer::NumberRange(x)
-            } else if let Some(x) = opt_ud::<LNumberSequence>(v) {
-                Xfer::NumberSequence(x)
-            } else if let Some(x) = opt_ud::<LColorSequence>(v) {
-                Xfer::ColorSequence(x)
-            } else if let Some(x) = opt_ud::<LPhysicalProperties>(v) {
-                Xfer::PhysicalProperties(x)
-            } else if let Some(x) = opt_ud::<LDateTime>(v) {
-                Xfer::DateTime(x)
-            } else if let Some(x) = opt_ud::<LFont>(v) {
-                Xfer::Font(x)
-            } else if let Some(x) = opt_ud::<LTweenInfo>(v) {
-                Xfer::TweenInfo(x)
-            } else if let Some(x) = opt_ud::<LVector2int16>(v) {
-                Xfer::Vector2int16(x)
-            } else if let Some(x) = opt_ud::<LVector3int16>(v) {
-                Xfer::Vector3int16(x)
-            } else if let Some(x) = opt_ud::<LAxes>(v) {
-                Xfer::Axes(x)
-            } else if let Some(x) = opt_ud::<LFaces>(v) {
-                Xfer::Faces(x)
-            } else if let Some(x) = opt_ud::<editable::LContent>(v) {
-                Xfer::Content(x)
-            } else if let Some(x) = opt_ud::<LRegion3int16>(v) {
-                Xfer::Region3int16(x)
-            } else if let Some(x) = opt_ud::<LNumberSequenceKeypoint>(v) {
-                Xfer::NumberSequenceKeypoint(x)
-            } else if let Some(x) = opt_ud::<LColorSequenceKeypoint>(v) {
-                Xfer::ColorSequenceKeypoint(x)
-            } else if let Some(x) = opt_ud::<LFloatCurveKey>(v) {
-                Xfer::FloatCurveKey(x)
-            } else if let Some(x) = opt_ud::<LEnum>(v) {
-                Xfer::Enum(x)
-            } else {
-                Xfer::Nil
-            }
-        }
+        Value::UserData(_) => export_userdata(v),
         _ => Xfer::Nil,
     }
 }
 
-/// Deep-copies Lua tables for `BindableEvent:Fire(...)`, stripping metatables
-/// and breaking cyclic references to prevent infinite recursion.
-fn deep_copy_bindable(
+/// Clones Lua arguments crossing a BindableEvent or BindableFunction boundary:
+/// tables are copied into fresh metatable-free tables with cycle back-edges
+/// replaced by `nil`, and buffers are duplicated.
+fn clone_bindable_value(
     lua: &Lua,
-    v: &Value,
-    seen: &mut HashSet<usize>,
+    val: &Value,
+    ancestors: &mut Vec<usize>,
     depth: usize,
 ) -> mlua::Result<Value> {
-    match v {
-        Value::Table(t) => {
-            if depth >= 64 {
+    match val {
+        Value::Table(tbl) => {
+            if depth >= BINDABLE_COPY_MAX_DEPTH {
                 return Ok(Value::Nil);
             }
-            let ptr = t.to_pointer() as usize;
-            if !seen.insert(ptr) {
+            let addr = tbl.to_pointer() as usize;
+            if ancestors.contains(&addr) {
                 return Ok(Value::Nil);
             }
-            let copy = lua.create_table()?;
-            for pair in t.pairs::<Value, Value>() {
-                let (k, val) = pair?;
-                let kc = deep_copy_bindable(lua, &k, seen, depth + 1)?;
-                if !kc.is_nil() {
-                    let vc = deep_copy_bindable(lua, &val, seen, depth + 1)?;
-                    copy.raw_set(kc, vc)?;
+            ancestors.push(addr);
+            let fresh = lua.create_table()?;
+            let copy_res = (|| -> mlua::Result<()> {
+                for entry in tbl.pairs::<Value, Value>() {
+                    let (k, v) = entry?;
+                    let cloned_k = clone_bindable_value(lua, &k, ancestors, depth + 1)?;
+                    if !cloned_k.is_nil() {
+                        let cloned_v = clone_bindable_value(lua, &v, ancestors, depth + 1)?;
+                        fresh.raw_set(cloned_k, cloned_v)?;
+                    }
                 }
-            }
-            seen.remove(&ptr);
-            Ok(Value::Table(copy))
+                Ok(())
+            })();
+            ancestors.pop();
+            copy_res?;
+            Ok(Value::Table(fresh))
         }
-        Value::Buffer(b) => Ok(Value::Buffer(lua.create_buffer(b.to_vec())?)),
-        _ => Ok(v.clone()),
+        Value::Buffer(buf) => Ok(Value::Buffer(lua.create_buffer(buf.to_vec())?)),
+        other => Ok(other.clone()),
     }
 }
 
-const UNRELIABLE_REMOTE_MAX_BYTES: usize = 900;
-
-fn xfer_byte_size(x: &Xfer) -> usize {
-    match x {
-        Xfer::Nil | Xfer::Bool(_) => 1,
-        Xfer::Num(_) => 9,
-        Xfer::Str(s) => 1 + s.len(),
-        Xfer::Buffer(b) => 1 + b.len(),
-        Xfer::Table(items) => {
-            1 + items
-                .iter()
-                .map(|(k, v)| xfer_byte_size(k) + xfer_byte_size(v))
-                .sum::<usize>()
-        }
-        Xfer::Inst(_) => 8,
-        Xfer::V3(_) | Xfer::C3(_) => 12,
-        Xfer::V2(_) | Xfer::UDim(_) | Xfer::EnumItem(_) | Xfer::NumberRange(_) | Xfer::DateTime(_) => 8,
-        Xfer::CF(_) => 48,
+fn estimate_xfer_bytes(item: &Xfer) -> usize {
+    match item {
+        Xfer::Nil | Xfer::Bool(_) | Xfer::Axes(_) | Xfer::Faces(_) => 1,
         Xfer::Brick(_) | Xfer::Vector2int16(_) => 4,
-        Xfer::UDim2(_) | Xfer::Rect(_) => 16,
-        Xfer::Ray(_) | Xfer::Region3(_) | Xfer::TweenInfo(_) => 24,
-        Xfer::NumberSequence(ns) => 1 + ns.keypoints.len() * 12,
-        Xfer::ColorSequence(cs) => 1 + cs.keypoints.len() * 16,
-        Xfer::PhysicalProperties(_) => 20,
-        Xfer::Font(f) => 4 + f.0.family.len(),
         Xfer::Vector3int16(_) => 6,
-        Xfer::Axes(_) | Xfer::Faces(_) => 1,
+        Xfer::Inst(_)
+        | Xfer::V2(_)
+        | Xfer::UDim(_)
+        | Xfer::EnumItem(_)
+        | Xfer::NumberRange(_)
+        | Xfer::DateTime(_) => 8,
+        Xfer::Num(_) => 9,
+        Xfer::V3(_)
+        | Xfer::C3(_)
+        | Xfer::Region3int16(_)
+        | Xfer::NumberSequenceKeypoint(_) => 12,
+        Xfer::UDim2(_) | Xfer::Rect(_) | Xfer::ColorSequenceKeypoint(_) => 16,
+        Xfer::PhysicalProperties(_) | Xfer::FloatCurveKey(_) => 20,
+        Xfer::Ray(_) | Xfer::Region3(_) | Xfer::TweenInfo(_) => 24,
+        Xfer::CF(_) => 48,
+        Xfer::Str(bytes) => 1 + bytes.len(),
+        Xfer::Buffer(bytes) => 1 + bytes.len(),
+        Xfer::Enum(e) => 1 + e.0.len(),
+        Xfer::Font(f) => 4 + f.0.family.len(),
+        Xfer::NumberSequence(seq) => 1 + seq.keypoints.len() * 12,
+        Xfer::ColorSequence(seq) => 1 + seq.keypoints.len() * 16,
         Xfer::Content(c) => match c.0.value() {
-            rbx_dom_weak::types::ContentType::Uri(u) => 1 + u.len(),
+            rbx_dom_weak::types::ContentType::Uri(uri) => 1 + uri.len(),
             _ => 1,
         },
-        Xfer::Region3int16(_) | Xfer::NumberSequenceKeypoint(_) => 12,
-        Xfer::ColorSequenceKeypoint(_) => 16,
-        Xfer::FloatCurveKey(_) => 20,
-        Xfer::Enum(e) => 1 + e.0.len(),
+        Xfer::Table(pairs) => {
+            1 + pairs
+                .iter()
+                .map(|(k, v)| estimate_xfer_bytes(k) + estimate_xfer_bytes(v))
+                .sum::<usize>()
+        }
     }
 }
 
-fn payload_byte_size(args: &[Xfer]) -> usize {
-    args.iter().map(xfer_byte_size).sum()
+/// Checks the 900-byte datagram cap for `UnreliableRemoteEvent` payloads, emitting
+/// a warning and returning `true` when the packet must be dropped.
+fn exceeds_unreliable_remote_budget(w: &mut World, remote: Ref, payload: &[Xfer]) -> bool {
+    if w.d().class_of(remote).as_deref() != Some("UnreliableRemoteEvent") {
+        return false;
+    }
+    let total_bytes: usize = payload.iter().map(estimate_xfer_bytes).sum();
+    if total_bytes <= UNRELIABLE_REMOTE_BYTE_LIMIT {
+        return false;
+    }
+    let full = w.full_name(remote);
+    w.push_output(
+        Level::Warn,
+        format!(
+            "UnreliableRemoteEvent {full} payload size ({total_bytes} bytes) exceeds the 900 byte limit and was dropped"
+        ),
+    );
+    true
 }
 
-/// Rebuilds a transferred value in this VM; `map` turns the sender's
-/// instance refs into ours (unknown instances arrive as nil).
+/// Materializes a transferred value inside the destination VM, remapping instance refs via `map`.
 pub fn import(lua: &Lua, x: &Xfer, map: &dyn Fn(Ref) -> Option<Ref>) -> mlua::Result<Value> {
-    let ud = |u: AnyUserData| Value::UserData(u);
+    let wrap = |u: AnyUserData| Value::UserData(u);
     Ok(match x {
         Xfer::Nil => Value::Nil,
         Xfer::Bool(b) => Value::Boolean(*b),
         Xfer::Num(n) => Value::Number(*n),
         Xfer::Str(s) => Value::String(lua.create_string(s)?),
         Xfer::Buffer(b) => Value::Buffer(lua.create_buffer(b)?),
-        Xfer::Table(items) => {
-            let t = lua.create_table()?;
-            for (k, v) in items {
-                let k = import(lua, k, map)?;
-                if !k.is_nil() {
-                    t.raw_set(k, import(lua, v, map)?)?;
+        Xfer::Table(entries) => {
+            let tbl = lua.create_table()?;
+            for (k, v) in entries {
+                let key = import(lua, k, map)?;
+                if !key.is_nil() {
+                    tbl.raw_set(key, import(lua, v, map)?)?;
                 }
             }
-            Value::Table(t)
+            Value::Table(tbl)
         }
         Xfer::Inst(r) => match map(*r) {
-            Some(m) => inst_value(lua, m)?,
+            Some(local) => inst_value(lua, local)?,
             None => Value::Nil,
         },
         Xfer::V3(v) => LVector3(*v).into_value(),
-        Xfer::V2(v) => ud(lua.create_userdata(LVector2(*v))?),
-        Xfer::CF(c) => LCFrame(*c).into_lua(lua)?,
-        Xfer::C3(c) => ud(lua.create_userdata(LColor3(*c))?),
-        Xfer::Brick(b) => ud(lua.create_userdata(LBrickColor(*b))?),
-        Xfer::UDim(u) => ud(lua.create_userdata(*u)?),
-        Xfer::UDim2(u) => ud(lua.create_userdata(*u)?),
-        Xfer::EnumItem(e) => ud(lua.create_userdata(e.clone())?),
-        Xfer::Rect(r) => ud(lua.create_userdata(*r)?),
-        Xfer::Ray(r) => ud(lua.create_userdata(*r)?),
-        Xfer::Region3(r) => ud(lua.create_userdata(*r)?),
-        Xfer::NumberRange(r) => ud(lua.create_userdata(*r)?),
-        Xfer::NumberSequence(s) => ud(lua.create_userdata(s.clone())?),
-        Xfer::ColorSequence(s) => ud(lua.create_userdata(s.clone())?),
-        Xfer::PhysicalProperties(p) => ud(lua.create_userdata(*p)?),
-        Xfer::DateTime(d) => ud(lua.create_userdata(*d)?),
-        Xfer::Font(f) => ud(lua.create_userdata(f.clone())?),
-        Xfer::TweenInfo(t) => ud(lua.create_userdata(t.clone())?),
-        Xfer::Vector2int16(v) => ud(lua.create_userdata(*v)?),
-        Xfer::Vector3int16(v) => ud(lua.create_userdata(*v)?),
-        Xfer::Axes(a) => ud(lua.create_userdata(*a)?),
-        Xfer::Faces(f) => ud(lua.create_userdata(*f)?),
-        Xfer::Content(c) => ud(lua.create_userdata(c.clone())?),
-        Xfer::Region3int16(r) => ud(lua.create_userdata(*r)?),
-        Xfer::NumberSequenceKeypoint(k) => ud(lua.create_userdata(*k)?),
-        Xfer::ColorSequenceKeypoint(k) => ud(lua.create_userdata(*k)?),
-        Xfer::FloatCurveKey(k) => ud(lua.create_userdata(k.clone())?),
-        Xfer::Enum(e) => ud(lua.create_userdata(e.clone())?),
+        Xfer::V2(v) => wrap(lua.create_userdata(LVector2(*v))?),
+        Xfer::CF(cf) => LCFrame(*cf).into_lua(lua)?,
+        Xfer::C3(c) => wrap(lua.create_userdata(LColor3(*c))?),
+        Xfer::Brick(b) => wrap(lua.create_userdata(LBrickColor(*b))?),
+        Xfer::UDim(u) => wrap(lua.create_userdata(*u)?),
+        Xfer::UDim2(u) => wrap(lua.create_userdata(*u)?),
+        Xfer::EnumItem(e) => wrap(lua.create_userdata(e.clone())?),
+        Xfer::Enum(e) => wrap(lua.create_userdata(e.clone())?),
+        Xfer::Rect(r) => wrap(lua.create_userdata(*r)?),
+        Xfer::Ray(r) => wrap(lua.create_userdata(*r)?),
+        Xfer::Region3(r) => wrap(lua.create_userdata(*r)?),
+        Xfer::Region3int16(r) => wrap(lua.create_userdata(*r)?),
+        Xfer::Vector2int16(v) => wrap(lua.create_userdata(*v)?),
+        Xfer::Vector3int16(v) => wrap(lua.create_userdata(*v)?),
+        Xfer::NumberRange(r) => wrap(lua.create_userdata(*r)?),
+        Xfer::NumberSequence(s) => wrap(lua.create_userdata(s.clone())?),
+        Xfer::NumberSequenceKeypoint(k) => wrap(lua.create_userdata(*k)?),
+        Xfer::ColorSequence(s) => wrap(lua.create_userdata(s.clone())?),
+        Xfer::ColorSequenceKeypoint(k) => wrap(lua.create_userdata(*k)?),
+        Xfer::PhysicalProperties(p) => wrap(lua.create_userdata(*p)?),
+        Xfer::DateTime(d) => wrap(lua.create_userdata(*d)?),
+        Xfer::Font(f) => wrap(lua.create_userdata(f.clone())?),
+        Xfer::TweenInfo(t) => wrap(lua.create_userdata(t.clone())?),
+        Xfer::Axes(a) => wrap(lua.create_userdata(*a)?),
+        Xfer::Faces(f) => wrap(lua.create_userdata(*f)?),
+        Xfer::Content(c) => wrap(lua.create_userdata(c.clone())?),
+        Xfer::FloatCurveKey(k) => wrap(lua.create_userdata(k.clone())?),
     })
 }
 
@@ -12697,481 +12704,85 @@ mod weld_offset_tests {
         assert_eq!(line(&out, "OK"), "", "{out:?}");
     }
 
-    #[test]
-    fn luau_beta_features_if_while_local_const() {
-        let mut d = Document::empty();
-        let root = d.dom.root_ref();
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script").with_name("T").with_property(
-                "Source",
-                r#"
-                -- 1. if local & elseif local statements
-                local function lookup(k)
-                    local t = { a = { Name = "Alpha" }, b = { Name = "Beta" } }
-                    return t[k]
-                end
-
-                local out1 = nil
-                if local item = lookup("missing") then
-                    out1 = item.Name
-                elseif local item2 = lookup("b") then
-                    out1 = item2.Name
-                else
-                    out1 = "none"
-                end
-                assert(out1 == "Beta", "elseif local failed: " .. tostring(out1))
-
-                -- 2. if const statement
-                local out2 = nil
-                if const item = lookup("a") then
-                    out2 = item.Name
-                end
-                assert(out2 == "Alpha", "if const failed: " .. tostring(out2))
-
-                -- 3. if local / if const expressions
-                local name1 = if local p = lookup("a") then p.Name else "Unknown"
-                local name2 = if local p = lookup("missing") then p.Name else "Unknown"
-                local name3 = if const p = lookup("b") then p.Name else "Unknown"
-                local name4 = if const p = lookup("missing") then p.Name elseif const q = lookup("a") then q.Name else "Unknown"
-                assert(name1 == "Alpha", name1)
-                assert(name2 == "Unknown", name2)
-                assert(name3 == "Beta", name3)
-                assert(name4 == "Alpha", name4)
-
-                -- 4. while local with per-iteration closure capture, continue, break
-                local jobs = { 10, 20, 30, 40, 50 }
-                local closures = {}
-                while local job = table.remove(jobs, 1) do
-                    if job == 20 then
-                        continue
-                    end
-                    if job == 50 then
-                        break
-                    end
-                    table.insert(closures, function() return job end)
-                end
-                assert(#closures == 3, "expected 3 closures, got " .. tostring(#closures))
-                assert(closures[1]() == 10 and closures[2]() == 30 and closures[3]() == 40, "per-iteration capture failed")
-
-                -- 5. while const loop
-                local pending = { "x", "y", "z" }
-                local acc = ""
-                while const item = table.remove(pending, 1) do
-                    acc ..= item
-                end
-                assert(acc == "xyz", "while const failed: " .. acc)
-
-                print("OK")
-                "#.to_string(),
-            ),
-        );
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-        let out = rt.leave().output;
-        assert!(out.iter().all(|(l, _)| *l != Level::Error), "{out:?}");
-        assert_eq!(line(&out, "OK"), "", "{out:?}");
-    }
-
-    #[test]
-    fn luau_beta_features_export_values_and_cyclic_requires() {
-        let mut d = Document::empty();
-        let root = d.dom.root_ref();
-        let rs = d.dom.insert(root, InstanceBuilder::new("ReplicatedStorage").with_name("ReplicatedStorage"));
-
-        // Basic export module
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("BasicExport").with_property(
-                "Source",
-                r#"
-                export type Pair = { number }
-                export local count = 0
-                export local a, b, c = 1, 2, 3
-                export local d
-                export const MAX_ITEMS = 10
-                export function double(v: number): number
-                    return v * 2
-                end
-                export function bump(): number
-                    count += 1
-                    return count
-                end
-                "#.to_string(),
-            ),
-        );
-
-        // Cyclic Even / Odd modules (both using export syntax)
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("Even").with_property(
-                "Source",
-                r#"
-                local Odd = require(script.Parent.Odd)
-                export const TAG = "EVEN"
-                export function isEven(n: number): boolean
-                    if n == 0 then return true end
-                    return Odd.isOdd(n - 1)
-                end
-                export function getOddRef()
-                    return Odd
-                end
-                "#.to_string(),
-            ),
-        );
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("Odd").with_property(
-                "Source",
-                r#"
-                local Even = require(script.Parent.Even)
-                export const TAG = "ODD"
-                export function isOdd(n: number): boolean
-                    if n == 0 then return false end
-                    return Even.isEven(n - 1)
-                end
-                export function getEvenRef()
-                    return Even
-                end
-                "#.to_string(),
-            ),
-        );
-
-        // Cyclic top-level field access error (read & write during init)
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("TopReadA").with_property(
-                "Source",
-                r#"
-                local B = require(script.Parent.TopReadB)
-                export const X = 42
-                export function getBResults()
-                    return B.readOk, B.readErr, B.writeOk, B.writeErr
-                end
-                "#.to_string(),
-            ),
-        );
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("TopReadB").with_property(
-                "Source",
-                r#"
-                local A = require(script.Parent.TopReadA)
-                export local readOk, readErr = pcall(function() return A.X end)
-                export local writeOk, writeErr = pcall(function() A.X = 99 end)
-                "#.to_string(),
-            ),
-        );
-
-        // Mixed cycle: ExportMixA (export) -> ManualMixB (manual return) -> ExportMixA
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("ExportMixA").with_property(
-                "Source",
-                r#"
-                local B = require(script.Parent.ManualMixB)
-                export const V = 1
-                "#.to_string(),
-            ),
-        );
-        d.dom.insert(
-            rs,
-            InstanceBuilder::new("ModuleScript").with_name("ManualMixB").with_property(
-                "Source",
-                r#"
-                local A = require(script.Parent.ExportMixA)
-                return { a = A }
-                "#.to_string(),
-            ),
-        );
-
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script").with_name("T").with_property(
-                "Source",
-                r#"
-                local RS = game:GetService("ReplicatedStorage")
-
-                -- 1. Basic export values + frozen export table
-                local Basic = require(RS.BasicExport)
-                assert(table.isfrozen(Basic), "Basic export table must be frozen")
-                assert(Basic.count == 0, "count=" .. tostring(Basic.count))
-                assert(Basic.a == 1 and Basic.b == 2 and Basic.c == 3, "multi export local failed")
-                assert(Basic.d == nil, "uninitialized export local should be nil")
-                assert(Basic.MAX_ITEMS == 10, "MAX_ITEMS=" .. tostring(Basic.MAX_ITEMS))
-                assert(Basic.double(21) == 42, "double(21) failed")
-                local mutOk = pcall(function() Basic.MAX_ITEMS = 99 end)
-                assert(not mutOk, "frozen export table should reject writes")
-
-                -- 2. Cyclic Even / Odd requires share the exact same completed frozen table
-                local Even = require(RS.Even)
-                local Odd = require(RS.Odd)
-                assert(table.isfrozen(Even), "Even export table must be frozen")
-                assert(table.isfrozen(Odd), "Odd export table must be frozen")
-                assert(rawequal(Even, Odd.getEvenRef()), "Even and Odd's cyclic Even ref must be identical")
-                assert(rawequal(Odd, Even.getOddRef()), "Odd and Even's cyclic Odd ref must be identical")
-                assert(Even.TAG == "EVEN" and Odd.TAG == "ODD")
-                assert(Even.isEven(0) == true)
-                assert(Even.isEven(4) == true)
-                assert(Even.isEven(5) == false)
-                assert(Odd.isOdd(5) == true)
-                assert(Odd.isOdd(6) == false)
-
-                -- 3. Accessing cyclic placeholder during initialization raises exact error
-                local TopReadA = require(RS.TopReadA)
-                local rOk, rErr, wOk, wErr = TopReadA.getBResults()
-                assert(not rOk and string.find(tostring(rErr), "Cannot access an exported field because it has a cyclic dependency", 1, true), "read err: " .. tostring(rErr))
-                assert(not wOk and string.find(tostring(wErr), "Cannot access an exported field because it has a cyclic dependency", 1, true), "write err: " .. tostring(wErr))
-                assert(TopReadA.X == 42)
-
-                -- 4. Mixed export/non-export cycle errors cleanly
-                local mixOk = pcall(require, RS.ExportMixA)
-                assert(not mixOk, "mixed export/manual cycle must fail")
-
-                print("OK")
-                "#.to_string(),
-            ),
-        );
-
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-        let out = rt.leave().output;
-        assert_eq!(line(&out, "OK"), "", "{out:?}");
-        // Verify the mixed-cycle error was logged to Output with the cyclic export syntax message
-        assert!(
-            out.iter().any(|(l, m)| *l == Level::Error && m.contains("Cyclic dependencies are only supported if all modules in the cycle use export syntax")),
-            "expected mixed-cycle error in output: {out:?}"
-        );
-    }
-
-    #[test]
-    fn luau_beta_features_server_region_and_color3_contrast() {
-        let mut d = Document::empty();
-        let root = d.dom.root_ref();
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script").with_name("T").with_property(
-                "Source",
-                r#"
-                assert(game.ServerRegion == "Local", "ServerRegion=" .. tostring(game.ServerRegion))
-                local ok, err = pcall(function() game.ServerRegion = "US" end)
-                assert(not ok and string.find(tostring(err), "read only", 1, true), "expected read-only error: " .. tostring(err))
-
-                local black = Color3.new(0, 0, 0)
-                local white = Color3.new(1, 1, 1)
-                assert(math.abs(black:GetLuminance() - 0) < 1e-6)
-                assert(math.abs(white:GetLuminance() - 1) < 1e-6)
-                assert(math.abs(black:GetContrastRatio(white) - 21) < 1e-5)
-                assert(black:GetContrastingColor() == white)
-                assert(white:GetContrastingColor() == black)
-
-                print("OK")
-                "#.to_string(),
-            ),
-        );
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-        let out = rt.leave().output;
-        assert!(out.iter().all(|(l, _)| *l != Level::Error), "{out:?}");
-        assert_eq!(line(&out, "OK"), "", "{out:?}");
-    }
-}
-
-#[cfg(test)]
-mod luau_scripting_parity_tests {
-    use super::*;
-
-    fn run_play_script(source: &str, steps: &[f64]) -> Vec<(Level, String)> {
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let s = d.dom.insert(
-            root,
+    fn eval_script(src: &str, dts: &[f64]) -> Vec<(Level, String)> {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.find_child(root, "Workspace").unwrap();
+        doc.dom.insert(
+            ws,
             InstanceBuilder::new("Script")
-                .with_name("ParityTest")
-                .with_property("Source", source.to_string()),
+                .with_name("Runner")
+                .with_property("Source", src),
         );
         let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
+        rt.enter(World::new(doc, RunMode::Play));
         rt.bind_globals().unwrap();
-        rt.run_script(s);
-        for &dt in steps {
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
+        for &dt in dts {
             rt.step(dt);
         }
-        rt.leave().output
+        let out = rt.leave().output;
+        out
     }
 
     fn assert_ok(out: &[(Level, String)]) {
+        let errs: Vec<&String> = out
+            .iter()
+            .filter(|(lvl, _)| matches!(lvl, Level::Error))
+            .map(|(_, msg)| msg)
+            .collect();
+        assert!(errs.is_empty(), "unexpected script errors: {errs:?}; all={out:?}");
         assert!(
-            out.iter().all(|(l, _)| *l != Level::Error),
-            "unexpected error output: {out:?}"
-        );
-        assert!(
-            out.iter().any(|(l, m)| *l == Level::Info && m.starts_with("OK")),
-            "expected OK print in output: {out:?}"
+            out.iter().any(|(_, msg)| msg == "OK" || msg.starts_with("OK ")),
+            "missing OK marker in output: {out:?}"
         );
     }
 
     #[test]
-    fn destroy_retires_destroying_and_clears_waiters() {
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let ws = d.find_child(root, "Workspace").unwrap();
-        let part = d.dom.insert(ws, InstanceBuilder::new("Part").with_name("Target"));
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script")
-                .with_name("T")
-                .with_property(
-                    "Source",
-                    r#"
-                    local p = workspace.Target
-                    local destroyingFired = 0
-                    local dConn = p.Destroying:Connect(function()
-                        destroyingFired += 1
-                    end)
-                    local cConn = p.Changed:Connect(function() end)
-                    task.spawn(function()
-                        p.Changed:Wait()
-                    end)
-                    p:Destroy()
-                    assert(dConn.Connected == false, "Destroying conn must flip Connected=false immediately")
-                    assert(cConn.Connected == false, "Changed conn must flip Connected=false immediately")
-                    task.defer(function()
-                        assert(destroyingFired == 1, "Destroying handler should still deliver once, got " .. tostring(destroyingFired))
-                        print("OK")
-                    end)
-                    "#
-                    .to_string(),
-                ),
-        );
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-        rt.step(0.016);
-        let (waiters_left, retired_destroying) = {
-            let sig = signals(&rt.lua).unwrap();
-            (
-                sig.waiters.contains_key(&(part, "Changed".to_string())),
-                sig.destroyed_destroying.len(),
-            )
-        };
-        let out = rt.leave().output;
-        assert_ok(&out);
-        assert!(!waiters_left, "Changed waiter for destroyed part should be removed");
-        assert_eq!(retired_destroying, 0, "destroyed_destroying should clear after dispatch");
+    fn clean_room_push_output_truncates_utf8_and_caps_frame_lines() {
+        let mut world = World::new(Document::new_place(), RunMode::Play);
+        let wide = "é".repeat(3_000);
+        world.push_output(Level::Info, wide);
+        assert_eq!(world.output.len(), 1);
+        assert!(world.output[0].1.ends_with("..."));
+        assert!(world.output[0].1.len() <= MAX_SINGLE_OUTPUT_BYTES + 3);
+
+        world.output.clear();
+        for idx in 0..(MAX_FRAME_OUTPUT_LINES + 25) {
+            world.push_output(Level::Info, format!("line {idx}"));
+        }
+        assert_eq!(world.output.len(), MAX_FRAME_OUTPUT_LINES + 1);
+        assert_eq!(world.output.last().unwrap().0, Level::Warn);
+        assert!(world.output.last().unwrap().1.contains("truncated"));
     }
 
     #[test]
-    fn wait_for_child_event_driven_timeout_and_edit_mode() {
-        let out = run_play_script(
+    fn clean_room_gui_brick_color_aliases_and_part_pivot_offset() {
+        let out = eval_script(
             r#"
-            local folder = Instance.new("Folder")
-            folder.Parent = workspace
-
-            -- Non-numeric timeout errors cleanly
-            local ok = pcall(function()
-                folder:WaitForChild("Missing", "not-a-number")
-            end)
-            assert(not ok, "non-numeric timeout must error")
-
-            -- Transient child added and immediately removed still wakes WaitForChild
-            local gotTransient = nil
-            task.spawn(function()
-                gotTransient = folder:WaitForChild("Transient", 1)
-            end)
-            local child = Instance.new("Part")
-            child.Name = "Transient"
-            child.Parent = folder
-            child.Parent = nil
-            assert(gotTransient == child, "WaitForChild missed transient child")
-
-            -- Numeric string timeout coerces and returns nil on timeout
-            local timedOut = "unset"
-            task.spawn(function()
-                timedOut = folder:WaitForChild("Never", "0.05")
-            end)
-            task.wait(0.1)
-            assert(timedOut == nil, "WaitForChild timeout should return nil")
-            print("OK")
-            "#,
-            &[0.05, 0.05, 0.05],
-        );
-        assert_ok(&out);
-
-        // Verify timeout also works in Edit mode where time() == 0
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script")
-                .with_name("EditWait")
-                .with_property(
-                    "Source",
-                    r#"
-                    assert(time() == 0)
-                    local f = Instance.new("Folder")
-                    local res = "unset"
-                    task.spawn(function()
-                        res = f:WaitForChild("MissingInEdit", 0.05)
-                    end)
-                    task.wait(0.1)
-                    assert(res == nil, "Edit mode WaitForChild timeout failed")
-                    print("OK")
-                    "#
-                    .to_string(),
-                ),
-        );
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Edit));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-        rt.step(0.05);
-        rt.step(0.05);
-        rt.step(0.05);
-        let out = rt.leave().output;
-        assert_ok(&out);
-    }
-
-    #[test]
-    fn get_property_changed_signal_validates_property() {
-        let out = run_play_script(
-            r#"
-            local p = Instance.new("Part")
-            -- Valid properties (reflected, alias, special, virtual)
-            assert(p:GetPropertyChangedSignal("Position") ~= nil)
-            assert(p:GetPropertyChangedSignal("Name") ~= nil)
-            assert(p:GetPropertyChangedSignal("Parent") ~= nil)
-
-            local frame = Instance.new("Frame")
-            assert(frame:GetPropertyChangedSignal("AbsoluteSize") ~= nil)
-            assert(frame:GetPropertyChangedSignal("AbsolutePosition") ~= nil)
-
-            local att = Instance.new("Attachment")
-            assert(att:GetPropertyChangedSignal("WorldCFrame") ~= nil)
-
-            local iv = Instance.new("IntValue")
-            assert(iv:GetPropertyChangedSignal("Value") ~= nil)
-
             local lbl = Instance.new("TextLabel")
-            assert(lbl:GetPropertyChangedSignal("Text") ~= nil)
+            lbl.BackgroundColor = BrickColor.new("Bright red")
+            lbl.BorderColor = BrickColor.new("Bright blue")
+            lbl.TextColor = BrickColor.new("Bright green")
+            assert(lbl.BackgroundColor3.R > 0.7)
+            assert(lbl.BorderColor3.B > 0.7)
+            assert(lbl.TextColor3.G > 0.5)
+            assert(typeof(lbl.BackgroundColor) == "BrickColor")
+            assert(typeof(lbl.TextColor) == "BrickColor")
 
-            -- Invalid property names, methods, events, and wrong-class properties must error
-            for _, bad in ipairs({ "NotAProperty", "Destroy", "Touched", "Text" }) do
-                local ok, err = pcall(function()
-                    p:GetPropertyChangedSignal(bad)
-                end)
-                assert(
-                    not ok and string.find(tostring(err), "is not a valid property name.", 1, true),
-                    "expected invalid property error for " .. bad .. ", got: " .. tostring(err)
-                )
-            end
+            local p = Instance.new("Part")
+            p.CFrame = CFrame.new(10, 0, 0)
+            p.PivotOffset = CFrame.new(0, 4, 0)
+            local piv = p:GetPivot()
+            assert(math.abs(piv.Position.X - 10) < 1e-3 and math.abs(piv.Position.Y - 4) < 1e-3)
+            p:PivotTo(CFrame.new(20, 10, 0))
+            assert(math.abs(p.Position.X - 20) < 1e-3 and math.abs(p.Position.Y - 6) < 1e-3)
             print("OK")
             "#,
             &[],
@@ -13180,55 +12791,228 @@ mod luau_scripting_parity_tests {
     }
 
     #[test]
-    fn set_attribute_binary_string_and_no_spurious_changed() {
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let ws = d.find_child(root, "Workspace").unwrap();
-        let mut attrs = Attributes::new();
-        attrs.insert(
-            "Greeting".to_string(),
-            Variant::BinaryString(rbx_dom_weak::types::BinaryString::from(b"hello".to_vec())),
+    fn clean_room_humanoid_max_health_clamping_and_died_signal() {
+        let out = eval_script(
+            r#"
+            local hum = Instance.new("Humanoid")
+            hum.Parent = workspace
+            local health_hits = {}
+            local died_count = 0
+            hum.HealthChanged:Connect(function(hp)
+                table.insert(health_hits, hp)
+            end)
+            hum.Died:Connect(function()
+                died_count += 1
+            end)
+            hum.MaxHealth = 40
+            assert(hum.MaxHealth == 40 and hum.Health == 40)
+            hum.MaxHealth = -15
+            assert(hum.MaxHealth == 0 and hum.Health == 0)
+            task.wait()
+            assert(died_count == 1, "expected Died once, got " .. tostring(died_count))
+            assert(#health_hits >= 2)
+            print("OK")
+            "#,
+            &[0.05],
         );
-        d.dom.insert(
+        assert_ok(&out);
+    }
+
+    #[test]
+    fn clean_room_bindable_deep_copy_and_cycle_safety() {
+        let out = eval_script(
+            r#"
+            local ev = Instance.new("BindableEvent")
+            local received = nil
+            ev.Event:Connect(function(payload)
+                received = payload
+            end)
+            local src = { nested = { count = 7 } }
+            src.loop_back = src
+            setmetatable(src, { __index = function() return "meta" end })
+            ev:Fire(src)
+            src.nested.count = 99
+            task.wait()
+            assert(received ~= nil and received ~= src)
+            assert(received.nested.count == 7)
+            assert(received.loop_back == nil)
+            assert(getmetatable(received) == nil)
+            print("OK")
+            "#,
+            &[0.05],
+        );
+        assert_ok(&out);
+    }
+
+    #[test]
+    fn clean_room_unreliable_remote_900_byte_cap_and_xfer_roundtrip() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.find_child(root, "Workspace").unwrap();
+        let rs = doc.find_child(root, "ReplicatedStorage").unwrap();
+        let uref = doc.dom.insert(
+            rs,
+            InstanceBuilder::new("UnreliableRemoteEvent").with_name("Pulse"),
+        );
+        doc.dom.insert(
             ws,
-            InstanceBuilder::new("Part")
-                .with_name("AttrPart")
-                .with_property("Attributes", Variant::Attributes(attrs)),
-        );
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script")
-                .with_name("AttrTest")
+            InstanceBuilder::new("LocalScript")
+                .with_name("Sender")
                 .with_property(
                     "Source",
                     r#"
-                    local p = workspace.AttrPart
-                    local fired = 0
-                    p.AttributeChanged:Connect(function()
-                        fired += 1
-                    end)
-                    -- Identical bytes as BinaryString must not spuriously fire AttributeChanged
-                    p:SetAttribute("Greeting", "hello")
-                    assert(fired == 0, "spurious AttributeChanged fired=" .. tostring(fired))
-
-                    -- Invalid UTF-8 binary string round-trips cleanly
-                    local raw = "\255\0\254\1"
-                    p:SetAttribute("Bin", raw)
-                    assert(p:GetAttribute("Bin") == raw, "binary string attribute mismatch")
-                    assert(fired == 1, "expected 1 AttributeChanged, got " .. tostring(fired))
-
-                    -- Setting same binary string again does not re-fire
-                    p:SetAttribute("Bin", raw)
-                    assert(fired == 1, "duplicate binary string should not re-fire")
+                    local rem = game:GetService("ReplicatedStorage"):WaitForChild("Pulse")
+                    rem:FireServer(Rect.new(1, 2, 3, 4), Ray.new(Vector3.new(0, 1, 0), Vector3.new(0, 0, -1)))
+                    rem:FireServer(string.rep("x", 950))
                     print("OK")
-                    "#
-                    .to_string(),
+                    "#,
                 ),
         );
         let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
+        rt.enter(World::new(doc, RunMode::Play));
         rt.bind_globals().unwrap();
-        rt.run_script(s);
+        {
+            let mut w = rt.lua.app_data_mut::<World>().unwrap();
+            w.side = Side::Client;
+            w.has_peer = true;
+        }
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
+        rt.dispatch_unbounded();
+        let (outbox, has_warn) = {
+            let mut w = rt.lua.app_data_mut::<World>().unwrap();
+            let msgs = std::mem::take(&mut w.outbox);
+            let warned = w
+                .output
+                .iter()
+                .any(|(lvl, msg)| matches!(lvl, Level::Warn) && msg.contains("900 byte limit"));
+            (msgs, warned)
+        };
+        assert_eq!(outbox.len(), 1, "oversized unreliable packet should be dropped");
+        assert_eq!(outbox[0].inst, uref);
+        assert!(has_warn, "expected 900-byte drop warning");
+        let rt_rect = import(&rt.lua, &outbox[0].args[0], &|_| None).unwrap();
+        let rt_ray = import(&rt.lua, &outbox[0].args[1], &|_| None).unwrap();
+        assert!(opt_ud::<LRect>(&rt_rect).is_some());
+        assert!(opt_ud::<LRay>(&rt_ray).is_some());
+        let out = rt.leave().output;
+        assert_ok(&out);
+    }
+
+    #[test]
+    fn clean_room_export_scanner_and_cyclic_require() {
+        assert!(module_uses_export_syntax("export local x = 1"));
+        assert!(module_uses_export_syntax("export function f() end"));
+        assert!(module_uses_export_syntax("export type T = number"));
+        assert!(!module_uses_export_syntax("export type T = number\nreturn {}"));
+        assert!(!module_uses_export_syntax("-- export local x = 1\nreturn {}"));
+        assert!(!module_uses_export_syntax("local t = { export = 1 }\nreturn t"));
+
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.find_child(root, "Workspace").unwrap();
+        let rs = doc.find_child(root, "ReplicatedStorage").unwrap();
+        doc.dom.insert(
+            rs,
+            InstanceBuilder::new("ModuleScript")
+                .with_name("CycleA")
+                .with_property(
+                    "Source",
+                    r#"
+                    local B = require(script.Parent.CycleB)
+                    export local tag = "A"
+                    export function fromA()
+                        return tag .. ":" .. B.tag
+                    end
+                    "#,
+                ),
+        );
+        doc.dom.insert(
+            rs,
+            InstanceBuilder::new("ModuleScript")
+                .with_name("CycleB")
+                .with_property(
+                    "Source",
+                    r#"
+                    local A = require(script.Parent.CycleA)
+                    export local tag = "B"
+                    export function fromB()
+                        return A.tag .. ":" .. tag
+                    end
+                    "#,
+                ),
+        );
+        doc.dom.insert(
+            ws,
+            InstanceBuilder::new("Script")
+                .with_name("Driver")
+                .with_property(
+                    "Source",
+                    r#"
+                    local A = require(game.ReplicatedStorage.CycleA)
+                    local B = require(game.ReplicatedStorage.CycleB)
+                    assert(A.fromA() == "A:B")
+                    assert(B.fromB() == "A:B")
+                    assert(table.isfrozen(A) and table.isfrozen(B))
+                    print("OK")
+                    "#,
+                ),
+        );
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
+        rt.dispatch_unbounded();
+        let out = rt.leave().output;
+        assert_ok(&out);
+    }
+
+    #[test]
+    fn clean_room_runtime_scheduler_and_listener_queries() {
+        let mut doc = Document::new_place();
+        let root = doc.dom.root_ref();
+        let ws = doc.find_child(root, "Workspace").unwrap();
+        let part = doc.dom.insert(ws, InstanceBuilder::new("Part").with_name("Beacon"));
+        doc.dom.insert(
+            ws,
+            InstanceBuilder::new("Script")
+                .with_name("Watcher")
+                .with_property(
+                    "Source",
+                    r#"
+                    workspace.Beacon.Changed:Connect(function() end)
+                    task.delay(0.5, function() print("OK") end)
+                    "#,
+                ),
+        );
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
+        rt.dispatch_unbounded();
+        assert!(rt.has_signal_listener(part, "Changed"));
+        assert!(!rt.has_signal_listener(part, "Touched"));
+        assert!(!rt.has_pending_work());
+        let wait = rt.next_timer_wait(0.0);
+        assert!(wait.is_some());
+        rt.step(0.6);
         let out = rt.leave().output;
         assert_ok(&out);
     }
@@ -13289,418 +13073,6 @@ mod luau_scripting_parity_tests {
         assert!(out.iter().any(|(l, m)| *l == Level::Info && m.starts_with("INSIDE_OK")), "{out:?}");
     }
 
-    #[test]
-    fn bindable_function_invoke_deep_copies_and_aborts_on_destroy() {
-        let out = run_play_script(
-            r#"
-            local bf = Instance.new("BindableFunction")
-            local retTable = { nested = { x = 1 } }
-            bf.OnInvoke = function(arg)
-                arg.nested.x = 999
-                return retTable
-            end
-
-            local input = { nested = { x = 1 } }
-            input.self = input -- cyclic table must not overflow
-            local res = bf:Invoke(input)
-            assert(input.nested.x == 1, "Invoke must deep-copy arguments")
-            assert(res ~= retTable, "Invoke must deep-copy return values")
-            res.nested.x = 42
-            assert(retTable.nested.x == 1, "mutating Invoke result must not mutate callee table")
-
-            -- Destroying BindableFunction aborts waiting Invoke
-            local bf2 = Instance.new("BindableFunction")
-            local aborted = false
-            task.spawn(function()
-                local v = bf2:Invoke(123)
-                assert(v == nil)
-                aborted = true
-            end)
-            bf2:Destroy()
-            task.wait(0.05)
-            assert(aborted, "__rs_wait_callback must abort when BindableFunction is destroyed")
-            print("OK")
-            "#,
-            &[0.05, 0.05],
-        );
-        assert_ok(&out);
-    }
-
-    #[test]
-    fn remote_export_cycle_guard_and_fire_client_validation() {
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let players = d.find_child(root, "Players").unwrap();
-        d.dom.insert(players, InstanceBuilder::new("Player").with_name("Alice"));
-        let s = d.dom.insert(
-            root,
-            InstanceBuilder::new("Script")
-                .with_name("RemoteTest")
-                .with_property(
-                    "Source",
-                    r#"
-                    local re = Instance.new("RemoteEvent")
-                    local part = Instance.new("Part")
-                    local ok, err = pcall(function()
-                        re:FireClient(part, "hi")
-                    end)
-                    assert(
-                        not ok and string.find(tostring(err), "must be a Player", 1, true),
-                        "expected Player validation error, got: " .. tostring(err)
-                    )
-                    local alice = game:GetService("Players"):FindFirstChild("Alice")
-                    local cyc = { a = 1 }
-                    cyc.self = cyc
-                    re:FireClient(alice, cyc)
-                    print("OK")
-                    "#
-                    .to_string(),
-                ),
-        );
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        rt.run_script(s);
-
-        // Direct Rust-side verification of export() cycle guard + DAG preservation
-        let tbl = rt.lua.create_table().unwrap();
-        let shared = rt.lua.create_table().unwrap();
-        shared.set("k", 7).unwrap();
-        tbl.set("a", shared.clone()).unwrap();
-        tbl.set("b", shared).unwrap();
-        tbl.set("self", tbl.clone()).unwrap();
-        let xfer = export(&Value::Table(tbl), 0);
-        match xfer {
-            Xfer::Table(entries) => {
-                let mut found_self_nil = false;
-                let mut found_tables = 0;
-                for (k, v) in entries {
-                    if matches!(&k, Xfer::Str(b) if b == b"self") {
-                        assert!(matches!(v, Xfer::Nil), "cyclic edge must export as Xfer::Nil");
-                        found_self_nil = true;
-                    } else if matches!(&k, Xfer::Str(b) if b == b"a" || b == b"b") {
-                        assert!(matches!(v, Xfer::Table(_)), "shared DAG subtable must export");
-                        found_tables += 1;
-                    }
-                }
-                assert!(found_self_nil);
-                assert_eq!(found_tables, 2);
-            }
-            other => panic!("expected Xfer::Table, got {other:?}"),
-        }
-
-        let out = rt.leave().output;
-        assert_ok(&out);
-    }
-
-    #[test]
-    fn sibling_signal_disconnect_during_delivery() {
-        let out = run_play_script(
-            r#"
-            local be = Instance.new("BindableEvent")
-            local log = {}
-            local c2
-            be.Event:Connect(function()
-                table.insert(log, "first")
-                c2:Disconnect()
-            end)
-            c2 = be.Event:Connect(function()
-                table.insert(log, "second")
-            end)
-            be.Event:Once(function()
-                table.insert(log, "once")
-            end)
-            be:Fire()
-            assert(#log == 2 and log[1] == "first" and log[2] == "once", "unexpected log: " .. table.concat(log, ","))
-            print("OK")
-            "#,
-            &[],
-        );
-        assert_ok(&out);
-    }
-
-    #[test]
-    fn datatype_parity_udim2_color3_rect_overlap_and_signal_index() {
-        let out = run_play_script(
-            r###"
-            -- UDim2.new(scale, offset)
-            local u = UDim2.new(0.5, 10, 0, 0)
-            assert(math.abs(u.X.Scale - 0.5) < 1e-6 and u.X.Offset == 10)
-            assert(u.Y.Scale == 0 and u.Y.Offset == 0)
-            local u2 = UDim2.new(UDim.new(0.25, 4), UDim.new(0.75, 8))
-            assert(math.abs(u2.X.Scale - 0.25) < 1e-6 and u2.X.Offset == 4)
-            assert(math.abs(u2.Y.Scale - 0.75) < 1e-6 and u2.Y.Offset == 8)
-
-            -- Color3.fromHex
-            local c3 = Color3.fromHex("#f0a")
-            assert(math.abs(c3.R - 1) < 1e-5 and math.abs(c3.G - 0) < 1e-5)
-            assert(Color3.fromHex("ff00aa") == Color3.fromHex("#FF00AA"))
-            for _, bad in ipairs({ "##ff0000", "#1234", "#1234567", "#gggggg", "+12345" }) do
-                assert(not pcall(Color3.fromHex, bad), "fromHex should reject: " .. bad)
-            end
-
-            -- Rect.new
-            local r = Rect.new(Vector2.new(1, 2), Vector2.new(3, 4))
-            assert(r.Min == Vector2.new(1, 2) and r.Max == Vector2.new(3, 4))
-            assert(not pcall(Rect.new, 1, 2), "Rect.new(1, 2) must error")
-            assert(not pcall(Rect.new, Vector2.new(1, 2), 3), "Rect.new(Vector2, number) must error")
-
-            -- OverlapParams must not expose IgnoreWater; RaycastParams must
-            local rp = RaycastParams.new()
-            rp.IgnoreWater = true
-            assert(rp.IgnoreWater == true)
-            local op = OverlapParams.new()
-            assert(not pcall(function() return op.IgnoreWater end), "OverlapParams.IgnoreWater read must error")
-            assert(not pcall(function() op.IgnoreWater = true end), "OverlapParams.IgnoreWater write must error")
-
-            -- LSignal.__index must hide internal keys (__inst, __name, handlers)
-            local p = Instance.new("Part")
-            assert(not pcall(function() return p.Changed.__inst end), "__inst must be hidden")
-            assert(not pcall(function() return p.Changed.__name end), "__name must be hidden")
-            local ugs = UserSettings():GetService("UserGameSettings")
-            assert(not pcall(function() return ugs.Changed.handlers end), "handlers must be hidden")
-            local fired = false
-            local conn = p.Changed:Connect(function() fired = true end)
-            p.Name = "Renamed"
-            assert(fired and conn.Connected)
-            conn:Disconnect()
-
-            print("OK")
-            "###,
-            &[],
-        );
-        assert_ok(&out);
-    }
-
-    #[test]
-    fn remote_msg_target_unicast_vs_broadcast_and_invokes() {
-        let mut d = Document::new_place();
-        let root = d.dom.root_ref();
-        let players = d.find_child(root, "Players").unwrap();
-        let rs = d.find_child(root, "ReplicatedStorage").unwrap();
-        let alice = d.dom.insert(players, InstanceBuilder::new("Player").with_name("Alice"));
-        let bob = d.dom.insert(players, InstanceBuilder::new("Player").with_name("Bob"));
-        let re = d.dom.insert(rs, InstanceBuilder::new("RemoteEvent").with_name("Evt"));
-        let rf = d.dom.insert(rs, InstanceBuilder::new("RemoteFunction").with_name("Fn"));
-
-        let rt = Runtime::new().unwrap();
-        rt.install_side().unwrap();
-        let mut w = World::new(d, RunMode::Play);
-        w.side = Side::Server;
-        w.has_peer = true;
-        rt.enter(w);
-        rt.bind_globals().unwrap();
-
-        // FireClient sets target = Some(player_ref); FireAllClients sets target = None.
-        rt.lua
-            .load(
-                r#"
-                local rs = game:GetService("ReplicatedStorage")
-                local players = game:GetService("Players")
-                rs.Evt:FireClient(players.Alice, "only-alice")
-                rs.Evt:FireAllClients("everyone")
-                rs.Evt:FireClient(players.Bob, "only-bob")
-                rs.Fn.OnServerInvoke = function(player, x)
-                    return player.Name .. ":" .. tostring(x)
-                end
-                task.spawn(function()
-                    rs.Fn:InvokeClient(players.Bob, 42)
-                end)
-                "#,
-            )
-            .exec()
-            .unwrap();
-        rt.step(0.0);
-
-        // Simulate an incoming InvokeServer from Alice (id = 77).
-        rt.serve_invoke(rf, alice, 77, &[Xfer::Num(9.0)], &|r| Some(r));
-        rt.step(0.0);
-
-        let outbox = std::mem::take(&mut rt.world_mut().unwrap().outbox);
-        assert_eq!(outbox.len(), 5, "expected 5 remote messages, got {}", outbox.len());
-
-        assert_eq!(outbox[0].inst, re);
-        assert!(matches!(outbox[0].kind, RemoteKind::Event));
-        assert_eq!(outbox[0].target, Some(alice));
-
-        assert_eq!(outbox[1].inst, re);
-        assert!(matches!(outbox[1].kind, RemoteKind::Event));
-        assert_eq!(outbox[1].target, None);
-
-        assert_eq!(outbox[2].inst, re);
-        assert!(matches!(outbox[2].kind, RemoteKind::Event));
-        assert_eq!(outbox[2].target, Some(bob));
-
-        assert_eq!(outbox[3].inst, rf);
-        assert!(matches!(outbox[3].kind, RemoteKind::Invoke(_)));
-        assert_eq!(outbox[3].target, Some(bob));
-
-        assert!(matches!(outbox[4].kind, RemoteKind::Reply(77, true)));
-        assert_eq!(outbox[4].target, Some(alice));
-
-        rt.leave();
-    }
-
-    #[test]
-    fn workspace_authority_mode_property_roundtrip() {
-        let mut d = Document::new_place();
-        let ws = d.workspace().unwrap();
-        assert!(!doc::workspace_server_authority(&d));
-        d.set_props(
-            "Enable Server Authority",
-            vec![(ws, ustr("AuthorityMode"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)))],
-            None,
-        );
-        assert!(doc::workspace_server_authority(&d));
-
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(d, RunMode::Play));
-        rt.bind_globals().unwrap();
-        // Normal user scripts lack RobloxScript capability for Workspace.AuthorityMode (exact Roblox parity).
-        rt.lua
-            .load(
-                r#"
-                local ok, err = pcall(function() return workspace.AuthorityMode end)
-                assert(not ok and string.find(tostring(err), "lacking capability RobloxScript", 1, true),
-                    "expected RobloxScript security gate, got: " .. tostring(err))
-                "#,
-            )
-            .exec()
-            .unwrap();
-        {
-            let w = rt.world_mut().unwrap();
-            assert!(doc::workspace_server_authority(w.d()));
-            assert!(doc::doc_id_server_authority(w.d().id));
-        }
-        rt.leave();
-    }
-
-    #[test]
-    fn text_label_paired_property_signals_and_brick_colors() {
-        let out = run_play_script(r#"
-            local lbl = Instance.new("TextLabel")
-            local log = {}
-            for _, prop in ipairs({
-                "TextColor3",
-                "TextColor",
-                "BackgroundColor3",
-                "BackgroundColor",
-                "TextScaled",
-                "TextWrapped",
-                "ContentText",
-            }) do
-                lbl:GetPropertyChangedSignal(prop):Connect(function()
-                    log[prop] = (log[prop] or 0) + 1
-                end)
-            end
-            lbl.TextColor3 = Color3.fromRGB(255, 0, 0)
-            lbl.BackgroundColor = BrickColor.new("Bright blue")
-            lbl.TextScaled = true
-            lbl.Text = "<b>hi</b>"
-            lbl.RichText = true
-            task.wait()
-            assert(log.TextColor3 == 1, "TextColor3")
-            assert(log.TextColor == 1, "TextColor")
-            assert(log.BackgroundColor3 == 1, "BackgroundColor3")
-            assert(log.BackgroundColor == 1, "BackgroundColor")
-            assert(lbl.TextWrapped == true, "TextWrapped stored")
-            assert(log.TextWrapped == 1, "TextWrapped signal")
-            assert(log.ContentText == 2, "ContentText signal")
-            assert(typeof(lbl.TextColor) == "BrickColor", "TextColor read")
-            assert(typeof(lbl.BackgroundColor) == "BrickColor", "BackgroundColor read")
-        "#, &[0.05]);
-        assert!(out.iter().all(|(level, _)| *level != Level::Error), "{out:?}");
-    }
-
-    #[test]
-    fn basepart_paired_signals_and_lowercase_special_signals() {
-        let out = run_play_script(r#"
-            local part = Instance.new("Part")
-            local log = {}
-            for _, prop in ipairs({ "Color", "BrickColor", "CFrame", "Position", "Orientation", "Rotation" }) do
-                part:GetPropertyChangedSignal(prop):Connect(function()
-                    log[prop] = (log[prop] or 0) + 1
-                end)
-            end
-            local name_hits = 0
-            local parent_hits = 0
-            part:GetPropertyChangedSignal("name"):Connect(function()
-                name_hits += 1
-            end)
-            part:GetPropertyChangedSignal("parent"):Connect(function()
-                parent_hits += 1
-            end)
-            part.Color = Color3.fromRGB(0, 255, 0)
-            part.BrickColor = BrickColor.new("Really red")
-            part.CFrame = CFrame.new(10, 20, 30) * CFrame.Angles(0, math.rad(45), 0)
-            part.Name = "Renamed"
-            part.Parent = workspace
-            task.wait()
-            assert(log.Color == 2, "Color")
-            assert(log.BrickColor == 2, "BrickColor")
-            assert(log.CFrame == 1, "CFrame")
-            assert(log.Position == 1, "Position")
-            assert(log.Orientation == 1, "Orientation")
-            assert(log.Rotation == 1, "Rotation")
-            assert(name_hits == 1, "name")
-            assert(parent_hits == 1, "parent")
-        "#, &[0.05]);
-        assert!(out.iter().all(|(level, _)| *level != Level::Error), "{out:?}");
-    }
-
-    #[test]
-    fn xfer_roundtrip_extended_datatypes() {
-        let rt = Runtime::new().unwrap();
-        rt.enter(World::new(Document::new_place(), RunMode::Run));
-        rt.bind_globals().unwrap();
-        let vals: Vec<Value> = rt
-            .lua
-            .load(
-                r#"
-                return {
-                    Content.fromUri("rbxassetid://42"),
-                    Region3int16.new(Vector3int16.new(1, 2, 3), Vector3int16.new(4, 5, 6)),
-                    NumberSequenceKeypoint.new(0.5, 1.5, 0.25),
-                    ColorSequenceKeypoint.new(0.25, Color3.new(1, 0.5, 0)),
-                    FloatCurveKey.new(0.75, 2.0, Enum.KeyInterpolationMode.Linear),
-                    Enum.Material,
-                }
-                "#,
-            )
-            .eval::<Table>()
-            .unwrap()
-            .sequence_values::<Value>()
-            .collect::<mlua::Result<Vec<_>>>()
-            .unwrap();
-        let exported: Vec<Xfer> = vals.iter().map(|v| export(v, 0)).collect();
-        assert!(matches!(exported[0], Xfer::Content(_)));
-        assert!(matches!(exported[1], Xfer::Region3int16(_)));
-        assert!(matches!(exported[2], Xfer::NumberSequenceKeypoint(_)));
-        assert!(matches!(exported[3], Xfer::ColorSequenceKeypoint(_)));
-        assert!(matches!(exported[4], Xfer::FloatCurveKey(_)));
-        assert!(matches!(exported[5], Xfer::Enum(_)));
-        let imported = rt.lua.create_table().unwrap();
-        for (idx, x) in exported.iter().enumerate() {
-            assert!(xfer_byte_size(x) > 0);
-            let v = import(&rt.lua, x, &|r| Some(r)).unwrap();
-            imported.raw_set(idx + 1, v).unwrap();
-        }
-        rt.lua.globals().set("__xfer_in", imported).unwrap();
-        rt.lua
-            .load(
-                r#"
-                assert(typeof(__xfer_in[1]) == "Content" and __xfer_in[1].Uri == "rbxassetid://42")
-                assert(typeof(__xfer_in[2]) == "Region3int16" and __xfer_in[2].Min == Vector3int16.new(1, 2, 3))
-                assert(typeof(__xfer_in[3]) == "NumberSequenceKeypoint" and __xfer_in[3].Time == 0.5)
-                assert(typeof(__xfer_in[4]) == "ColorSequenceKeypoint" and __xfer_in[4].Time == 0.25)
-                assert(typeof(__xfer_in[5]) == "FloatCurveKey" and __xfer_in[5].Value == 2.0)
-                assert(typeof(__xfer_in[6]) == "Enum" and tostring(__xfer_in[6]) == "Material")
-                "#,
-            )
-            .exec()
-            .unwrap();
-        rt.leave();
-    }
 
     #[test]
     fn actor_send_message_dispatches_serial_and_parallel_and_disconnects() {

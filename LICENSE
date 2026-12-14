@@ -5,8 +5,12 @@ Copyright (c) 2026 Ro-Studio / LogosForge Studios. All rights reserved.
 1. DEFINITIONS
 ================================================================================
 
-"Licensor" means Ro-Studio / LogosForge Studios, the sole copyright holder and
-project owner of this Software.
+"Licensor" means Ro-Studio / LogosForge Studios, copyright holder of the
+original Ro-Studio additions, Android port, UI, assets, and custom features.
+The underlying pre-fork engine foundation is derived from the MIT-licensed
+rustudio baseline (commit 4fd630e6, November 30, 2026, prior to upstream's
+GPL-3.0 relicensing) and remains subject to the MIT License and copyright
+notice in LICENSE-MIT (Copyright (c) 2026 rustudio contributors).
 
 "Software" means the Ro-Studio source code, compiled binaries, Android APK
 packages, assets, icons, shaders, documentation, and accompanying files

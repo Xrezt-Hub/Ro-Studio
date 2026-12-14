@@ -190,23 +190,19 @@ pub fn builtin_dir_order(dir: &Path, filter: Option<&[String]>) -> Result<Vec<Pl
     Ok(files.into_iter().map(|(_, p)| PluginSource::BuiltIn(p)).collect())
 }
 
-/// Decodes a binary or XML plugin model, stripping `HASH`/`SIGN` chunks and
-/// preserving any `ProtectedString` Luau bytecode in binary `.rbxm` files.
+/// Decodes a `.rbxm` or `.rbxmx` payload, using the core-scripts decoder on
+/// binary headers so `HASH`/`SIGN` chunks are stripped and compiled Luau
+/// bytecode is preserved.
 fn decode_model_parts(bytes: &[u8]) -> Result<(WeakDom, HashMap<Ref, Bytecode>), String> {
-    let mut trimmed = bytes;
-    if let Some(rest) = trimmed.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
-        trimmed = rest;
-    }
-    while let Some((&b, rest)) = trimmed.split_first() {
-        if b.is_ascii_whitespace() {
-            trimmed = rest;
-        } else {
-            break;
-        }
-    }
-    if trimmed.starts_with(b"<roblox!") {
-        if let Ok(patch) = rostudio_core::core_scripts::decode(trimmed) {
-            return Ok((patch.dom, patch.bytecode));
+    let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let first_non_ws = without_bom
+        .iter()
+        .position(|b| !b.is_ascii_whitespace())
+        .unwrap_or(without_bom.len());
+    let head = &without_bom[first_non_ws..];
+    if head.starts_with(b"<roblox!") {
+        if let Ok(decoded) = rostudio_core::core_scripts::decode(head) {
+            return Ok((decoded.dom, decoded.bytecode));
         }
     }
     let dom = rostudio_core::doc::Document::decode(bytes)?;

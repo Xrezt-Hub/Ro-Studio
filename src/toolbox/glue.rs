@@ -59,25 +59,25 @@ impl Editor {
             }
             self.toolbox.ui.installing.remove(&id);
             let err = self.plugin_store.errors.get(&cid).cloned();
-            let entry = self.plugin_store.store.get(&cid);
-            let file_ok = entry.as_ref().is_some_and(super::ui::plugin_file_healthy);
-            let ok = err.is_none() && file_ok;
+            let stored = self.plugin_store.store.get(&cid);
+            let healthy = stored.as_ref().is_some_and(super::ui::plugin_file_healthy);
+            let ok = err.is_none() && healthy;
             self.toolbox.harness.insert(format!("install_{id}"), serde_json::json!({"ok": ok, "error": err}));
-            if ok {
-                self.toolbox.owned.insert(id, true);
-                if let Some(p) = entry {
-                    if !p.enabled && !p.moderated {
-                        let client = self.game.account.shared_client();
-                        self.plugin_store.set_enabled(client, &cid, true);
-                    } else if self.plugin_store.loading_on() && !self.plugin_loaded_in_host(id) {
-                        self.plugin_store.reload(&cid);
-                    }
-                }
-                self.info(format!("Installed plugin {id}"));
-            } else {
-                let reason = err.unwrap_or_else(|| "plugin file missing or empty after download".into());
-                self.error(format!("Failed to install plugin {id}: {reason}"));
+            if !ok {
+                let detail = err.unwrap_or_else(|| "downloaded plugin file is missing or empty".into());
+                self.error(format!("Failed to install plugin {id}: {detail}"));
+                continue;
             }
+            self.toolbox.owned.insert(id, true);
+            if let Some(meta) = stored {
+                if !meta.enabled && !meta.moderated {
+                    let client = self.game.account.shared_client();
+                    self.plugin_store.set_enabled(client, &cid, true);
+                } else if self.plugin_store.loading_on() && !self.plugin_loaded_in_host(id) {
+                    self.plugin_store.reload(&cid);
+                }
+            }
+            self.info(format!("Installed plugin {id}"));
         }
         for (err, line) in std::mem::take(&mut self.toolbox.log) {
             if err { self.error(line) } else { self.info(line) }
@@ -107,18 +107,18 @@ impl Editor {
     pub fn toolbox_insert_point(&self) -> Vec3 {
         let rect = if self.game.viewport_rect.is_positive() { self.game.viewport_rect } else { egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 720.0)) };
         let ray = self.game.cam.ray(rect, rect.center());
-        match self.ray_distance(&ray).filter(|t| *t <= 2048.0) {
-            Some(t) => ray.origin + ray.dir * t,
-            None => {
-                if ray.dir.y < -1e-3 && ray.origin.y > 0.0 {
-                    let t = -ray.origin.y / ray.dir.y;
-                    if t > 0.0 && t <= 2048.0 {
-                        return ray.origin + ray.dir * t;
-                    }
-                }
-                self.game.cam.pos + ray.dir * 64.0
+        const MAX_DROP_DIST: f32 = 2048.0;
+        if let Some(dist) = self.ray_distance(&ray).filter(|&d| d <= MAX_DROP_DIST) {
+            return ray.origin + ray.dir * dist;
+        }
+        // Intersect the horizontal y = 0 ground plane when looking downward from above it.
+        if ray.origin.y > 0.0 && ray.dir.y < -1e-3 {
+            let plane_t = -ray.origin.y / ray.dir.y;
+            if (0.0..=MAX_DROP_DIST).contains(&plane_t) {
+                return ray.origin + ray.dir * plane_t;
             }
         }
+        self.game.cam.pos + ray.dir * 64.0
     }
 
     fn world_boxes(&self) -> Vec<(Vec3, Vec3)> {
@@ -267,22 +267,7 @@ impl Editor {
                     let refs = self.game.doc.paste_dom_groups(dom, vec![(roots, parent)], &label);
                     self.select(refs.clone());
                     refs
-                } else if (kind == Kind::Accessory || insert::is_accessory_dom(&dom, &roots))
-                    && explicit.is_none()
-                    && tool_parent.is_none()
-                    && {
-                        let candidate = match target {
-                            Target::Drop { part: Some(p), .. } if self.game.doc.exists(p) => Some(p),
-                            _ => sel_first,
-                        };
-                        insert::selected_humanoid_model(&self.game.doc.dom, candidate).is_some()
-                    }
-                {
-                    let candidate = match target {
-                        Target::Drop { part: Some(p), .. } if self.game.doc.exists(p) => Some(p),
-                        _ => sel_first,
-                    };
-                    let rig = insert::selected_humanoid_model(&self.game.doc.dom, candidate).expect("checked");
+                } else if let Some(rig) = self.accessory_equip_rig(kind, &dom, &roots, explicit, tool_parent, target, sel_first) {
                     let refs = self.game.doc.paste_dom_groups(dom, vec![(roots, rig)], &label);
                     if !refs.is_empty() {
                         self.select(refs.clone());
@@ -521,32 +506,65 @@ impl Editor {
         refs
     }
 
-    /// Install: owned → install now; free and not owned → Studio's "Get" dialog.
-    /// If already recorded in `plugin_store`, repairs missing/empty files, enables disabled plugins,
-    /// or reloads plugins not currently running in `PluginHost`.
+    fn accessory_equip_rig(
+        &self,
+        kind: Kind,
+        dom: &rbx_dom_weak::WeakDom,
+        roots: &[Ref],
+        explicit: Option<Ref>,
+        tool_parent: Option<Ref>,
+        target: Target,
+        sel_first: Option<Ref>,
+    ) -> Option<Ref> {
+        if explicit.is_some() || tool_parent.is_some() {
+            return None;
+        }
+        if kind != Kind::Accessory && !insert::is_accessory_dom(dom, roots) {
+            return None;
+        }
+        let anchor = match target {
+            Target::Drop { part: Some(part_ref), .. } if self.game.doc.exists(part_ref) => Some(part_ref),
+            _ => sel_first,
+        };
+        insert::selected_humanoid_model(&self.game.doc.dom, anchor)
+    }
+
+    fn verify_stored_plugin_for_action(&mut self, asset_id: u64, verb: &str) -> Option<(String, crate::plugin_store::PluginSource)> {
+        let cid = crate::plugin_store::cloud_id(asset_id);
+        let Some(entry) = self.plugin_store.store.get(&cid) else {
+            self.toolbox_reinstall_plugin(asset_id);
+            return None;
+        };
+        if entry.moderated {
+            self.warn(format!("Plugin {} is moderated and cannot be {verb}.", entry.name));
+            return None;
+        }
+        if !super::ui::plugin_file_healthy(&entry) {
+            self.info(format!("Plugin {} file is missing or empty; reinstalling…", entry.name));
+            self.toolbox_reinstall_plugin(asset_id);
+            return None;
+        }
+        Some((cid, entry))
+    }
+
+    /// Installs a plugin from Toolbox, or repairs/enables/reloads it if already present in `plugin_store`.
     pub fn toolbox_install_plugin(&mut self, asset: super::model::Asset) {
         let cid = crate::plugin_store::cloud_id(asset.id);
         if self.plugin_store.busy.contains(&cid) {
             return;
         }
-        if let Some(p) = self.plugin_store.store.get(&cid) {
-            if !super::ui::plugin_file_healthy(&p) {
+        if let Some(existing) = self.plugin_store.store.get(&cid) {
+            if !super::ui::plugin_file_healthy(&existing) {
                 self.toolbox_reinstall_plugin(asset.id);
-                return;
-            }
-            if p.moderated {
-                self.warn(format!("Plugin {} is moderated and cannot be enabled.", p.name));
-                return;
-            }
-            if !p.enabled {
+            } else if existing.moderated {
+                self.warn(format!("Plugin {} is moderated and cannot be enabled.", existing.name));
+            } else if !existing.enabled {
                 self.toolbox_enable_plugin(asset.id);
-                return;
-            }
-            if self.plugin_store.loading_on() && !self.plugin_loaded_in_host(asset.id) {
+            } else if self.plugin_store.loading_on() && !self.plugin_loaded_in_host(asset.id) {
                 self.toolbox_reload_plugin(asset.id);
-                return;
+            } else {
+                self.info(format!("Plugin {} \"{}\" is already installed.", asset.id, asset.name));
             }
-            self.info(format!("Plugin {} \"{}\" is already installed.", asset.id, asset.name));
             return;
         }
         if !self.toolbox.signed_in {
@@ -554,12 +572,13 @@ impl Editor {
             return;
         }
         let owned = self.toolbox.owned.get(&asset.id).copied().unwrap_or(false);
-        if !owned && !asset.price.is_free() && asset.price != super::model::Price::Unknown {
-            self.toolbox.push_ask(Ask::Paid { asset });
-            return;
-        }
         if !owned {
-            self.toolbox.push_ask(Ask::GetPlugin { asset });
+            let prompt = if !asset.price.is_free() && asset.price != super::model::Price::Unknown {
+                Ask::Paid { asset }
+            } else {
+                Ask::GetPlugin { asset }
+            };
+            self.toolbox.push_ask(prompt);
             return;
         }
         let client = self.game.account.shared_client();
@@ -569,7 +588,7 @@ impl Editor {
         self.info(format!("Installing plugin {} \"{}\"…", asset.id, asset.name));
     }
 
-    /// Re-downloads and dynamically reloads a plugin into `PluginHost` without restarting.
+    /// Re-downloads a cloud plugin archive and reloads it into the active plugin host.
     pub fn toolbox_reinstall_plugin(&mut self, asset_id: u64) {
         if !self.toolbox.signed_in {
             self.warn("Sign in to reinstall plugins.");
@@ -579,69 +598,41 @@ impl Editor {
         if self.plugin_store.busy.contains(&cid) {
             return;
         }
-        if self.plugin_store.store.get(&cid).is_some_and(|p| !p.enabled && !p.moderated) {
+        if self.plugin_store.store.get(&cid).is_some_and(|meta| !meta.enabled && !meta.moderated) {
             let _ = self.plugin_store.store.set_enabled(&cid, true);
         }
         let client = self.game.account.shared_client();
         self.plugin_store.install(client, asset_id);
         self.toolbox.ui.installing.insert(asset_id);
-        if let Some(a) = self.toolbox.asset(asset_id) {
-            let type_id = a.type_id;
-            let name = a.name.clone();
-            self.toolbox.note_recent(asset_id, type_id);
-            self.info(format!("Reinstalling plugin {asset_id} \"{name}\"…"));
-        } else {
-            self.info(format!("Reinstalling plugin {asset_id}…"));
+        match self.toolbox.asset(asset_id) {
+            Some(asset) => {
+                let (type_id, name) = (asset.type_id, asset.name.clone());
+                self.toolbox.note_recent(asset_id, type_id);
+                self.info(format!("Reinstalling plugin {asset_id} \"{name}\"…"));
+            }
+            None => self.info(format!("Reinstalling plugin {asset_id}…")),
         }
     }
 
-    /// Enables a disabled plugin on disk and immediately loads it into `PluginHost`.
-    /// Falls back to reinstalling if the local file is missing or empty.
+    /// Turns on a disabled cloud plugin and loads it into `PluginHost`, reinstalling if damaged.
     pub fn toolbox_enable_plugin(&mut self, asset_id: u64) {
-        let cid = crate::plugin_store::cloud_id(asset_id);
-        let Some(p) = self.plugin_store.store.get(&cid) else {
-            self.toolbox_reinstall_plugin(asset_id);
-            return;
-        };
-        if p.moderated {
-            self.warn(format!("Plugin {} is moderated and cannot be enabled.", p.name));
-            return;
-        }
-        if !super::ui::plugin_file_healthy(&p) {
-            self.info(format!("Plugin {} file is missing or empty; reinstalling…", p.name));
-            self.toolbox_reinstall_plugin(asset_id);
-            return;
-        }
+        let Some((cid, entry)) = self.verify_stored_plugin_for_action(asset_id, "enabled") else { return };
         let client = self.game.account.shared_client();
         self.plugin_store.set_enabled(client, &cid, true);
         if self.plugin_store.loading_on() && !self.plugin_loaded_in_host(asset_id) {
             self.plugin_store.reload(&cid);
         }
-        self.info(format!("Enabled plugin {} ({asset_id})", p.name));
+        self.info(format!("Enabled plugin {} ({asset_id})", entry.name));
     }
 
-    /// Dynamically reloads an installed plugin from disk into `PluginHost`.
-    /// Falls back to reinstalling if the local file is missing or empty.
+    /// Reloads a healthy cloud plugin from disk into `PluginHost`, reinstalling if damaged.
     pub fn toolbox_reload_plugin(&mut self, asset_id: u64) {
-        let cid = crate::plugin_store::cloud_id(asset_id);
-        let Some(p) = self.plugin_store.store.get(&cid) else {
-            self.toolbox_reinstall_plugin(asset_id);
-            return;
-        };
-        if p.moderated {
-            self.warn(format!("Plugin {} is moderated and cannot be loaded.", p.name));
-            return;
-        }
-        if !super::ui::plugin_file_healthy(&p) {
-            self.info(format!("Plugin {} file is missing or empty; reinstalling…", p.name));
-            self.toolbox_reinstall_plugin(asset_id);
-            return;
-        }
-        if !p.enabled {
+        let Some((cid, entry)) = self.verify_stored_plugin_for_action(asset_id, "loaded") else { return };
+        if !entry.enabled {
             let _ = self.plugin_store.store.set_enabled(&cid, true);
         }
         if !self.plugin_store.loading_on() {
-            self.warn(format!("Plugins are disabled in this session; cannot reload {}.", p.name));
+            self.warn(format!("Plugins are disabled in this session; cannot reload {}.", entry.name));
             return;
         }
         self.plugin_store.reload(&cid);

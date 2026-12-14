@@ -683,14 +683,14 @@ impl PluginManager {
         self.download_current(client, asset_id, Why::Update);
     }
 
-    /// Re-downloads and repairs an installed plugin (Reinstall / Repair button
-    /// or automatic recovery after a damaged/missing `.rbxm` payload).
+    /// Unloads any active instance of `asset_id` and re-fetches its payload
+    /// from Roblox to recover from missing or corrupted local cache files.
     pub fn repair(&mut self, client: Option<SharedClient>, asset_id: u64) {
-        let id = super::cloud_id(asset_id);
-        if self.runtime.loaded().contains(&id) {
-            self.runtime.unload(&id);
+        let store_id = super::cloud_id(asset_id);
+        if self.runtime.loaded().contains(&store_id) {
+            self.runtime.unload(&store_id);
         }
-        self.errors.remove(&id);
+        self.errors.remove(&store_id);
         self.download_current(client, asset_id, Why::Repair);
     }
 
@@ -856,60 +856,56 @@ impl PluginManager {
         }
     }
 
-    /// Asynchronously creates or updates a single plugin metadata row in Roblox Cloud.
+    /// Writes a cloud plugin metadata entry back to Roblox on a background worker.
     fn push_cloud_row(&self, client: Option<SharedClient>, row: rp::CloudPlugin, create: bool) {
-        let (Some(client), expected_uid) = (client, self.store.user_id) else {
+        let uid = self.store.user_id;
+        let Some(client) = client.filter(|_| uid != 0) else {
             return;
         };
-        if expected_uid == 0 {
-            return;
-        }
-        let target_asset_id = row.plugin_asset_id;
+        let asset_id = row.plugin_asset_id;
         self.spawn(move |tx| {
-            let Some((session, active_uid)) = session_of(&client) else {
+            let Some((session, session_uid)) = session_of(&client) else {
                 return;
             };
-            if active_uid != expected_uid {
+            if session_uid != uid {
                 return;
             }
-            let outcome = if create {
+            let res = if create {
                 rp::create_metadata(&session, &row)
             } else {
                 rp::upsert_metadata(&session, &row)
             };
             let _ = tx.send(Msg::CloudMetaSynced {
-                user_id: active_uid,
-                asset_ids: vec![target_asset_id],
-                result: outcome,
+                user_id: session_uid,
+                asset_ids: vec![asset_id],
+                result: res,
             });
         });
     }
 
-    /// Asynchronously deletes a plugin metadata row from Roblox Cloud.
+    /// Deletes a cloud plugin metadata entry from Roblox on a background worker.
     fn delete_cloud_row(&self, client: Option<SharedClient>, asset_id: u64) {
-        let (Some(client), expected_uid) = (client, self.store.user_id) else {
+        let uid = self.store.user_id;
+        let Some(client) = client.filter(|_| uid != 0) else {
             return;
         };
-        if expected_uid == 0 {
-            return;
-        }
         self.spawn(move |tx| {
-            let Some((session, active_uid)) = session_of(&client) else {
+            let Some((session, session_uid)) = session_of(&client) else {
                 return;
             };
-            if active_uid != expected_uid {
+            if session_uid != uid {
                 return;
             }
-            let outcome = rp::delete_metadata(&session, asset_id);
+            let res = rp::delete_metadata(&session, asset_id);
             let _ = tx.send(Msg::CloudMetaDeleted {
-                user_id: active_uid,
+                user_id: session_uid,
                 asset_id,
-                result: outcome,
+                result: res,
             });
         });
     }
 
-    /// Uninstalls a cloud plugin locally and removes its remote metadata row when signed in.
+    /// Removes a cloud plugin locally and mirrors the deletion to Roblox Cloud.
     pub fn remove_with_sync(&mut self, client: Option<SharedClient>, asset_id: u64) {
         self.remove(asset_id);
         self.delete_cloud_row(client, asset_id);
@@ -932,73 +928,81 @@ impl PluginManager {
         }
     }
 
-    /// Reloads a plugin from disk (unloads and runs it again).
+    /// Verifies and reloads a store plugin from disk (or starts it if not yet loaded).
     pub fn reload(&mut self, id: &str) {
-        let Some(p) = self.store.resolve(id) else {
+        let Some(plugin) = self.store.resolve(id) else {
             self.error(format!("Plugin {id} not found"));
             return;
         };
         if !self.loading_on() {
             return;
         }
-        if !p.present {
-            let msg = format!("Plugin {} file is missing or damaged — click Repair to re-download.", p.name);
-            self.errors.insert(p.id.clone(), msg.clone());
+        if !plugin.present {
+            let msg = format!(
+                "Plugin {} file is missing or damaged — click Repair to re-download.",
+                plugin.name
+            );
+            self.errors.insert(plugin.id.clone(), msg.clone());
             self.error(msg);
             return;
         }
-        if p.kind == PluginKind::Installed && super::verify_model_file(&p.path).is_err() {
-            let _ = std::fs::remove_file(&p.path);
-            let msg = format!("Plugin {} payload is corrupted — click Repair to re-download.", p.name);
-            self.errors.insert(p.id.clone(), msg.clone());
+        if plugin.kind == PluginKind::Installed && super::verify_model_file(&plugin.path).is_err() {
+            let _ = std::fs::remove_file(&plugin.path);
+            let msg = format!(
+                "Plugin {} payload is corrupted — click Repair to re-download.",
+                plugin.name
+            );
+            self.errors.insert(plugin.id.clone(), msg.clone());
             self.error(msg);
             return;
         }
-        let r = if self.runtime.loaded().contains(&p.id) {
-            self.runtime.reload(&p)
+
+        let is_running = self.runtime.loaded().contains(&plugin.id);
+        let outcome = if is_running {
+            self.runtime.reload(&plugin)
         } else {
-            self.runtime.load(&p)
+            self.runtime.load(&plugin)
         };
-        match r {
+        match outcome {
             Ok(()) => {
-                self.errors.remove(&p.id);
-                self.info(format!("Reloaded plugin {}", p.name));
+                self.errors.remove(&plugin.id);
+                self.info(format!("Reloaded plugin {}", plugin.name));
             }
-            Err(e) => {
-                self.errors.insert(p.id.clone(), e.clone());
-                self.error(format!("Plugin {} failed to reload: {e}", p.id));
+            Err(err) => {
+                self.errors.insert(plugin.id.clone(), err.clone());
+                self.error(format!("Plugin {} failed to reload: {err}", plugin.name));
             }
         }
     }
 
-    /// Removes a plugin by store id: uninstalls an installed plugin or deletes
-    /// a local plugin file, unloading it and clearing permissions.
+    /// Removes either a cloud-installed plugin or a local plugin by its store ID,
+    /// unloading it and revoking persisted permissions.
     pub fn remove_by_id(&mut self, id: &str) {
-        let Some(p) = self.store.resolve(id) else {
+        let Some(plugin) = self.store.resolve(id) else {
             self.error(format!("Plugin {id} not found"));
             return;
         };
-        match (p.kind, p.asset_id) {
-            (PluginKind::Installed, Some(aid)) => self.remove(aid),
+        match (plugin.kind, plugin.asset_id) {
+            (PluginKind::Installed, Some(asset_id)) => self.remove(asset_id),
             (PluginKind::Local, _) => {
-                if self.runtime.loaded().contains(&p.id) {
-                    self.runtime.unload(&p.id);
+                if self.runtime.loaded().contains(&plugin.id) {
+                    self.runtime.unload(&plugin.id);
                 }
-                match self.store.remove_local(&p.id) {
+                match self.store.remove_local(&plugin.id) {
                     Ok(()) => {
-                        if let Ok(mut g) = permissions::global().lock() {
-                            g.forget(&p.id);
+                        if let Ok(mut perms) = permissions::global().lock() {
+                            perms.forget(&plugin.id);
                         }
-                        if let Some(w) = self.watcher.as_mut() {
-                            let _ = w.poll();
-                            let _ = w.poll();
+                        if let Some(watcher) = self.watcher.as_mut() {
+                            let _ = watcher.poll();
+                            let _ = watcher.poll();
                         }
-                        self.info(format!("Deleted local plugin {}", p.name));
+                        self.info(format!("Deleted local plugin {}", plugin.name));
                     }
-                    Err(e) => self.error(e),
+                    Err(err) => self.error(err),
                 }
             }
-            _ => self.error(format!("Cannot remove plugin {}", p.id)),
+            _ => self.error(format!("Cannot remove plugin {}", plugin.id)),
         }
     }
 

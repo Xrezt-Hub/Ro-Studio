@@ -117,30 +117,37 @@ pub fn get() -> Option<&'static Api> {
 }
 
 #[derive(serde::Deserialize)]
-struct RawDump {
-    #[serde(rename = "Classes", default)]
-    classes: Vec<RawClass>,
-    #[serde(rename = "Enums", default)]
-    enums: Vec<RawEnum>,
+#[serde(untagged)]
+enum DumpTag {
+    Flag(String),
+    Meta(serde::de::IgnoredAny),
 }
 
 #[derive(serde::Deserialize)]
-struct RawClass {
+struct ApiDumpJson {
+    #[serde(rename = "Classes", default)]
+    classes: Vec<ClassRecord>,
+    #[serde(rename = "Enums", default)]
+    enums: Vec<EnumRecord>,
+}
+
+#[derive(serde::Deserialize)]
+struct ClassRecord {
     #[serde(rename = "Name")]
     name: String,
     #[serde(rename = "Superclass", default)]
     superclass: Option<String>,
     #[serde(rename = "Tags", default)]
-    tags: Vec<serde_json::Value>,
+    tags: Vec<DumpTag>,
     #[serde(rename = "Members", default)]
-    members: Vec<RawMember>,
+    members: Vec<MemberRecord>,
 }
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]
-enum RawSecurity {
-    Str(String),
-    Obj {
+enum SecuritySpec {
+    Uniform(String),
+    Split {
         #[serde(rename = "Read", default)]
         read: Option<String>,
         #[serde(rename = "Write", default)]
@@ -149,47 +156,47 @@ enum RawSecurity {
 }
 
 #[derive(serde::Deserialize, Default)]
-struct RawSerialization {
+struct SerializationSpec {
     #[serde(rename = "CanLoad", default)]
     can_load: bool,
 }
 
+#[derive(serde::Deserialize, Default)]
+struct ValueTypeSpec {
+    #[serde(rename = "Category", default)]
+    category: Option<String>,
+    #[serde(rename = "Name", default)]
+    name: Option<String>,
+}
+
 #[derive(serde::Deserialize)]
-struct RawMember {
+struct MemberRecord {
     #[serde(rename = "Name", default)]
     name: Option<String>,
     #[serde(rename = "MemberType", default)]
     member_type: Option<String>,
     #[serde(rename = "Security", default)]
-    security: Option<RawSecurity>,
+    security: Option<SecuritySpec>,
     #[serde(rename = "Tags", default)]
-    tags: Vec<serde_json::Value>,
+    tags: Vec<DumpTag>,
     #[serde(rename = "Serialization", default)]
-    serialization: RawSerialization,
+    serialization: SerializationSpec,
     #[serde(rename = "Category", default)]
     category: Option<String>,
     #[serde(rename = "ValueType", default)]
-    value_type: Option<RawValueType>,
-}
-
-#[derive(serde::Deserialize, Default)]
-struct RawValueType {
-    #[serde(rename = "Category", default)]
-    category: Option<String>,
-    #[serde(rename = "Name", default)]
-    name: Option<String>,
+    value_type: Option<ValueTypeSpec>,
 }
 
 #[derive(serde::Deserialize)]
-struct RawEnum {
+struct EnumRecord {
     #[serde(rename = "Name", default)]
     name: Option<String>,
     #[serde(rename = "Items", default)]
-    items: Vec<RawEnumItem>,
+    items: Vec<EnumItemRecord>,
 }
 
 #[derive(serde::Deserialize)]
-struct RawEnumItem {
+struct EnumItemRecord {
     #[serde(rename = "Name", default)]
     name: Option<String>,
     #[serde(rename = "Value", default)]
@@ -198,29 +205,59 @@ struct RawEnumItem {
     legacy_names: Vec<String>,
 }
 
-fn has_tag(tags: &[serde_json::Value], needle: &str) -> bool {
-    tags.iter().any(|t| t.as_str() == Some(needle))
+fn contains_flag(tags: &[DumpTag], target: &str) -> bool {
+    tags.iter()
+        .any(|t| matches!(t, DumpTag::Flag(s) if s == target))
 }
 
-fn build_api(raw: RawDump) -> Option<Api> {
-    if raw.classes.is_empty() {
+fn is_studio_editable_override(class_name: &str, member_name: &str, kind: Kind) -> bool {
+    if class_name == "MaterialService" && kind == Kind::Property && member_name.ends_with("Name") {
+        return true;
+    }
+    matches!(
+        (class_name, member_name),
+        ("MeshPart", "MeshId" | "MeshContent")
+            | ("HttpService", "HttpEnabled")
+            | ("MaterialService", "Use2022Materials")
+            | ("TextChatService", "ChatVersion")
+            | ("Chat", "LoadDefaultChat")
+            | ("AudioDeviceInput", "Active")
+            | ("GamepadService", "GamepadCursorEnabled")
+            | ("NetworkSettings", "HttpProxyEnabled" | "HttpProxyURL")
+            | (
+                "UserGameSettings",
+                "VREnabled" | "VRRotationIntensity" | "VRSafetyBubbleMode" | "VignetteEnabled"
+            )
+            | ("Studio", "LocalAssetsFolder")
+    )
+}
+
+fn is_unhidden_override(class_name: &str, member_name: &str) -> bool {
+    (class_name == "UIGradient" && matches!(member_name, "Scale" | "TileMode" | "Type"))
+        || (class_name == "MaterialVariant" && member_name == "AlphaMode")
+}
+
+fn index_dump(dump: ApiDumpJson) -> Option<Api> {
+    if dump.classes.is_empty() {
         return None;
     }
     let mut api = Api::default();
-    api.classes.reserve(raw.classes.len());
-    api.class_order.reserve(raw.classes.len());
-    for c in raw.classes {
-        let mut class = Class {
-            superclass: c.superclass.filter(|s| s != "<<<ROOT>>>"),
-            creatable: !has_tag(&c.tags, "NotCreatable") && !has_tag(&c.tags, "Service"),
-            service: has_tag(&c.tags, "Service"),
-            not_replicated: has_tag(&c.tags, "NotReplicated"),
+    api.classes.reserve(dump.classes.len());
+    api.class_order.reserve(dump.classes.len());
+
+    for cls in dump.classes {
+        let is_service = contains_flag(&cls.tags, "Service");
+        let is_not_creatable = contains_flag(&cls.tags, "NotCreatable");
+        let mut indexed = Class {
+            superclass: cls.superclass.filter(|s| s != "<<<ROOT>>>"),
+            creatable: !is_not_creatable && !is_service,
+            service: is_service,
+            not_replicated: contains_flag(&cls.tags, "NotReplicated"),
             ..Default::default()
         };
-        for m in c.members {
-            let Some(mname) = m.name else {
-                continue;
-            };
+
+        for m in cls.members {
+            let Some(m_name) = m.name else { continue };
             let kind = match m.member_type.as_deref() {
                 Some("Property") => Kind::Property,
                 Some("Function") => Kind::Function,
@@ -228,51 +265,32 @@ fn build_api(raw: RawDump) -> Option<Api> {
                 Some("Callback") => Kind::Callback,
                 _ => continue,
             };
-            let (security, write_sec) = match m.security {
-                Some(RawSecurity::Str(s)) => (s.clone(), s),
-                Some(RawSecurity::Obj { read, write }) => (
-                    read.unwrap_or_else(|| "None".into()),
-                    write.unwrap_or_else(|| "None".into()),
+            let (read_sec, write_sec) = match m.security {
+                Some(SecuritySpec::Uniform(s)) => (s.clone(), s),
+                Some(SecuritySpec::Split { read, write }) => (
+                    read.unwrap_or_else(|| "None".to_owned()),
+                    write.unwrap_or_else(|| "None".to_owned()),
                 ),
-                None => ("None".into(), "None".into()),
+                None => ("None".to_owned(), "None".to_owned()),
             };
-            let studio_editable = matches!(
-                (c.name.as_str(), mname.as_str()),
-                ("MeshPart", "MeshId")
-                    | ("MeshPart", "MeshContent")
-                    | ("HttpService", "HttpEnabled")
-                    | ("MaterialService", "Use2022Materials")
-                    | ("TextChatService", "ChatVersion")
-                    | ("Chat", "LoadDefaultChat")
-                    | ("AudioDeviceInput", "Active")
-                    | ("GamepadService", "GamepadCursorEnabled")
-                    | ("NetworkSettings", "HttpProxyEnabled" | "HttpProxyURL")
-                    | (
-                        "UserGameSettings",
-                        "VREnabled" | "VRRotationIntensity" | "VRSafetyBubbleMode" | "VignetteEnabled"
-                    )
-                    | ("Studio", "LocalAssetsFolder")
-            ) || (c.name == "MaterialService"
-                && kind == Kind::Property
-                && mname.ends_with("Name"));
-            let read_only = !studio_editable
-                && (has_tag(&m.tags, "ReadOnly")
-                    || (kind == Kind::Property
-                        && !matches!(write_sec.as_str(), "None" | "PluginSecurity")));
-            let deprecated = has_tag(&m.tags, "Deprecated");
-            let unhide_2026 = (c.name == "UIGradient" && matches!(mname.as_str(), "Scale" | "TileMode" | "Type"))
-                || (c.name == "MaterialVariant" && mname == "AlphaMode");
-            let hidden = !unhide_2026 && (has_tag(&m.tags, "Hidden") || has_tag(&m.tags, "NotBrowsable"));
+            let write_restricted =
+                kind == Kind::Property && !matches!(write_sec.as_str(), "None" | "PluginSecurity");
+            let read_only = !is_studio_editable_override(&cls.name, &m_name, kind)
+                && (contains_flag(&m.tags, "ReadOnly") || write_restricted);
+            let deprecated = contains_flag(&m.tags, "Deprecated");
+            let hidden = !is_unhidden_override(&cls.name, &m_name)
+                && (contains_flag(&m.tags, "Hidden") || contains_flag(&m.tags, "NotBrowsable"));
             let (vt_cat, vt_name) = match m.value_type {
                 Some(vt) => (vt.category.unwrap_or_default(), vt.name.unwrap_or_default()),
                 None => (String::new(), String::new()),
             };
-            class.order.push(mname.clone());
-            class.members.insert(
-                mname,
+
+            indexed.order.push(m_name.clone());
+            indexed.members.insert(
+                m_name,
                 Member {
                     kind,
-                    security,
+                    security: read_sec,
                     can_load: m.serialization.can_load,
                     read_only,
                     deprecated,
@@ -283,48 +301,47 @@ fn build_api(raw: RawDump) -> Option<Api> {
                 },
             );
         }
-        api.class_order.push(c.name.clone());
-        api.classes.insert(c.name, class);
+
+        api.class_order.push(cls.name.clone());
+        api.classes.insert(cls.name, indexed);
     }
-    for e in raw.enums {
-        let Some(en) = e.name else {
-            continue;
-        };
-        // An enum with no items still exists (AudioCaptureMode in 0.744).
-        let entry = api.enums.entry(en.clone()).or_default();
-        for it in e.items {
-            let Some(name) = it.name else {
-                continue;
-            };
-            if let Some(v) = it.value {
-                entry.push((name.clone(), v as u32));
+
+    for en in dump.enums {
+        let Some(enum_name) = en.name else { continue };
+        let items = api.enums.entry(enum_name.clone()).or_default();
+        for item in en.items {
+            let Some(item_name) = item.name else { continue };
+            if let Some(val) = item.value {
+                items.push((item_name.clone(), val as u32));
             }
-            for old in it.legacy_names {
-                api.legacy_enum_items.insert((en.clone(), old), name.clone());
+            for legacy in item.legacy_names {
+                api.legacy_enum_items
+                    .insert((enum_name.clone(), legacy), item_name.clone());
             }
         }
     }
-    // Newer Studio Camera enums referenced by Roblox's PlayerModule (ZoomController/Popper)
-    // that may be absent from older api-dump.json snapshots.
-    api.enums.entry("ProjectionType".into()).or_insert_with(|| vec![
-        ("Perspective".into(), 0),
-        ("Orthographic".into(), 1),
-    ]);
-    api.enums.entry("OrthographicMode".into()).or_insert_with(|| vec![
-        ("Vertical".into(), 0),
-        ("Horizontal".into(), 1),
-    ]);
+
+    // Ensure camera projection enums expected by PlayerModule exist even on older dumps.
+    api.enums.entry("ProjectionType".into()).or_insert_with(|| {
+        vec![("Perspective".into(), 0), ("Orthographic".into(), 1)]
+    });
+    api.enums.entry("OrthographicMode".into()).or_insert_with(|| {
+        vec![("Vertical".into(), 0), ("Horizontal".into(), 1)]
+    });
+
     Some(api)
 }
 
 fn parse_reader<R: std::io::Read>(reader: R) -> Option<Api> {
-    let raw: RawDump = serde_json::from_reader(reader).ok()?;
-    build_api(raw)
+    serde_json::from_reader::<R, ApiDumpJson>(reader)
+        .ok()
+        .and_then(index_dump)
 }
 
 pub fn parse(text: &str) -> Option<Api> {
-    let raw: RawDump = serde_json::from_str(text).ok()?;
-    build_api(raw)
+    serde_json::from_str::<ApiDumpJson>(text)
+        .ok()
+        .and_then(index_dump)
 }
 
 impl Api {

@@ -399,13 +399,18 @@ fn call_inner(lua: &Lua, name: &str, this: Ref, args: &MultiValue) -> mlua::Resu
         "SetSuperSafeChat" => none(),
         "GetCameraState" => Err(rt_err("GetCameraState requires Server Authority to be enabled")),
         "GetData" => Err(rt_err("Player:GetData() is not yet enabled!")),
-        // A Play joined without a teleport has no data; after a play-testing
-        // teleport: SourcePlaceId, SourceGameId, TeleportData, Members
-        // (play_teleport.rs; the session's own World carries it).
-        "GetJoinData" => match world(lua)?.teleport_arrival.clone() {
-            Some(a) => one(crate::runtime::ext::from_json(lua, &a.join_data())?),
-            None => one(Value::Table(lua.create_table()?)),
-        },
+        // Return join metadata carried by this World's teleport arrival, if any.
+        "GetJoinData" => {
+            let payload = world(lua)?
+                .teleport_arrival
+                .as_ref()
+                .map(|arrival| arrival.join_data());
+            let value = match payload {
+                Some(json) => crate::runtime::ext::from_json(lua, &json)?,
+                None => Value::Table(lua.create_table()?),
+            };
+            one(value)
+        }
         "IsVerified" => {
             if world(lua)?.side == Side::Client {
                 return Err(rt_err("isVerified() can only be called by the backend server"));
@@ -1116,6 +1121,15 @@ fn team_brick_color(d: &rostudio_core::doc::Document, r: Ref) -> Option<rbx_dom_
     }
 }
 
+fn is_player_in_service(doc: &rostudio_core::doc::Document, target: Ref) -> bool {
+    let Some(players_ref) = doc.find_child(doc.dom.root_ref(), "Players") else {
+        return false;
+    };
+    doc.dom
+        .get_by_ref(target)
+        .is_some_and(|inst| inst.parent() == players_ref)
+}
+
 fn find_team_by_color(d: &rostudio_core::doc::Document, bc: rbx_dom_weak::types::BrickColor) -> Option<Ref> {
     let teams = d.find_child(d.dom.root_ref(), "Teams")?;
     let inst = d.dom.get_by_ref(teams)?;
@@ -1205,27 +1219,21 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     )?;
     r.set(
         "kick",
-        lua.create_function(|lua, (p, msg): (Value, String)| {
+        lua.create_function(|lua, (player_val, msg): (Value, String)| {
             let mut w = world(lua)?;
-            let is_active_player = opt_inst(&p).is_some_and(|pr| {
-                let d = w.d();
-                d.find_child(d.dom.root_ref(), "Players")
-                    .and_then(|players| d.dom.get_by_ref(players))
-                    .is_some_and(|players_inst| players_inst.children().contains(&pr))
-            });
-            if is_active_player {
-                if let Ok(mut k) = KICKS.lock() {
-                    k.push(msg.clone());
+            let is_connected = opt_inst(&player_val)
+                .is_some_and(|player_ref| is_player_in_service(w.d(), player_ref));
+            if is_connected {
+                if let Ok(mut queue) = KICKS.lock() {
+                    queue.push(msg.clone());
                 }
             }
-            w.output.push((
-                rostudio_core::log::Level::Info,
-                if msg.is_empty() {
-                    "You have been kicked by this experience or its moderators.".to_string()
-                } else {
-                    format!("You have been kicked by this experience or its moderators. Moderation message:  {msg}")
-                },
-            ));
+            let notice = if msg.is_empty() {
+                "You have been kicked by this experience or its moderators.".to_string()
+            } else {
+                format!("You have been kicked by this experience or its moderators. Moderation message:  {msg}")
+            };
+            w.output.push((rostudio_core::log::Level::Info, notice));
             Ok(())
         })?,
     )?;

@@ -111,46 +111,78 @@ pub fn sun_direction(clock: f32, latitude: f32) -> Vec3 {
     Vec3::new(th.cos() * ph.cos(), th.sin() * ph.cos(), ph.sin())
 }
 
-/// Lighting.PrioritizeLightingQuality. Without a stored one, derived via
-/// `doc::lighting_style_default` (true for migrated places, ShadowMap, and
-/// Future; false for Voxel/Compatibility/Legacy), or true when `LightingStyle`
-/// is explicitly Realistic.
-pub fn prioritize_lighting_quality(d: &Document) -> bool {
-    let Some(l) = d.find_child(d.dom.root_ref(), "Lighting") else {
-        return true;
+/// Resolves `(style_enum, prioritize_quality)` for `Lighting` in a single lookup.
+/// Defaults to `(0 /* Realistic */, true)` if no `Lighting` service is present.
+fn resolve_lighting_mode(d: &Document) -> (u32, bool) {
+    let Some(inst) = d
+        .find_child(d.dom.root_ref(), "Lighting")
+        .and_then(|r| d.dom.get_by_ref(r))
+    else {
+        return (0, true);
     };
-    let Some(i) = d.dom.get_by_ref(l) else { return true };
-    match i.properties.get(&rbx_dom_weak::ustr("PrioritizeLightingQuality")) {
-        Some(Variant::Bool(b)) => *b,
-        _ => {
-            let explicit_style = enum_u32(
-                i.properties.get(&rbx_dom_weak::ustr("LightingStyle")).cloned(),
-            );
-            if explicit_style == Some(0) {
-                true
-            } else {
-                rostudio_core::doc::lighting_style_default(i).1
-            }
-        }
-    }
+    let stored_style = enum_u32(
+        inst.properties
+            .get(&rbx_dom_weak::ustr("LightingStyle"))
+            .cloned(),
+    );
+    let (default_style, default_quality) = rostudio_core::doc::lighting_style_default(inst);
+    let style = stored_style.unwrap_or(default_style);
+    let quality = match inst
+        .properties
+        .get(&rbx_dom_weak::ustr("PrioritizeLightingQuality"))
+    {
+        Some(Variant::Bool(v)) => *v,
+        _ if stored_style == Some(0) => true,
+        _ => default_quality,
+    };
+    (style, quality)
 }
 
-/// Whether local lighting uses the soft/voxel path: either `Lighting.LightingStyle`
-/// is Soft (enum 1) or `LightingStyle` is Realistic (enum 0) with
-/// `PrioritizeLightingQuality == false`. Without a stored `LightingStyle`
-/// (old places, live joins) it is what Studio has then
-/// (`doc::lighting_style_default`: the constructor's Realistic once the place
-/// was migrated, else derived from Technology).
+/// Returns whether `Lighting.PrioritizeLightingQuality` is active.
+pub fn prioritize_lighting_quality(d: &Document) -> bool {
+    resolve_lighting_mode(d).1
+}
+
+/// Returns true when local lights route through the soft/voxel shading path
+/// (`LightingStyle == Soft` or `PrioritizeLightingQuality == false`).
 pub fn soft_style(d: &Document) -> bool {
-    let Some(l) = d.find_child(d.dom.root_ref(), "Lighting") else {
-        return false;
+    let (style, quality) = resolve_lighting_mode(d);
+    style == 1 || !quality
+}
+
+struct SkyCelestials {
+    shown_sign: f32,
+    sun_rad: f32,
+    moon_rad: f32,
+    star_count: f32,
+}
+
+fn read_sky_celestials(d: &Document, sky: Option<Ref>, sun_elevation: f32) -> SkyCelestials {
+    const DEFAULT_SUN_DEG: f32 = 21.0;
+    const DEFAULT_MOON_DEG: f32 = 11.0;
+    const MAX_ANGULAR_DEG: f32 = 60.0;
+    const DEFAULT_STARS: f32 = 3000.0;
+    const MAX_STARS: f32 = 5000.0;
+
+    let visible = sky.map_or(true, |r| boolp(d, r, "CelestialBodiesShown", true));
+    let shown_sign = if !visible {
+        0.0
+    } else if sun_elevation >= mech::LAMP_MOON_BELOW_SUN_Y {
+        1.0
+    } else {
+        -1.0
     };
-    let Some(i) = d.dom.get_by_ref(l) else { return false };
-    let is_soft = match enum_u32(i.properties.get(&rbx_dom_weak::ustr("LightingStyle")).cloned()) {
-        Some(style) => style == 1,
-        None => rostudio_core::doc::lighting_style_default(i).0 == 1,
+    let sky_f32 = |prop: &str, fallback: f32, max_val: f32| {
+        sky.and_then(|r| f32_of(d.prop(r, prop)))
+            .unwrap_or(fallback)
+            .clamp(0.0, max_val)
     };
-    is_soft || !prioritize_lighting_quality(d)
+    SkyCelestials {
+        shown_sign,
+        sun_rad: sky_f32("SunAngularSize", DEFAULT_SUN_DEG, MAX_ANGULAR_DEG).to_radians(),
+        moon_rad: sky_f32("MoonAngularSize", DEFAULT_MOON_DEG, MAX_ANGULAR_DEG).to_radians(),
+        star_count: sky_f32("StarCount", DEFAULT_STARS, MAX_STARS),
+    }
 }
 
 /// How bright the sky (and the light it gives) is for a sun height: full
@@ -504,28 +536,7 @@ pub fn globals(
         let cube = atmos_haze_cube(&a, &atmos_irr);
         cube.map(|c| c * tint)
     });
-    let celestial_shown = sky
-        .map(|s| boolp(d, s, "CelestialBodiesShown", true))
-        .unwrap_or(true);
-    let sun_angular_size = sky
-        .and_then(|s| f32_of(d.prop(s, "SunAngularSize")))
-        .unwrap_or(21.0)
-        .clamp(0.0, 60.0);
-    let moon_angular_size = sky
-        .and_then(|s| f32_of(d.prop(s, "MoonAngularSize")))
-        .unwrap_or(11.0)
-        .clamp(0.0, 60.0);
-    let star_count = sky
-        .and_then(|s| f32_of(d.prop(s, "StarCount")))
-        .unwrap_or(3000.0)
-        .clamp(0.0, 5000.0);
-    // ambient.w carries CelestialBodiesShown (0 off, ±1 on) and the sign of
-    // true sun relative to light_dir (sun_dir.xyz flips to -sun at night).
-    let celestial_flag = if celestial_shown {
-        if sun.y >= mech::LAMP_MOON_BELOW_SUN_Y { 1.0 } else { -1.0 }
-    } else {
-        0.0
-    };
+    let celestials = read_sky_celestials(d, sky, sun.y);
     let soft = soft_style(d);
 
     // Without a BloomEffect Studio still glows what is over-bright (Neon):
@@ -548,20 +559,20 @@ pub fn globals(
         inv_view_proj: mat_cols(cam.inv_view_proj_rel(rect)),
         cam_pos: cam.pos.extend(1.0).to_array(),
         sun_dir: light_dir.extend(light_irr).to_array(),
-        // w: soft/voxel local-light flag (LightingStyle Soft, or Realistic with
-        // PrioritizeLightingQuality false).
+        // w encodes soft/voxel local-light routing (1.0 soft/voxel, 0.0 realistic).
         sun_color: sun_color
             .extend(if soft { 1.0 } else { 0.0 })
             .to_array(),
-        ambient: ambient.extend(celestial_flag).to_array(),
+        // w packs CelestialBodiesShown (0.0 hidden, +1.0 day sun_dir, -1.0 night sun_dir).
+        ambient: ambient.extend(celestials.shown_sign).to_array(),
         outdoor: outdoor_extra.extend(1.0).to_array(),
         low_ambient: (ambient + indoor_diffuse).extend(low_gloss).to_array(),
         low_outdoor: (outdoor_extra + outdoor_diffuse - indoor_diffuse).extend(0.0).to_array(),
-        sky_top: (sq(mech::SKY_GRADIENT_TOP))
-            .extend(sun_angular_size.to_radians())
+        sky_top: sq(mech::SKY_GRADIENT_TOP)
+            .extend(celestials.sun_rad)
             .to_array(),
-        sky_horizon: (sq(mech::SKY_GRADIENT_HORIZON))
-            .extend(moon_angular_size.to_radians())
+        sky_horizon: sq(mech::SKY_GRADIENT_HORIZON)
+            .extend(celestials.moon_rad)
             .to_array(),
         params: [
             light_count as f32,
@@ -584,7 +595,7 @@ pub fn globals(
         sun_rect: [[0.0; 4]; 4],
         // z: ROSTUDIO_SHADE_DEBUG=normals|albedo shows those instead of light.
         sky_rot: [
-            star_count,
+            celestials.star_count,
             fx.blur,
             match shade_debug().as_deref() {
                 Some("normals") => 1.0,
@@ -999,9 +1010,12 @@ fn prepare_light(d: &Document, l: Ref, soft: bool) -> Option<CachedLight> {
         return None;
     }
     let brightness = f32_of(d.prop(l, "Brightness")).unwrap_or(1.0);
-    let default_range = if matches!(class.as_str(), "SpotLight" | "SurfaceLight") { 16.0 } else { 8.0 };
+    let fallback_range = match class.as_str() {
+        "SpotLight" | "SurfaceLight" => 16.0,
+        _ => 8.0,
+    };
     let range = f32_of(d.prop(l, "Range"))
-        .unwrap_or(default_range)
+        .unwrap_or(fallback_range)
         .clamp(0.0, mech::LIGHT_MAX_RANGE);
     if range <= 0.0 {
         return None;
@@ -1427,35 +1441,50 @@ mod tests {
     }
 
     #[test]
-    fn sky_celestials_and_prioritize_lighting_quality() {
+    fn lighting_quality_routing_and_sky_celestial_uniforms() {
         use rbx_dom_weak::types::Enum;
-        let irr = [Vec3::ZERO; 6];
-        let cam = Camera::default();
-        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        let zero_irr = [Vec3::ZERO; 6];
+        let camera = Camera::default();
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0, 480.0));
 
-        // Realistic + PrioritizeLightingQuality=false -> soft local-light flag set,
-        // Sky defaults: CelestialBodiesShown=true, Sun=21°, Moon=11°, StarCount=3000.
-        let dom = WeakDom::new(
+        // Case 1: Realistic with PrioritizeLightingQuality=false uses soft routing
+        // and packs default Sky celestial parameters at daytime.
+        let day_dom = WeakDom::new(
             InstanceBuilder::new("DataModel").with_child(
                 InstanceBuilder::new("Lighting")
                     .with_name("Lighting")
+                    .with_property("ClockTime", 14.0f32)
                     .with_property("LightingStyle", Enum::from_u32(0))
                     .with_property("PrioritizeLightingQuality", false)
                     .with_child(InstanceBuilder::new("Sky")),
             ),
         );
-        let d = Document::from_play_dom(dom, "celestial_defaults".into());
-        assert!(soft_style(&d));
-        let fl = globals(&d, &cam, rect, 0, false, &irr, &irr);
-        assert_eq!(fl.globals.sun_color[3], 1.0);
-        assert_eq!(fl.globals.ambient[3], 1.0);
-        assert!((fl.globals.sky_top[3] - 21.0f32.to_radians()).abs() < 1e-5);
-        assert!((fl.globals.sky_horizon[3] - 11.0f32.to_radians()).abs() < 1e-5);
-        assert!((fl.globals.sky_rot[0] - 3000.0).abs() < 1e-5);
+        let day_doc = Document::from_play_dom(day_dom, "day_celestials".into());
+        assert!(!prioritize_lighting_quality(&day_doc));
+        assert!(soft_style(&day_doc));
+        let day_g = globals(&day_doc, &camera, viewport, 0, false, &zero_irr, &zero_irr).globals;
+        assert_eq!(day_g.sun_color[3], 1.0);
+        assert_eq!(day_g.ambient[3], 1.0);
+        assert!((day_g.sky_top[3] - 21.0f32.to_radians()).abs() < 1e-5);
+        assert!((day_g.sky_horizon[3] - 11.0f32.to_radians()).abs() < 1e-5);
+        assert!((day_g.sky_rot[0] - 3000.0).abs() < 1e-5);
 
-        // Realistic + PrioritizeLightingQuality=true (Future) -> soft flag off,
-        // custom Sky values honored.
-        let dom_future = WeakDom::new(
+        // Case 2: Nighttime flips celestial sign to -1.0 while keeping celestials active.
+        let night_dom = WeakDom::new(
+            InstanceBuilder::new("DataModel").with_child(
+                InstanceBuilder::new("Lighting")
+                    .with_name("Lighting")
+                    .with_property("ClockTime", 0.0f32)
+                    .with_child(InstanceBuilder::new("Sky")),
+            ),
+        );
+        let night_doc = Document::from_play_dom(night_dom, "night_celestials".into());
+        let night_g = globals(&night_doc, &camera, viewport, 0, false, &zero_irr, &zero_irr).globals;
+        assert_eq!(night_g.ambient[3], -1.0);
+
+        // Case 3: Realistic with PrioritizeLightingQuality=true disables soft routing
+        // and propagates explicit Sky overrides.
+        let custom_dom = WeakDom::new(
             InstanceBuilder::new("DataModel").with_child(
                 InstanceBuilder::new("Lighting")
                     .with_name("Lighting")
@@ -1464,20 +1493,21 @@ mod tests {
                     .with_child(
                         InstanceBuilder::new("Sky")
                             .with_property("CelestialBodiesShown", false)
-                            .with_property("SunAngularSize", 30.0f32)
-                            .with_property("MoonAngularSize", 15.0f32)
-                            .with_property("StarCount", 1200i32),
+                            .with_property("SunAngularSize", 28.0f32)
+                            .with_property("MoonAngularSize", 14.0f32)
+                            .with_property("StarCount", 1500i32),
                     ),
             ),
         );
-        let d_future = Document::from_play_dom(dom_future, "celestial_custom".into());
-        assert!(!soft_style(&d_future));
-        let fl_future = globals(&d_future, &cam, rect, 0, false, &irr, &irr);
-        assert_eq!(fl_future.globals.sun_color[3], 0.0);
-        assert_eq!(fl_future.globals.ambient[3], 0.0);
-        assert!((fl_future.globals.sky_top[3] - 30.0f32.to_radians()).abs() < 1e-5);
-        assert!((fl_future.globals.sky_horizon[3] - 15.0f32.to_radians()).abs() < 1e-5);
-        assert!((fl_future.globals.sky_rot[0] - 1200.0).abs() < 1e-5);
+        let custom_doc = Document::from_play_dom(custom_dom, "custom_celestials".into());
+        assert!(prioritize_lighting_quality(&custom_doc));
+        assert!(!soft_style(&custom_doc));
+        let custom_g = globals(&custom_doc, &camera, viewport, 0, false, &zero_irr, &zero_irr).globals;
+        assert_eq!(custom_g.sun_color[3], 0.0);
+        assert_eq!(custom_g.ambient[3], 0.0);
+        assert!((custom_g.sky_top[3] - 28.0f32.to_radians()).abs() < 1e-5);
+        assert!((custom_g.sky_horizon[3] - 14.0f32.to_radians()).abs() < 1e-5);
+        assert!((custom_g.sky_rot[0] - 1500.0).abs() < 1e-5);
     }
 }
 

@@ -147,12 +147,17 @@ local function load_character(self, desc)
 		end
 	end)
 	R.load_character(self)
-	local t0 = os.clock()
+	local started_at = os.clock()
 	while not done do
 		task.wait()
-		if not done and self.Parent == nil then conn:Disconnect(); return end
-		-- A Run (F8) session has no character pipeline.
-		if side() == "Run" and os.clock() - t0 > 5 then conn:Disconnect(); return end
+		if done then break end
+		-- Stop waiting if the Player leaves the DataModel or a Run (F8) session times out.
+		local removed = self.Parent == nil
+		local run_timeout = side() == "Run" and (os.clock() - started_at) > 5
+		if removed or run_timeout then
+			conn:Disconnect()
+			return
+		end
 	end
 end
 M.LoadCharacter = function(self) load_character(self) end

@@ -562,83 +562,76 @@ pub fn db() -> &'static rbx_reflection::ReflectionDatabase<'static> {
     rbx_reflection_database::get().unwrap_or_else(|_| rbx_reflection_database::get_bundled())
 }
 
-/// Coerces mismatched string/content property variants to the type expected by
-/// the reflection database so `rbx_binary::to_writer` / `rbx_xml::to_writer_default`
-/// do not fail on Toolbox/legacy models (e.g. `PackageLink.PackageContent` stored
-/// as `Variant::String` when reflection expects `VariantType::Content`).
+/// Converts a property variant to the reflection-expected type when a legacy
+/// or imported model stores a compatible mismatch (e.g. `String` vs `Content`).
 fn coerce_property_for_serialization(class: &str, name: &str, value: &Variant) -> Option<Variant> {
     use rbx_dom_weak::types::{BinaryString, Color3, Color3uint8, Content, ContentId, SharedString, VariantType};
-    let database = db();
-    let class_desc = database.classes.get(class)?;
-    let prop_desc = database
-        .superclasses_iter(class_desc)
+
+    let rdb = db();
+    let cls_desc = rdb.classes.get(class)?;
+    let raw_desc = rdb
+        .superclasses_iter(cls_desc)
         .find_map(|c| c.properties.get(name))?;
-    let target_desc = match &prop_desc.kind {
+    let effective_desc = match &raw_desc.kind {
         rbx_reflection::PropertyKind::Canonical {
-            serialization: rbx_reflection::PropertySerialization::SerializesAs(alt),
-        } => database
-            .superclasses_iter(class_desc)
-            .find_map(|c| c.properties.get(alt as &str))
-            .unwrap_or(prop_desc),
-        _ => prop_desc,
+            serialization: rbx_reflection::PropertySerialization::SerializesAs(alias),
+        } => rdb
+            .superclasses_iter(cls_desc)
+            .find_map(|c| c.properties.get(alias as &str))
+            .unwrap_or(raw_desc),
+        _ => raw_desc,
     };
-    let rbx_reflection::DataType::Value(expected) = target_desc.data_type else {
+    let rbx_reflection::DataType::Value(target_ty) = effective_desc.data_type else {
         return None;
     };
-    if value.ty() == expected {
+
+    if value.ty() == target_ty {
         return match value {
-            Variant::ColorSequence(cs) => normalize_color_sequence_variant(cs).map(Variant::ColorSequence),
-            Variant::NumberSequence(ns) => normalize_number_sequence_variant(ns).map(Variant::NumberSequence),
+            Variant::ColorSequence(seq) => normalize_color_sequence_variant(seq).map(Variant::ColorSequence),
+            Variant::NumberSequence(seq) => normalize_number_sequence_variant(seq).map(Variant::NumberSequence),
             _ => None,
         };
     }
-    match (expected, value) {
-        (VariantType::Content, Variant::String(s)) => Some(Variant::Content(if s.is_empty() {
+
+    let uri_to_content = |uri: &str| {
+        if uri.is_empty() {
             Content::none()
         } else {
-            Content::from_uri(s.clone())
-        })),
-        (VariantType::Content, Variant::ContentId(c)) => {
-            let s = c.as_str();
-            Some(Variant::Content(if s.is_empty() {
-                Content::none()
-            } else {
-                Content::from_uri(s.to_string())
-            }))
+            Content::from_uri(uri.to_owned())
         }
-        (VariantType::ContentId, Variant::String(s)) => {
-            Some(Variant::ContentId(ContentId::from(s.clone())))
-        }
+    };
+
+    match (target_ty, value) {
+        (VariantType::Content, Variant::String(s)) => Some(Variant::Content(uri_to_content(s))),
+        (VariantType::Content, Variant::ContentId(cid)) => Some(Variant::Content(uri_to_content(cid.as_str()))),
+        (VariantType::ContentId, Variant::String(s)) => Some(Variant::ContentId(ContentId::from(s.clone()))),
         (VariantType::ContentId, Variant::Content(c)) => {
-            Some(Variant::ContentId(ContentId::from(c.as_uri().unwrap_or("").to_string())))
+            Some(Variant::ContentId(ContentId::from(c.as_uri().unwrap_or("").to_owned())))
         }
-        (VariantType::String, Variant::ContentId(c)) => {
-            Some(Variant::String(c.as_str().to_string()))
-        }
+        (VariantType::String, Variant::ContentId(cid)) => Some(Variant::String(cid.as_str().to_owned())),
         (VariantType::String, Variant::Content(c)) => {
-            Some(Variant::String(c.as_uri().unwrap_or("").to_string()))
+            Some(Variant::String(c.as_uri().unwrap_or("").to_owned()))
         }
         (VariantType::BinaryString, Variant::String(s)) => {
             Some(Variant::BinaryString(BinaryString::from(s.as_bytes().to_vec())))
         }
-        (VariantType::BinaryString, Variant::ContentId(c)) => {
-            Some(Variant::BinaryString(BinaryString::from(c.as_str().as_bytes().to_vec())))
+        (VariantType::BinaryString, Variant::ContentId(cid)) => {
+            Some(Variant::BinaryString(BinaryString::from(cid.as_str().as_bytes().to_vec())))
         }
         (VariantType::SharedString, Variant::String(s)) => {
             Some(Variant::SharedString(SharedString::new(s.as_bytes().to_vec())))
         }
-        (VariantType::SharedString, Variant::BinaryString(b)) => {
-            Some(Variant::SharedString(SharedString::new(AsRef::<[u8]>::as_ref(b).to_vec())))
+        (VariantType::SharedString, Variant::BinaryString(bin)) => {
+            Some(Variant::SharedString(SharedString::new(<[u8]>::to_vec(bin.as_ref()))))
         }
-        (VariantType::Color3uint8, Variant::Color3(c)) => Some(Variant::Color3uint8(Color3uint8::new(
-            (c.r.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (c.g.clamp(0.0, 1.0) * 255.0).round() as u8,
-            (c.b.clamp(0.0, 1.0) * 255.0).round() as u8,
-        ))),
+        (VariantType::Color3uint8, Variant::Color3(c)) => {
+            let to_u8 = |ch: f32| (ch.clamp(0.0, 1.0) * 255.0).round() as u8;
+            Some(Variant::Color3uint8(Color3uint8::new(to_u8(c.r), to_u8(c.g), to_u8(c.b))))
+        }
         (VariantType::Color3, Variant::Color3uint8(c)) => Some(Variant::Color3(Color3::new(
-            c.r as f32 / 255.0,
-            c.g as f32 / 255.0,
-            c.b as f32 / 255.0,
+            f32::from(c.r) / 255.0,
+            f32::from(c.g) / 255.0,
+            f32::from(c.b) / 255.0,
         ))),
         (VariantType::Float32, Variant::Float64(v)) => Some(Variant::Float32(*v as f32)),
         (VariantType::Float32, Variant::Int32(v)) => Some(Variant::Float32(*v as f32)),
@@ -651,141 +644,161 @@ fn coerce_property_for_serialization(class: &str, name: &str, value: &Variant) -
     }
 }
 
-fn normalize_color_sequence_variant(cs: &rbx_dom_weak::types::ColorSequence) -> Option<rbx_dom_weak::types::ColorSequence> {
-    use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint};
-    let mut kps: Vec<ColorSequenceKeypoint> = cs
-        .keypoints
-        .iter()
-        .map(|k| {
-            let t = if k.time.is_finite() { k.time.clamp(0.0, 1.0) } else { 0.0 };
-            let c = Color3::new(
-                if k.color.r.is_finite() { k.color.r.clamp(0.0, 1.0) } else { 1.0 },
-                if k.color.g.is_finite() { k.color.g.clamp(0.0, 1.0) } else { 1.0 },
-                if k.color.b.is_finite() { k.color.b.clamp(0.0, 1.0) } else { 1.0 },
-            );
-            ColorSequenceKeypoint::new(t, c)
-        })
-        .collect();
-    kps.sort_by(|a, b| a.time.total_cmp(&b.time));
-    if kps.is_empty() {
-        let white = Color3::new(1.0, 1.0, 1.0);
-        kps.push(ColorSequenceKeypoint::new(0.0, white));
-        kps.push(ColorSequenceKeypoint::new(1.0, white));
+fn clamp_unit_finite(val: f32, fallback: f32) -> f32 {
+    if val.is_finite() {
+        val.clamp(0.0, 1.0)
     } else {
-        if kps[0].time > 0.0 {
-            let first = kps[0];
-            kps.insert(0, ColorSequenceKeypoint::new(0.0, first.color));
-        } else {
-            kps[0].time = 0.0;
-        }
-        if kps.last().unwrap().time < 1.0 {
-            let last = *kps.last().unwrap();
-            kps.push(ColorSequenceKeypoint::new(1.0, last.color));
-        } else {
-            kps.last_mut().unwrap().time = 1.0;
-        }
+        fallback
     }
-    let normalized = ColorSequence { keypoints: kps };
-    (normalized != *cs).then_some(normalized)
 }
 
-fn normalize_number_sequence_variant(ns: &rbx_dom_weak::types::NumberSequence) -> Option<rbx_dom_weak::types::NumberSequence> {
-    use rbx_dom_weak::types::{NumberSequence, NumberSequenceKeypoint};
-    let mut kps: Vec<NumberSequenceKeypoint> = ns
+fn normalize_color_sequence_variant(
+    seq: &rbx_dom_weak::types::ColorSequence,
+) -> Option<rbx_dom_weak::types::ColorSequence> {
+    use rbx_dom_weak::types::{Color3, ColorSequence, ColorSequenceKeypoint};
+
+    let mut pts: Vec<ColorSequenceKeypoint> = seq
         .keypoints
         .iter()
-        .map(|k| {
-            let t = if k.time.is_finite() { k.time.clamp(0.0, 1.0) } else { 0.0 };
-            let v = if k.value.is_finite() { k.value } else { 0.0 };
-            let e = if k.envelope.is_finite() { k.envelope.max(0.0) } else { 0.0 };
-            NumberSequenceKeypoint::new(t, v, e)
+        .map(|kp| {
+            ColorSequenceKeypoint::new(
+                clamp_unit_finite(kp.time, 0.0),
+                Color3::new(
+                    clamp_unit_finite(kp.color.r, 1.0),
+                    clamp_unit_finite(kp.color.g, 1.0),
+                    clamp_unit_finite(kp.color.b, 1.0),
+                ),
+            )
         })
         .collect();
-    kps.sort_by(|a, b| a.time.total_cmp(&b.time));
-    if kps.is_empty() {
-        kps.push(NumberSequenceKeypoint::new(0.0, 0.0, 0.0));
-        kps.push(NumberSequenceKeypoint::new(1.0, 0.0, 0.0));
+    pts.sort_by(|a, b| a.time.total_cmp(&b.time));
+
+    if pts.is_empty() {
+        let white = Color3::new(1.0, 1.0, 1.0);
+        pts.push(ColorSequenceKeypoint::new(0.0, white));
+        pts.push(ColorSequenceKeypoint::new(1.0, white));
     } else {
-        if kps[0].time > 0.0 {
-            let first = kps[0];
-            kps.insert(0, NumberSequenceKeypoint::new(0.0, first.value, first.envelope));
+        if pts[0].time > 0.0 {
+            pts.insert(0, ColorSequenceKeypoint::new(0.0, pts[0].color));
         } else {
-            kps[0].time = 0.0;
+            pts[0].time = 0.0;
         }
-        if kps.last().unwrap().time < 1.0 {
-            let last = *kps.last().unwrap();
-            kps.push(NumberSequenceKeypoint::new(1.0, last.value, last.envelope));
+        let tail_color = pts[pts.len() - 1].color;
+        if pts[pts.len() - 1].time < 1.0 {
+            pts.push(ColorSequenceKeypoint::new(1.0, tail_color));
         } else {
-            kps.last_mut().unwrap().time = 1.0;
+            if let Some(last) = pts.last_mut() { last.time = 1.0; }
         }
     }
-    let normalized = NumberSequence { keypoints: kps };
-    (normalized != *ns).then_some(normalized)
+
+    let fixed = ColorSequence { keypoints: pts };
+    (fixed != *seq).then_some(fixed)
+}
+
+fn normalize_number_sequence_variant(
+    seq: &rbx_dom_weak::types::NumberSequence,
+) -> Option<rbx_dom_weak::types::NumberSequence> {
+    use rbx_dom_weak::types::{NumberSequence, NumberSequenceKeypoint};
+
+    let mut pts: Vec<NumberSequenceKeypoint> = seq
+        .keypoints
+        .iter()
+        .map(|kp| {
+            NumberSequenceKeypoint::new(
+                clamp_unit_finite(kp.time, 0.0),
+                if kp.value.is_finite() { kp.value } else { 0.0 },
+                if kp.envelope.is_finite() { kp.envelope.max(0.0) } else { 0.0 },
+            )
+        })
+        .collect();
+    pts.sort_by(|a, b| a.time.total_cmp(&b.time));
+
+    if pts.is_empty() {
+        pts.push(NumberSequenceKeypoint::new(0.0, 0.0, 0.0));
+        pts.push(NumberSequenceKeypoint::new(1.0, 0.0, 0.0));
+    } else {
+        if pts[0].time > 0.0 {
+            pts.insert(0, NumberSequenceKeypoint::new(0.0, pts[0].value, pts[0].envelope));
+        } else {
+            pts[0].time = 0.0;
+        }
+        let last = pts[pts.len() - 1];
+        if last.time < 1.0 {
+            pts.push(NumberSequenceKeypoint::new(1.0, last.value, last.envelope));
+        } else {
+            if let Some(last) = pts.last_mut() { last.time = 1.0; }
+        }
+    }
+
+    let fixed = NumberSequence { keypoints: pts };
+    (fixed != *seq).then_some(fixed)
 }
 
 fn dom_needs_serialization_sanitization(dom: &WeakDom, roots: &[Ref]) -> bool {
-    let mut stack: Vec<Ref> = roots.to_vec();
-    while let Some(r) = stack.pop() {
-        let Some(inst) = dom.get_by_ref(r) else {
+    let mut work: Vec<Ref> = roots.to_vec();
+    while let Some(id) = work.pop() {
+        let Some(inst) = dom.get_by_ref(id) else {
             continue;
         };
-        if matches!(inst.class.as_str(), "TextLabel" | "TextButton" | "TextBox")
+        let is_text_gui = matches!(inst.class.as_str(), "TextLabel" | "TextButton" | "TextBox");
+        if is_text_gui
             && matches!(inst.properties.get(&ustr("TextScaled")), Some(Variant::Bool(true)))
             && !matches!(inst.properties.get(&ustr("TextWrapped")), Some(Variant::Bool(true)))
         {
             return true;
         }
-        for (name, val) in &inst.properties {
-            if coerce_property_for_serialization(inst.class.as_str(), name.as_str(), val).is_some() {
-                return true;
-            }
+        if inst
+            .properties
+            .iter()
+            .any(|(k, v)| coerce_property_for_serialization(inst.class.as_str(), k.as_str(), v).is_some())
+        {
+            return true;
         }
-        stack.extend_from_slice(inst.children());
+        work.extend_from_slice(inst.children());
     }
     false
 }
 
-/// Sanitizes all instances reachable from `roots` in `dom` so mismatched
-/// `Content` / `ContentId` / `String` properties match the reflection database
-/// before `rbx_binary::to_writer` / `rbx_xml::to_writer_default` export.
+/// Normalizes reachable instances under `roots` before binary or XML export so
+/// property variant types, sequences, `TextScaled`/`TextWrapped` pairs, and
+/// legacy `Sound.Pitch` fields serialize cleanly.
 pub fn sanitize_dom_for_serialization(dom: &mut WeakDom, roots: &[Ref]) {
-    let mut stack: Vec<Ref> = roots.to_vec();
-    while let Some(r) = stack.pop() {
-        let Some(inst) = dom.get_by_ref_mut(r) else {
+    let mut work: Vec<Ref> = roots.to_vec();
+    while let Some(id) = work.pop() {
+        let Some(inst) = dom.get_by_ref_mut(id) else {
             continue;
         };
-        let class = inst.class;
-        let updates: Vec<(Ustr, Variant)> = inst
+        let cls = inst.class;
+        let coerced: Vec<(Ustr, Variant)> = inst
             .properties
             .iter()
-            .filter_map(|(name, val)| {
-                coerce_property_for_serialization(class.as_str(), name.as_str(), val)
-                    .map(|fixed| (*name, fixed))
+            .filter_map(|(k, v)| {
+                coerce_property_for_serialization(cls.as_str(), k.as_str(), v).map(|out| (*k, out))
             })
             .collect();
-        for (name, fixed) in updates {
-            inst.properties.insert(name, fixed);
+        for (k, v) in coerced {
+            inst.properties.insert(k, v);
         }
-        if matches!(class.as_str(), "TextLabel" | "TextButton" | "TextBox")
+        if matches!(cls.as_str(), "TextLabel" | "TextButton" | "TextBox")
             && matches!(inst.properties.get(&ustr("TextScaled")), Some(Variant::Bool(true)))
             && !matches!(inst.properties.get(&ustr("TextWrapped")), Some(Variant::Bool(true)))
         {
             inst.properties.insert(ustr("TextWrapped"), Variant::Bool(true));
         }
-        if class.as_str() == "Sound" {
-            if let Some(pitch) = inst.properties.remove(&ustr("Pitch")) {
-                let speed_is_default = match inst.properties.get(&ustr("PlaybackSpeed")) {
+        if cls.as_str() == "Sound" {
+            if let Some(legacy_pitch) = inst.properties.remove(&ustr("Pitch")) {
+                let default_speed = match inst.properties.get(&ustr("PlaybackSpeed")) {
                     None => true,
                     Some(Variant::Float32(v)) => (*v - 1.0).abs() < 1e-6,
                     Some(Variant::Float64(v)) => (*v - 1.0).abs() < 1e-6,
                     _ => false,
                 };
-                if speed_is_default {
-                    inst.properties.insert(ustr("PlaybackSpeed"), pitch);
+                if default_speed {
+                    inst.properties.insert(ustr("PlaybackSpeed"), legacy_pitch);
                 }
             }
         }
-        stack.extend_from_slice(inst.children());
+        work.extend_from_slice(inst.children());
     }
 }
 
@@ -892,57 +905,57 @@ pub fn is_service(class: &str) -> bool {
         .is_some_and(|c| c.tags.contains(&ClassTag::Service))
 }
 
-/// Returns `true` for non-service classes tagged `NotReplicated` (direct or
-/// inherited, e.g. `Camera` / `ViewportCamera`), while preserving Team Create
-/// server services (`ServerScriptService`, `ServerStorage`, `Chat`, etc.).
+/// Returns `true` for non-service classes marked `NotReplicated` (directly or
+/// through inheritance, such as `Camera` and `ViewportCamera`), while excluding
+/// services like `ServerScriptService` and `ServerStorage`.
 pub fn is_non_replicated_non_service(class: &str) -> bool {
+    const MAX_SUPER_HOPS: usize = 32;
     if is_service(class) {
         return false;
     }
-    if class == "Camera" || class == "ViewportCamera" {
+    if matches!(class, "Camera" | "ViewportCamera") {
         return true;
     }
-    let classes = &db().classes;
-    let mut cur: Option<&str> = Some(class);
-    let mut guard = 0usize;
-    while let Some(c) = cur {
-        guard += 1;
-        if guard > 32 || matches!(c, "Object" | "Instance" | "<<<ROOT>>>") {
+
+    let rdb_classes = &db().classes;
+    let mut cursor = Some(class);
+    for _ in 0..MAX_SUPER_HOPS {
+        let Some(name) = cursor else { break };
+        if matches!(name, "Object" | "Instance" | "<<<ROOT>>>") {
             break;
         }
-        if let Some(info) = classes.get(c) {
-            if info.tags.contains(&ClassTag::Service) {
+        let Some(desc) = rdb_classes.get(name) else {
+            break;
+        };
+        if desc.tags.contains(&ClassTag::Service) {
+            return false;
+        }
+        if desc.tags.contains(&ClassTag::NotReplicated) {
+            return true;
+        }
+        cursor = desc.superclass.as_deref();
+    }
+
+    if let Some(api) = crate::api::get() {
+        let mut cursor = Some(class);
+        for _ in 0..MAX_SUPER_HOPS {
+            let Some(name) = cursor else { break };
+            if matches!(name, "Object" | "Instance" | "<<<ROOT>>>") {
+                break;
+            }
+            let Some(desc) = api.classes.get(name) else {
+                break;
+            };
+            if desc.service {
                 return false;
             }
-            if info.tags.contains(&ClassTag::NotReplicated) {
+            if desc.not_replicated {
                 return true;
             }
-            cur = info.superclass.as_deref();
-        } else {
-            break;
+            cursor = desc.superclass.as_deref();
         }
     }
-    if let Some(api) = crate::api::get() {
-        let mut cur_api: Option<&str> = Some(class);
-        let mut guard_api = 0usize;
-        while let Some(c) = cur_api {
-            guard_api += 1;
-            if guard_api > 32 || matches!(c, "Object" | "Instance" | "<<<ROOT>>>") {
-                break;
-            }
-            if let Some(info) = api.classes.get(c) {
-                if info.service {
-                    return false;
-                }
-                if info.not_replicated {
-                    return true;
-                }
-                cur_api = info.superclass.as_deref();
-            } else {
-                break;
-            }
-        }
-    }
+
     false
 }
 
@@ -1015,18 +1028,16 @@ pub fn content_string(v: Option<Variant>) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-/// Built-in fallback enums that may predate the bundled reflection database
-/// or API dump (e.g. `Enum.AuthorityMode` for Server Authority).
+/// Fallback enum definitions for enums absent from older reflection databases.
 pub const BUILTIN_ENUMS: &[(&str, &[(&str, u32)])] = &[
     ("AuthorityMode", &[("Server", 0), ("Automatic", 1)]),
 ];
 
-/// Items for a built-in fallback enum, if `enum_type` is registered.
+/// Returns the `(item_name, numeric_value)` slice for a built-in fallback enum.
 pub fn builtin_enum_items(enum_type: &str) -> Option<&'static [(&'static str, u32)]> {
     BUILTIN_ENUMS
         .iter()
-        .find(|(name, _)| *name == enum_type)
-        .map(|(_, items)| *items)
+        .find_map(|&(name, items)| (name == enum_type).then_some(items))
 }
 
 /// `Enum.<enum_type>.<name>`'s value, from the reflection database (else the
@@ -1036,96 +1047,98 @@ pub fn enum_item_value(enum_type: &str, name: &str) -> Option<u32> {
     enum_item_by_name(enum_type, name).map(|(_, value)| value)
 }
 
-/// The canonical name and value, preserving reflection's exact-name and
-/// legacy-name precedence before falling back to a dump-only or built-in enum.
+/// Resolves an enum item's canonical name and numeric value, checking the
+/// reflection database (exact then legacy name), then the API dump, then built-ins.
 pub fn enum_item_by_name(enum_type: &str, name: &str) -> Option<(&'static str, u32)> {
-    match db().enums.get(enum_type) {
-        Some(e) => {
-            let (name, value) = e.items.get_key_value(name).or_else(|| {
-                let now = crate::api::get()?.legacy_enum_items.get(&(enum_type.to_string(), name.to_string()))?;
-                e.items.get_key_value(now.as_str())
-            })?;
-            Some((*name, *value))
-        }
-        None => crate::api::get()
-            .and_then(|api| api.enums.get(enum_type))
-            .and_then(|items| items.iter().find(|(n, _)| n == name).map(|(n, v)| (n.as_str(), *v)))
-            .or_else(|| {
-                builtin_enum_items(enum_type)?
-                    .iter()
-                    .find(|(n, _)| *n == name)
-                    .copied()
-            }),
+    if let Some(desc) = db().enums.get(enum_type) {
+        let (&canon, &val) = desc.items.get_key_value(name).or_else(|| {
+            let mapped = crate::api::get()?
+                .legacy_enum_items
+                .get(&(enum_type.to_owned(), name.to_owned()))?;
+            desc.items.get_key_value(mapped.as_str())
+        })?;
+        return Some((canon, val));
     }
+    if let Some(found) = crate::api::get()
+        .and_then(|api| api.enums.get(enum_type))
+        .and_then(|items| items.iter().find(|(n, _)| n == name))
+        .map(|(n, v)| (n.as_str(), *v))
+    {
+        return Some(found);
+    }
+    builtin_enum_items(enum_type)?
+        .iter()
+        .find(|&&(n, _)| n == name)
+        .copied()
 }
 
-/// The name of `Enum.<enum_type>`'s item `value` (the reflection database,
-/// else the API dump or built-in fallback).
+/// Resolves an enum item's name from its numeric value across reflection, API dump,
+/// and built-in fallbacks.
 pub fn enum_item_name(enum_type: &str, value: u32) -> Option<String> {
-    match db().enums.get(enum_type) {
-        Some(e) => e.items.iter().find(|(_, v)| **v == value).map(|(k, _)| k.to_string()),
-        None => crate::api::get()
-            .and_then(|api| api.enums.get(enum_type))
-            .and_then(|items| items.iter().find(|(_, v)| *v == value).map(|(n, _)| n.clone()))
-            .or_else(|| {
-                builtin_enum_items(enum_type)?
-                    .iter()
-                    .find(|(_, v)| *v == value)
-                    .map(|(n, _)| (*n).to_string())
-            }),
+    if let Some(desc) = db().enums.get(enum_type) {
+        return desc
+            .items
+            .iter()
+            .find_map(|(&k, &v)| (v == value).then(|| k.to_owned()));
     }
+    if let Some(name) = crate::api::get()
+        .and_then(|api| api.enums.get(enum_type))
+        .and_then(|items| items.iter().find_map(|(n, v)| (*v == value).then(|| n.clone())))
+    {
+        return Some(name);
+    }
+    builtin_enum_items(enum_type)?
+        .iter()
+        .find_map(|&(n, v)| (v == value).then(|| n.to_owned()))
 }
 
-fn server_authority_docs() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
-    static DOCS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
+fn server_authority_registry() -> &'static std::sync::Mutex<std::collections::HashSet<u64>> {
+    static REGISTRY: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<u64>>> =
         std::sync::OnceLock::new();
-    DOCS.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
+    REGISTRY.get_or_init(|| std::sync::Mutex::new(std::collections::HashSet::new()))
 }
 
-/// Records whether `doc_id` currently has `Workspace.AuthorityMode == Server`
-/// so callers that only hold a `doc_id` (such as `player_owned_roots`) can
-/// enforce Server Authority without a `&Document`.
+/// Updates the process-wide `Workspace.AuthorityMode == Server` flag for `doc_id`.
 pub fn sync_doc_server_authority(doc_id: u64, enabled: bool) {
-    if let Ok(mut set) = server_authority_docs().lock() {
+    if let Ok(mut guard) = server_authority_registry().lock() {
         if enabled {
-            set.insert(doc_id);
+            guard.insert(doc_id);
         } else {
-            set.remove(&doc_id);
+            guard.remove(&doc_id);
         }
     }
 }
 
-/// Whether `doc_id` was last observed with `Workspace.AuthorityMode == Server`.
+/// Returns whether `doc_id` was last recorded with `Workspace.AuthorityMode == Server`.
 pub fn doc_id_server_authority(doc_id: u64) -> bool {
-    server_authority_docs()
+    server_authority_registry()
         .lock()
-        .is_ok_and(|set| set.contains(&doc_id))
+        .is_ok_and(|guard| guard.contains(&doc_id))
 }
 
-/// Whether `Workspace.AuthorityMode` is set to `Enum.AuthorityMode.Server` (`Enum(0)`).
+/// Returns `true` when `Workspace.AuthorityMode` is `Enum.AuthorityMode.Server` (`0`),
+/// synchronizing the registry for `d.id`.
 pub fn workspace_server_authority(d: &Document) -> bool {
-    let enabled = d.workspace().is_some_and(|ws| {
-        matches!(
-            d.prop(ws, "AuthorityMode"),
-            Some(Variant::Enum(e)) if e.to_u32() == 0
-        )
+    let is_server = d.workspace().is_some_and(|ws| {
+        matches!(d.prop(ws, "AuthorityMode"), Some(Variant::Enum(e)) if e.to_u32() == 0)
     });
-    sync_doc_server_authority(d.id, enabled);
-    enabled
+    sync_doc_server_authority(d.id, is_server);
+    is_server
 }
 
 fn limbo_dom() -> WeakDom {
     WeakDom::new(InstanceBuilder::new("Folder").with_name("Limbo"))
 }
 
-fn estimate_variant_bytes(v: &Variant) -> usize {
-    match v {
-        Variant::BinaryString(b) => AsRef::<[u8]>::as_ref(b).len() + 32,
-        Variant::SharedString(s) => s.data().len() + 32,
+fn estimate_variant_bytes(val: &Variant) -> usize {
+    match val {
+        Variant::BinaryString(bin) => <[u8]>::len(bin.as_ref()) + 32,
+        Variant::SharedString(shared) => shared.data().len() + 32,
         Variant::String(s) => s.len() + 24,
-        Variant::Attributes(a) => {
-            a.iter()
-                .map(|(k, val)| k.len() + 24 + estimate_variant_bytes(val))
+        Variant::Attributes(attrs) => {
+            attrs
+                .iter()
+                .map(|(k, v)| k.len() + 24 + estimate_variant_bytes(v))
                 .sum::<usize>()
                 + 32
         }
@@ -1133,25 +1146,28 @@ fn estimate_variant_bytes(v: &Variant) -> usize {
     }
 }
 
-fn estimate_change_bytes(c: &Change) -> usize {
-    let base = std::mem::size_of::<Change>();
-    match c {
+fn estimate_change_bytes(change: &Change) -> usize {
+    let fixed = std::mem::size_of::<Change>();
+    match change {
         Change::Prop { old, new, .. } => {
-            base + old.as_ref().map_or(0, estimate_variant_bytes)
+            fixed
+                + old.as_ref().map_or(0, estimate_variant_bytes)
                 + new.as_ref().map_or(0, estimate_variant_bytes)
         }
-        Change::Name { old, new, .. } => base + old.len() + new.len(),
-        _ => base,
+        Change::Name { old, new, .. } => fixed + old.len() + new.len(),
+        _ => fixed,
     }
 }
 
 fn estimate_command_bytes(cmd: &Command) -> usize {
+    let sel_bytes = (cmd.sel_before.len() + cmd.sel_after.len()) * std::mem::size_of::<Ref>();
+    let changes_bytes: usize = cmd.changes.iter().map(estimate_change_bytes).sum();
     std::mem::size_of::<Command>()
         + cmd.label.len()
-        + cmd.merge_key.as_ref().map_or(0, |k| k.len())
-        + cmd.display.as_ref().map_or(0, |d| d.len())
-        + (cmd.sel_before.len() + cmd.sel_after.len()) * std::mem::size_of::<Ref>()
-        + cmd.changes.iter().map(estimate_change_bytes).sum::<usize>()
+        + cmd.merge_key.as_ref().map_or(0, String::len)
+        + cmd.display.as_ref().map_or(0, String::len)
+        + sel_bytes
+        + changes_bytes
 }
 
 pub fn new_part(
@@ -2270,113 +2286,115 @@ impl Document {
         self.enforce_history_budget(had_redo);
     }
 
-    /// Destroys every direct child of `self.limbo` whose subtree contains no
-    /// `Ref` still referenced by undo, redo, pending, or active recording history.
+    /// Reclaims top-level limbo subtrees that are no longer reachable from any
+    /// undo, redo, pending, or active recording entry.
     pub fn gc_limbo(&mut self) {
-        let root = self.limbo.root_ref();
-        let children: Vec<Ref> = match self.limbo.get_by_ref(root) {
-            Some(inst) => inst.children().to_vec(),
-            None => return,
-        };
-        if children.is_empty() {
+        let limbo_root = self.limbo.root_ref();
+        let top_children: Vec<Ref> = self
+            .limbo
+            .get_by_ref(limbo_root)
+            .map(|inst| inst.children().to_vec())
+            .unwrap_or_default();
+        if top_children.is_empty() {
             return;
         }
-        let keep = self.history_refs();
-        let mut stack = Vec::new();
-        for child in children {
-            stack.clear();
-            stack.push(child);
-            let mut referenced = false;
-            while let Some(r) = stack.pop() {
-                if keep.contains(&r) {
-                    referenced = true;
+        let live_refs = self.history_refs();
+        let mut dfs = Vec::new();
+        for subtree_root in top_children {
+            dfs.clear();
+            dfs.push(subtree_root);
+            let mut still_used = false;
+            while let Some(node) = dfs.pop() {
+                if live_refs.contains(&node) {
+                    still_used = true;
                     break;
                 }
-                if let Some(inst) = self.limbo.get_by_ref(r) {
-                    stack.extend_from_slice(inst.children());
+                if let Some(inst) = self.limbo.get_by_ref(node) {
+                    dfs.extend_from_slice(inst.children());
                 }
             }
-            if !referenced {
-                self.limbo.destroy(child);
+            if !still_used {
+                self.limbo.destroy(subtree_root);
             }
         }
     }
 
-    fn limbo_subtree_bytes(&self, r: Ref) -> usize {
-        let mut total = 0usize;
-        let mut stack = vec![r];
-        while let Some(cur) = stack.pop() {
-            if let Some(inst) = self.limbo.get_by_ref(cur) {
-                total = total
-                    .saturating_add(std::mem::size_of::<rbx_dom_weak::Instance>())
-                    .saturating_add(inst.name.len());
-                for (k, v) in &inst.properties {
-                    total = total
-                        .saturating_add(k.len())
-                        .saturating_add(estimate_variant_bytes(v));
-                }
-                stack.extend_from_slice(inst.children());
+    fn limbo_subtree_bytes(&self, root: Ref) -> usize {
+        let mut acc = 0usize;
+        let mut dfs = vec![root];
+        while let Some(node) = dfs.pop() {
+            let Some(inst) = self.limbo.get_by_ref(node) else {
+                continue;
+            };
+            acc = acc
+                .saturating_add(std::mem::size_of::<rbx_dom_weak::Instance>())
+                .saturating_add(inst.name.len());
+            for (k, v) in &inst.properties {
+                acc = acc
+                    .saturating_add(k.len())
+                    .saturating_add(estimate_variant_bytes(v));
+            }
+            dfs.extend_from_slice(inst.children());
+        }
+        acc
+    }
+
+    fn command_bytes(&self, cmd: &Command) -> usize {
+        let mut total = estimate_command_bytes(cmd);
+        let mut visited = std::collections::HashSet::new();
+        for ch in &cmd.changes {
+            let id = match ch {
+                Change::Create { r, .. } | Change::Remove { r, .. } | Change::Destroy { r } => *r,
+                _ => continue,
+            };
+            if visited.insert(id) && self.limbo.get_by_ref(id).is_some() {
+                total = total.saturating_add(self.limbo_subtree_bytes(id));
             }
         }
         total
     }
 
-    fn command_bytes(&self, cmd: &Command) -> usize {
-        let mut bytes = estimate_command_bytes(cmd);
-        let mut seen = std::collections::HashSet::new();
-        for c in &cmd.changes {
-            let r = match c {
-                Change::Create { r, .. }
-                | Change::Remove { r, .. }
-                | Change::Destroy { r } => *r,
-                _ => continue,
-            };
-            if seen.insert(r) && self.limbo.get_by_ref(r).is_some() {
-                bytes = bytes.saturating_add(self.limbo_subtree_bytes(r));
-            }
-        }
-        bytes
-    }
-
     pub(super) fn enforce_history_budget(&mut self, force_gc: bool) {
-        let mut evicted = false;
-        while self.undo.len() > mech::UNDO_LIMIT {
-            self.undo.remove(0);
-            evicted = true;
+        let mut trimmed = false;
+        if self.undo.len() > mech::UNDO_LIMIT {
+            let excess = self.undo.len() - mech::UNDO_LIMIT;
+            self.undo.drain(..excess);
+            trimmed = true;
         }
-        let mut total_bytes: usize = self
+        let mut used_bytes: usize = self
             .undo
             .iter()
             .chain(self.redo.iter())
-            .map(|c| self.command_bytes(c))
+            .map(|cmd| self.command_bytes(cmd))
             .sum();
-        while total_bytes > mech::UNDO_BYTE_BUDGET && self.undo.len() > 1 {
-            let removed = self.undo.remove(0);
-            total_bytes = total_bytes.saturating_sub(self.command_bytes(&removed));
-            evicted = true;
+        while used_bytes > mech::UNDO_BYTE_BUDGET && self.undo.len() > 1 {
+            let evicted = self.undo.remove(0);
+            used_bytes = used_bytes.saturating_sub(self.command_bytes(&evicted));
+            trimmed = true;
         }
-        while total_bytes > mech::UNDO_BYTE_BUDGET && !self.redo.is_empty() {
-            let removed = self.redo.remove(0);
-            total_bytes = total_bytes.saturating_sub(self.command_bytes(&removed));
-            evicted = true;
+        while used_bytes > mech::UNDO_BYTE_BUDGET && !self.redo.is_empty() {
+            let evicted = self.redo.remove(0);
+            used_bytes = used_bytes.saturating_sub(self.command_bytes(&evicted));
+            trimmed = true;
         }
-        if evicted || force_gc {
+        if trimmed || force_gc {
             self.gc_limbo();
         }
     }
 
+    /// Emergency low-memory trim: clears redo and caps undo to 20 steps / 16 MiB.
     pub fn trim_history_emergency(&mut self) {
-        const MAX_STEPS: usize = 20;
-        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        const EMERGENCY_STEPS: usize = 20;
+        const EMERGENCY_BYTES: usize = 16 * 1024 * 1024;
         self.redo.clear();
-        if self.undo.len() > MAX_STEPS {
-            let drop_count = self.undo.len() - MAX_STEPS;
-            self.undo.drain(0..drop_count);
+        if self.undo.len() > EMERGENCY_STEPS {
+            let drop_n = self.undo.len() - EMERGENCY_STEPS;
+            self.undo.drain(..drop_n);
         }
-        let mut total_bytes: usize = self.undo.iter().map(|c| self.command_bytes(c)).sum();
-        while total_bytes > MAX_BYTES && !self.undo.is_empty() {
-            let removed = self.undo.remove(0);
-            total_bytes = total_bytes.saturating_sub(self.command_bytes(&removed));
+        let mut used: usize = self.undo.iter().map(|cmd| self.command_bytes(cmd)).sum();
+        while used > EMERGENCY_BYTES && !self.undo.is_empty() {
+            let evicted = self.undo.remove(0);
+            used = used.saturating_sub(self.command_bytes(&evicted));
         }
         self.gc_limbo();
     }
@@ -2735,249 +2753,251 @@ impl Document {
         }
     }
 
-    /// Removes pre-existing `Sky` / `Atmosphere` children of `Lighting` when
-    /// incoming instances include a replacement of the same singleton class,
-    /// recording `Change::Remove` in the caller's undo batch.
+    /// Moves existing `Sky` or `Atmosphere` children of `Lighting` to limbo when
+    /// pasted instances introduce a replacement of the same singleton class.
     fn replace_lighting_singletons(
         &mut self,
         lighting_ref: Ref,
         incoming_classes: &[&str],
         changes: &mut Vec<Change>,
     ) {
-        if !self.dom.get_by_ref(lighting_ref).is_some_and(|i| i.class == "Lighting") {
-            return;
-        }
-        let want_sky = incoming_classes.iter().any(|c| *c == "Sky" || is_a(c, "Sky"));
-        let want_atmo = incoming_classes
-            .iter()
-            .any(|c| *c == "Atmosphere" || is_a(c, "Atmosphere"));
-        if !want_sky && !want_atmo {
-            return;
-        }
-        let existing: Vec<Ref> = self
+        let is_lighting = self
             .dom
             .get_by_ref(lighting_ref)
-            .map(|l| {
-                l.children()
+            .is_some_and(|inst| inst.class == "Lighting");
+        if !is_lighting {
+            return;
+        }
+        let replace_sky = incoming_classes.iter().any(|&c| c == "Sky" || is_a(c, "Sky"));
+        let replace_atmo = incoming_classes
+            .iter()
+            .any(|&c| c == "Atmosphere" || is_a(c, "Atmosphere"));
+        if !replace_sky && !replace_atmo {
+            return;
+        }
+        let doomed: Vec<Ref> = self
+            .dom
+            .get_by_ref(lighting_ref)
+            .map(|inst| {
+                inst.children()
                     .iter()
                     .copied()
-                    .filter(|ch| {
-                        self.dom.get_by_ref(*ch).is_some_and(|c| {
-                            (want_sky && (c.class == "Sky" || is_a(c.class.as_str(), "Sky")))
-                                || (want_atmo
-                                    && (c.class == "Atmosphere"
-                                        || is_a(c.class.as_str(), "Atmosphere")))
+                    .filter(|&child| {
+                        self.dom.get_by_ref(child).is_some_and(|c| {
+                            let cls = c.class.as_str();
+                            (replace_sky && (cls == "Sky" || is_a(cls, "Sky")))
+                                || (replace_atmo && (cls == "Atmosphere" || is_a(cls, "Atmosphere")))
                         })
                     })
                     .collect()
             })
             .unwrap_or_default();
-        for old in existing {
-            let lr = self.limbo.root_ref();
-            self.dom.transfer(old, &mut self.limbo, lr);
+        let limbo_root = self.limbo.root_ref();
+        for old_ref in doomed {
+            self.dom.transfer(old_ref, &mut self.limbo, limbo_root);
             changes.push(Change::Remove {
-                r: old,
+                r: old_ref,
                 parent: lighting_ref,
             });
         }
     }
 
-    /// Shared unpacking/insertion core used by `paste`, `paste_groups`, and `paste_dom_groups`.
     fn paste_decoded(
         &mut self,
-        mut tmp: WeakDom,
+        mut src: WeakDom,
         parent: Ref,
         changes: &mut Vec<Change>,
         inserted: &mut Vec<Ref>,
     ) {
-        let roots = tmp.root().children().to_vec();
-        self.paste_dom_refs(&mut tmp, roots, parent, changes, inserted);
+        let roots = src.root().children().to_vec();
+        self.paste_dom_refs(&mut src, roots, parent, changes, inserted);
     }
 
-    /// Transfers `roots` from `tmp` into `self.dom` under `parent`, unpacking
-    /// services, replacing Lighting singletons, and recording undo changes.
+    /// Transfers `roots` from `src` into `self.dom` under `parent`, unpacking
+    /// top-level services into matching DataModel services and replacing
+    /// `Lighting` singletons while appending undo entries to `changes`.
     fn paste_dom_refs(
         &mut self,
-        tmp: &mut WeakDom,
+        src: &mut WeakDom,
         roots: Vec<Ref>,
         parent: Ref,
         changes: &mut Vec<Change>,
         inserted: &mut Vec<Ref>,
     ) {
-        let parent = if self.exists(parent) {
+        let dst_parent = if self.exists(parent) {
             parent
         } else {
             self.default_parent()
         };
-        let has_service = roots.iter().any(|r| {
-            tmp.get_by_ref(*r).is_some_and(|i| is_service(i.class.as_str()))
-        });
-        if has_service {
-            let doc_root = self.dom.root_ref();
+        let contains_service = roots
+            .iter()
+            .any(|&r| src.get_by_ref(r).is_some_and(|i| is_service(i.class.as_str())));
+
+        if !contains_service {
+            let classes: Vec<String> = roots
+                .iter()
+                .filter_map(|&r| src.get_by_ref(r).map(|i| i.class.as_str().to_owned()))
+                .collect();
+            let class_slices: Vec<&str> = classes.iter().map(String::as_str).collect();
+            self.replace_lighting_singletons(dst_parent, &class_slices, changes);
             for r in roots {
-                let Some(cls) = tmp.get_by_ref(r).map(|i| i.class.as_str().to_owned()) else {
-                    continue;
-                };
-                if UNSAVED_SERVICES.contains(&cls.as_str()) {
+                if src.get_by_ref(r).is_none() {
                     continue;
                 }
-                if is_service(&cls) {
-                    let children = tmp
-                        .get_by_ref(r)
-                        .map(|i| i.children().to_vec())
-                        .unwrap_or_default();
-                    let props: Vec<(Ustr, Variant)> = tmp
-                        .get_by_ref(r)
-                        .map(|i| {
-                            i.properties
-                                .iter()
-                                .filter(|(k, v)| k.as_str() != "SourceAssetId" && !matches!(v, Variant::Ref(_)))
-                                .map(|(k, v)| (*k, v.clone()))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if children.is_empty() && props.is_empty() {
-                        continue;
-                    }
-                    let target_svc = self.find_child(doc_root, &cls).unwrap_or_else(|| {
-                        let new_svc = self
-                            .dom
-                            .insert(doc_root, InstanceBuilder::new(&cls).with_name(&cls));
-                        changes.push(Change::Create {
-                            r: new_svc,
-                            parent: doc_root,
-                        });
-                        new_svc
-                    });
-                    if !props.is_empty() {
-                        let mut merged = Vec::with_capacity(props.len());
-                        for (k, v) in &props {
-                            if let Some((twin_k, twin_v)) = lighting_time_twin(&cls, k.as_str(), v) {
-                                if !props.iter().any(|(pk, _)| pk.as_str() == twin_k) {
-                                    merged.push((ustr(twin_k), twin_v));
-                                }
-                            }
-                            merged.push((*k, v.clone()));
+                src.transfer(r, &mut self.dom, dst_parent);
+                changes.push(Change::Create { r, parent: dst_parent });
+                inserted.push(r);
+            }
+            return;
+        }
+
+        let dm_root = self.dom.root_ref();
+        for r in roots {
+            let Some(cls) = src.get_by_ref(r).map(|i| i.class.as_str().to_owned()) else {
+                continue;
+            };
+            if UNSAVED_SERVICES.contains(&cls.as_str()) {
+                continue;
+            }
+            if !is_service(&cls) {
+                if src.get_by_ref(r).is_none() {
+                    continue;
+                }
+                self.replace_lighting_singletons(dst_parent, &[cls.as_str()], changes);
+                src.transfer(r, &mut self.dom, dst_parent);
+                changes.push(Change::Create { r, parent: dst_parent });
+                inserted.push(r);
+                continue;
+            }
+
+            let svc_children = src
+                .get_by_ref(r)
+                .map(|i| i.children().to_vec())
+                .unwrap_or_default();
+            let svc_props: Vec<(Ustr, Variant)> = src
+                .get_by_ref(r)
+                .map(|i| {
+                    i.properties
+                        .iter()
+                        .filter(|(k, v)| k.as_str() != "SourceAssetId" && !matches!(v, Variant::Ref(_)))
+                        .map(|(k, v)| (*k, v.clone()))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if svc_children.is_empty() && svc_props.is_empty() {
+                continue;
+            }
+
+            let target_svc = self.find_child(dm_root, &cls).unwrap_or_else(|| {
+                let created = self
+                    .dom
+                    .insert(dm_root, InstanceBuilder::new(&cls).with_name(&cls));
+                changes.push(Change::Create {
+                    r: created,
+                    parent: dm_root,
+                });
+                created
+            });
+
+            if !svc_props.is_empty() {
+                let mut to_apply = Vec::with_capacity(svc_props.len());
+                for (k, v) in &svc_props {
+                    if let Some((twin_k, twin_v)) = lighting_time_twin(&cls, k.as_str(), v) {
+                        if !svc_props.iter().any(|(existing_k, _)| existing_k.as_str() == twin_k) {
+                            to_apply.push((ustr(twin_k), twin_v));
                         }
-                        for (k, v) in merged {
-                            if let Some(svc) = self.dom.get_by_ref_mut(target_svc) {
-                                let old = svc.properties.insert(k, v.clone());
-                                if old.as_ref() != Some(&v) {
-                                    changes.push(Change::Prop {
-                                        r: target_svc,
-                                        name: k,
-                                        old,
-                                        new: Some(v),
-                                    });
-                                }
-                            }
+                    }
+                    to_apply.push((*k, v.clone()));
+                }
+                for (k, v) in to_apply {
+                    if let Some(svc_inst) = self.dom.get_by_ref_mut(target_svc) {
+                        let prev = svc_inst.properties.insert(k, v.clone());
+                        if prev.as_ref() != Some(&v) {
+                            changes.push(Change::Prop {
+                                r: target_svc,
+                                name: k,
+                                old: prev,
+                                new: Some(v),
+                            });
                         }
                     }
-                    if cls == "Lighting" {
-                        let incoming: Vec<String> = children
-                            .iter()
-                            .filter_map(|ch| tmp.get_by_ref(*ch).map(|c| c.class.as_str().to_owned()))
-                            .collect();
-                        let incoming_refs: Vec<&str> = incoming.iter().map(String::as_str).collect();
-                        self.replace_lighting_singletons(target_svc, &incoming_refs, changes);
-                    }
-                    // When unpacking Workspace, skip Terrain and only skip the default
-                    // CurrentCamera when the target Workspace already has a Camera,
-                    // preserving any custom Camera instances.
-                    let skip_cam: Option<Ref> = if cls == "Workspace"
-                        && self.find_child(target_svc, "Camera").is_some()
-                    {
-                        match tmp
-                            .get_by_ref(r)
-                            .and_then(|w| w.properties.get(&ustr("CurrentCamera")))
-                        {
-                            Some(Variant::Ref(c)) if c.is_some() => Some(*c),
-                            _ => children.iter().copied().find(|ch| {
-                                tmp.get_by_ref(*ch)
-                                    .is_some_and(|c| c.class == "Camera" && c.name == "Camera")
-                            }),
-                        }
-                    } else {
-                        None
-                    };
-                    for ch in children {
-                        if tmp.get_by_ref(ch).is_none() {
-                            continue;
-                        }
-                        if cls == "Workspace" {
-                            if tmp.get_by_ref(ch).is_some_and(|c| c.class == "Terrain") {
-                                continue;
-                            }
-                            if skip_cam == Some(ch) {
-                                continue;
-                            }
-                        }
-                        tmp.transfer(ch, &mut self.dom, target_svc);
-                        changes.push(Change::Create {
-                            r: ch,
-                            parent: target_svc,
-                        });
-                        inserted.push(ch);
-                    }
-                } else {
-                    if tmp.get_by_ref(r).is_none() {
-                        continue;
-                    }
-                    self.replace_lighting_singletons(parent, &[cls.as_str()], changes);
-                    tmp.transfer(r, &mut self.dom, parent);
-                    changes.push(Change::Create { r, parent });
-                    inserted.push(r);
                 }
             }
-        } else {
-            let incoming: Vec<String> = roots
-                .iter()
-                .filter_map(|r| tmp.get_by_ref(*r).map(|i| i.class.as_str().to_owned()))
-                .collect();
-            let incoming_refs: Vec<&str> = incoming.iter().map(String::as_str).collect();
-            self.replace_lighting_singletons(parent, &incoming_refs, changes);
-            for r in roots {
-                if tmp.get_by_ref(r).is_none() {
+
+            if cls == "Lighting" {
+                let child_classes: Vec<String> = svc_children
+                    .iter()
+                    .filter_map(|&ch| src.get_by_ref(ch).map(|c| c.class.as_str().to_owned()))
+                    .collect();
+                let child_slices: Vec<&str> = child_classes.iter().map(String::as_str).collect();
+                self.replace_lighting_singletons(target_svc, &child_slices, changes);
+            }
+
+            let skip_default_cam: Option<Ref> = if cls == "Workspace"
+                && self.find_child(target_svc, "Camera").is_some()
+            {
+                match src
+                    .get_by_ref(r)
+                    .and_then(|ws| ws.properties.get(&ustr("CurrentCamera")))
+                {
+                    Some(Variant::Ref(cam)) if cam.is_some() => Some(*cam),
+                    _ => svc_children.iter().copied().find(|&ch| {
+                        src.get_by_ref(ch)
+                            .is_some_and(|c| c.class == "Camera" && c.name == "Camera")
+                    }),
+                }
+            } else {
+                None
+            };
+
+            for ch in svc_children {
+                let Some(child_cls) = src.get_by_ref(ch).map(|c| c.class.as_str()) else {
+                    continue;
+                };
+                if cls == "Workspace" && (child_cls == "Terrain" || skip_default_cam == Some(ch)) {
                     continue;
                 }
-                tmp.transfer(r, &mut self.dom, parent);
-                changes.push(Change::Create { r, parent });
-                inserted.push(r);
+                src.transfer(ch, &mut self.dom, target_svc);
+                changes.push(Change::Create {
+                    r: ch,
+                    parent: target_svc,
+                });
+                inserted.push(ch);
             }
         }
     }
 
-    /// Inserts clipboard bytes under `parent`; returns the new top-level refs.
+    /// Inserts serialized model/clipboard bytes under `parent` as one undo step.
     pub fn paste(&mut self, bytes: &[u8], parent: Ref, label: &str) -> Vec<Ref> {
-        let Ok(tmp) = Self::decode(bytes) else {
+        let Ok(src) = Self::decode(bytes) else {
             return Vec::new();
         };
         let mut inserted = Vec::new();
         let mut changes = Vec::new();
-        self.paste_decoded(tmp, parent, &mut changes, &mut inserted);
+        self.paste_decoded(src, parent, &mut changes, &mut inserted);
         self.renew_script_guids(&inserted);
         self.push(label, changes, None);
         inserted
     }
 
-    /// Inserts several groups of model bytes, each under its own parent,
-    /// as one undo step (the Toolbox's insert: a Sky goes to Lighting, the
-    /// rest to Workspace, one waypoint). Returns the new top-level refs.
+    /// Inserts multiple serialized model byte groups under their respective parents
+    /// as a single undo step.
     pub fn paste_groups(&mut self, groups: Vec<(Vec<u8>, Ref)>, label: &str) -> Vec<Ref> {
         let mut changes = Vec::new();
-        let mut out = Vec::new();
+        let mut inserted = Vec::new();
         for (bytes, parent) in groups {
-            let Ok(tmp) = Self::decode(&bytes) else { continue };
-            self.paste_decoded(tmp, parent, &mut changes, &mut out);
+            let Ok(src) = Self::decode(&bytes) else {
+                continue;
+            };
+            self.paste_decoded(src, parent, &mut changes, &mut inserted);
         }
-        self.renew_script_guids(&out);
+        self.renew_script_guids(&inserted);
         self.push(label, changes, None);
-        out
+        inserted
     }
 
-    /// Transfers groups of instance refs directly from `dom` into `self.dom`
-    /// under each group's target parent as one undo step, preserving
-    /// cross-group `Variant::Ref` links and avoiding binary re-encode/re-decode.
+    /// Transfers multiple groups of `Ref`s directly from `dom` into `self.dom`
+    /// in a single undo step so cross-group `Variant::Ref` links stay intact.
     pub fn paste_dom_groups(
         &mut self,
         mut dom: WeakDom,
@@ -2985,20 +3005,20 @@ impl Document {
         label: &str,
     ) -> Vec<Ref> {
         let mut changes = Vec::new();
-        let mut out = Vec::new();
+        let mut inserted = Vec::new();
         for (refs, parent) in groups {
-            let valid_refs: Vec<Ref> = refs
+            let existing: Vec<Ref> = refs
                 .into_iter()
-                .filter(|r| dom.get_by_ref(*r).is_some())
+                .filter(|&r| dom.get_by_ref(r).is_some())
                 .collect();
-            if valid_refs.is_empty() {
+            if existing.is_empty() {
                 continue;
             }
-            self.paste_dom_refs(&mut dom, valid_refs, parent, &mut changes, &mut out);
+            self.paste_dom_refs(&mut dom, existing, parent, &mut changes, &mut inserted);
         }
-        self.renew_script_guids(&out);
+        self.renew_script_guids(&inserted);
         self.push(label, changes, None);
-        out
+        inserted
     }
 
     /// Duplicates each instance next to the original.
@@ -3210,1718 +3230,1382 @@ impl Document {
 }
 
 
-/// XML-aware normalizer for Roblox XML (`.rbxlx` / `.rbxmx`) files.
-///
-/// Rewrites composite Roblox XML property blocks into `rbx_xml 3.0.1`'s exact
-/// canonical child-element order, supplying Roblox defaults for omitted child
-/// elements, handling attributes on child tags and self-closing `<X/>` tags,
-/// and ignoring XML comments inside composite blocks.
-///
-/// Preserves `<![CDATA[...]]>`, `<ProtectedString>`, `<string>`,
-/// `<BinaryString>`, and `<!-- ... -->` comments completely untouched.
-fn is_valid_xml_char(cp: u32) -> bool {
-    matches!(cp, 0x9 | 0xA | 0xD | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
+/// Normalizes non-canonical or mildly malformed Roblox XML (`.rbxlx` / `.rbxmx`)
+/// into the strict canonical form accepted by `rbx_xml`, returning `Some(bytes)`
+/// only when at least one change was applied.
+fn normalize_roblox_xml(bytes: &[u8]) -> Option<Vec<u8>> {
+    xml_norm::normalize(bytes)
 }
 
-fn html_entity_to_numeric(name: &str) -> Option<&'static str> {
-    match name {
-        "nbsp" => Some("&#160;"),
-        "copy" => Some("&#169;"),
-        "reg" => Some("&#174;"),
-        "trade" => Some("&#8482;"),
-        "mdash" => Some("&#8212;"),
-        "ndash" => Some("&#8211;"),
-        "hellip" => Some("&#8230;"),
-        "lsquo" => Some("&#8216;"),
-        "rsquo" => Some("&#8217;"),
-        "ldquo" => Some("&#8220;"),
-        "rdquo" => Some("&#8221;"),
-        "bull" => Some("&#8226;"),
-        "deg" => Some("&#176;"),
-        "times" => Some("&#215;"),
-        "divide" => Some("&#247;"),
-        "laquo" => Some("&#171;"),
-        "raquo" => Some("&#187;"),
-        "middot" => Some("&#183;"),
-        "plusmn" => Some("&#177;"),
-        _ => None,
+mod xml_norm {
+    #[inline]
+    fn xml_char_ok(cp: u32) -> bool {
+        matches!(cp, 0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF)
     }
-}
 
-/// Sanitizes XML text (or attribute text) by:
-/// - stripping illegal XML 1.0 control characters,
-/// - escaping bare/malformed `&` sequences into `&amp;`,
-/// - converting common HTML named entities into valid numeric XML entities,
-/// - dropping illegal numeric character references (e.g. `&#0;`, `&#x1;`) and
-///   replacing UTF-16 surrogates with U+FFFD,
-/// - optionally escaping stray `<` into `&lt;`.
-fn sanitize_xml_text_into(src: &str, escape_lt: bool, out: &mut String, changed: &mut bool) {
-    let bytes = src.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'&' {
-            let rem = &src[i + 1..];
-            let semi_rel = rem.as_bytes().iter().take(16).position(|&c| c == b';');
-            if let Some(semi) = semi_rel {
-                let ent = &rem[..semi];
-                let full_len = 1 + semi + 1;
-                if matches!(ent, "amp" | "lt" | "gt" | "quot" | "apos") {
-                    out.push_str(&src[i..i + full_len]);
-                    i += full_len;
-                    continue;
-                }
-                if let Some(num) = ent.strip_prefix('#') {
-                    let parsed = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
-                        (!hex.is_empty() && hex.bytes().all(|c| c.is_ascii_hexdigit()))
-                            .then(|| u32::from_str_radix(hex, 16).ok())
-                            .flatten()
-                    } else {
-                        (!num.is_empty() && num.bytes().all(|c| c.is_ascii_digit()))
-                            .then(|| num.parse::<u32>().ok())
-                            .flatten()
-                    };
-                    if let Some(cp) = parsed {
-                        if is_valid_xml_char(cp) {
-                            out.push_str(&src[i..i + full_len]);
-                        } else if (0xD800..=0xDFFF).contains(&cp) {
-                            out.push('\u{FFFD}');
-                            *changed = true;
+    fn html_named_entity(name: &str) -> Option<&'static str> {
+        match name {
+            "nbsp" => Some("&#160;"),
+            "copy" => Some("&#169;"),
+            "reg" => Some("&#174;"),
+            "trade" => Some("&#8482;"),
+            "mdash" => Some("&#8212;"),
+            "ndash" => Some("&#8211;"),
+            "hellip" => Some("&#8230;"),
+            "lsquo" => Some("&#8216;"),
+            "rsquo" => Some("&#8217;"),
+            "ldquo" => Some("&#8220;"),
+            "rdquo" => Some("&#8221;"),
+            "bull" => Some("&#8226;"),
+            "times" => Some("&#215;"),
+            "divide" => Some("&#247;"),
+            "deg" => Some("&#176;"),
+            "plusmn" => Some("&#177;"),
+            "laquo" => Some("&#171;"),
+            "raquo" => Some("&#187;"),
+            "euro" => Some("&#8364;"),
+            "pound" => Some("&#163;"),
+            "yen" => Some("&#165;"),
+            "cent" => Some("&#162;"),
+            "sect" => Some("&#167;"),
+            "para" => Some("&#182;"),
+            "middot" => Some("&#183;"),
+            "frac12" => Some("&#189;"),
+            "frac14" => Some("&#188;"),
+            "frac34" => Some("&#190;"),
+            _ => None,
+        }
+    }
+
+    fn sanitize_text(src: &str, escape_lt: bool, out: &mut String, dirty: &mut bool) {
+        let bytes = src.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'&' {
+                if let Some(rel_semi) = bytes[i + 1..].iter().position(|&c| c == b';') {
+                    let ent = &src[i + 1..i + 1 + rel_semi];
+                    let end = i + 2 + rel_semi;
+                    if matches!(ent, "amp" | "lt" | "gt" | "quot" | "apos") {
+                        out.push_str(&src[i..end]);
+                        i = end;
+                        continue;
+                    }
+                    if let Some(num) = ent.strip_prefix('#') {
+                        let parsed = if let Some(hex) = num.strip_prefix('x').or_else(|| num.strip_prefix('X')) {
+                            (!hex.is_empty() && hex.bytes().all(|c| c.is_ascii_hexdigit()))
+                                .then(|| u32::from_str_radix(hex, 16).ok())
+                                .flatten()
                         } else {
-                            *changed = true;
+                            (!num.is_empty() && num.bytes().all(|c| c.is_ascii_digit()))
+                                .then(|| num.parse::<u32>().ok())
+                                .flatten()
+                        };
+                        match parsed {
+                            Some(cp) if xml_char_ok(cp) => {
+                                out.push_str(&src[i..end]);
+                                i = end;
+                                continue;
+                            }
+                            _ if !num.is_empty() => {
+                                *dirty = true;
+                                i = end;
+                                continue;
+                            }
+                            _ => {}
                         }
-                        i += full_len;
+                    } else if let Some(mapped) = html_named_entity(ent) {
+                        out.push_str(mapped);
+                        *dirty = true;
+                        i = end;
                         continue;
                     }
                 }
-                if let Some(mapped) = html_entity_to_numeric(ent) {
-                    out.push_str(mapped);
-                    *changed = true;
-                    i += full_len;
-                    continue;
-                }
-            }
-            out.push_str("&amp;");
-            *changed = true;
-            i += 1;
-            continue;
-        }
-        if escape_lt && b == b'<' {
-            out.push_str("&lt;");
-            *changed = true;
-            i += 1;
-            continue;
-        }
-        if (b >= 0x20 && b < 0x7F) || matches!(b, b'\t' | b'\n' | b'\r') {
-            out.push(b as char);
-            i += 1;
-            continue;
-        }
-        if b < 0x20 {
-            *changed = true;
-            i += 1;
-            continue;
-        }
-        let ch = src[i..].chars().next().unwrap();
-        let ch_len = ch.len_utf8();
-        if is_valid_xml_char(ch as u32) {
-            out.push(ch);
-        } else {
-            *changed = true;
-        }
-        i += ch_len;
-    }
-}
-
-/// Sanitizes quoted attribute values inside an opening/self-closing tag `<tag a="..." b='...'>`.
-fn sanitize_tag_attrs_into(tag: &str, out: &mut String, changed: &mut bool) {
-    let bytes = tag.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'"' || b == b'\'' {
-            let q = b;
-            out.push(q as char);
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end] != q {
-                end += 1;
-            }
-            sanitize_xml_text_into(&tag[start..end], true, out, changed);
-            if end < bytes.len() {
-                out.push(q as char);
-                i = end + 1;
+                out.push_str("&amp;");
+                *dirty = true;
+                i += 1;
+            } else if escape_lt && b == b'<' {
+                out.push_str("&lt;");
+                *dirty = true;
+                i += 1;
             } else {
-                i = end;
+                let ch = src[i..].chars().next().unwrap();
+                if xml_char_ok(ch as u32) {
+                    out.push(ch);
+                } else {
+                    *dirty = true;
+                }
+                i += ch.len_utf8();
             }
-        } else if b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r') {
-            *changed = true;
-            i += 1;
-        } else if b < 0x80 {
-            out.push(b as char);
-            i += 1;
-        } else {
-            let ch = tag[i..].chars().next().unwrap();
-            if is_valid_xml_char(ch as u32) {
+        }
+    }
+
+    fn sanitize_open_tag(tag: &str, out: &mut String, dirty: &mut bool) {
+        let bytes = tag.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                let quote = b;
+                out.push(quote as char);
+                i += 1;
+                let val_start = i;
+                while i < bytes.len() && bytes[i] != quote {
+                    i += 1;
+                }
+                sanitize_text(&tag[val_start..i], true, out, dirty);
+                if i < bytes.len() {
+                    out.push(quote as char);
+                    i += 1;
+                }
+            } else {
+                let ch = tag[i..].chars().next().unwrap();
+                if xml_char_ok(ch as u32) {
+                    out.push(ch);
+                } else {
+                    *dirty = true;
+                }
+                i += ch.len_utf8();
+            }
+        }
+    }
+
+    fn sanitize_comment(comment: &str, out: &mut String, dirty: &mut bool) {
+        let inner = comment
+            .strip_prefix("<!--")
+            .and_then(|s| s.strip_suffix("-->"))
+            .unwrap_or("");
+        out.push_str("<!--");
+        let mut body = String::with_capacity(inner.len());
+        for ch in inner.chars() {
+            if xml_char_ok(ch as u32) {
+                body.push(ch);
+            } else {
+                *dirty = true;
+            }
+        }
+        while body.contains("--") {
+            body = body.replace("--", "- -");
+            *dirty = true;
+        }
+        if body.ends_with('-') {
+            body.push(' ');
+            *dirty = true;
+        }
+        out.push_str(&body);
+        out.push_str("-->");
+    }
+
+    fn sanitize_cdata(cdata: &str, out: &mut String, dirty: &mut bool) {
+        for ch in cdata.chars() {
+            if xml_char_ok(ch as u32) {
                 out.push(ch);
             } else {
-                *changed = true;
+                *dirty = true;
             }
-            i += ch.len_utf8();
         }
     }
-}
 
-/// Sanitizes an XML comment `<!-- ... -->` so internal `--` and illegal control chars
-/// never fail `xml-rs`.
-fn sanitize_comment_into(comment: &str, out: &mut String, changed: &mut bool) {
-    let body = comment
-        .strip_prefix("<!--")
-        .and_then(|s| s.strip_suffix("-->"))
-        .unwrap_or("");
-    out.push_str("<!--");
-    let mut prev_dash = false;
-    for ch in body.chars() {
-        if !is_valid_xml_char(ch as u32) {
-            *changed = true;
-            continue;
-        }
-        if ch == '-' && prev_dash {
-            out.push(' ');
-            *changed = true;
-        }
-        out.push(ch);
-        prev_dash = ch == '-';
-    }
-    if prev_dash {
-        out.push(' ');
-        *changed = true;
-    }
-    out.push_str("-->");
-}
-
-/// Strips illegal XML 1.0 control characters from a `<![CDATA[...]]>` block.
-fn sanitize_cdata_into(cdata: &str, out: &mut String, changed: &mut bool) {
-    let body = cdata
-        .strip_prefix("<![CDATA[")
-        .and_then(|s| s.strip_suffix("]]>"))
-        .unwrap_or("");
-    out.push_str("<![CDATA[");
-    for ch in body.chars() {
-        if is_valid_xml_char(ch as u32) {
-            out.push(ch);
-        } else {
-            *changed = true;
-        }
-    }
-    out.push_str("]]>");
-}
-
-/// Finds the closing `</tag_name>` for an opaque leaf element (`string`, `ProtectedString`,
-/// `BinaryString`, `url`), skipping `<![CDATA[...]]>` sections while ignoring raw `<`
-/// characters in script/string text (such as `if a < b then`).
-fn find_leaf_close_tag(text: &str, start: usize, tag_name: &str) -> Option<(usize, usize)> {
-    let mut pos = start;
-    while pos < text.len() {
-        let rel = text[pos..].find('<')?;
-        let lt = pos + rel;
-        let rest = &text[lt..];
-        if rest.starts_with("<![CDATA[") {
-            pos = rest.find("]]>").map_or(text.len(), |i| lt + i + 3);
-            continue;
-        }
-        if rest.starts_with("</") {
-            let after = &rest[2..];
-            let trimmed = after.trim_start();
-            let ws_len = after.len() - trimmed.len();
-            if trimmed.len() >= tag_name.len()
-                && trimmed[..tag_name.len()].eq_ignore_ascii_case(tag_name)
-            {
-                let after_name = &trimmed[tag_name.len()..];
-                let after_ws = after_name.trim_start();
-                if after_ws.starts_with('>') {
-                    let close_end =
-                        lt + 2 + ws_len + tag_name.len() + (after_name.len() - after_ws.len()) + 1;
-                    return Some((lt, close_end));
+    fn sanitize_leaf_body(inner: &str, out: &mut String, dirty: &mut bool) {
+        let mut pos = 0usize;
+        while pos < inner.len() {
+            if inner[pos..].starts_with("<![CDATA[") {
+                if let Some(rel) = inner[pos + 9..].find("]]>") {
+                    let end = pos + 9 + rel + 3;
+                    sanitize_cdata(&inner[pos..end], out, dirty);
+                    pos = end;
+                    continue;
                 }
             }
-        }
-        pos = lt + 1;
-    }
-    None
-}
-
-/// Sanitizes the inner content of a leaf string/script/binary/url element,
-/// preserving `<![CDATA[...]]>` blocks (minus illegal control chars) and
-/// escaping malformed `&` / `<` outside CDATA.
-fn sanitize_leaf_body_into(inner: &str, out: &mut String, changed: &mut bool) {
-    let mut pos = 0;
-    while pos < inner.len() {
-        if let Some(rel) = inner[pos..].find("<![CDATA[") {
-            let cd_start = pos + rel;
-            if cd_start > pos {
-                sanitize_xml_text_into(&inner[pos..cd_start], true, out, changed);
-            }
-            if let Some(rel_end) = inner[cd_start + 9..].find("]]>") {
-                let cd_end = cd_start + 9 + rel_end + 3;
-                sanitize_cdata_into(&inner[cd_start..cd_end], out, changed);
-                pos = cd_end;
-            } else {
-                sanitize_xml_text_into(&inner[cd_start..], true, out, changed);
-                break;
-            }
-        } else {
-            sanitize_xml_text_into(&inner[pos..], true, out, changed);
-            break;
+            let next_cdata = inner[pos..].find("<![CDATA[").map(|r| pos + r).unwrap_or(inner.len());
+            sanitize_text(&inner[pos..next_cdata], true, out, dirty);
+            pos = next_cdata;
         }
     }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum XmlScope {
-    Roblox,
-    Item,
-    Properties,
-    SharedStrings,
-    Other,
-}
+    fn extract_tag_name(raw: &str) -> &str {
+        let s = raw.trim_start_matches('<').trim_start_matches('/');
+        let end = s
+            .find(|c: char| c.is_ascii_whitespace() || c == '>' || c == '/')
+            .unwrap_or(s.len());
+        &s[..end]
+    }
 
-/// Finds the byte range `(val_start, val_end)` of an attribute's value inside
-/// an opening or self-closing XML tag `<tag attr="val" ...>`.
-fn parse_open_tag_attr_span(open_tag: &str, attr_name: &str) -> Option<(usize, usize)> {
-    let bytes = open_tag.as_bytes();
-    if !bytes.starts_with(b"<") {
-        return None;
-    }
-    let mut i = 1;
-    // Skip tag name.
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' && bytes[i] != b'>' {
-        i += 1;
-    }
-    while i < bytes.len() {
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+    fn find_tag_close(text: &str, lt: usize) -> Option<usize> {
+        let bytes = text.as_bytes();
+        let mut i = lt + 1;
+        let mut quote: u8 = 0;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if quote != 0 {
+                if b == quote {
+                    quote = 0;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = b;
+            } else if b == b'>' {
+                return Some(i + 1);
+            }
             i += 1;
         }
-        if i >= bytes.len() || bytes[i] == b'/' || bytes[i] == b'>' {
-            break;
-        }
-        let name_start = i;
-        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'/' && bytes[i] != b'>' {
-            i += 1;
-        }
-        let name = &open_tag[name_start..i];
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() || bytes[i] != b'=' {
-            continue;
-        }
-        i += 1;
-        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= bytes.len() {
-            break;
-        }
-        let q = bytes[i];
-        if q == b'"' || q == b'\'' {
-            let val_start = i + 1;
-            let mut val_end = val_start;
-            while val_end < bytes.len() && bytes[val_end] != q {
-                val_end += 1;
+        None
+    }
+
+    fn find_leaf_end(text: &str, start: usize, tag_name: &str) -> Option<(usize, usize)> {
+        let mut pos = start;
+        let needle_len = tag_name.len();
+        while pos < text.len() {
+            if text[pos..].starts_with("<![CDATA[") {
+                if let Some(rel) = text[pos + 9..].find("]]>") {
+                    pos = pos + 9 + rel + 3;
+                    continue;
+                }
+                return None;
             }
-            if name == attr_name {
-                return Some((val_start, val_end));
-            }
-            i = if val_end < bytes.len() { val_end + 1 } else { val_end };
-        } else {
-            let val_start = i;
-            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'/' && bytes[i] != b'>' {
-                i += 1;
-            }
-            if name == attr_name {
-                return Some((val_start, i));
-            }
-        }
-    }
-    None
-}
-
-fn tag_has_attr(open_tag: &str, attr_name: &str) -> bool {
-    parse_open_tag_attr_span(open_tag, attr_name).is_some()
-}
-
-/// Strips the trailing `/` from a self-closing tag `<Tag a="b" />` -> `<Tag a="b">`.
-fn strip_self_close_slash(open_tag: &str) -> String {
-    let without_gt = open_tag.strip_suffix('>').unwrap_or(open_tag).trim_end();
-    let without_slash = without_gt.strip_suffix('/').unwrap_or(without_gt).trim_end();
-    let mut s = String::with_capacity(without_slash.len() + 1);
-    s.push_str(without_slash);
-    s.push('>');
-    s
-}
-
-/// Emits an opening tag with sanitized attributes, ensuring `attr_name` is
-/// present (and optionally forced to `required_val`).
-fn emit_open_tag_with_attr(
-    open_tag: &str,
-    attr_name: &str,
-    required_val: &str,
-    force_val: bool,
-    out: &mut String,
-    changed: &mut bool,
-) {
-    if let Some((vs, ve)) = parse_open_tag_attr_span(open_tag, attr_name) {
-        if force_val && &open_tag[vs..ve] != required_val {
-            let mut patched = String::with_capacity(open_tag.len() + required_val.len());
-            patched.push_str(&open_tag[..vs]);
-            patched.push_str(required_val);
-            patched.push_str(&open_tag[ve..]);
-            sanitize_tag_attrs_into(&patched, out, changed);
-            *changed = true;
-        } else {
-            sanitize_tag_attrs_into(open_tag, out, changed);
-        }
-    } else {
-        let without_gt = open_tag.strip_suffix('>').unwrap_or(open_tag);
-        let trimmed = without_gt.trim_end();
-        let (prefix, suffix) = if let Some(before_slash) = trimmed.strip_suffix('/') {
-            (before_slash.trim_end(), "/>")
-        } else {
-            (trimmed, ">")
-        };
-        let mut patched = String::with_capacity(open_tag.len() + attr_name.len() + required_val.len() + 4);
-        patched.push_str(prefix);
-        patched.push(' ');
-        patched.push_str(attr_name);
-        patched.push_str("=\"");
-        patched.push_str(required_val);
-        patched.push('"');
-        patched.push_str(suffix);
-        sanitize_tag_attrs_into(&patched, out, changed);
-        *changed = true;
-    }
-}
-
-fn normalize_bool_str(raw: &str) -> &'static str {
-    let s = clean_scalar(raw);
-    if s.eq_ignore_ascii_case("true") || s == "1" {
-        "true"
-    } else {
-        "false"
-    }
-}
-
-fn normalize_float_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.is_empty() {
-        return default.to_owned();
-    }
-    if s.eq_ignore_ascii_case("inf")
-        || s.eq_ignore_ascii_case("+inf")
-        || s.eq_ignore_ascii_case("infinity")
-        || s.eq_ignore_ascii_case("+infinity")
-        || s.eq_ignore_ascii_case("1.#inf")
-        || s.eq_ignore_ascii_case("+1.#inf")
-    {
-        return "INF".to_owned();
-    }
-    if s.eq_ignore_ascii_case("-inf")
-        || s.eq_ignore_ascii_case("-infinity")
-        || s.eq_ignore_ascii_case("-1.#inf")
-    {
-        return "-INF".to_owned();
-    }
-    if s.eq_ignore_ascii_case("nan")
-        || s.eq_ignore_ascii_case("-nan")
-        || s.eq_ignore_ascii_case("+nan")
-        || s.eq_ignore_ascii_case("1.#ind")
-        || s.eq_ignore_ascii_case("-1.#ind")
-        || s.eq_ignore_ascii_case("1.#qnan")
-        || s.eq_ignore_ascii_case("-1.#qnan")
-        || s.eq_ignore_ascii_case("nan(ind)")
-        || s.eq_ignore_ascii_case("-nan(ind)")
-    {
-        return "NAN".to_owned();
-    }
-    let trimmed = s.strip_suffix('f').or_else(|| s.strip_suffix('F')).unwrap_or(&s);
-    if trimmed.parse::<f64>().is_ok() {
-        trimmed.to_owned()
-    } else {
-        default.to_owned()
-    }
-}
-
-fn normalize_i32_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<i32>().is_ok() {
-        return s;
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() {
-            return (f.clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_string();
-        }
-    }
-    default.to_owned()
-}
-
-fn normalize_i64_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<i64>().is_ok() {
-        return s;
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() {
-            return (f.clamp(i64::MIN as f64, i64::MAX as f64) as i64).to_string();
-        }
-    }
-    default.to_owned()
-}
-
-fn normalize_i16_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<i16>().is_ok() {
-        return s;
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() {
-            return (f.clamp(i16::MIN as f64, i16::MAX as f64) as i16).to_string();
-        }
-    }
-    default.to_owned()
-}
-
-fn normalize_u16_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<u16>().is_ok() {
-        return s;
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() && f >= 0.0 {
-            return (f.min(u16::MAX as f64) as u16).to_string();
-        }
-    }
-    default.to_owned()
-}
-
-fn normalize_u32_str(raw: &str, default: &str, allow_signed_bitcast: bool) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<u32>().is_ok() {
-        return s;
-    }
-    if allow_signed_bitcast {
-        if let Ok(i) = s.parse::<i32>() {
-            return (i as u32).to_string();
-        }
-    }
-    if let Ok(f) = s.parse::<f64>() {
-        if f.is_finite() && f >= 0.0 {
-            return (f.min(u32::MAX as f64) as u32).to_string();
-        }
-    }
-    default.to_owned()
-}
-
-fn normalize_u64_str(raw: &str, default: &str) -> String {
-    let s = clean_scalar(raw);
-    if s.parse::<u64>().is_ok() {
-        return s;
-    }
-    if let Ok(i) = s.parse::<i64>() {
-        return (i as u64).to_string();
-    }
-    default.to_owned()
-}
-
-fn normalize_unique_id_str(raw: &str) -> String {
-    let cleaned = clean_scalar(raw);
-    let compact: String = cleaned
-        .chars()
-        .filter(|&c| c != '-' && c != '{' && c != '}')
-        .collect();
-    if compact.len() == 32 && compact.bytes().all(|b| b.is_ascii_hexdigit()) {
-        // rbx_types::UniqueId::from_str parses the first 16 hex chars as signed i64,
-        // which overflows if bit 63 is set (>= 0x8000_0000_0000_0000).
-        if i64::from_str_radix(&compact[0..16], 16).is_ok() {
-            return compact;
-        }
-        if let Ok(hi) = u64::from_str_radix(&compact[0..16], 16) {
-            return format!("{:016x}{}", hi & 0x7FFF_FFFF_FFFF_FFFF, &compact[16..32]);
-        }
-    }
-    "00000000000000000000000000000000".to_owned()
-}
-
-fn normalize_font_weight(raw: &str) -> String {
-    let s = clean_scalar(raw);
-    match s.to_ascii_lowercase().as_str() {
-        "thin" => "100".to_owned(),
-        "extralight" => "200".to_owned(),
-        "light" => "300".to_owned(),
-        "regular" | "normal" => "400".to_owned(),
-        "medium" => "500".to_owned(),
-        "semibold" => "600".to_owned(),
-        "bold" => "700".to_owned(),
-        "extrabold" => "800".to_owned(),
-        "heavy" | "black" => "900".to_owned(),
-        _ => normalize_u16_str(&s, "400"),
-    }
-}
-
-fn normalize_number_range(raw: &str) -> String {
-    let cleaned = clean_scalar(raw);
-    let vals: Vec<String> = cleaned
-        .split_whitespace()
-        .map(|tok| normalize_float_str(tok, "0"))
-        .collect();
-    match vals.len() {
-        0 => "0 0 ".to_owned(),
-        1 => format!("{} {} ", vals[0], vals[0]),
-        _ => format!("{} {} ", vals[0], vals[1]),
-    }
-}
-
-fn normalize_number_sequence(raw: &str) -> String {
-    let cleaned = clean_scalar(raw);
-    let vals: Vec<String> = cleaned
-        .split_whitespace()
-        .map(|tok| normalize_float_str(tok, "0"))
-        .collect();
-    let count = vals.len() / 3;
-    match count {
-        0 => "0 0 0 1 0 0 ".to_owned(),
-        1 => format!("0 {} {} 1 {} {} ", vals[1], vals[2], vals[1], vals[2]),
-        _ => {
-            let mut out = String::with_capacity(count * 12);
-            for chunk in vals[..count * 3].chunks_exact(3) {
-                out.push_str(&chunk[0]);
-                out.push(' ');
-                out.push_str(&chunk[1]);
-                out.push(' ');
-                out.push_str(&chunk[2]);
-                out.push(' ');
-            }
-            out
-        }
-    }
-}
-
-fn normalize_color_sequence(raw: &str) -> String {
-    let cleaned = clean_scalar(raw);
-    let vals: Vec<String> = cleaned
-        .split_whitespace()
-        .map(|tok| normalize_float_str(tok, "0"))
-        .collect();
-    let count = vals.len() / 5;
-    match count {
-        0 => "0 1 1 1 0 1 1 1 1 0 ".to_owned(),
-        1 => format!(
-            "0 {} {} {} {} 1 {} {} {} {} ",
-            vals[1], vals[2], vals[3], vals[4], vals[1], vals[2], vals[3], vals[4]
-        ),
-        _ => {
-            let mut out = String::with_capacity(count * 20);
-            for chunk in vals[..count * 5].chunks_exact(5) {
-                for v in chunk {
-                    out.push_str(v);
-                    out.push(' ');
+            if text[pos..].starts_with("</") {
+                let rest = &text[pos + 2..];
+                if rest.len() > needle_len
+                    && rest.as_bytes()[..needle_len].eq_ignore_ascii_case(tag_name.as_bytes())
+                {
+                    let after = &rest[needle_len..];
+                    let ws = after.len() - after.trim_start_matches(|c: char| c.is_ascii_whitespace()).len();
+                    if after[ws..].starts_with('>') {
+                        return Some((pos, pos + 2 + needle_len + ws + 1));
+                    }
                 }
             }
-            out
+            pos += 1;
         }
+        None
     }
-}
 
-/// Validates base64 content inside `<BinaryString>` / `<SharedString md5="...">`.
-/// Returns `None` if already valid (preserving CDATA & whitespace), or `Some(fixed)`
-/// with repaired alphabet/padding when malformed.
-fn sanitize_base64_body(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let payload = if let Some(inner) = trimmed
-        .strip_prefix("<![CDATA[")
-        .and_then(|s| s.strip_suffix("]]>"))
-    {
-        if !inner.contains("]]>") {
-            inner
-        } else {
-            raw
-        }
-    } else {
-        raw
-    };
-
-    let has_illegal_xml = raw.chars().any(|c| !is_valid_xml_char(c as u32));
-    let mut valid_standard = !has_illegal_xml;
-    let mut non_ws_len = 0usize;
-    let mut pad_count = 0usize;
-    if valid_standard {
-        for b in payload.bytes() {
-            if b.is_ascii_whitespace() {
+    fn find_balanced_end(text: &str, start: usize, tag_name: &str) -> Option<(usize, usize)> {
+        let mut depth = 1usize;
+        let mut pos = start;
+        while pos < text.len() {
+            let Some(rel_lt) = text[pos..].find('<') else {
+                return None;
+            };
+            let lt = pos + rel_lt;
+            if text[lt..].starts_with("<!--") {
+                let rel_end = text[lt + 4..].find("-->")?;
+                pos = lt + 4 + rel_end + 3;
                 continue;
             }
-            if b == b'=' {
-                pad_count += 1;
-                non_ws_len += 1;
-            } else if pad_count == 0
-                && (b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
+            if text[lt..].starts_with("<![CDATA[") {
+                let rel_end = text[lt + 9..].find("]]>")?;
+                pos = lt + 9 + rel_end + 3;
+                continue;
+            }
+            let gt = find_tag_close(text, lt)?;
+            let slice = &text[lt..gt];
+            if slice.starts_with("</") {
+                if extract_tag_name(slice).eq_ignore_ascii_case(tag_name) {
+                    depth -= 1;
+                    if depth == 0 {
+                        return Some((lt, gt));
+                    }
+                }
+            } else if !slice.ends_with("/>")
+                && !slice.starts_with("<?")
+                && !slice.starts_with("<!")
+                && extract_tag_name(slice).eq_ignore_ascii_case(tag_name)
             {
-                non_ws_len += 1;
-            } else {
-                valid_standard = false;
+                depth += 1;
+            }
+            pos = gt;
+        }
+        None
+    }
+
+    fn attr_value_span(open_tag: &str, attr: &str) -> Option<(usize, usize)> {
+        let bytes = open_tag.as_bytes();
+        let mut i = 1usize;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'>' && bytes[i] != b'/' {
+            i += 1;
+        }
+        while i < bytes.len() {
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] == b'>' || bytes[i] == b'/' {
                 break;
             }
-        }
-        if non_ws_len % 4 != 0 || pad_count > 2 {
-            valid_standard = false;
-        }
-    }
-    if valid_standard {
-        return None;
-    }
-
-    let mut clean = String::with_capacity(payload.len() + 4);
-    for b in payload.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'+' | b'/' => clean.push(b as char),
-            b'-' => clean.push('+'),
-            b'_' => clean.push('/'),
-            _ => {}
-        }
-    }
-    if clean.len() % 4 == 1 {
-        clean.pop();
-    }
-    while clean.len() % 4 != 0 {
-        clean.push('=');
-    }
-    Some(clean)
-}
-
-/// Normalizes `<Content>` or `<ContentId>` inner XML.
-/// Note: `rbx_xml 3.0.1`'s `ContentId` ONLY accepts `<null>` or `<url>` (not `<uri>`),
-/// while `Content` accepts `<null>`, `<url>`, or `<uri>` (and rejects `<object>` or empty).
-fn normalize_content_inner(is_content_id: bool, inner: &str) -> String {
-    if inner.trim().is_empty() {
-        return "<null></null>".to_owned();
-    }
-    if inner.contains('<') {
-        if let Some(children) = parse_child_elements(inner) {
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("url") {
-                    let mut body = String::with_capacity(raw.len());
-                    let mut dummy = false;
-                    sanitize_leaf_body_into(raw, &mut body, &mut dummy);
-                    return format!("<url>{body}</url>");
-                }
-                if name.eq_ignore_ascii_case("uri") {
-                    let mut body = String::with_capacity(raw.len());
-                    let mut dummy = false;
-                    sanitize_leaf_body_into(raw, &mut body, &mut dummy);
-                    return if is_content_id {
-                        format!("<url>{body}</url>")
-                    } else {
-                        format!("<uri>{body}</uri>")
-                    };
-                }
+            let name_start = i;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' && bytes[i] != b'>' {
+                i += 1;
             }
-            return "<null></null>".to_owned();
+            let name = &open_tag[name_start..i];
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() || bytes[i] != b'=' {
+                continue;
+            }
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                break;
+            }
+            let q = bytes[i];
+            if q != b'"' && q != b'\'' {
+                continue;
+            }
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != q {
+                i += 1;
+            }
+            let val_end = i;
+            if i < bytes.len() {
+                i += 1;
+            }
+            if name.eq_ignore_ascii_case(attr) {
+                return Some((val_start, val_end));
+            }
         }
-        return "<null></null>".to_owned();
+        None
     }
-    let mut body = String::with_capacity(inner.len());
-    let mut dummy = false;
-    sanitize_xml_text_into(inner.trim(), true, &mut body, &mut dummy);
-    if body.is_empty() {
-        "<null></null>".to_owned()
-    } else if is_content_id {
-        format!("<url>{body}</url>")
-    } else {
-        format!("<uri>{body}</uri>")
+
+    #[inline]
+    fn has_attr(open_tag: &str, attr: &str) -> bool {
+        attr_value_span(open_tag, attr).is_some()
     }
-}
 
-/// Normalizes `<Family>` or `<CachedFaceId>` inside `<Font>`.
-/// `rbx_xml 3.0.1`'s `font.rs` ONLY accepts `<null>` or `<url>` (not `<uri>` or bare text).
-fn normalize_font_content(raw: &str) -> String {
-    normalize_content_inner(true, raw)
-}
+    fn unself_close(open_tag: &str) -> String {
+        if let Some(stem) = open_tag.strip_suffix("/>") {
+            let mut s = stem.trim_end().to_owned();
+            s.push('>');
+            s
+        } else {
+            open_tag.to_owned()
+        }
+    }
 
-fn normalize_bitflags(inner: &str, child_tag: &str, mask: u32) -> String {
-    let raw_val = if inner.contains('<') {
-        parse_child_elements(inner)
-            .and_then(|children| {
-                children
-                    .into_iter()
-                    .find(|&(name, _)| name.eq_ignore_ascii_case(child_tag))
-                    .map(|(_, v)| v)
+    fn rewrite_or_insert_attr(open_tag: &str, attr: &str, val: &str, out: &mut String, dirty: &mut bool) {
+        if let Some((vs, ve)) = attr_value_span(open_tag, attr) {
+            if &open_tag[vs..ve] == val {
+                sanitize_open_tag(open_tag, out, dirty);
+            } else {
+                let mut rebuilt = String::with_capacity(open_tag.len() + val.len());
+                rebuilt.push_str(&open_tag[..vs]);
+                rebuilt.push_str(val);
+                rebuilt.push_str(&open_tag[ve..]);
+                sanitize_open_tag(&rebuilt, out, dirty);
+                *dirty = true;
+            }
+            return;
+        }
+        let suffix = if open_tag.ends_with("/>") { "/>" } else { ">" };
+        let stem = &open_tag[..open_tag.len() - suffix.len()];
+        let mut rebuilt = String::with_capacity(open_tag.len() + attr.len() + val.len() + 4);
+        rebuilt.push_str(stem);
+        rebuilt.push(' ');
+        rebuilt.push_str(attr);
+        rebuilt.push_str("=\"");
+        rebuilt.push_str(val);
+        rebuilt.push('"');
+        rebuilt.push_str(suffix);
+        sanitize_open_tag(&rebuilt, out, dirty);
+        *dirty = true;
+    }
+
+    fn strip_comments_and_trim(raw: &str) -> String {
+        let mut buf = String::with_capacity(raw.len());
+        let mut pos = 0usize;
+        while pos < raw.len() {
+            if let Some(rel) = raw[pos..].find("<!--") {
+                buf.push_str(&raw[pos..pos + rel]);
+                if let Some(end) = raw[pos + rel + 4..].find("-->") {
+                    pos = pos + rel + 4 + end + 3;
+                    continue;
+                }
+                break;
+            }
+            buf.push_str(&raw[pos..]);
+            break;
+        }
+        buf.trim().to_owned()
+    }
+
+    fn norm_bool(raw: &str) -> &'static str {
+        let s = strip_comments_and_trim(raw);
+        if s.eq_ignore_ascii_case("true") || s == "1" {
+            "true"
+        } else {
+            "false"
+        }
+    }
+
+    fn norm_float(raw: &str, default: &str) -> String {
+        let trimmed = strip_comments_and_trim(raw);
+        let s = trimmed
+            .strip_suffix(['f', 'F'])
+            .filter(|stem| !stem.eq_ignore_ascii_case("in") && !stem.eq_ignore_ascii_case("+in") && !stem.eq_ignore_ascii_case("-in") && !stem.ends_with('.'))
+            .unwrap_or(&trimmed)
+            .trim();
+        if s.is_empty() {
+            return default.to_owned();
+        }
+        let low = s.to_ascii_lowercase();
+        match low.as_str() {
+            "nan" | "+nan" | "-nan" | "nan(ind)" | "-nan(ind)" | "1.#qnan" | "-1.#ind" => "NAN".into(),
+            "inf" | "+inf" | "infinity" | "+infinity" | "1.#inf" => "INF".into(),
+            "-inf" | "-infinity" | "-1.#inf" => "-INF".into(),
+            _ => match s.parse::<f64>() {
+                Ok(v) if v.is_nan() => "NAN".into(),
+                Ok(v) if v.is_infinite() => if v.is_sign_negative() { "-INF".into() } else { "INF".into() },
+                Ok(_) => s.to_owned(),
+                Err(_) => default.to_owned(),
+            },
+        }
+    }
+
+    fn norm_i32(raw: &str, default: &str) -> String {
+        let s = strip_comments_and_trim(raw);
+        if s.parse::<i32>().is_ok() {
+            s
+        } else if let Ok(v) = s.parse::<f64>() {
+            if v.is_finite() {
+                (v.round().clamp(i32::MIN as f64, i32::MAX as f64) as i32).to_string()
+            } else {
+                default.to_owned()
+            }
+        } else {
+            default.to_owned()
+        }
+    }
+
+    fn norm_i64(raw: &str, default: &str) -> String {
+        let s = strip_comments_and_trim(raw);
+        if s.parse::<i64>().is_ok() {
+            s
+        } else if let Ok(v) = s.parse::<f64>() {
+            if v.is_finite() {
+                (v.round() as i64).to_string()
+            } else {
+                default.to_owned()
+            }
+        } else {
+            default.to_owned()
+        }
+    }
+
+    fn norm_i16(raw: &str, default: &str) -> String {
+        let s = strip_comments_and_trim(raw);
+        if s.parse::<i16>().is_ok() {
+            s
+        } else if let Ok(v) = s.parse::<f64>() {
+            if v.is_finite() {
+                (v.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16).to_string()
+            } else {
+                default.to_owned()
+            }
+        } else {
+            default.to_owned()
+        }
+    }
+
+    fn norm_u32(raw: &str, default: &str, bitcast_signed: bool) -> String {
+        let s = strip_comments_and_trim(raw);
+        if s.parse::<u32>().is_ok() {
+            s
+        } else if bitcast_signed {
+            if let Ok(v) = s.parse::<i32>() {
+                (v as u32).to_string()
+            } else if let Ok(v) = s.parse::<i64>() {
+                (v as u32).to_string()
+            } else {
+                default.to_owned()
+            }
+        } else if let Ok(v) = s.parse::<f64>() {
+            if v.is_finite() && v >= 0.0 {
+                (v.round().min(u32::MAX as f64) as u32).to_string()
+            } else {
+                default.to_owned()
+            }
+        } else {
+            default.to_owned()
+        }
+    }
+
+    fn norm_u64(raw: &str, default: &str) -> String {
+        let s = strip_comments_and_trim(raw);
+        if s.parse::<u64>().is_ok() {
+            s
+        } else if let Ok(v) = s.parse::<i64>() {
+            (v as u64).to_string()
+        } else {
+            default.to_owned()
+        }
+    }
+
+    fn norm_unique_id(raw: &str) -> String {
+        let hex: String = strip_comments_and_trim(raw)
+            .chars()
+            .filter(|c| c.is_ascii_hexdigit())
+            .take(32)
+            .collect();
+        if hex.len() == 32 {
+            hex
+        } else {
+            format!("{hex:0>32}")
+        }
+    }
+
+    fn norm_font_weight(raw: &str) -> String {
+        let s = strip_comments_and_trim(raw);
+        if let Ok(n) = s.parse::<u16>() {
+            return n.to_string();
+        }
+        match s.to_ascii_lowercase().as_str() {
+            "thin" => "100",
+            "extralight" | "ultralight" => "200",
+            "light" => "300",
+            "regular" | "normal" => "400",
+            "medium" => "500",
+            "semibold" | "demibold" => "600",
+            "bold" => "700",
+            "extrabold" | "ultrabold" => "800",
+            "heavy" | "black" => "900",
+            _ => "400",
+        }
+        .to_owned()
+    }
+
+    fn norm_number_range(raw: &str) -> String {
+        let cleaned = strip_comments_and_trim(raw);
+        let nums: Vec<f32> = cleaned
+            .split_whitespace()
+            .filter_map(|t| t.parse::<f32>().ok().filter(|v| v.is_finite()))
+            .collect();
+        match nums.as_slice() {
+            [a, b, ..] => format!("{} {} ", a.min(*b), a.max(*b)),
+            [a] => format!("{a} {a} "),
+            [] => "0 0 ".into(),
+        }
+    }
+
+    fn norm_number_sequence(raw: &str) -> String {
+        let cleaned = strip_comments_and_trim(raw);
+        let nums: Vec<f32> = cleaned
+            .split_whitespace()
+            .filter_map(|t| t.parse::<f32>().ok())
+            .collect();
+        let mut pts: Vec<(f32, f32, f32)> = nums
+            .chunks_exact(3)
+            .map(|c| {
+                let t = if c[0].is_finite() { c[0].clamp(0.0, 1.0) } else { 0.0 };
+                let v = if c[1].is_finite() { c[1] } else { 0.0 };
+                let e = if c[2].is_finite() { c[2].max(0.0) } else { 0.0 };
+                (t, v, e)
             })
-            .unwrap_or("")
-    } else {
-        inner
-    };
-    let s = clean_scalar(raw_val);
-    let bits = s
-        .parse::<i64>()
-        .map(|v| (v as u32) & mask)
-        .unwrap_or(0);
-    format!("<{child_tag}>{bits}</{child_tag}>")
-}
-
-fn normalize_scalar_property(tag_name: &str, inner: &str) -> Option<String> {
-    match tag_name {
-        "bool" => Some(normalize_bool_str(inner).to_owned()),
-        "float" | "double" => Some(normalize_float_str(inner, "0")),
-        "int" => Some(normalize_i32_str(inner, "0")),
-        "int64" => Some(normalize_i64_str(inner, "0")),
-        "token" => Some(normalize_u32_str(inner, "0", false)),
-        "Color3uint8" => Some(normalize_u32_str(inner, "4294967295", true)),
-        "SecurityCapabilities" => Some(normalize_u64_str(inner, "0")),
-        "UniqueId" => Some(normalize_unique_id_str(inner)),
-        "NumberRange" => Some(normalize_number_range(inner)),
-        "NumberSequence" => Some(normalize_number_sequence(inner)),
-        "ColorSequence" => Some(normalize_color_sequence(inner)),
-        "Axes" => Some(normalize_bitflags(inner, "axes", 0x07)),
-        "Faces" => Some(normalize_bitflags(inner, "faces", 0x3F)),
-        "Content" => Some(normalize_content_inner(false, inner)),
-        "ContentId" => Some(normalize_content_inner(true, inner)),
-        _ => None,
+            .collect();
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if pts.is_empty() {
+            pts.push((0.0, 0.0, 0.0));
+            pts.push((1.0, 0.0, 0.0));
+        } else {
+            if pts[0].0 > 0.0 {
+                pts.insert(0, (0.0, pts[0].1, pts[0].2));
+            } else {
+                pts[0].0 = 0.0;
+            }
+            let last = *pts.last().unwrap();
+            if last.0 < 1.0 {
+                pts.push((1.0, last.1, last.2));
+            } else {
+                pts.last_mut().unwrap().0 = 1.0;
+            }
+        }
+        let mut out = String::new();
+        for (t, v, e) in pts {
+            use std::fmt::Write;
+            let _ = write!(out, "{t} {v} {e} ");
+        }
+        out
     }
-}
 
-fn is_scalar_property_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "bool"
-            | "float"
-            | "double"
-            | "int"
-            | "int64"
-            | "token"
-            | "Color3uint8"
-            | "SecurityCapabilities"
-            | "UniqueId"
-            | "NumberRange"
-            | "NumberSequence"
-            | "ColorSequence"
-            | "Axes"
-            | "Faces"
-            | "Content"
-            | "ContentId"
-    )
-}
+    fn norm_color_sequence(raw: &str) -> String {
+        let cleaned = strip_comments_and_trim(raw);
+        let nums: Vec<f32> = cleaned
+            .split_whitespace()
+            .filter_map(|t| t.parse::<f32>().ok())
+            .collect();
+        let mut pts: Vec<(f32, f32, f32, f32, f32)> = nums
+            .chunks_exact(5)
+            .map(|c| {
+                let unit = |x: f32, fb: f32| if x.is_finite() { x.clamp(0.0, 1.0) } else { fb };
+                (
+                    unit(c[0], 0.0),
+                    unit(c[1], 1.0),
+                    unit(c[2], 1.0),
+                    unit(c[3], 1.0),
+                    if c[4].is_finite() { c[4] } else { 0.0 },
+                )
+            })
+            .collect();
+        pts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if pts.is_empty() {
+            pts.push((0.0, 1.0, 1.0, 1.0, 0.0));
+            pts.push((1.0, 1.0, 1.0, 1.0, 0.0));
+        } else {
+            if pts[0].0 > 0.0 {
+                let f = pts[0];
+                pts.insert(0, (0.0, f.1, f.2, f.3, f.4));
+            } else {
+                pts[0].0 = 0.0;
+            }
+            let l = *pts.last().unwrap();
+            if l.0 < 1.0 {
+                pts.push((1.0, l.1, l.2, l.3, l.4));
+            } else {
+                pts.last_mut().unwrap().0 = 1.0;
+            }
+        }
+        let mut out = String::new();
+        for (t, r, g, b, e) in pts {
+            use std::fmt::Write;
+            let _ = write!(out, "{t} {r} {g} {b} {e} ");
+        }
+        out
+    }
 
-fn normalize_roblox_xml(bytes: &[u8]) -> Option<Vec<u8>> {
-    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    let (cow, utf8_fixed) = match std::str::from_utf8(bytes) {
-        Ok(s) => (std::borrow::Cow::Borrowed(s), false),
-        Err(_) => (String::from_utf8_lossy(bytes), true),
-    };
-    let mut text: &str = cow.as_ref();
-    let mut changed = utf8_fixed;
-
-    // Strip any leading junk before the first XML tag (`<?xml`, `<!--`, `<roblox`).
-    if let Some(first_lt) = text.find('<') {
-        if !text[..first_lt].trim().is_empty() {
-            text = &text[first_lt..];
+    fn sanitize_base64(raw: &str) -> Option<String> {
+        let inner = raw
+            .trim()
+            .strip_prefix("<![CDATA[")
+            .and_then(|s| s.strip_suffix("]]>"))
+            .unwrap_or(raw);
+        let mut clean = String::with_capacity(inner.len() + 4);
+        let mut changed = inner != raw;
+        for ch in inner.chars() {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '+' | '/' | '=') {
+                clean.push(ch);
+            } else if ch == '-' {
+                clean.push('+');
+                changed = true;
+            } else if ch == '_' {
+                clean.push('/');
+                changed = true;
+            } else if ch.is_ascii_whitespace() {
+                if !xml_char_ok(ch as u32) {
+                    changed = true;
+                }
+            } else {
+                changed = true;
+            }
+        }
+        while clean.ends_with('=') {
+            clean.pop();
             changed = true;
         }
-    }
-
-    if let Some(last_close) = text.rfind("</roblox>") {
-        let end = last_close + "</roblox>".len();
-        if !text[end..].trim().is_empty() {
-            text = &text[..end];
+        let rem = clean.len() % 4;
+        if rem == 1 {
+            clean.pop();
+            changed = true;
+        } else if rem == 2 {
+            clean.push_str("==");
+            changed = true;
+        } else if rem == 3 {
+            clean.push('=');
             changed = true;
         }
+        if !changed && raw.trim() == clean {
+            None
+        } else {
+            Some(clean)
+        }
     }
 
-    let b = text.as_bytes();
-    let mut out = String::with_capacity(text.len() + 64);
-    let mut pos = 0;
-    let mut scope_stack: Vec<XmlScope> = Vec::with_capacity(16);
+    fn parse_children(inner: &str) -> Option<Vec<(&str, &str)>> {
+        let mut items = Vec::new();
+        let mut pos = 0usize;
+        while pos < inner.len() {
+            let trimmed = inner[pos..].trim_start_matches(|c: char| c.is_ascii_whitespace());
+            pos = inner.len() - trimmed.len();
+            if pos >= inner.len() {
+                break;
+            }
+            if inner[pos..].starts_with("<!--") {
+                let end = inner[pos + 4..].find("-->")?;
+                pos = pos + 4 + end + 3;
+                continue;
+            }
+            if !inner[pos..].starts_with('<') || inner[pos..].starts_with("</") {
+                return None;
+            }
+            let gt = find_tag_close(inner, pos)?;
+            let open = &inner[pos..gt];
+            let name = extract_tag_name(open);
+            if open.ends_with("/>") {
+                items.push((name, ""));
+                pos = gt;
+            } else {
+                let (close_start, close_end) = find_balanced_end(inner, gt, name)?;
+                items.push((name, &inner[gt..close_start]));
+                pos = close_end;
+            }
+        }
+        Some(items)
+    }
 
-    while pos < b.len() {
-        let Some(rel_lt) = text[pos..].find('<') else {
-            sanitize_xml_text_into(&text[pos..], false, &mut out, &mut changed);
-            break;
-        };
-        let lt = pos + rel_lt;
-        if lt > pos {
-            sanitize_xml_text_into(&text[pos..lt], false, &mut out, &mut changed);
+    fn norm_content_body(is_content_id: bool, inner: &str) -> String {
+        let mut dirty = false;
+        let trimmed = strip_comments_and_trim(inner);
+        if trimmed.is_empty() {
+            return "<null></null>".into();
         }
+        if let Some(children) = parse_children(inner) {
+            if children.is_empty() {
+                return "<null></null>".into();
+            }
+            for &(tag, body) in &children {
+                if tag.eq_ignore_ascii_case("null") {
+                    return "<null></null>".into();
+                }
+                if tag.eq_ignore_ascii_case("url") || tag.eq_ignore_ascii_case("uri") {
+                    let mut clean = String::new();
+                    sanitize_leaf_body(body.trim(), &mut clean, &mut dirty);
+                    if clean.is_empty() {
+                        return "<null></null>".into();
+                    }
+                    let wrap = if is_content_id { "url" } else { "uri" };
+                    return format!("<{wrap}>{clean}</{wrap}>");
+                }
+                if !is_content_id && tag.eq_ignore_ascii_case("Object") {
+                    return "<null></null>".into();
+                }
+            }
+            return "<null></null>".into();
+        }
+        let mut clean = String::new();
+        sanitize_leaf_body(&trimmed, &mut clean, &mut dirty);
+        if clean.is_empty() {
+            "<null></null>".into()
+        } else {
+            let wrap = if is_content_id { "url" } else { "uri" };
+            format!("<{wrap}>{clean}</{wrap}>")
+        }
+    }
 
-        let rest = &text[lt..];
-        if rest.starts_with("<!--") {
-            let end = rest.find("-->").map_or(b.len(), |i| lt + i + 3);
-            sanitize_comment_into(&text[lt..end], &mut out, &mut changed);
-            pos = end;
-            continue;
-        }
-        if rest.starts_with("<![CDATA[") {
-            let end = rest.find("]]>").map_or(b.len(), |i| lt + i + 3);
-            sanitize_cdata_into(&text[lt..end], &mut out, &mut changed);
-            pos = end;
-            continue;
-        }
-        if rest.starts_with("<?") {
-            let end = rest.find("?>").map_or(b.len(), |i| lt + i + 2);
-            out.push_str(&text[lt..end]);
-            pos = end;
-            continue;
-        }
-        if rest.starts_with("<!") {
-            let end = find_tag_end(text, lt).map_or(b.len(), |i| i + 1);
-            out.push_str(&text[lt..end]);
-            pos = end;
-            continue;
-        }
-        if rest.starts_with("</") {
-            let end = find_tag_end(text, lt).map_or(b.len(), |i| i + 1);
-            let close_name = parse_tag_name(text[lt + 2..end.saturating_sub(1)].trim_start());
-            let close_scope = match close_name {
-                "roblox" => XmlScope::Roblox,
-                "Item" => XmlScope::Item,
-                "Properties" => XmlScope::Properties,
-                "SharedStrings" => XmlScope::SharedStrings,
-                _ => XmlScope::Other,
+    fn norm_bitflags(inner: &str, child_tag: &str, mask: u32) -> String {
+        let raw_num = parse_children(inner)
+            .and_then(|ch| {
+                ch.into_iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case(child_tag))
+                    .map(|(_, v)| v.to_owned())
+            })
+            .unwrap_or_else(|| strip_comments_and_trim(inner));
+        let val = raw_num
+            .trim()
+            .parse::<i64>()
+            .map(|v| (v as u32) & mask)
+            .unwrap_or(0);
+        format!("<{child_tag}>{val}</{child_tag}>")
+    }
+
+    #[derive(Clone, Copy)]
+    enum ScalarKind {
+        Float,
+        I32,
+        I16,
+    }
+
+    fn norm_flat_fields(
+        children: &[(&str, &str)],
+        tags: &[&str],
+        defaults: &[&str],
+        kinds: &[ScalarKind],
+    ) -> String {
+        let mut out = String::new();
+        for i in 0..tags.len() {
+            let found = children
+                .iter()
+                .rev()
+                .find(|(n, _)| n.eq_ignore_ascii_case(tags[i]))
+                .map(|(_, v)| *v);
+            let val = match found {
+                Some(raw) => match kinds[i] {
+                    ScalarKind::Float => norm_float(raw, defaults[i]),
+                    ScalarKind::I32 => norm_i32(raw, defaults[i]),
+                    ScalarKind::I16 => norm_i16(raw, defaults[i]),
+                },
+                None => defaults[i].to_owned(),
             };
-            if let Some(idx) = scope_stack.iter().rposition(|&s| s == close_scope) {
-                scope_stack.truncate(idx);
-            }
-            out.push_str(&text[lt..end]);
-            pos = end;
-            continue;
+            out.push('<');
+            out.push_str(tags[i]);
+            out.push('>');
+            out.push_str(&val);
+            out.push_str("</");
+            out.push_str(tags[i]);
+            out.push('>');
         }
+        out
+    }
 
-        let Some(gt) = find_tag_end(text, lt) else {
-            sanitize_xml_text_into(rest, true, &mut out, &mut changed);
-            break;
+    fn is_scalar_prop(tag: &str) -> bool {
+        matches!(
+            tag,
+            "bool"
+                | "float"
+                | "double"
+                | "int"
+                | "int64"
+                | "token"
+                | "Color3uint8"
+                | "UniqueId"
+                | "SecurityCapabilities"
+                | "NumberRange"
+                | "NumberSequence"
+                | "ColorSequence"
+                | "Content"
+                | "ContentId"
+                | "Faces"
+                | "Axes"
+                | "BinaryString"
+                | "SharedString"
+        )
+    }
+
+    fn norm_scalar_prop(tag: &str, inner: &str) -> Option<String> {
+        let out = match tag {
+            "bool" => norm_bool(inner).to_owned(),
+            "float" | "double" => norm_float(inner, "0"),
+            "int" => norm_i32(inner, "0"),
+            "int64" => norm_i64(inner, "0"),
+            "token" => norm_u32(inner, "0", false),
+            "Color3uint8" => norm_u32(inner, "4278190080", true),
+            "UniqueId" => norm_unique_id(inner),
+            "SecurityCapabilities" => norm_u64(inner, "0"),
+            "NumberRange" => norm_number_range(inner),
+            "NumberSequence" => norm_number_sequence(inner),
+            "ColorSequence" => norm_color_sequence(inner),
+            "Content" => norm_content_body(false, inner),
+            "ContentId" => norm_content_body(true, inner),
+            "Faces" => norm_bitflags(inner, "faces", 0x3F),
+            "Axes" => norm_bitflags(inner, "axes", 0x07),
+            "BinaryString" | "SharedString" => return sanitize_base64(inner),
+            _ => return None,
         };
-        let open_end = gt + 1;
-        let open_slice = &text[lt..open_end];
-        let tag_name = parse_tag_name(&text[lt + 1..gt]);
-        let self_closing = text[lt..gt].trim_end().ends_with('/');
+        (out != inner).then_some(out)
+    }
 
-        if tag_name.is_empty() {
-            sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-            pos = open_end;
-            continue;
-        }
+    fn is_composite_prop(tag: &str) -> bool {
+        matches!(
+            tag,
+            "CoordinateFrame"
+                | "OptionalCoordinateFrame"
+                | "Vector3"
+                | "Vector3int16"
+                | "Vector2"
+                | "Vector2int16"
+                | "UDim"
+                | "UDim2"
+                | "Color3"
+                | "Rect2D"
+                | "Ray"
+                | "PhysicalProperties"
+                | "Font"
+        )
+    }
 
-        let parent_scope = scope_stack.last().copied();
+    fn norm_composite_prop(tag: &str, inner: &str) -> Option<String> {
+        const CF_TAGS: [&str; 12] = ["X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22"];
+        const CF_DEFS: [&str; 12] = ["0", "0", "0", "1", "0", "0", "0", "1", "0", "0", "0", "1"];
+        const CF_KINDS: [ScalarKind; 12] = [ScalarKind::Float; 12];
+        const V3_TAGS: [&str; 3] = ["X", "Y", "Z"];
+        const V3_DEFS: [&str; 3] = ["0", "0", "0"];
+        const V3_F: [ScalarKind; 3] = [ScalarKind::Float; 3];
+        const V3_I16: [ScalarKind; 3] = [ScalarKind::I16; 3];
+        const V2_TAGS: [&str; 2] = ["X", "Y"];
+        const V2_DEFS: [&str; 2] = ["0", "0"];
+        const V2_F: [ScalarKind; 2] = [ScalarKind::Float; 2];
+        const V2_I16: [ScalarKind; 2] = [ScalarKind::I16; 2];
 
-        // Root <roblox> element: enforce version="4".
-        if tag_name == "roblox" {
-            emit_open_tag_with_attr(open_slice, "version", "4", true, &mut out, &mut changed);
-            if !self_closing {
-                scope_stack.push(XmlScope::Roblox);
+        if tag == "Color3" {
+            let trimmed = strip_comments_and_trim(inner);
+            if !trimmed.is_empty() && !trimmed.contains('<') {
+                let packed = norm_u32(&trimmed, "4278190080", true);
+                return (packed != inner).then_some(packed);
             }
-            pos = open_end;
-            continue;
         }
 
-        // Structural validation inside <roblox>: only Item, External, Meta, SharedStrings are valid.
-        if parent_scope == Some(XmlScope::Roblox) {
-            match tag_name {
-                "Item" => {
-                    emit_open_tag_with_attr(open_slice, "class", "Folder", false, &mut out, &mut changed);
-                    if !self_closing {
-                        scope_stack.push(XmlScope::Item);
+        let children = parse_children(inner).unwrap_or_default();
+        let canonical = match tag {
+            "CoordinateFrame" => norm_flat_fields(&children, &CF_TAGS, &CF_DEFS, &CF_KINDS),
+            "OptionalCoordinateFrame" => {
+                if let Some((_, cf_body)) = children.iter().find(|(n, _)| n.eq_ignore_ascii_case("CFrame")) {
+                    let cf_children = parse_children(cf_body).unwrap_or_default();
+                    format!("<CFrame>{}</CFrame>", norm_flat_fields(&cf_children, &CF_TAGS, &CF_DEFS, &CF_KINDS))
+                } else {
+                    String::new()
+                }
+            }
+            "Vector3" => norm_flat_fields(&children, &V3_TAGS, &V3_DEFS, &V3_F),
+            "Vector3int16" => norm_flat_fields(&children, &V3_TAGS, &V3_DEFS, &V3_I16),
+            "Vector2" => norm_flat_fields(&children, &V2_TAGS, &V2_DEFS, &V2_F),
+            "Vector2int16" => norm_flat_fields(&children, &V2_TAGS, &V2_DEFS, &V2_I16),
+            "UDim" => norm_flat_fields(&children, &["S", "O"], &["0", "0"], &[ScalarKind::Float, ScalarKind::I32]),
+            "UDim2" => {
+                let mut flat: Vec<(&str, &str)> = Vec::new();
+                for &(n, body) in &children {
+                    if n.eq_ignore_ascii_case("X") {
+                        if let Some(sub) = parse_children(body) {
+                            for (sn, sv) in sub {
+                                if sn.eq_ignore_ascii_case("S") || sn.eq_ignore_ascii_case("Scale") {
+                                    flat.push(("XS", sv));
+                                } else if sn.eq_ignore_ascii_case("O") || sn.eq_ignore_ascii_case("Offset") {
+                                    flat.push(("XO", sv));
+                                }
+                            }
+                        }
+                    } else if n.eq_ignore_ascii_case("Y") {
+                        if let Some(sub) = parse_children(body) {
+                            for (sn, sv) in sub {
+                                if sn.eq_ignore_ascii_case("S") || sn.eq_ignore_ascii_case("Scale") {
+                                    flat.push(("YS", sv));
+                                } else if sn.eq_ignore_ascii_case("O") || sn.eq_ignore_ascii_case("Offset") {
+                                    flat.push(("YO", sv));
+                                }
+                            }
+                        }
+                    } else {
+                        flat.push((n, body));
                     }
-                    pos = open_end;
+                }
+                norm_flat_fields(
+                    &flat,
+                    &["XS", "XO", "YS", "YO"],
+                    &["0", "0", "0", "0"],
+                    &[ScalarKind::Float, ScalarKind::I32, ScalarKind::Float, ScalarKind::I32],
+                )
+            }
+            "Color3" => norm_flat_fields(&children, &["R", "G", "B"], &["0", "0", "0"], &V3_F),
+            "Rect2D" => {
+                let min_ch = children
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("min"))
+                    .and_then(|(_, b)| parse_children(b))
+                    .unwrap_or_default();
+                let max_ch = children
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("max"))
+                    .and_then(|(_, b)| parse_children(b))
+                    .unwrap_or_default();
+                format!(
+                    "<min>{}</min><max>{}</max>",
+                    norm_flat_fields(&min_ch, &V2_TAGS, &V2_DEFS, &V2_F),
+                    norm_flat_fields(&max_ch, &V2_TAGS, &V2_DEFS, &V2_F),
+                )
+            }
+            "Ray" => {
+                let orig_ch = children
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("origin"))
+                    .and_then(|(_, b)| parse_children(b))
+                    .unwrap_or_default();
+                let dir_ch = children
+                    .iter()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("direction"))
+                    .and_then(|(_, b)| parse_children(b))
+                    .unwrap_or_default();
+                format!(
+                    "<origin>{}</origin><direction>{}</direction>",
+                    norm_flat_fields(&orig_ch, &V3_TAGS, &V3_DEFS, &V3_F),
+                    norm_flat_fields(&dir_ch, &V3_TAGS, &V3_DEFS, &V3_F),
+                )
+            }
+            "PhysicalProperties" => {
+                let explicit_custom = children
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.eq_ignore_ascii_case("CustomPhysics"))
+                    .map(|(_, v)| norm_bool(v) == "true");
+                let has_params = children.iter().any(|(n, _)| {
+                    n.eq_ignore_ascii_case("Density")
+                        || n.eq_ignore_ascii_case("Friction")
+                        || n.eq_ignore_ascii_case("Elasticity")
+                        || n.eq_ignore_ascii_case("FrictionWeight")
+                        || n.eq_ignore_ascii_case("ElasticityWeight")
+                });
+                let is_custom = explicit_custom.unwrap_or(has_params);
+                if !is_custom {
+                    "<CustomPhysics>false</CustomPhysics>".into()
+                } else {
+                    format!(
+                        "<CustomPhysics>true</CustomPhysics>{}",
+                        norm_flat_fields(
+                            &children,
+                            &["Density", "Friction", "Elasticity", "FrictionWeight", "ElasticityWeight"],
+                            &["0.7", "0.3", "0.5", "1", "1"],
+                            &[ScalarKind::Float; 5],
+                        )
+                    )
+                }
+            }
+            "Font" => {
+                if children.is_empty() {
+                    return None;
+                }
+                let mut family: Option<String> = None;
+                let mut weight: Option<String> = None;
+                let mut style: Option<String> = None;
+                let mut cached: Option<String> = None;
+                for &(n, v) in &children {
+                    if n.eq_ignore_ascii_case("Family") {
+                        family = Some(norm_content_body(true, v));
+                    } else if n.eq_ignore_ascii_case("Weight") {
+                        weight = Some(norm_font_weight(v));
+                    } else if n.eq_ignore_ascii_case("Style") {
+                        let s = strip_comments_and_trim(v);
+                        style = Some(if s.eq_ignore_ascii_case("italic") { "Italic".into() } else { "Normal".into() });
+                    } else if n.eq_ignore_ascii_case("CachedFaceId") {
+                        cached = Some(norm_content_body(true, v));
+                    }
+                }
+                let mut s = format!(
+                    "<Family>{}</Family><Weight>{}</Weight><Style>{}</Style>",
+                    family.as_deref().unwrap_or("<null></null>"),
+                    weight.as_deref().unwrap_or("400"),
+                    style.as_deref().unwrap_or("Normal"),
+                );
+                if let Some(cf) = cached {
+                    s.push_str("<CachedFaceId>");
+                    s.push_str(&cf);
+                    s.push_str("</CachedFaceId>");
+                }
+                s
+            }
+            _ => return None,
+        };
+        (canonical != inner).then_some(canonical)
+    }
+
+    fn is_known_prop_tag(tag: &str) -> bool {
+        is_scalar_prop(tag)
+            || is_composite_prop(tag)
+            || matches!(
+                tag,
+                "string" | "ProtectedString" | "Ref" | "NetAssetRef" | "BrickColor"
+            )
+    }
+
+    fn is_raw_leaf_prop(tag: &str) -> bool {
+        matches!(tag, "string" | "ProtectedString" | "Ref" | "NetAssetRef")
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Scope {
+        Root,
+        Roblox,
+        Item,
+        Properties,
+        SharedStrings,
+    }
+
+    pub(super) fn normalize(bytes: &[u8]) -> Option<Vec<u8>> {
+        let mut dirty = false;
+        let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or_else(|| bytes);
+        if stripped.len() != bytes.len() {
+            dirty = true;
+        }
+        let text_cow = match std::str::from_utf8(stripped) {
+            Ok(s) => std::borrow::Cow::Borrowed(s),
+            Err(_) => {
+                dirty = true;
+                String::from_utf8_lossy(stripped)
+            }
+        };
+        let text: &str = &text_cow;
+        let mut out = String::with_capacity(text.len() + 256);
+        let mut scopes: Vec<Scope> = vec![Scope::Root];
+        let mut pos = 0usize;
+
+        while pos < text.len() {
+            let Some(rel_lt) = text[pos..].find('<') else {
+                sanitize_text(&text[pos..], false, &mut out, &mut dirty);
+                break;
+            };
+            let lt = pos + rel_lt;
+            if lt > pos {
+                sanitize_text(&text[pos..lt], false, &mut out, &mut dirty);
+            }
+            if text[lt..].starts_with("<!--") {
+                if let Some(rel_end) = text[lt + 4..].find("-->") {
+                    let end = lt + 4 + rel_end + 3;
+                    sanitize_comment(&text[lt..end], &mut out, &mut dirty);
+                    pos = end;
                     continue;
                 }
-                "SharedStrings" => {
-                    sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                    if !self_closing {
-                        scope_stack.push(XmlScope::SharedStrings);
-                    }
-                    pos = open_end;
+            }
+            if text[lt..].starts_with("<![CDATA[") {
+                if let Some(rel_end) = text[lt + 9..].find("]]>") {
+                    let end = lt + 9 + rel_end + 3;
+                    sanitize_cdata(&text[lt..end], &mut out, &mut dirty);
+                    pos = end;
                     continue;
                 }
-                "External" => {
-                    sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                    if !self_closing {
-                        scope_stack.push(XmlScope::Other);
-                    }
-                    pos = open_end;
-                    continue;
+            }
+            let Some(gt) = find_tag_close(text, lt) else {
+                sanitize_text(&text[lt..], false, &mut out, &mut dirty);
+                break;
+            };
+            let raw_tag = &text[lt..gt];
+
+            if raw_tag.starts_with("<?") || raw_tag.starts_with("<!") {
+                sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                pos = gt;
+                continue;
+            }
+            if raw_tag.starts_with("</") {
+                let close_name = extract_tag_name(raw_tag);
+                if matches!(close_name, "roblox" | "Item" | "Properties" | "SharedStrings") && scopes.len() > 1 {
+                    scopes.pop();
                 }
-                "Meta" => {
-                    if !tag_has_attr(open_slice, "name") {
-                        changed = true;
+                sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                pos = gt;
+                continue;
+            }
+
+            let tag_name = extract_tag_name(raw_tag);
+            let self_closing = raw_tag.ends_with("/>");
+            let cur_scope = *scopes.last().unwrap_or(&Scope::Root);
+
+            match cur_scope {
+                Scope::Root => {
+                    if tag_name == "roblox" {
+                        rewrite_or_insert_attr(raw_tag, "version", "4", &mut out, &mut dirty);
+                        if !self_closing {
+                            scopes.push(Scope::Roblox);
+                        }
+                        pos = gt;
+                        continue;
+                    }
+                    sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                    pos = gt;
+                }
+                Scope::Roblox => {
+                    if tag_name == "Item" {
+                        if !has_attr(raw_tag, "class") {
+                            dirty = true;
+                            pos = if self_closing {
+                                gt
+                            } else {
+                                find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                            };
+                            continue;
+                        }
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            scopes.push(Scope::Item);
+                        }
+                        pos = gt;
+                    } else if tag_name == "SharedStrings" {
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            scopes.push(Scope::SharedStrings);
+                        }
+                        pos = gt;
+                    } else if tag_name == "Meta" {
+                        if !has_attr(raw_tag, "name") {
+                            dirty = true;
+                            pos = if self_closing {
+                                gt
+                            } else {
+                                find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                            };
+                            continue;
+                        }
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            if let Some((cs, ce)) = find_leaf_end(text, gt, tag_name) {
+                                sanitize_leaf_body(&text[gt..cs], &mut out, &mut dirty);
+                                out.push_str(&text[cs..ce]);
+                                pos = ce;
+                                continue;
+                            }
+                        }
+                        pos = gt;
+                    } else if tag_name == "External" {
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            if let Some((cs, ce)) = find_leaf_end(text, gt, tag_name) {
+                                sanitize_leaf_body(&text[gt..cs], &mut out, &mut dirty);
+                                out.push_str(&text[cs..ce]);
+                                pos = ce;
+                                continue;
+                            }
+                        }
+                        pos = gt;
+                    } else {
+                        dirty = true;
                         pos = if self_closing {
-                            open_end
+                            gt
                         } else {
-                            find_matching_close_tag(text, open_end, tag_name)
-                                .map_or(open_end, |(_, ce)| ce)
+                            find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                        };
+                    }
+                }
+                Scope::Item => {
+                    if tag_name == "Properties" {
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            scopes.push(Scope::Properties);
+                        }
+                        pos = gt;
+                    } else if tag_name == "Item" {
+                        if !has_attr(raw_tag, "class") {
+                            dirty = true;
+                            pos = if self_closing {
+                                gt
+                            } else {
+                                find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                            };
+                            continue;
+                        }
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            scopes.push(Scope::Item);
+                        }
+                        pos = gt;
+                    } else {
+                        dirty = true;
+                        pos = if self_closing {
+                            gt
+                        } else {
+                            find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                        };
+                    }
+                }
+                Scope::SharedStrings => {
+                    if tag_name == "SharedString" && has_attr(raw_tag, "md5") {
+                        if self_closing {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            pos = gt;
+                        } else if let Some((cs, ce)) = find_leaf_end(text, gt, tag_name) {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            let inner = &text[gt..cs];
+                            if let Some(fixed) = sanitize_base64(inner) {
+                                out.push_str(&fixed);
+                                dirty = true;
+                            } else {
+                                out.push_str(inner);
+                            }
+                            out.push_str(&text[cs..ce]);
+                            pos = ce;
+                        } else {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            pos = gt;
+                        }
+                    } else {
+                        dirty = true;
+                        pos = if self_closing {
+                            gt
+                        } else {
+                            find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
+                        };
+                    }
+                }
+                Scope::Properties => {
+                    if !is_known_prop_tag(tag_name) || !has_attr(raw_tag, "name") {
+                        dirty = true;
+                        pos = if self_closing {
+                            gt
+                        } else {
+                            find_balanced_end(text, gt, tag_name).map_or(gt, |(_, e)| e)
                         };
                         continue;
                     }
-                    if self_closing {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                        pos = open_end;
-                    } else if let Some((inner_end, close_end)) =
-                        find_leaf_close_tag(text, open_end, tag_name)
-                    {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                        sanitize_leaf_body_into(&text[open_end..inner_end], &mut out, &mut changed);
-                        out.push_str(&text[inner_end..close_end]);
-                        pos = close_end;
+                    if is_raw_leaf_prop(tag_name) {
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            if let Some((cs, ce)) = find_leaf_end(text, gt, tag_name) {
+                                sanitize_leaf_body(&text[gt..cs], &mut out, &mut dirty);
+                                out.push_str(&text[cs..ce]);
+                                pos = ce;
+                                continue;
+                            }
+                        }
+                        pos = gt;
+                    } else if is_scalar_prop(tag_name) {
+                        if self_closing {
+                            if let Some(norm) = norm_scalar_prop(tag_name, "") {
+                                let open = unself_close(raw_tag);
+                                sanitize_open_tag(&open, &mut out, &mut dirty);
+                                out.push_str(&norm);
+                                out.push_str("</");
+                                out.push_str(tag_name);
+                                out.push('>');
+                                dirty = true;
+                            } else {
+                                sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            }
+                            pos = gt;
+                        } else if let Some((cs, ce)) = find_balanced_end(text, gt, tag_name) {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            let inner = &text[gt..cs];
+                            if let Some(norm) = norm_scalar_prop(tag_name, inner) {
+                                out.push_str(&norm);
+                                dirty = true;
+                            } else {
+                                out.push_str(inner);
+                            }
+                            out.push_str(&text[cs..ce]);
+                            pos = ce;
+                        } else {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            pos = gt;
+                        }
+                    } else if is_composite_prop(tag_name) {
+                        if self_closing {
+                            if let Some(norm) = norm_composite_prop(tag_name, "") {
+                                let open = unself_close(raw_tag);
+                                sanitize_open_tag(&open, &mut out, &mut dirty);
+                                out.push_str(&norm);
+                                out.push_str("</");
+                                out.push_str(tag_name);
+                                out.push('>');
+                                dirty = true;
+                            } else {
+                                sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            }
+                            pos = gt;
+                        } else if let Some((cs, ce)) = find_balanced_end(text, gt, tag_name) {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            let inner = &text[gt..cs];
+                            if let Some(norm) = norm_composite_prop(tag_name, inner) {
+                                out.push_str(&norm);
+                                dirty = true;
+                            } else {
+                                out.push_str(inner);
+                            }
+                            out.push_str(&text[cs..ce]);
+                            pos = ce;
+                        } else {
+                            sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                            pos = gt;
+                        }
                     } else {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                        scope_stack.push(XmlScope::Other);
-                        pos = open_end;
-                    }
-                    continue;
-                }
-                _ => {
-                    // Drop unknown root-level tag that rbx_xml would reject with UnexpectedXmlEvent.
-                    changed = true;
-                    pos = if self_closing {
-                        open_end
-                    } else {
-                        find_matching_close_tag(text, open_end, tag_name)
-                            .map_or(open_end, |(_, ce)| ce)
-                    };
-                    continue;
-                }
-            }
-        }
-
-        // Structural validation inside <SharedStrings>: only <SharedString md5="..."> is valid.
-        if parent_scope == Some(XmlScope::SharedStrings) {
-            if tag_name != "SharedString" || !tag_has_attr(open_slice, "md5") {
-                changed = true;
-                pos = if self_closing {
-                    open_end
-                } else {
-                    find_matching_close_tag(text, open_end, tag_name)
-                        .map_or(open_end, |(_, ce)| ce)
-                };
-                continue;
-            }
-            if self_closing {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                pos = open_end;
-            } else if let Some((inner_end, close_end)) =
-                find_leaf_close_tag(text, open_end, tag_name)
-            {
-                let inner = &text[open_end..inner_end];
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                if let Some(fixed_b64) = sanitize_base64_body(inner) {
-                    out.push_str(&fixed_b64);
-                    changed = true;
-                } else {
-                    out.push_str(inner);
-                }
-                out.push_str(&text[inner_end..close_end]);
-                pos = close_end;
-            } else {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                scope_stack.push(XmlScope::Other);
-                pos = open_end;
-            }
-            continue;
-        }
-
-        // Structural validation inside <Item>: only <Properties> and <Item> are valid.
-        if parent_scope == Some(XmlScope::Item) {
-            match tag_name {
-                "Properties" => {
-                    sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                    if !self_closing {
-                        scope_stack.push(XmlScope::Properties);
-                    }
-                    pos = open_end;
-                    continue;
-                }
-                "Item" => {
-                    emit_open_tag_with_attr(open_slice, "class", "Folder", false, &mut out, &mut changed);
-                    if !self_closing {
-                        scope_stack.push(XmlScope::Item);
-                    }
-                    pos = open_end;
-                    continue;
-                }
-                _ => {
-                    changed = true;
-                    pos = if self_closing {
-                        open_end
-                    } else {
-                        find_matching_close_tag(text, open_end, tag_name)
-                            .map_or(open_end, |(_, ce)| ce)
-                    };
-                    continue;
-                }
-            }
-        }
-
-        // Inside <Properties>, every property element MUST have a `name` attribute.
-        if parent_scope == Some(XmlScope::Properties) && !tag_has_attr(open_slice, "name") {
-            changed = true;
-            pos = if self_closing {
-                open_end
-            } else {
-                find_matching_close_tag(text, open_end, tag_name)
-                    .map_or(open_end, |(_, ce)| ce)
-            };
-            continue;
-        }
-
-        // Opaque leaf string / script / ref / hash tags.
-        if matches!(
-            tag_name,
-            "ProtectedString" | "string" | "url" | "Ref" | "SharedString" | "NetAssetRef"
-        ) {
-            if self_closing {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                pos = open_end;
-            } else if let Some((inner_end, close_end)) =
-                find_leaf_close_tag(text, open_end, tag_name)
-            {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                sanitize_leaf_body_into(&text[open_end..inner_end], &mut out, &mut changed);
-                out.push_str(&text[inner_end..close_end]);
-                pos = close_end;
-            } else {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                scope_stack.push(XmlScope::Other);
-                pos = open_end;
-            }
-            continue;
-        }
-
-        // BinaryString: preserve valid base64/CDATA, repair malformed base64.
-        if tag_name == "BinaryString" {
-            if self_closing {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                pos = open_end;
-            } else if let Some((inner_end, close_end)) =
-                find_leaf_close_tag(text, open_end, tag_name)
-            {
-                let inner = &text[open_end..inner_end];
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                if let Some(fixed_b64) = sanitize_base64_body(inner) {
-                    out.push_str(&fixed_b64);
-                    changed = true;
-                } else {
-                    out.push_str(inner);
-                }
-                out.push_str(&text[inner_end..close_end]);
-                pos = close_end;
-            } else {
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                scope_stack.push(XmlScope::Other);
-                pos = open_end;
-            }
-            continue;
-        }
-
-        // Scalar, sequence, bitflag, and Content/ContentId property tags (both self-closing and open).
-        if is_scalar_property_tag(tag_name) {
-            if self_closing {
-                if let Some(norm) = normalize_scalar_property(tag_name, "") {
-                    let expanded_open = strip_self_close_slash(open_slice);
-                    sanitize_tag_attrs_into(&expanded_open, &mut out, &mut changed);
-                    out.push_str(&norm);
-                    out.push_str("</");
-                    out.push_str(tag_name);
-                    out.push('>');
-                    changed = true;
-                } else {
-                    sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                }
-                pos = open_end;
-                continue;
-            }
-            if let Some((inner_end, close_end)) =
-                find_matching_close_tag(text, open_end, tag_name)
-            {
-                let inner = &text[open_end..inner_end];
-                if let Some(norm) = normalize_scalar_property(tag_name, inner) {
-                    if norm != inner {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                        out.push_str(&norm);
-                        out.push_str("</");
-                        out.push_str(tag_name);
-                        out.push('>');
-                        changed = true;
-                        pos = close_end;
-                        continue;
-                    }
-                }
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                sanitize_xml_text_into(inner, false, &mut out, &mut changed);
-                out.push_str(&text[inner_end..close_end]);
-                pos = close_end;
-                continue;
-            }
-        }
-
-        // Composite Roblox property tags (both self-closing and open).
-        if is_composite_roblox_tag(tag_name) {
-            if self_closing {
-                if let Some(norm) = normalize_composite_inner(tag_name, "") {
-                    if !norm.is_empty() {
-                        let expanded_open = strip_self_close_slash(open_slice);
-                        sanitize_tag_attrs_into(&expanded_open, &mut out, &mut changed);
-                        out.push_str(&norm);
-                        out.push_str("</");
-                        out.push_str(tag_name);
-                        out.push('>');
-                        changed = true;
-                    } else {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                    }
-                } else {
-                    sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                }
-                pos = open_end;
-                continue;
-            }
-            if let Some((inner_end, close_end)) =
-                find_matching_close_tag(text, open_end, tag_name)
-            {
-                let inner = &text[open_end..inner_end];
-                if let Some(norm) = normalize_composite_inner(tag_name, inner) {
-                    if norm != inner {
-                        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                        out.push_str(&norm);
-                        out.push_str("</");
-                        out.push_str(tag_name);
-                        out.push('>');
-                        changed = true;
-                        pos = close_end;
-                        continue;
-                    }
-                }
-                sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-                sanitize_xml_text_into(inner, false, &mut out, &mut changed);
-                out.push_str(&text[inner_end..close_end]);
-                pos = close_end;
-                continue;
-            }
-        }
-
-        sanitize_tag_attrs_into(open_slice, &mut out, &mut changed);
-        if !self_closing {
-            let next_scope = match tag_name {
-                "Item" => XmlScope::Item,
-                "Properties" => XmlScope::Properties,
-                "SharedStrings" => XmlScope::SharedStrings,
-                _ => XmlScope::Other,
-            };
-            scope_stack.push(next_scope);
-        }
-        pos = open_end;
-    }
-
-    changed.then(|| out.into_bytes())
-}
-
-fn is_composite_roblox_tag(tag: &str) -> bool {
-    matches!(
-        tag,
-        "CoordinateFrame"
-            | "CFrame"
-            | "OptionalCoordinateFrame"
-            | "Vector3"
-            | "Vector3int16"
-            | "Vector2"
-            | "Vector2int16"
-            | "UDim"
-            | "UDim2"
-            | "Rect2D"
-            | "Ray"
-            | "Color3"
-            | "PhysicalProperties"
-            | "Font"
-    )
-}
-
-fn parse_tag_name(s: &str) -> &str {
-    let end = s
-        .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
-        .unwrap_or(s.len());
-    &s[..end]
-}
-
-/// Finds the byte index of the closing `>` for the tag starting at `lt`,
-/// ignoring `>` inside single- or double-quoted attribute values.
-fn find_tag_end(text: &str, lt: usize) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut i = lt + 1;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let c = bytes[i];
-        match quote {
-            Some(q) => {
-                if c == q {
-                    quote = None;
-                }
-            }
-            None => match c {
-                b'"' | b'\'' => quote = Some(c),
-                b'>' => return Some(i),
-                _ => {}
-            },
-        }
-        i += 1;
-    }
-    None
-}
-
-/// Finds the matching `</tag_name>` starting at `start` (right after `<tag_name ...>`),
-/// skipping comments, CDATA sections, and nested `<tag_name>` elements.
-/// Returns `(inner_end, close_end)`.
-fn find_matching_close_tag(text: &str, start: usize, tag_name: &str) -> Option<(usize, usize)> {
-    let mut pos = start;
-    let mut depth: usize = 1;
-    while pos < text.len() {
-        let rel = text[pos..].find('<')?;
-        let lt = pos + rel;
-        let rest = &text[lt..];
-        if rest.starts_with("<!--") {
-            pos = rest.find("-->").map_or(text.len(), |i| lt + i + 3);
-            continue;
-        }
-        if rest.starts_with("<![CDATA[") {
-            pos = rest.find("]]>").map_or(text.len(), |i| lt + i + 3);
-            continue;
-        }
-        if rest.starts_with("<?") {
-            pos = rest.find("?>").map_or(text.len(), |i| lt + i + 2);
-            continue;
-        }
-        if rest.starts_with("</") {
-            let gt = find_tag_end(text, lt)?;
-            let close_name = parse_tag_name(text[lt + 2..gt].trim_start());
-            if close_name.eq_ignore_ascii_case(tag_name) {
-                depth -= 1;
-                if depth == 0 {
-                    return Some((lt, gt + 1));
-                }
-            }
-            pos = gt + 1;
-            continue;
-        }
-        let gt = find_tag_end(text, lt)?;
-        let open_name = parse_tag_name(&text[lt + 1..gt]);
-        let self_closing = text[lt..gt].trim_end().ends_with('/');
-        if !self_closing && open_name.eq_ignore_ascii_case(tag_name) {
-            depth += 1;
-        }
-        pos = gt + 1;
-    }
-    None
-}
-
-/// Parses direct child elements inside a composite block, ignoring whitespace,
-/// XML comments, and processing instructions.
-/// Returns `None` if non-whitespace text appears outside child tags or XML is malformed.
-fn parse_child_elements(inner: &str) -> Option<Vec<(&str, &str)>> {
-    let mut out = Vec::new();
-    let mut pos = 0;
-    while pos < inner.len() {
-        let trimmed = inner[pos..].trim_start();
-        pos = inner.len() - trimmed.len();
-        if pos >= inner.len() {
-            break;
-        }
-        let rest = &inner[pos..];
-        if rest.starts_with("<!--") {
-            let end = rest.find("-->")?;
-            pos += end + 3;
-            continue;
-        }
-        if rest.starts_with("<?") {
-            let end = rest.find("?>")?;
-            pos += end + 2;
-            continue;
-        }
-        if !rest.starts_with('<') || rest.starts_with("</") || rest.starts_with("<!") {
-            return None;
-        }
-        let gt = find_tag_end(inner, pos)?;
-        let name = parse_tag_name(&inner[pos + 1..gt]);
-        if name.is_empty() {
-            return None;
-        }
-        let self_closing = inner[pos..gt].trim_end().ends_with('/');
-        if self_closing {
-            out.push((name, ""));
-            pos = gt + 1;
-        } else {
-            let (inner_end, close_end) = find_matching_close_tag(inner, gt + 1, name)?;
-            out.push((name, &inner[gt + 1..inner_end]));
-            pos = close_end;
-        }
-    }
-    Some(out)
-}
-
-/// Strips XML comments from a scalar child element body and trims whitespace.
-fn clean_scalar(raw: &str) -> String {
-    if !raw.contains("<!--") {
-        return raw.trim().to_owned();
-    }
-    let mut s = String::with_capacity(raw.len());
-    let mut pos = 0;
-    while pos < raw.len() {
-        if let Some(rel) = raw[pos..].find("<!--") {
-            s.push_str(&raw[pos..pos + rel]);
-            let after = pos + rel + 4;
-            if let Some(end) = raw[after..].find("-->") {
-                pos = after + end + 3;
-            } else {
-                break;
-            }
-        } else {
-            s.push_str(&raw[pos..]);
-            break;
-        }
-    }
-    s.trim().to_owned()
-}
-
-#[derive(Clone, Copy)]
-enum FlatScalarKind {
-    Float,
-    I16,
-    I32,
-}
-
-fn normalize_flat_typed(
-    children: &[(&str, &str)],
-    tags: &[&str],
-    defaults: &[&str],
-    kinds: &[FlatScalarKind],
-) -> String {
-    let mut vals: Vec<Option<String>> = vec![None; tags.len()];
-    for &(name, raw) in children {
-        let Some(idx) = tags.iter().position(|t| t.eq_ignore_ascii_case(name)) else {
-            // Ignore unknown/future child tags rather than aborting normalization.
-            continue;
-        };
-        let norm = match kinds[idx] {
-            FlatScalarKind::Float => normalize_float_str(raw, defaults[idx]),
-            FlatScalarKind::I16 => normalize_i16_str(raw, defaults[idx]),
-            FlatScalarKind::I32 => normalize_i32_str(raw, defaults[idx]),
-        };
-        vals[idx] = Some(norm);
-    }
-    let mut out = String::new();
-    for (i, &tag) in tags.iter().enumerate() {
-        let v = vals[i].as_deref().unwrap_or(defaults[i]);
-        out.push('<');
-        out.push_str(tag);
-        out.push('>');
-        out.push_str(v);
-        out.push_str("</");
-        out.push_str(tag);
-        out.push('>');
-    }
-    out
-}
-
-fn normalize_composite_inner(tag: &str, inner: &str) -> Option<String> {
-    use FlatScalarKind::{Float, I16, I32};
-    const CFRAME_TAGS: [&str; 12] = [
-        "X", "Y", "Z", "R00", "R01", "R02", "R10", "R11", "R12", "R20", "R21", "R22",
-    ];
-    const CFRAME_DEFAULTS: [&str; 12] = [
-        "0", "0", "0", "1", "0", "0", "0", "1", "0", "0", "0", "1",
-    ];
-    const CFRAME_KINDS: [FlatScalarKind; 12] = [Float; 12];
-    const VEC3_TAGS: [&str; 3] = ["X", "Y", "Z"];
-    const VEC3_DEFAULTS: [&str; 3] = ["0", "0", "0"];
-    const VEC3_FLOATS: [FlatScalarKind; 3] = [Float; 3];
-    const VEC3_I16S: [FlatScalarKind; 3] = [I16; 3];
-    const VEC2_TAGS: [&str; 2] = ["X", "Y"];
-    const VEC2_DEFAULTS: [&str; 2] = ["0", "0"];
-    const VEC2_FLOATS: [FlatScalarKind; 2] = [Float; 2];
-    const VEC2_I16S: [FlatScalarKind; 2] = [I16; 2];
-
-    // Special case for Color3: preserve packed integer <Color3>4294967295</Color3>
-    // (while normalizing whitespace/signed values), and normalize child-tag or empty forms.
-    if tag == "Color3" && !inner.contains('<') {
-        let trimmed = inner.trim();
-        if trimmed.is_empty() {
-            return Some("<R>0</R><G>0</G><B>0</B>".to_owned());
-        }
-        return Some(normalize_u32_str(trimmed, "4294967295", true));
-    }
-
-    let children = parse_child_elements(inner).unwrap_or_default();
-
-    match tag {
-        "CoordinateFrame" | "CFrame" => {
-            Some(normalize_flat_typed(&children, &CFRAME_TAGS, &CFRAME_DEFAULTS, &CFRAME_KINDS))
-        }
-        "OptionalCoordinateFrame" => {
-            if children.is_empty() {
-                return Some(String::new());
-            }
-            if let Some(&(_, raw)) = children.iter().find(|&&(n, _)| n.eq_ignore_ascii_case("CFrame")) {
-                let inner_children = parse_child_elements(raw).unwrap_or_default();
-                let norm = normalize_flat_typed(&inner_children, &CFRAME_TAGS, &CFRAME_DEFAULTS, &CFRAME_KINDS);
-                return Some(format!("<CFrame>{norm}</CFrame>"));
-            }
-            // Bare X/Y/Z/R00..R22 directly inside OptionalCoordinateFrame: wrap in <CFrame>.
-            let has_cf_axis = children
-                .iter()
-                .any(|&(n, _)| CFRAME_TAGS.iter().any(|t| t.eq_ignore_ascii_case(n)));
-            if has_cf_axis {
-                let norm = normalize_flat_typed(&children, &CFRAME_TAGS, &CFRAME_DEFAULTS, &CFRAME_KINDS);
-                Some(format!("<CFrame>{norm}</CFrame>"))
-            } else {
-                // Unknown or <null/> child inside OptionalCoordinateFrame -> treat as None (empty).
-                Some(String::new())
-            }
-        }
-        "Vector3" => Some(normalize_flat_typed(&children, &VEC3_TAGS, &VEC3_DEFAULTS, &VEC3_FLOATS)),
-        "Vector3int16" => Some(normalize_flat_typed(&children, &VEC3_TAGS, &VEC3_DEFAULTS, &VEC3_I16S)),
-        "Vector2" => Some(normalize_flat_typed(&children, &VEC2_TAGS, &VEC2_DEFAULTS, &VEC2_FLOATS)),
-        "Vector2int16" => Some(normalize_flat_typed(&children, &VEC2_TAGS, &VEC2_DEFAULTS, &VEC2_I16S)),
-        "UDim" => {
-            let mut s_val: Option<String> = None;
-            let mut o_val: Option<String> = None;
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("S") || name.eq_ignore_ascii_case("Scale") {
-                    s_val = Some(normalize_float_str(raw, "0"));
-                } else if name.eq_ignore_ascii_case("O") || name.eq_ignore_ascii_case("Offset") {
-                    o_val = Some(normalize_i32_str(raw, "0"));
-                }
-            }
-            Some(format!(
-                "<S>{}</S><O>{}</O>",
-                s_val.as_deref().unwrap_or("0"),
-                o_val.as_deref().unwrap_or("0"),
-            ))
-        }
-        "UDim2" => {
-            let has_flat = children.iter().any(|&(n, _)| {
-                n.eq_ignore_ascii_case("XS")
-                    || n.eq_ignore_ascii_case("XO")
-                    || n.eq_ignore_ascii_case("YS")
-                    || n.eq_ignore_ascii_case("YO")
-            });
-            if has_flat || children.is_empty() {
-                return Some(normalize_flat_typed(
-                    &children,
-                    &["XS", "XO", "YS", "YO"],
-                    &["0", "0", "0", "0"],
-                    &[Float, I32, Float, I32],
-                ));
-            }
-            let mut xs: Option<String> = None;
-            let mut xo: Option<String> = None;
-            let mut ys: Option<String> = None;
-            let mut yo: Option<String> = None;
-            for &(name, raw) in &children {
-                let (s_slot, o_slot) = if name.eq_ignore_ascii_case("X") {
-                    (&mut xs, &mut xo)
-                } else if name.eq_ignore_ascii_case("Y") {
-                    (&mut ys, &mut yo)
-                } else {
-                    continue;
-                };
-                for (sub_name, sub_raw) in parse_child_elements(raw).unwrap_or_default() {
-                    if sub_name.eq_ignore_ascii_case("Scale") || sub_name.eq_ignore_ascii_case("S") {
-                        *s_slot = Some(normalize_float_str(sub_raw, "0"));
-                    } else if sub_name.eq_ignore_ascii_case("Offset") || sub_name.eq_ignore_ascii_case("O") {
-                        *o_slot = Some(normalize_i32_str(sub_raw, "0"));
+                        // BrickColor or other simple property
+                        sanitize_open_tag(raw_tag, &mut out, &mut dirty);
+                        if !self_closing {
+                            if let Some((cs, ce)) = find_leaf_end(text, gt, tag_name) {
+                                sanitize_leaf_body(&text[gt..cs], &mut out, &mut dirty);
+                                out.push_str(&text[cs..ce]);
+                                pos = ce;
+                                continue;
+                            }
+                        }
+                        pos = gt;
                     }
                 }
             }
-            Some(format!(
-                "<XS>{}</XS><XO>{}</XO><YS>{}</YS><YO>{}</YO>",
-                xs.as_deref().unwrap_or("0"),
-                xo.as_deref().unwrap_or("0"),
-                ys.as_deref().unwrap_or("0"),
-                yo.as_deref().unwrap_or("0"),
-            ))
         }
-        "Rect2D" => {
-            let mut min_raw: Option<&str> = None;
-            let mut max_raw: Option<&str> = None;
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("min") {
-                    min_raw = Some(raw);
-                } else if name.eq_ignore_ascii_case("max") {
-                    max_raw = Some(raw);
-                }
-            }
-            let min_norm = match min_raw {
-                Some(r) => normalize_flat_typed(
-                    &parse_child_elements(r).unwrap_or_default(),
-                    &VEC2_TAGS,
-                    &VEC2_DEFAULTS,
-                    &VEC2_FLOATS,
-                ),
-                None => "<X>0</X><Y>0</Y>".to_owned(),
-            };
-            let max_norm = match max_raw {
-                Some(r) => normalize_flat_typed(
-                    &parse_child_elements(r).unwrap_or_default(),
-                    &VEC2_TAGS,
-                    &VEC2_DEFAULTS,
-                    &VEC2_FLOATS,
-                ),
-                None => "<X>0</X><Y>0</Y>".to_owned(),
-            };
-            Some(format!("<min>{min_norm}</min><max>{max_norm}</max>"))
-        }
-        "Ray" => {
-            let mut origin_raw: Option<&str> = None;
-            let mut dir_raw: Option<&str> = None;
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("origin") {
-                    origin_raw = Some(raw);
-                } else if name.eq_ignore_ascii_case("direction") {
-                    dir_raw = Some(raw);
-                }
-            }
-            let origin_norm = match origin_raw {
-                Some(r) => normalize_flat_typed(
-                    &parse_child_elements(r).unwrap_or_default(),
-                    &VEC3_TAGS,
-                    &VEC3_DEFAULTS,
-                    &VEC3_FLOATS,
-                ),
-                None => "<X>0</X><Y>0</Y><Z>0</Z>".to_owned(),
-            };
-            let dir_norm = match dir_raw {
-                Some(r) => normalize_flat_typed(
-                    &parse_child_elements(r).unwrap_or_default(),
-                    &VEC3_TAGS,
-                    &VEC3_DEFAULTS,
-                    &VEC3_FLOATS,
-                ),
-                None => "<X>0</X><Y>0</Y><Z>0</Z>".to_owned(),
-            };
-            Some(format!("<origin>{origin_norm}</origin><direction>{dir_norm}</direction>"))
-        }
-        "Color3" => Some(normalize_flat_typed(
-            &children,
-            &["R", "G", "B"],
-            &["0", "0", "0"],
-            &[Float; 3],
-        )),
-        "PhysicalProperties" => {
-            if children.is_empty() {
-                return Some("<CustomPhysics>false</CustomPhysics>".to_owned());
-            }
-            let mut custom_physics: Option<bool> = None;
-            let mut density: Option<String> = None;
-            let mut friction: Option<String> = None;
-            let mut elasticity: Option<String> = None;
-            let mut friction_weight: Option<String> = None;
-            let mut elasticity_weight: Option<String> = None;
-            let mut acoustic_absorption: Option<String> = None;
-            let mut has_numeric = false;
-            let mut has_acoustic = false;
 
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("CustomPhysics") {
-                    let s = clean_scalar(raw);
-                    if !s.is_empty() {
-                        custom_physics = Some(s.eq_ignore_ascii_case("true") || s == "1");
-                    }
-                } else if name.eq_ignore_ascii_case("Density") {
-                    has_numeric = true;
-                    density = Some(normalize_float_str(raw, "0.7"));
-                } else if name.eq_ignore_ascii_case("Friction") {
-                    has_numeric = true;
-                    friction = Some(normalize_float_str(raw, "0.3"));
-                } else if name.eq_ignore_ascii_case("Elasticity") {
-                    has_numeric = true;
-                    elasticity = Some(normalize_float_str(raw, "0.5"));
-                } else if name.eq_ignore_ascii_case("FrictionWeight") {
-                    has_numeric = true;
-                    friction_weight = Some(normalize_float_str(raw, "1"));
-                } else if name.eq_ignore_ascii_case("ElasticityWeight") {
-                    has_numeric = true;
-                    elasticity_weight = Some(normalize_float_str(raw, "1"));
-                } else if name.eq_ignore_ascii_case("AcousticAbsorption") {
-                    has_numeric = true;
-                    has_acoustic = true;
-                    acoustic_absorption = Some(normalize_float_str(raw, "1"));
-                }
-                // Unknown/future child tags inside <PhysicalProperties> are intentionally ignored.
-            }
-
-            // Explicit CustomPhysics=false ALWAYS strips trailing numeric children (which
-            // otherwise cause rbx_xml's `Unexpected XML event StartElement(Friction/Density)`).
-            // Omitted CustomPhysics with numeric children promotes to CustomPhysics=true.
-            let is_custom = match custom_physics {
-                Some(b) => b,
-                None => has_numeric,
-            };
-
-            if is_custom {
-                let mut out = format!(
-                    "<CustomPhysics>true</CustomPhysics><Density>{}</Density><Friction>{}</Friction><Elasticity>{}</Elasticity><FrictionWeight>{}</FrictionWeight><ElasticityWeight>{}</ElasticityWeight>",
-                    density.as_deref().unwrap_or("0.7"),
-                    friction.as_deref().unwrap_or("0.3"),
-                    elasticity.as_deref().unwrap_or("0.5"),
-                    friction_weight.as_deref().unwrap_or("1"),
-                    elasticity_weight.as_deref().unwrap_or("1"),
-                );
-                if has_acoustic {
-                    out.push_str("<AcousticAbsorption>");
-                    out.push_str(acoustic_absorption.as_deref().unwrap_or("1"));
-                    out.push_str("</AcousticAbsorption>");
-                }
-                Some(out)
-            } else {
-                Some("<CustomPhysics>false</CustomPhysics>".to_owned())
-            }
-        }
-        "Font" => {
-            if children.is_empty() {
-                return Some(String::new());
-            }
-            let mut family: Option<String> = None;
-            let mut weight: Option<String> = None;
-            let mut style: Option<String> = None;
-            let mut has_cached = false;
-            let mut cached_face_id: Option<String> = None;
-
-            for &(name, raw) in &children {
-                if name.eq_ignore_ascii_case("Family") {
-                    family = Some(normalize_font_content(raw));
-                } else if name.eq_ignore_ascii_case("Weight") {
-                    weight = Some(normalize_font_weight(raw));
-                } else if name.eq_ignore_ascii_case("Style") {
-                    let v = clean_scalar(raw);
-                    style = Some(if v.eq_ignore_ascii_case("italic") {
-                        "Italic".to_owned()
-                    } else {
-                        "Normal".to_owned()
-                    });
-                } else if name.eq_ignore_ascii_case("CachedFaceId") {
-                    has_cached = true;
-                    cached_face_id = Some(normalize_font_content(raw));
-                }
-                // Unknown/future child tags inside <Font> are intentionally ignored.
-            }
-
-            let mut out = format!(
-                "<Family>{}</Family><Weight>{}</Weight><Style>{}</Style>",
-                family.as_deref().unwrap_or("<null></null>"),
-                weight.as_deref().unwrap_or("400"),
-                style.as_deref().unwrap_or("Normal"),
-            );
-            if has_cached {
-                out.push_str("<CachedFaceId>");
-                out.push_str(cached_face_id.as_deref().unwrap_or("<null></null>"));
-                out.push_str("</CachedFaceId>");
-            }
-            Some(out)
-        }
-        _ => None,
+        dirty.then(|| out.into_bytes())
     }
 }
 
@@ -5462,34 +5146,36 @@ fn screen_insets_read(inst: &rbx_dom_weak::Instance, name: &str) -> Variant {
     }
 }
 
-/// Atomically writes `bytes` to `path` via a sibling temp file + `sync_all()` + `rename()`.
+/// Writes `bytes` to `path` atomically using a unique sibling temporary file,
+/// `sync_all()`, and an atomic rename into place.
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
-    let dir = path
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+    let parent_dir = path
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
+        .filter(|d| !d.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let file_name = path
+    let base_name = path
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "place".to_string());
-    let pid = std::process::id();
-    static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp = dir.join(format!(".{file_name}.{pid}.{seq}.tmp"));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", path.display()));
+        .map(|n| n.to_string_lossy())
+        .unwrap_or(std::borrow::Cow::Borrowed("place"));
+    let nonce = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let staging = parent_dir.join(format!(".{base_name}.{}.{nonce}.tmp", std::process::id()));
+
+    let write_outcome = std::fs::File::create(&staging).and_then(|mut file| {
+        file.write_all(bytes)?;
+        file.sync_all()
+    });
+    if let Err(err) = write_outcome {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("{}: {err}", path.display()));
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", path.display()));
+    if let Err(err) = std::fs::rename(&staging, path) {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("{}: {err}", path.display()));
     }
     Ok(())
 }
@@ -5528,16 +5214,14 @@ pub fn lighting_time_twin(class: &str, name: &str, value: &Variant) -> Option<(&
 }
 
 
-/// In Roblox Studio, enabling `TextScaled` on a `TextLabel`, `TextButton`, or
-/// `TextBox` also enables `TextWrapped` so scaled text replicates consistently.
+/// Enabling `TextScaled` on text UI elements (`TextLabel`, `TextButton`, `TextBox`)
+/// implicitly enables `TextWrapped` to keep scaled layout behavior in sync.
 pub fn text_scaled_twin(class: &str, name: &str, value: &Variant) -> Option<(&'static str, Variant)> {
-    if matches!(class, "TextLabel" | "TextButton" | "TextBox")
-        && name == "TextScaled"
-        && matches!(value, Variant::Bool(true))
-    {
-        Some(("TextWrapped", Variant::Bool(true)))
-    } else {
-        None
+    match (class, name, value) {
+        ("TextLabel" | "TextButton" | "TextBox", "TextScaled", Variant::Bool(true)) => {
+            Some(("TextWrapped", Variant::Bool(true)))
+        }
+        _ => None,
     }
 }
 
@@ -6874,38 +6558,22 @@ mod studio_defaults_tests {
 
     #[test]
     fn salvage_handles_malformed_lengths_and_decompression_bombs_safely() {
-        // 1. prop_type_from_decompressed with overflowing name_len = u32::MAX
-        let mut overflow_prop = Vec::new();
-        overflow_prop.extend_from_slice(&0u32.to_le_bytes());
-        overflow_prop.extend_from_slice(&u32::MAX.to_le_bytes());
-        overflow_prop.push(0x01);
-        assert_eq!(prop_type_from_decompressed(&overflow_prop), None);
+        // 1. decompress_binary_chunk rejects uncomp_len > SALVAGE_UNCOMP_LIMIT without OOM
+        assert!(decompress_binary_chunk(16, (SALVAGE_UNCOMP_LIMIT as u32) + 1, &[0u8; 16]).is_none());
 
-        // 2. inspect_prop_chunk_type rejects uncomp_len > MAX_SALVAGE_CHUNK_UNCOMP without OOM
-        assert_eq!(
-            inspect_prop_chunk_type(16, (MAX_SALVAGE_CHUNK_UNCOMP as u32) + 1, &[0u8; 16]),
-            None
-        );
+        // 2. Tiny LZ4 payload claiming 64 MiB uncomp_len is rejected without pre-allocating
+        assert!(decompress_binary_chunk(4, SALVAGE_UNCOMP_LIMIT as u32, &[0x10, 0x00, 0x00, 0x00]).is_none());
 
-        // 3. Tiny LZ4 payload claiming 64 MiB uncomp_len is rejected without pre-allocating
-        assert_eq!(
-            inspect_prop_chunk_type(4, MAX_SALVAGE_CHUNK_UNCOMP as u32, &[0x10, 0x00, 0x00, 0x00]),
-            None
-        );
-
-        // 4. Tiny Zstd payload claiming 64 MiB uncomp_len is rejected without pre-allocating
+        // 3. Tiny Zstd payload claiming 64 MiB uncomp_len is rejected without pre-allocating
         let fake_zstd = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x00, 0x00];
-        assert_eq!(
-            inspect_prop_chunk_type(fake_zstd.len() as u32, MAX_SALVAGE_CHUNK_UNCOMP as u32, &fake_zstd),
-            None
-        );
+        assert!(decompress_binary_chunk(fake_zstd.len() as u32, SALVAGE_UNCOMP_LIMIT as u32, &fake_zstd).is_none());
 
         // 5. Malformed chunk header with comp_len = u32::MAX stops cleanly and salvages prior valid Part
         let raw = make_single_part_rbxm("SurvivesMalformedTail");
         let end_pos = raw.windows(4).rposition(|w| w == b"END\0").expect("END chunk");
         let mut mutated = raw[..end_pos].to_vec();
         // Inject corrupt PROP with huge uncomp_len (skipped) followed by truncated chunk with comp_len = u32::MAX
-        append_raw_chunk(&mut mutated, b"PROP", fake_zstd.len() as u32, MAX_SALVAGE_CHUNK_UNCOMP as u32, &fake_zstd);
+        append_raw_chunk(&mut mutated, b"PROP", fake_zstd.len() as u32, SALVAGE_UNCOMP_LIMIT as u32, &fake_zstd);
         mutated.extend_from_slice(b"PROP");
         mutated.extend_from_slice(&u32::MAX.to_le_bytes());
         mutated.extend_from_slice(&u32::MAX.to_le_bytes());
@@ -6920,26 +6588,24 @@ mod studio_defaults_tests {
 }
 
 
-/// Strips an optional UTF-8 BOM (`0xEF 0xBB 0xBF`) and leading ASCII whitespace.
+/// Skips an optional UTF-8 BOM and any leading ASCII whitespace.
 fn strip_bom_and_leading_ws(bytes: &[u8]) -> &[u8] {
-    let trimmed = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-    trimmed
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .map_or(&trimmed[trimmed.len()..], |i| &trimmed[i..])
+    let no_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    match no_bom.iter().position(|b| !b.is_ascii_whitespace()) {
+        Some(idx) => &no_bom[idx..],
+        None => &[],
+    }
 }
 
-/// Sniffs the leading bytes of an extensionless file (e.g. an Android SAF cache
-/// copy) for Roblox binary (`<roblox!`) or XML (`<roblox` / `<?xml` / `<!--`) magic.
-/// Returns `Some(false)` for binary, `Some(true)` for XML, or `None` if unrecognized.
+/// Inspects leading bytes for Roblox binary (`Some(false)`) or XML (`Some(true)`).
 fn sniff_roblox_magic(head: &[u8]) -> Option<bool> {
-    let trimmed = strip_bom_and_leading_ws(head);
-    let prefix = &trimmed[..trimmed.len().min(16)];
-    if prefix.starts_with(b"<roblox!") {
+    let s = strip_bom_and_leading_ws(head);
+    let probe = &s[..s.len().min(16)];
+    if probe.starts_with(b"<roblox!") {
         Some(false)
-    } else if prefix.starts_with(b"<roblox")
-        || prefix.starts_with(b"<?xml")
-        || prefix.starts_with(b"<!--")
+    } else if probe.starts_with(b"<roblox")
+        || probe.starts_with(b"<?xml")
+        || probe.starts_with(b"<!--")
     {
         Some(true)
     } else {
@@ -6947,26 +6613,22 @@ fn sniff_roblox_magic(head: &[u8]) -> Option<bool> {
     }
 }
 
-/// Infers whether a decoded DOM without a file extension represents a Place or a Model.
+/// Infers `DocKind::Place` vs `DocKind::Model` from top-level service classes.
 fn infer_doc_kind(dom: &WeakDom) -> DocKind {
-    let has_place_service = dom.root().children().iter().any(|&r| {
-        dom.get_by_ref(r).is_some_and(|inst| {
+    let is_place = dom.root().children().iter().any(|&child| {
+        dom.get_by_ref(child).is_some_and(|inst| {
             matches!(
                 inst.class.as_str(),
                 "Workspace" | "Lighting" | "ReplicatedStorage" | "ServerScriptService"
             )
         })
     });
-    if has_place_service {
-        DocKind::Place
-    } else {
-        DocKind::Model
-    }
+    if is_place { DocKind::Place } else { DocKind::Model }
 }
 
-const ROBLOX_BIN_MAGIC: &[u8; 14] = b"<roblox!\x89\xff\x0d\x0a\x1a\x0a";
-const ZSTD_MAGIC: &[u8; 4] = &[0x28, 0xB5, 0x2F, 0xFD];
-const MAX_SALVAGE_CHUNK_UNCOMP: usize = 64 * 1024 * 1024;
+const ROBLOX_BIN_MAGIC: &[u8; 14] = b"<roblox!\x89\xff\r\n\x1a\n";
+const ZSTD_FRAME_MAGIC: &[u8; 4] = &[0x28, 0xB5, 0x2F, 0xFD];
+const SALVAGE_UNCOMP_LIMIT: usize = 64 * 1024 * 1024;
 
 struct BinarySalvage {
     bytes: Vec<u8>,
@@ -6977,18 +6639,16 @@ struct BinarySalvage {
     synthesized_end: bool,
 }
 
-/// Property type tags supported by `rbx_binary 3.0.1`.
-fn is_supported_binary_prop_type(ty: u8) -> bool {
-    matches!(ty, 0x01..=0x0E | 0x10 | 0x12..=0x1C | 0x1E..=0x22)
+/// Binary property type codes understood by `rbx_binary`.
+#[inline]
+fn is_supported_binary_prop_type(code: u8) -> bool {
+    matches!(code, 0x01..=0x0E | 0x10 | 0x12..=0x1C | 0x1E..=0x22)
 }
 
-fn prop_type_from_decompressed(data: &[u8]) -> Option<u8> {
-    if data.len() < 9 {
-        return None;
-    }
-    let name_len = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
-    let type_idx = 8usize.checked_add(name_len)?;
-    data.get(type_idx).copied()
+#[inline]
+fn read_le_u32(slice: &[u8], offset: usize) -> Option<u32> {
+    let bytes: [u8; 4] = slice.get(offset..offset + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(bytes))
 }
 
 fn decompress_binary_chunk<'a>(
@@ -6996,367 +6656,329 @@ fn decompress_binary_chunk<'a>(
     uncomp_len: u32,
     payload: &'a [u8],
 ) -> Option<std::borrow::Cow<'a, [u8]>> {
-    let uncomp = uncomp_len as usize;
-    if uncomp > MAX_SALVAGE_CHUNK_UNCOMP {
+    let expected = uncomp_len as usize;
+    if expected > SALVAGE_UNCOMP_LIMIT {
         return None;
     }
     if comp_len == 0 {
-        if payload.len() != uncomp {
-            return None;
-        }
-        return Some(std::borrow::Cow::Borrowed(payload));
+        return (payload.len() == expected).then_some(std::borrow::Cow::Borrowed(payload));
     }
-    let decompressed = if payload.len() >= 4 && &payload[..4] == ZSTD_MAGIC {
+    let decoded = if payload.starts_with(ZSTD_FRAME_MAGIC) {
         use std::io::Read;
-        let decoder = zstd::stream::read::Decoder::new(payload).ok()?;
-        let mut buf = Vec::with_capacity(uncomp.min(64 * 1024));
-        let limit = (uncomp as u64).saturating_add(1);
-        decoder.take(limit).read_to_end(&mut buf).ok()?;
-        buf
+        let dec = zstd::stream::read::Decoder::new(payload).ok()?;
+        let mut out = Vec::with_capacity(expected.min(64 * 1024));
+        dec.take((expected as u64).saturating_add(1))
+            .read_to_end(&mut out)
+            .ok()?;
+        out
     } else {
-        // An LZ4 block cannot legitimately expand beyond ~255x its compressed
-        // length; reject inflated headers before pre-allocating `uncomp` bytes.
-        let max_lz4_uncomp = payload.len().saturating_mul(256).saturating_add(64);
-        if uncomp > max_lz4_uncomp {
+        // Bound LZ4 expansion ratio (~255x max) before allocating `expected` bytes.
+        let ratio_cap = payload.len().saturating_mul(256).saturating_add(64);
+        if expected > ratio_cap {
             return None;
         }
-        lz4_flex::block::decompress(payload, uncomp).ok()?
+        lz4_flex::block::decompress(payload, expected).ok()?
     };
-    if decompressed.len() != uncomp {
-        return None;
-    }
-    Some(std::borrow::Cow::Owned(decompressed))
-}
-
-#[allow(dead_code)]
-fn inspect_prop_chunk_type(comp_len: u32, uncomp_len: u32, payload: &[u8]) -> Option<u8> {
-    if (uncomp_len as usize) < 9 {
-        return None;
-    }
-    let data = decompress_binary_chunk(comp_len, uncomp_len, payload)?;
-    prop_type_from_decompressed(&data)
+    (decoded.len() == expected).then_some(std::borrow::Cow::Owned(decoded))
 }
 
 fn decode_referent_array(bytes: &[u8], count: usize) -> Option<Vec<i32>> {
-    let need = count.checked_mul(4)?;
-    if bytes.len() < need {
+    let total = count.checked_mul(4)?;
+    if bytes.len() < total {
         return None;
     }
-    let mut out = Vec::with_capacity(count);
-    let mut last: i32 = 0;
+    let mut refs = Vec::with_capacity(count);
+    let mut acc = 0i32;
     for i in 0..count {
-        let raw = i32::from_be_bytes([
+        let interleaved = i32::from_be_bytes([
             bytes[i],
-            bytes[i + count],
-            bytes[i + 2 * count],
-            bytes[i + 3 * count],
+            bytes[count + i],
+            bytes[2 * count + i],
+            bytes[3 * count + i],
         ]);
-        let delta = ((raw as u32) >> 1) as i32 ^ -(raw & 1);
-        last = last.wrapping_add(delta);
-        out.push(last);
+        let delta = ((interleaved as u32) >> 1) as i32 ^ -(interleaved & 1);
+        acc = acc.wrapping_add(delta);
+        refs.push(acc);
     }
-    Some(out)
+    Some(refs)
 }
 
 fn encode_referent_array(refs: &[i32]) -> Vec<u8> {
-    let count = refs.len();
-    let mut out = vec![0u8; count * 4];
-    let mut last: i32 = 0;
+    let n = refs.len();
+    let mut buf = vec![0u8; n * 4];
+    let mut prev = 0i32;
     for (i, &val) in refs.iter().enumerate() {
-        let delta = val.wrapping_sub(last);
-        last = val;
-        let zz = (delta << 1) ^ (delta >> 31);
-        let b = zz.to_be_bytes();
-        out[i] = b[0];
-        out[i + count] = b[1];
-        out[i + 2 * count] = b[2];
-        out[i + 3 * count] = b[3];
+        let diff = val.wrapping_sub(prev);
+        prev = val;
+        let zigzag = (diff << 1) ^ (diff >> 31);
+        let be = zigzag.to_be_bytes();
+        buf[i] = be[0];
+        buf[n + i] = be[1];
+        buf[2 * n + i] = be[2];
+        buf[3 * n + i] = be[3];
     }
-    out
+    buf
 }
 
-fn push_uncompressed_chunk(out: &mut Vec<u8>, tag: &[u8; 4], payload: &[u8]) {
+fn write_uncompressed_chunk(out: &mut Vec<u8>, tag: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(tag);
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(body.len() as u32).to_le_bytes());
     out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(payload);
+    out.extend_from_slice(body);
 }
 
-struct ParsedInstChunk {
+struct InstChunkData {
     type_id: u32,
-    type_name: Vec<u8>,
-    object_format: u8,
+    class_name: Vec<u8>,
+    obj_format: u8,
     referents: Vec<i32>,
-    trailing: Vec<u8>,
+    extra: Vec<u8>,
 }
 
-fn parse_inst_chunk(data: &[u8]) -> Option<ParsedInstChunk> {
+fn decode_inst_chunk(data: &[u8]) -> Option<InstChunkData> {
     if data.len() < 13 {
         return None;
     }
-    let type_id = u32::from_le_bytes(data[0..4].try_into().ok()?);
-    let name_len = u32::from_le_bytes(data[4..8].try_into().ok()?) as usize;
+    let type_id = read_le_u32(data, 0)?;
+    let name_len = read_le_u32(data, 4)? as usize;
     let name_end = 8usize.checked_add(name_len)?;
-    if name_end.checked_add(5)? > data.len() {
+    let count_start = name_end.checked_add(1)?;
+    let refs_start = count_start.checked_add(4)?;
+    if refs_start > data.len() {
         return None;
     }
-    let type_name = data[8..name_end].to_vec();
-    let object_format = data[name_end];
-    let num_instances =
-        u32::from_le_bytes(data[name_end + 1..name_end + 5].try_into().ok()?) as usize;
-    let refs_start = name_end + 5;
-    let refs_len = num_instances.checked_mul(4)?;
-    let refs_end = refs_start.checked_add(refs_len)?;
+    let obj_format = data[name_end];
+    let count = read_le_u32(data, count_start)? as usize;
+    let refs_end = refs_start.checked_add(count.checked_mul(4)?)?;
     if refs_end > data.len() {
         return None;
     }
-    let referents = decode_referent_array(&data[refs_start..refs_end], num_instances)?;
-    let trailing = data[refs_end..].to_vec();
-    Some(ParsedInstChunk {
+    let referents = decode_referent_array(&data[refs_start..refs_end], count)?;
+    Some(InstChunkData {
         type_id,
-        type_name,
-        object_format,
+        class_name: data[8..name_end].to_vec(),
+        obj_format,
         referents,
-        trailing,
+        extra: data[refs_end..].to_vec(),
     })
 }
 
-fn encode_inst_chunk(inst: &ParsedInstChunk) -> Vec<u8> {
-    let encoded_refs = encode_referent_array(&inst.referents);
-    let mut buf = Vec::with_capacity(
-        13 + inst.type_name.len() + encoded_refs.len() + inst.trailing.len(),
-    );
-    buf.extend_from_slice(&inst.type_id.to_le_bytes());
-    buf.extend_from_slice(&(inst.type_name.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&inst.type_name);
-    buf.push(inst.object_format);
-    buf.extend_from_slice(&(inst.referents.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&encoded_refs);
-    buf.extend_from_slice(&inst.trailing);
-    buf
+fn encode_inst_chunk(inst: &InstChunkData) -> Vec<u8> {
+    let ref_bytes = encode_referent_array(&inst.referents);
+    let mut out = Vec::with_capacity(13 + inst.class_name.len() + ref_bytes.len() + inst.extra.len());
+    out.extend_from_slice(&inst.type_id.to_le_bytes());
+    out.extend_from_slice(&(inst.class_name.len() as u32).to_le_bytes());
+    out.extend_from_slice(&inst.class_name);
+    out.push(inst.obj_format);
+    out.extend_from_slice(&(inst.referents.len() as u32).to_le_bytes());
+    out.extend_from_slice(&ref_bytes);
+    out.extend_from_slice(&inst.extra);
+    out
 }
 
-fn parse_prnt_chunk(data: &[u8]) -> Option<(Vec<i32>, Vec<i32>)> {
+fn decode_prnt_chunk(data: &[u8]) -> Option<(Vec<i32>, Vec<i32>)> {
     if data.len() < 5 || data[0] != 0 {
         return None;
     }
-    let count = u32::from_le_bytes(data[1..5].try_into().ok()?) as usize;
-    let arr_len = count.checked_mul(4)?;
-    let parents_start = 5usize.checked_add(arr_len)?;
-    let parents_end = parents_start.checked_add(arr_len)?;
-    if parents_end > data.len() {
+    let count = read_le_u32(data, 1)? as usize;
+    let arr_bytes = count.checked_mul(4)?;
+    let mid = 5usize.checked_add(arr_bytes)?;
+    let end = mid.checked_add(arr_bytes)?;
+    if end > data.len() {
         return None;
     }
-    let subjects = decode_referent_array(&data[5..parents_start], count)?;
-    let parents = decode_referent_array(&data[parents_start..parents_end], count)?;
-    Some((subjects, parents))
+    let children = decode_referent_array(&data[5..mid], count)?;
+    let parents = decode_referent_array(&data[mid..end], count)?;
+    Some((children, parents))
 }
 
-fn encode_prnt_chunk(subjects: &[i32], parents: &[i32]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(5 + subjects.len() * 8);
-    buf.push(0u8);
-    buf.extend_from_slice(&(subjects.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&encode_referent_array(subjects));
-    buf.extend_from_slice(&encode_referent_array(parents));
-    buf
+fn encode_prnt_chunk(children: &[i32], parents: &[i32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + children.len() * 8);
+    out.push(0u8);
+    out.extend_from_slice(&(children.len() as u32).to_le_bytes());
+    out.extend_from_slice(&encode_referent_array(children));
+    out.extend_from_slice(&encode_referent_array(parents));
+    out
 }
 
-/// Clean-room Roblox binary chunk salvage pass: strips unknown/non-DOM chunks
-/// (e.g. `SIGN`, `HASH`), drops individual `PROP` chunks that fail to decompress
-/// or use property type IDs unsupported by `rbx_binary 3.0.1`, deduplicates
-/// repeated `INST` referents (first-wins) with `PRNT` subject/parent
-/// sanitization, and ensures a valid `END\0` terminator is present.
+/// Rewrites a binary `.rbxl`/`.rbxm` stream to recover from non-DOM chunks
+/// (`SIGN`, `HASH`, etc.), corrupt/unsupported `PROP` chunks, duplicate `INST`
+/// referents, dangling `PRNT` links, or a missing `END\0` chunk.
 fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
     if bin_slice.len() < 32 || !bin_slice.starts_with(ROBLOX_BIN_MAGIC) {
         return None;
     }
 
-    enum SalvageChunk<'a> {
-        Raw(&'a [u8]),
-        Inst { raw: &'a [u8], parsed: Option<ParsedInstChunk> },
-        Prnt { raw: &'a [u8], parsed: Option<(Vec<i32>, Vec<i32>)> },
+    enum ChunkEntry<'a> {
+        Passthrough(&'a [u8]),
+        Inst { raw: &'a [u8], decoded: Option<InstChunkData> },
+        Prnt { raw: &'a [u8], decoded: Option<(Vec<i32>, Vec<i32>)> },
     }
 
-    let mut chunks: Vec<SalvageChunk<'_>> = Vec::new();
-    let mut pos: usize = 32;
-    let mut skipped_unknown: usize = 0;
-    let mut skipped_props: usize = 0;
+    let mut entries: Vec<ChunkEntry<'_>> = Vec::new();
+    let mut known_types: std::collections::HashSet<u32> = std::collections::HashSet::new();
+    let mut total_instances = 0u32;
+    let mut highest_ref = 0i32;
+    let mut final_prnt_slot: Option<usize> = None;
+    let mut skipped_unknown = 0usize;
+    let mut skipped_props = 0usize;
     let mut saw_end = false;
-    let mut max_ref: i32 = 0;
-    let mut last_prnt_idx: Option<usize> = None;
-    let mut seen_type_ids: std::collections::HashSet<u32> = std::collections::HashSet::new();
-    let mut total_inst_count: u32 = 0;
 
-    // Pass 1: parse chunk envelope, filter unknown/unsupported PROP chunks, track max referent.
-    while pos < bin_slice.len() {
-        let Some(payload_start) = pos.checked_add(16) else {
-            break;
-        };
-        if payload_start > bin_slice.len() {
+    let mut cursor = 32usize;
+    while let Some(body_start) = cursor.checked_add(16) {
+        if body_start > bin_slice.len() {
             break;
         }
-        let tag = &bin_slice[pos..pos + 4];
-        let comp_len = u32::from_le_bytes(bin_slice[pos + 4..pos + 8].try_into().ok()?);
-        let uncomp_len = u32::from_le_bytes(bin_slice[pos + 8..pos + 12].try_into().ok()?);
-        let raw_len = if comp_len > 0 {
-            comp_len as usize
-        } else {
-            uncomp_len as usize
-        };
-        let Some(chunk_end) = payload_start.checked_add(raw_len) else {
+        let tag = &bin_slice[cursor..cursor + 4];
+        let comp_len = read_le_u32(bin_slice, cursor + 4)?;
+        let uncomp_len = read_le_u32(bin_slice, cursor + 8)?;
+        let stored_len = if comp_len > 0 { comp_len as usize } else { uncomp_len as usize };
+        let Some(next_cursor) = body_start.checked_add(stored_len) else {
             break;
         };
-        if chunk_end > bin_slice.len() {
+        if next_cursor > bin_slice.len() {
             break;
         }
-
-        let chunk_raw = &bin_slice[pos..chunk_end];
-        let payload = &bin_slice[payload_start..chunk_end];
-        pos = chunk_end;
+        let raw_chunk = &bin_slice[cursor..next_cursor];
+        let body = &bin_slice[body_start..next_cursor];
+        cursor = next_cursor;
 
         match tag {
-            b"META" | b"SSTR" => {
-                chunks.push(SalvageChunk::Raw(chunk_raw));
-            }
+            b"META" | b"SSTR" => entries.push(ChunkEntry::Passthrough(raw_chunk)),
             b"INST" => {
-                let parsed = decompress_binary_chunk(comp_len, uncomp_len, payload)
-                    .and_then(|d| parse_inst_chunk(&d));
-                if let Some(ref inst) = parsed {
-                    seen_type_ids.insert(inst.type_id);
-                    total_inst_count = total_inst_count.saturating_add(inst.referents.len() as u32);
+                let decoded = decompress_binary_chunk(comp_len, uncomp_len, body)
+                    .and_then(|buf| decode_inst_chunk(&buf));
+                if let Some(ref inst) = decoded {
+                    known_types.insert(inst.type_id);
+                    total_instances = total_instances.saturating_add(inst.referents.len() as u32);
                     for &r in &inst.referents {
-                        if r > max_ref {
-                            max_ref = r;
-                        }
+                        highest_ref = highest_ref.max(r);
                     }
                 }
-                chunks.push(SalvageChunk::Inst { raw: chunk_raw, parsed });
+                entries.push(ChunkEntry::Inst { raw: raw_chunk, decoded });
             }
             b"PRNT" => {
-                let parsed = decompress_binary_chunk(comp_len, uncomp_len, payload)
-                    .and_then(|d| parse_prnt_chunk(&d));
-                last_prnt_idx = Some(chunks.len());
-                chunks.push(SalvageChunk::Prnt { raw: chunk_raw, parsed });
+                let decoded = decompress_binary_chunk(comp_len, uncomp_len, body)
+                    .and_then(|buf| decode_prnt_chunk(&buf));
+                final_prnt_slot = Some(entries.len());
+                entries.push(ChunkEntry::Prnt { raw: raw_chunk, decoded });
             }
             b"END\0" => {
-                chunks.push(SalvageChunk::Raw(chunk_raw));
+                entries.push(ChunkEntry::Passthrough(raw_chunk));
                 saw_end = true;
                 break;
             }
             b"PROP" => {
-                let prop_ok = decompress_binary_chunk(comp_len, uncomp_len, payload).is_some_and(|d| {
-                    if d.len() < 8 {
+                let valid_prop = decompress_binary_chunk(comp_len, uncomp_len, body).is_some_and(|buf| {
+                    let Some(type_id) = read_le_u32(&buf, 0) else { return false };
+                    let Some(name_len) = read_le_u32(&buf, 4).map(|v| v as usize) else { return false };
+                    let Some(&prop_ty) = 8usize.checked_add(name_len).and_then(|idx| buf.get(idx)) else {
                         return false;
-                    }
-                    let type_id = u32::from_le_bytes([d[0], d[1], d[2], d[3]]);
-                    let name_len = u32::from_le_bytes([d[4], d[5], d[6], d[7]]) as usize;
-                    let ty_pos = 8usize.saturating_add(name_len);
-                    ty_pos < d.len()
-                        && (seen_type_ids.is_empty() || seen_type_ids.contains(&type_id))
-                        && is_supported_binary_prop_type(d[ty_pos])
+                    };
+                    (known_types.is_empty() || known_types.contains(&type_id))
+                        && is_supported_binary_prop_type(prop_ty)
                 });
-                if prop_ok {
-                    chunks.push(SalvageChunk::Raw(chunk_raw));
+                if valid_prop {
+                    entries.push(ChunkEntry::Passthrough(raw_chunk));
                 } else {
                     skipped_props += 1;
                 }
             }
-            _ => {
-                skipped_unknown += 1;
-            }
+            _ => skipped_unknown += 1,
         }
     }
 
-    // Pass 2: deduplicate INST referents (first-wins) and sanitize PRNT subjects/parents.
     let mut out = Vec::with_capacity(bin_slice.len().saturating_add(64));
     out.extend_from_slice(&bin_slice[..32]);
 
-    let mut next_fresh_ref: i32 = max_ref.saturating_add(1).max(1);
-    let mut seen_refs: std::collections::HashSet<i32> = std::collections::HashSet::new();
-    let mut dup_remaps: std::collections::HashMap<i32, std::collections::VecDeque<i32>> =
+    let mut next_id = highest_ref.saturating_add(1).max(1);
+    let mut allocated_refs: std::collections::HashSet<i32> = std::collections::HashSet::new();
+    let mut remapped_queues: std::collections::HashMap<i32, std::collections::VecDeque<i32>> =
         std::collections::HashMap::new();
-    let mut seen_prnt_subjects: std::collections::HashSet<i32> = std::collections::HashSet::new();
-    let mut remapped_referents: usize = 0;
-    let mut sanitized_prnt: usize = 0;
+    let mut parented_refs: std::collections::HashSet<i32> = std::collections::HashSet::new();
+    let mut remapped_referents = 0usize;
+    let mut sanitized_prnt = 0usize;
 
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        match chunk {
-            SalvageChunk::Raw(raw) => out.extend_from_slice(raw),
-            SalvageChunk::Inst { raw, parsed } => {
-                if let Some(mut inst) = parsed {
-                    let mut changed = false;
-                    for r in &mut inst.referents {
-                        let orig = *r;
-                        if orig < 0 || !seen_refs.insert(orig) {
-                            let fresh = next_fresh_ref;
-                            next_fresh_ref = next_fresh_ref.checked_add(1)?;
-                            seen_refs.insert(fresh);
-                            dup_remaps.entry(orig).or_default().push_back(fresh);
-                            *r = fresh;
-                            remapped_referents += 1;
-                            changed = true;
-                        }
+    for (slot, entry) in entries.into_iter().enumerate() {
+        match entry {
+            ChunkEntry::Passthrough(raw) => out.extend_from_slice(raw),
+            ChunkEntry::Inst { raw, decoded } => {
+                let Some(mut inst) = decoded else {
+                    out.extend_from_slice(raw);
+                    continue;
+                };
+                let mut modified = false;
+                for r in &mut inst.referents {
+                    let orig = *r;
+                    if orig < 0 || !allocated_refs.insert(orig) {
+                        let fresh = next_id;
+                        next_id = next_id.checked_add(1)?;
+                        allocated_refs.insert(fresh);
+                        remapped_queues.entry(orig).or_default().push_back(fresh);
+                        *r = fresh;
+                        remapped_referents += 1;
+                        modified = true;
                     }
-                    if changed {
-                        let payload = encode_inst_chunk(&inst);
-                        push_uncompressed_chunk(&mut out, b"INST", &payload);
-                    } else {
-                        out.extend_from_slice(raw);
-                    }
+                }
+                if modified {
+                    write_uncompressed_chunk(&mut out, b"INST", &encode_inst_chunk(&inst));
                 } else {
                     out.extend_from_slice(raw);
                 }
             }
-            SalvageChunk::Prnt { raw, parsed } => {
-                if let Some((subjects, parents)) = parsed {
-                    let mut new_subjects = Vec::with_capacity(subjects.len());
-                    let mut new_parents = Vec::with_capacity(parents.len());
-                    let mut changed = false;
-                    for (&subj, &par) in subjects.iter().zip(parents.iter()) {
-                        let actual_subj = if seen_refs.contains(&subj) && seen_prnt_subjects.insert(subj) {
-                            subj
-                        } else if let Some(fresh) = dup_remaps.get_mut(&subj).and_then(|q| q.pop_front()) {
-                            seen_prnt_subjects.insert(fresh);
-                            changed = true;
-                            sanitized_prnt += 1;
-                            fresh
-                        } else {
-                            changed = true;
-                            sanitized_prnt += 1;
-                            continue;
-                        };
-                        let actual_par = if par == -1 || (seen_refs.contains(&par) && par != actual_subj) {
+            ChunkEntry::Prnt { raw, decoded } => {
+                let Some((children, parents)) = decoded else {
+                    out.extend_from_slice(raw);
+                    continue;
+                };
+                let mut clean_children = Vec::with_capacity(children.len());
+                let mut clean_parents = Vec::with_capacity(parents.len());
+                let mut modified = false;
+                for (&child, &par) in children.iter().zip(parents.iter()) {
+                    let resolved_child = if allocated_refs.contains(&child) && parented_refs.insert(child) {
+                        child
+                    } else if let Some(fresh) = remapped_queues.get_mut(&child).and_then(|q| q.pop_front()) {
+                        parented_refs.insert(fresh);
+                        modified = true;
+                        sanitized_prnt += 1;
+                        fresh
+                    } else {
+                        modified = true;
+                        sanitized_prnt += 1;
+                        continue;
+                    };
+                    let resolved_parent =
+                        if par == -1 || (allocated_refs.contains(&par) && par != resolved_child) {
                             par
                         } else {
-                            changed = true;
+                            modified = true;
                             sanitized_prnt += 1;
                             -1
                         };
-                        new_subjects.push(actual_subj);
-                        new_parents.push(actual_par);
+                    clean_children.push(resolved_child);
+                    clean_parents.push(resolved_parent);
+                }
+                if final_prnt_slot == Some(slot) {
+                    let mut remaining: Vec<i32> = remapped_queues
+                        .values_mut()
+                        .flat_map(|q| q.drain(..))
+                        .filter(|&id| parented_refs.insert(id))
+                        .collect();
+                    remaining.sort_unstable();
+                    for id in remaining {
+                        clean_children.push(id);
+                        clean_parents.push(-1);
+                        modified = true;
+                        sanitized_prnt += 1;
                     }
-                    // On the last PRNT chunk, attach any remaining unconsumed fresh referents at root.
-                    if Some(idx) == last_prnt_idx {
-                        let mut orphans: Vec<i32> = dup_remaps
-                            .values_mut()
-                            .flat_map(|q| q.drain(..))
-                            .filter(|r| seen_prnt_subjects.insert(*r))
-                            .collect();
-                        orphans.sort_unstable();
-                        for fresh in orphans {
-                            new_subjects.push(fresh);
-                            new_parents.push(-1);
-                            changed = true;
-                            sanitized_prnt += 1;
-                        }
-                    }
-                    if changed {
-                        let payload = encode_prnt_chunk(&new_subjects, &new_parents);
-                        push_uncompressed_chunk(&mut out, b"PRNT", &payload);
-                    } else {
-                        out.extend_from_slice(raw);
-                    }
+                }
+                if modified {
+                    write_uncompressed_chunk(
+                        &mut out,
+                        b"PRNT",
+                        &encode_prnt_chunk(&clean_children, &clean_parents),
+                    );
                 } else {
                     out.extend_from_slice(raw);
                 }
@@ -7364,29 +6986,26 @@ fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
         }
     }
 
-    let mut synthesized_end = false;
-    if !saw_end {
-        push_uncompressed_chunk(&mut out, b"END\0", b"</roblox>");
-        synthesized_end = true;
+    let synthesized_end = !saw_end;
+    if synthesized_end {
+        write_uncompressed_chunk(&mut out, b"END\0", b"</roblox>");
     }
 
-    if !seen_type_ids.is_empty() && out.len() >= 24 {
-        let orig_types = u32::from_le_bytes([out[16], out[17], out[18], out[19]]);
-        let orig_insts = u32::from_le_bytes([out[20], out[21], out[22], out[23]]);
-        let new_types = seen_type_ids.len() as u32;
-        if orig_types != new_types || orig_insts != total_inst_count {
-            out[16..20].copy_from_slice(&new_types.to_le_bytes());
-            out[20..24].copy_from_slice(&total_inst_count.to_le_bytes());
+    if !known_types.is_empty() && out.len() >= 24 {
+        let type_count = known_types.len() as u32;
+        if read_le_u32(&out, 16) != Some(type_count) || read_le_u32(&out, 20) != Some(total_instances) {
+            out[16..20].copy_from_slice(&type_count.to_le_bytes());
+            out[20..24].copy_from_slice(&total_instances.to_le_bytes());
         }
     }
 
-    if skipped_unknown == 0
+    let untouched = skipped_unknown == 0
         && skipped_props == 0
         && remapped_referents == 0
         && sanitized_prnt == 0
         && !synthesized_end
-        && out.len() == bin_slice.len()
-    {
+        && out.len() == bin_slice.len();
+    if untouched {
         return None;
     }
 
@@ -7400,111 +7019,94 @@ fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
     })
 }
 
+/// Binary-searches `PROP` chunks to isolate and drop only those chunks that
+/// cause `rbx_binary::from_reader` to error, returning the decoded DOM and
+/// count of dropped `PROP` chunks.
 fn bisect_drop_failing_props(bin_slice: &[u8]) -> Option<(WeakDom, usize)> {
+    const MAX_PROBE_STEPS: usize = 1024;
     if bin_slice.len() < 32 || !bin_slice.starts_with(ROBLOX_BIN_MAGIC) {
         return None;
     }
+
     let mut chunks: Vec<(&[u8], bool)> = Vec::new();
-    let mut prop_indices: Vec<usize> = Vec::new();
+    let mut prop_slots: Vec<usize> = Vec::new();
     let mut pos = 32usize;
     while pos + 16 <= bin_slice.len() {
         let tag = &bin_slice[pos..pos + 4];
-        let comp_len = u32::from_le_bytes(bin_slice[pos + 4..pos + 8].try_into().ok()?);
-        let uncomp_len = u32::from_le_bytes(bin_slice[pos + 8..pos + 12].try_into().ok()?);
-        let raw_len = if comp_len > 0 { comp_len as usize } else { uncomp_len as usize };
-        let chunk_end = pos.checked_add(16)?.checked_add(raw_len)?;
-        if chunk_end > bin_slice.len() {
+        let comp_len = read_le_u32(bin_slice, pos + 4)?;
+        let uncomp_len = read_le_u32(bin_slice, pos + 8)?;
+        let stored_len = if comp_len > 0 { comp_len as usize } else { uncomp_len as usize };
+        let end = pos.checked_add(16)?.checked_add(stored_len)?;
+        if end > bin_slice.len() {
             break;
         }
         let is_prop = tag == b"PROP";
         if is_prop {
-            prop_indices.push(chunks.len());
+            prop_slots.push(chunks.len());
         }
-        chunks.push((&bin_slice[pos..chunk_end], is_prop));
-        pos = chunk_end;
+        chunks.push((&bin_slice[pos..end], is_prop));
+        pos = end;
         if tag == b"END\0" {
             break;
         }
     }
-    if prop_indices.is_empty() {
+    if prop_slots.is_empty() {
         return None;
     }
-    let build = |skip: &[bool]| -> Vec<u8> {
+
+    let assemble = |include: &[bool]| -> Vec<u8> {
         let mut buf = Vec::with_capacity(bin_slice.len());
         buf.extend_from_slice(&bin_slice[..32]);
-        for (i, (raw, _)) in chunks.iter().enumerate() {
-            if !skip[i] {
+        for (&(raw, _), &on) in chunks.iter().zip(include.iter()) {
+            if on {
                 buf.extend_from_slice(raw);
             }
         }
         buf
     };
-    let mut all_props_skipped = vec![false; chunks.len()];
-    for &idx in &prop_indices {
-        all_props_skipped[idx] = true;
-    }
-    let base_dom = rbx_binary::from_reader(Cursor::new(build(&all_props_skipped))).ok()?;
+
+    let non_props: Vec<bool> = chunks.iter().map(|&(_, is_prop)| !is_prop).collect();
+    let fallback_dom = rbx_binary::from_reader(Cursor::new(assemble(&non_props))).ok()?;
+
     let mut keep = vec![true; chunks.len()];
-    let mut bad: Vec<usize> = Vec::new();
-    let mut work: Vec<Vec<usize>> = vec![prop_indices];
-    let mut steps = 0usize;
-    while let Some(group) = work.pop() {
-        steps += 1;
-        if steps > 1024 {
-            for idx in group {
-                keep[idx] = false;
-                bad.push(idx);
-            }
-            for rem in work.drain(..) {
-                for idx in rem {
-                    keep[idx] = false;
-                    bad.push(idx);
-                }
-            }
-            break;
-        }
+    let mut dropped = 0usize;
+    let mut pending: Vec<Vec<usize>> = vec![prop_slots];
+    let mut probes = 0usize;
+
+    while let Some(group) = pending.pop() {
         if group.is_empty() {
             continue;
         }
-        let mut test_skip = vec![false; chunks.len()];
-        for (i, &k) in keep.iter().enumerate() {
-            if !k {
-                test_skip[i] = true;
+        probes += 1;
+        if probes > MAX_PROBE_STEPS {
+            for idx in group.into_iter().chain(pending.drain(..).flatten()) {
+                keep[idx] = false;
+                dropped += 1;
             }
+            break;
         }
+        let mut mask = non_props.clone();
         for &idx in &group {
-            test_skip[idx] = false;
+            mask[idx] = true;
         }
-        let mut other_skip = vec![true; chunks.len()];
-        for (i, (_, is_prop)) in chunks.iter().enumerate() {
-            if !*is_prop {
-                other_skip[i] = false;
-            }
-        }
-        for &idx in &group {
-            other_skip[idx] = false;
-        }
-        if rbx_binary::from_reader(Cursor::new(build(&other_skip))).is_ok() {
+        if rbx_binary::from_reader(Cursor::new(assemble(&mask))).is_ok() {
             continue;
         }
         if group.len() == 1 {
             keep[group[0]] = false;
-            bad.push(group[0]);
+            dropped += 1;
         } else {
             let mid = group.len() / 2;
-            work.push(group[mid..].to_vec());
-            work.push(group[..mid].to_vec());
+            pending.push(group[mid..].to_vec());
+            pending.push(group[..mid].to_vec());
         }
     }
-    if bad.is_empty() {
+
+    if dropped == 0 {
         return None;
     }
-    let skip: Vec<bool> = keep.iter().map(|&k| !k).collect();
-    if let Ok(dom) = rbx_binary::from_reader(Cursor::new(build(&skip))) {
-        Some((dom, bad.len()))
-    } else {
-        Some((base_dom, bad.len()))
-    }
+    let dom = rbx_binary::from_reader(Cursor::new(assemble(&keep))).unwrap_or(fallback_dom);
+    Some((dom, dropped))
 }
 
 /// A new ScriptGuid in Studio's form (`{8-4-4-4-12}` upper-case hex, v4).
@@ -7555,13 +7157,13 @@ mod binary_salvage_tests {
             pos += 16 + raw_len;
             if tag == b"INST" {
                 let data = decompress_binary_chunk(comp_len, uncomp_len, payload).unwrap();
-                let mut inst = parse_inst_chunk(&data).unwrap();
+                let mut inst = decode_inst_chunk(&data).unwrap();
                 inst.referents = vec![19, 19];
-                push_uncompressed_chunk(&mut broken, b"INST", &encode_inst_chunk(&inst));
+                write_uncompressed_chunk(&mut broken, b"INST", &encode_inst_chunk(&inst));
             } else if tag == b"PRNT" {
                 let data = decompress_binary_chunk(comp_len, uncomp_len, payload).unwrap();
-                let (_, parents) = parse_prnt_chunk(&data).unwrap();
-                push_uncompressed_chunk(&mut broken, b"PRNT", &encode_prnt_chunk(&[19, 19], &parents));
+                let (_, parents) = decode_prnt_chunk(&data).unwrap();
+                write_uncompressed_chunk(&mut broken, b"PRNT", &encode_prnt_chunk(&[19, 19], &parents));
             } else {
                 broken.extend_from_slice(chunk_raw);
             }
@@ -7710,51 +7312,47 @@ mod binary_salvage_tests {
 
 /// Sanitizes XML 1.0 numeric character references before `.rbxlx`/`.rbxmx` decoding.
 ///
-/// Strips illegal XML 1.0 control character references (`&#0;`–`&#8;`, `&#11;`,
-/// `&#12;`, `&#14;`–`&#31;`, surrogates, non-characters, and hex equivalents)
-/// outside CDATA blocks while keeping valid tab/LF/CR and Unicode references
-/// intact. Returns `Cow::Borrowed` without allocating when nothing needs removal.
+/// Strips illegal XML 1.0 numeric character references (`&#0;`..`&#8;`, `&#11;`,
+/// `&#12;`, `&#14;`..`&#31;`, surrogates, non-characters, and hex equivalents)
+/// outside CDATA sections while leaving valid references intact. Borrows the
+/// input without allocating when no invalid reference is found.
 fn strip_invalid_xml_char_refs(bytes: &[u8]) -> std::borrow::Cow<'_, [u8]> {
-    let mut output: Option<Vec<u8>> = None;
-    let mut flush_from = 0usize;
-    let mut cursor = 0usize;
+    let mut cleaned: Option<Vec<u8>> = None;
+    let mut copy_from = 0usize;
+    let mut i = 0usize;
 
-    while cursor < bytes.len() {
-        if bytes[cursor..].starts_with(b"<![CDATA[") {
-            let body_start = cursor + 9;
-            match bytes[body_start..].windows(3).position(|w| w == b"]]>") {
-                Some(rel_end) => {
-                    cursor = body_start + rel_end + 3;
-                    continue;
-                }
-                None => break,
+    while i < bytes.len() {
+        if bytes[i..].starts_with(b"<![CDATA[") {
+            let content_start = i + 9;
+            if let Some(rel) = bytes[content_start..].windows(3).position(|w| w == b"]]>") {
+                i = content_start + rel + 3;
+                continue;
             }
+            break;
         }
-
-        if bytes[cursor] == b'&' && bytes.get(cursor + 1) == Some(&b'#') {
-            if let Some((ref_end, is_legal)) = scan_xml_numeric_char_ref(bytes, cursor) {
-                if !is_legal {
-                    let buf = output.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
-                    buf.extend_from_slice(&bytes[flush_from..cursor]);
-                    flush_from = ref_end;
+        if bytes[i] == b'&' && bytes.get(i + 1) == Some(&b'#') {
+            if let Some((after_semi, valid)) = scan_xml_numeric_char_ref(bytes, i) {
+                if !valid {
+                    let dst = cleaned.get_or_insert_with(|| Vec::with_capacity(bytes.len()));
+                    dst.extend_from_slice(&bytes[copy_from..i]);
+                    copy_from = after_semi;
                 }
-                cursor = ref_end;
+                i = after_semi;
                 continue;
             }
         }
-        cursor += 1;
+        i += 1;
     }
 
-    match output {
-        Some(mut buf) => {
-            buf.extend_from_slice(&bytes[flush_from..]);
-            std::borrow::Cow::Owned(buf)
+    match cleaned {
+        Some(mut out) => {
+            out.extend_from_slice(&bytes[copy_from..]);
+            std::borrow::Cow::Owned(out)
         }
         None => std::borrow::Cow::Borrowed(bytes),
     }
 }
 
-/// Checks whether `cp` is an XML 1.0 (Fifth Edition, production `[2] Char`) codepoint.
 #[inline]
 fn is_valid_xml_1_0_codepoint(cp: u32) -> bool {
     matches!(
@@ -7763,42 +7361,39 @@ fn is_valid_xml_1_0_codepoint(cp: u32) -> bool {
     )
 }
 
-/// Scans an XML numeric character reference starting at `start` (`&#...;` or `&#x...;`).
-/// Returns `Some((end_exclusive, is_legal_xml_1_0))` if syntactically complete.
 fn scan_xml_numeric_char_ref(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
-    let mut idx = start + 2;
-    let radix = match bytes.get(idx) {
+    let mut pos = start + 2;
+    let base = match bytes.get(pos) {
         Some(b'x' | b'X') => {
-            idx += 1;
+            pos += 1;
             16u32
         }
         _ => 10u32,
     };
-    let digits_start = idx;
-    let mut codepoint = 0u32;
-    let mut overflowed = false;
+    let digit_start = pos;
+    let mut acc = 0u32;
+    let mut overflow = false;
 
-    while let Some(&b) = bytes.get(idx) {
-        if b == b';' {
-            if idx == digits_start {
+    while let Some(&ch) = bytes.get(pos) {
+        if ch == b';' {
+            if pos == digit_start {
                 return None;
             }
-            let legal = !overflowed && is_valid_xml_1_0_codepoint(codepoint);
-            return Some((idx + 1, legal));
+            return Some((pos + 1, !overflow && is_valid_xml_1_0_codepoint(acc)));
         }
-        let val = match (radix, b) {
-            (10, b'0'..=b'9') | (16, b'0'..=b'9') => (b - b'0') as u32,
-            (16, b'a'..=b'f') => (b - b'a' + 10) as u32,
-            (16, b'A'..=b'F') => (b - b'A' + 10) as u32,
+        let digit = match (base, ch) {
+            (10 | 16, b'0'..=b'9') => u32::from(ch - b'0'),
+            (16, b'a'..=b'f') => u32::from(ch - b'a' + 10),
+            (16, b'A'..=b'F') => u32::from(ch - b'A' + 10),
             _ => return None,
         };
-        if !overflowed {
-            match codepoint.checked_mul(radix).and_then(|v| v.checked_add(val)) {
-                Some(next) => codepoint = next,
-                None => overflowed = true,
+        if !overflow {
+            match acc.checked_mul(base).and_then(|v| v.checked_add(digit)) {
+                Some(next) => acc = next,
+                None => overflow = true,
             }
         }
-        idx += 1;
+        pos += 1;
     }
     None
 }

@@ -2225,64 +2225,66 @@ impl Game {
         self.terrain_drawn = Some((self.doc.id, terrain, voxels));
     }
 
+    /// Incrementally meshes and uploads queued terrain chunks within an 8 ms
+    /// per-frame time budget so large terrain edits stay interactive.
     fn pump_pending_terrain_chunks(&mut self, ctx: &egui::Context) {
+        const CHUNKS_PER_SLICE: usize = 24;
+        const FRAME_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
         if self.terrain_pending_chunks.is_empty() {
             return;
         }
-        let (Some(renderer), Some(rs)) = (self.renderer.as_mut(), self.render_state.as_ref()) else {
+        let (Some(gpu_renderer), Some(render_state)) = (self.renderer.as_mut(), self.render_state.as_ref()) else {
             return;
         };
-        let Some((doc_id, _, voxels)) = self.terrain_drawn.as_ref() else {
+        let Some((cached_doc_id, _, voxel_grid)) = self.terrain_drawn.as_ref() else {
             self.terrain_pending_chunks.clear();
             return;
         };
-        if *doc_id != self.doc.id {
+        if *cached_doc_id != self.doc.id {
             self.terrain_pending_chunks.clear();
             return;
         }
-        let device = rs.device.clone();
-        let use2022 = scene::use_2022_materials(&self.doc);
-        rostudio_core::terrain::set_use2022(use2022);
-        let cube = |m: u8| rostudio_core::terrain_mat::material(m, use2022).is_some_and(|t| t.cube);
-        let start = std::time::Instant::now();
-        let mut batch = Vec::with_capacity(24);
-        while !self.terrain_pending_chunks.is_empty() && start.elapsed() < std::time::Duration::from_millis(8) {
-            batch.clear();
-            for _ in 0..24 {
-                if let Some(k) = self.terrain_pending_chunks.pop() {
-                    batch.push(k);
-                } else {
-                    break;
+
+        let gpu_device = render_state.device.clone();
+        let mats_2022 = scene::use_2022_materials(&self.doc);
+        rostudio_core::terrain::set_use2022(mats_2022);
+        let is_cubic = |mat_id: u8| {
+            rostudio_core::terrain_mat::material(mat_id, mats_2022).is_some_and(|info| info.cube)
+        };
+
+        let deadline = std::time::Instant::now() + FRAME_BUDGET;
+        let mut slice = Vec::with_capacity(CHUNKS_PER_SLICE);
+
+        while !self.terrain_pending_chunks.is_empty() && std::time::Instant::now() < deadline {
+            slice.clear();
+            let take_count = self.terrain_pending_chunks.len().min(CHUNKS_PER_SLICE);
+            let split_at = self.terrain_pending_chunks.len() - take_count;
+            slice.extend(self.terrain_pending_chunks.drain(split_at..).rev());
+
+            let meshes = rostudio_core::terrain::chunk_triangles_many(voxel_grid, &slice, &is_cubic);
+            for (coord, triangles) in slice.iter().copied().zip(meshes) {
+                if self.terrain_grass_built.remove(&coord) {
+                    gpu_renderer.set_terrain_grass(&gpu_device, coord, &[]);
                 }
-            }
-            if batch.is_empty() {
-                break;
-            }
-            let meshed = rostudio_core::terrain::chunk_triangles_many(voxels, &batch, &cube);
-            for (key, verts) in batch.iter().zip(meshed) {
-                if verts.is_empty() {
-                    self.terrain_grass_chunks.remove(key);
-                    if self.terrain_grass_built.remove(key) {
-                        renderer.set_terrain_grass(&device, *key, &[]);
-                    }
-                    if self.terrain_drawn_chunks.remove(key) {
-                        renderer.set_terrain_chunk(&device, *key, &[]);
+                if triangles.is_empty() {
+                    self.terrain_grass_chunks.remove(&coord);
+                    if self.terrain_drawn_chunks.remove(&coord) {
+                        gpu_renderer.set_terrain_chunk(&gpu_device, coord, &[]);
                     }
                 } else {
-                    if rostudio_core::terrain::chunk_has_grass_top(&verts) {
-                        self.terrain_grass_chunks.insert(*key);
+                    if rostudio_core::terrain::chunk_has_grass_top(&triangles) {
+                        self.terrain_grass_chunks.insert(coord);
                     } else {
-                        self.terrain_grass_chunks.remove(key);
+                        self.terrain_grass_chunks.remove(&coord);
                     }
-                    if self.terrain_grass_built.remove(key) {
-                        renderer.set_terrain_grass(&device, *key, &[]);
-                    }
-                    self.terrain_drawn_chunks.insert(*key);
-                    renderer.set_terrain_chunk(&device, *key, &verts);
+                    self.terrain_drawn_chunks.insert(coord);
+                    gpu_renderer.set_terrain_chunk(&gpu_device, coord, &triangles);
                 }
             }
         }
-        self.terrain_tris = renderer.terrain_triangles();
+
+        self.terrain_tris = gpu_renderer.terrain_triangles();
         if !self.terrain_pending_chunks.is_empty() {
             ctx.request_repaint();
         }
@@ -3126,6 +3128,8 @@ impl Game {
         self.finish_view_gui_with_extra(ctx, rect, dt, &[]);
     }
 
+    /// Completes the viewport's world-space GUI and particle/FX pass, appending
+    /// any caller-supplied world GUI batches (such as editor gizmo overlays).
     pub fn finish_view_gui_with_extra(
         &mut self,
         ctx: &egui::Context,
@@ -3133,7 +3137,7 @@ impl Game {
         dt: f32,
         extra_world_batches: &[rostudio_render::world_gui::GuiBatch],
     ) {
-        if !self.is_playing() && self.used_cached_drag_tex {
+        if self.used_cached_drag_tex && !self.is_playing() {
             return;
         }
         // ParticleEmitters, Beams and Trails: triangles in the same pass, after
@@ -3224,13 +3228,13 @@ impl LightingState {
         self.sky_failed || self.sky_job.is_some()
     }
 
-    /// Retry a previously unavailable skybox when new assets finish downloading
-    /// or sign-in / content installation completes.
+    /// Re-enables skybox loading after new assets or credentials become available.
     pub fn retry_sky(&mut self) {
-        if self.sky_unavailable {
-            self.sky_unavailable = false;
-            self.sky_failed = true;
+        if !self.sky_unavailable {
+            return;
         }
+        self.sky_unavailable = false;
+        self.sky_failed = true;
     }
 
     /// Rebuild the light grid next frame, whatever the time since the last.
@@ -4462,519 +4466,368 @@ fn pack_surface_maps(
     packed
 }
 
-/// Masks the 4 sharp 90-degree corners of `screen` with opaque bezel corner wedges
-/// so the simulated display renders with crisp rounded screen corners.
-fn paint_rounded_screen_corner_masks(
-    painter: &egui::Painter,
-    screen: Rect,
-    radius: f32,
-    color: Color32,
-) {
-    let r = radius
-        .min(screen.width() * 0.45)
-        .min(screen.height() * 0.45);
-    if r <= 0.5 {
+/// Masks the four exterior corner triangles of `screen` with `fill` so the
+/// simulated viewport displays clean rounded corners.
+fn mask_rounded_viewport_corners(painter: &egui::Painter, screen: Rect, radius: f32, fill: Color32) {
+    let rad = radius.min(screen.width() * 0.45).min(screen.height() * 0.45);
+    if rad <= 0.5 {
         return;
     }
-    const STEPS: usize = 12;
+    const ARC_SEGMENTS: usize = 12;
+    const OVERLAP: f32 = 0.5;
     let mut mesh = egui::epaint::Mesh::default();
-    let pad = 0.5;
-    let corners = [
-        // Top-left
+    let specs = [
         (
-            Pos2::new(screen.left() - pad, screen.top() - pad),
-            Pos2::new(screen.left() + r, screen.top() + r),
+            Pos2::new(screen.left() - OVERLAP, screen.top() - OVERLAP),
+            Pos2::new(screen.left() + rad, screen.top() + rad),
             std::f32::consts::PI,
             1.5 * std::f32::consts::PI,
         ),
-        // Top-right
         (
-            Pos2::new(screen.right() + pad, screen.top() - pad),
-            Pos2::new(screen.right() - r, screen.top() + r),
+            Pos2::new(screen.right() + OVERLAP, screen.top() - OVERLAP),
+            Pos2::new(screen.right() - rad, screen.top() + rad),
             1.5 * std::f32::consts::PI,
             2.0 * std::f32::consts::PI,
         ),
-        // Bottom-right
         (
-            Pos2::new(screen.right() + pad, screen.bottom() + pad),
-            Pos2::new(screen.right() - r, screen.bottom() - r),
+            Pos2::new(screen.right() + OVERLAP, screen.bottom() + OVERLAP),
+            Pos2::new(screen.right() - rad, screen.bottom() - rad),
             0.0,
             std::f32::consts::FRAC_PI_2,
         ),
-        // Bottom-left
         (
-            Pos2::new(screen.left() - pad, screen.bottom() + pad),
-            Pos2::new(screen.left() + r, screen.bottom() - r),
+            Pos2::new(screen.left() - OVERLAP, screen.bottom() + OVERLAP),
+            Pos2::new(screen.left() + rad, screen.bottom() - rad),
             std::f32::consts::FRAC_PI_2,
             std::f32::consts::PI,
         ),
     ];
-    for (sharp_corner, center, a0, a1) in corners {
-        let corner_idx = mesh.vertices.len() as u32;
-        mesh.colored_vertex(sharp_corner, color);
-        let arc_start = mesh.vertices.len() as u32;
-        for i in 0..=STEPS {
-            let t = i as f32 / STEPS as f32;
-            let a = a0 + (a1 - a0) * t;
-            let p = Pos2::new(center.x + a.cos() * r, center.y + a.sin() * r);
-            mesh.colored_vertex(p, color);
+    for (outer, center, start_rad, end_rad) in specs {
+        let pivot = mesh.vertices.len() as u32;
+        mesh.colored_vertex(outer, fill);
+        let ring_base = mesh.vertices.len() as u32;
+        for step in 0..=ARC_SEGMENTS {
+            let frac = step as f32 / ARC_SEGMENTS as f32;
+            let theta = start_rad + (end_rad - start_rad) * frac;
+            mesh.colored_vertex(
+                Pos2::new(center.x + theta.cos() * rad, center.y + theta.sin() * rad),
+                fill,
+            );
         }
-        for i in 0..(STEPS as u32) {
-            mesh.add_triangle(corner_idx, arc_start + i, arc_start + i + 1);
+        for step in 0..(ARC_SEGMENTS as u32) {
+            mesh.add_triangle(pivot, ring_base + step, ring_base + step + 1);
         }
     }
     painter.add(egui::Shape::mesh(mesh));
 }
 
-/// Paints a soft outer drop shadow around the hardware chassis.
-fn paint_chassis_shadow(painter: &egui::Painter, chassis: Rect, chassis_r: f32) {
-    painter.rect_stroke(
-        chassis,
-        chassis_r,
-        egui::Stroke::new(4.0, Color32::from_rgba_unmultiplied(0, 0, 0, 68)),
-        egui::StrokeKind::Outside,
-    );
-    painter.rect_stroke(
-        chassis.expand(3.5),
-        chassis_r + 3.5,
-        egui::Stroke::new(6.0, Color32::from_rgba_unmultiplied(0, 0, 0, 28)),
-        egui::StrokeKind::Outside,
-    );
+fn draw_hardware_shadow(painter: &egui::Painter, frame: Rect, radius: f32) {
+    for (expand, width, alpha) in [(0.0_f32, 4.0_f32, 68_u8), (3.5, 6.0, 28)] {
+        painter.rect_stroke(
+            frame.expand(expand),
+            radius + expand,
+            egui::Stroke::new(width, Color32::from_rgba_unmultiplied(0, 0, 0, alpha)),
+            egui::StrokeKind::Outside,
+        );
+    }
 }
 
-/// Paints a subtle metallic hardware button nub on the outer chassis.
-fn paint_side_button(painter: &egui::Painter, rect: Rect) {
-    let r = (rect.width().min(rect.height()) * 0.45).max(1.0);
-    painter.rect_filled(rect, r, Color32::from_rgb(56, 61, 72));
+fn draw_hardware_key_nub(painter: &egui::Painter, bounds: Rect) {
+    let radius = (bounds.width().min(bounds.height()) * 0.45).max(1.0);
+    painter.rect_filled(bounds, radius, Color32::from_rgb(56, 61, 72));
     painter.rect_stroke(
-        rect,
-        r,
+        bounds,
+        radius,
         egui::Stroke::new(0.75, Color32::from_rgba_unmultiplied(158, 170, 192, 120)),
         egui::StrokeKind::Inside,
     );
 }
 
-/// Paints a translucent bottom home/gesture indicator pill inside `screen`.
-fn paint_home_indicator(
+fn draw_gesture_pill(
     painter: &egui::Painter,
     screen: Rect,
-    width_frac: f32,
-    height_frac: f32,
-    bottom_frac: f32,
+    width_ratio: f32,
+    height_ratio: f32,
+    bottom_ratio: f32,
     alpha: u8,
 ) {
-    let short_side = screen.width().min(screen.height());
-    let ind_w = (screen.width() * width_frac).clamp(38.0, 140.0);
-    let ind_h = (short_side * height_frac).clamp(2.8, 4.5);
-    let ind_y = screen.bottom() - (short_side * bottom_frac).clamp(5.0, 9.0);
-    let ind_rect = Rect::from_center_size(Pos2::new(screen.center().x, ind_y), Vec2::new(ind_w, ind_h));
-    let r = ind_h * 0.5;
-    painter.rect_filled(
-        ind_rect,
-        r,
-        Color32::from_rgba_unmultiplied(245, 248, 255, alpha),
-    );
+    let min_dim = screen.width().min(screen.height());
+    let pill_w = (screen.width() * width_ratio).clamp(38.0, 140.0);
+    let pill_h = (min_dim * height_ratio).clamp(2.8, 4.5);
+    let center_y = screen.bottom() - (min_dim * bottom_ratio).clamp(5.0, 9.0);
+    let pill = Rect::from_center_size(Pos2::new(screen.center().x, center_y), Vec2::new(pill_w, pill_h));
+    let radius = pill_h * 0.5;
+    painter.rect_filled(pill, radius, Color32::from_rgba_unmultiplied(245, 248, 255, alpha));
     painter.rect_stroke(
-        ind_rect,
-        r,
+        pill,
+        radius,
         egui::Stroke::new(0.75, Color32::from_rgba_unmultiplied(0, 0, 0, 72)),
         egui::StrokeKind::Outside,
     );
 }
 
-/// iPhone 15: dark titanium chassis, specular rim, rounded screen corners,
-/// Dynamic Island pill cutout (top-center in portrait, left-center vertical in landscape),
-/// side power/volume/action button nubs, and translucent home indicator pill.
-fn paint_iphone_15_frame(
+fn draw_camera_lens(painter: &egui::Painter, pos: Pos2, radius: f32) {
+    painter.circle_filled(pos, radius, Color32::from_rgb(18, 26, 44));
+    painter.circle_filled(
+        pos + Vec2::new(-radius * 0.28, -radius * 0.28),
+        (radius * 0.30).max(0.75),
+        Color32::from_rgba_unmultiplied(130, 174, 236, 115),
+    );
+}
+
+fn draw_mobile_shell(
     painter: &egui::Painter,
     screen: Rect,
     chassis: Rect,
-    landscape: bool,
+    screen_r: f32,
+    bezel_color: Color32,
+    rim_color: Color32,
+    rim_width: f32,
+    spec_color: Color32,
+    glass_alpha: u8,
 ) {
-    let short_side = screen.width().min(screen.height());
-    let bezel = ((chassis.width() - screen.width()) * 0.5).max(1.0);
-    let screen_r = (short_side * 0.115).clamp(11.0, 26.0);
-    let chassis_r = screen_r + bezel;
+    let bezel_w = ((chassis.width() - screen.width()) * 0.5).max(1.0);
+    let chassis_r = screen_r + bezel_w;
+    mask_rounded_viewport_corners(painter, screen, screen_r, bezel_color);
+    painter.rect_stroke(screen, screen_r, egui::Stroke::new(bezel_w, bezel_color), egui::StrokeKind::Outside);
+    painter.rect_stroke(chassis, chassis_r, egui::Stroke::new(rim_width, rim_color), egui::StrokeKind::Inside);
+    painter.rect_stroke(chassis, chassis_r, egui::Stroke::new(0.95, spec_color), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        screen,
+        screen_r,
+        egui::Stroke::new(0.75, Color32::from_rgba_unmultiplied(255, 255, 255, glass_alpha)),
+        egui::StrokeKind::Outside,
+    );
+}
 
-    paint_chassis_shadow(painter, chassis, chassis_r);
-
-    // Side hardware button nubs (protruding slightly from the outer titanium chassis).
-    let nub_thick = 2.6;
+fn draw_edge_buttons(painter: &egui::Painter, chassis: Rect, landscape: bool, nub: f32, left_spans: &[(f32, f32)], right_spans: &[(f32, f32)]) {
     if !landscape {
         let h = chassis.height();
-        let lx = chassis.left() - nub_thick + 0.5;
-        let rx = chassis.right() - 0.5;
-        // Left edge: Action button, Volume Up, Volume Down.
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(lx, chassis.top() + h * 0.17), Pos2::new(chassis.left() + 0.5, chassis.top() + h * 0.215)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(lx, chassis.top() + h * 0.255), Pos2::new(chassis.left() + 0.5, chassis.top() + h * 0.335)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(lx, chassis.top() + h * 0.36), Pos2::new(chassis.left() + 0.5, chassis.top() + h * 0.44)),
-        );
-        // Right edge: Side Power button.
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(rx, chassis.top() + h * 0.28), Pos2::new(chassis.right() + nub_thick - 0.5, chassis.top() + h * 0.40)),
-        );
+        for &(a, b) in left_spans {
+            draw_hardware_key_nub(
+                painter,
+                Rect::from_min_max(
+                    Pos2::new(chassis.left() - nub + 0.5, chassis.top() + h * a),
+                    Pos2::new(chassis.left() + 0.5, chassis.top() + h * b),
+                ),
+            );
+        }
+        for &(a, b) in right_spans {
+            draw_hardware_key_nub(
+                painter,
+                Rect::from_min_max(
+                    Pos2::new(chassis.right() - 0.5, chassis.top() + h * a),
+                    Pos2::new(chassis.right() + nub - 0.5, chassis.top() + h * b),
+                ),
+            );
+        }
     } else {
         let w = chassis.width();
-        let ty = chassis.top() - nub_thick + 0.5;
-        let by = chassis.bottom() - 0.5;
-        // Top edge: Side Power button (rotated 90 deg CCW from portrait).
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.28, ty), Pos2::new(chassis.left() + w * 0.40, chassis.top() + 0.5)),
-        );
-        // Bottom edge: Action button, Volume Up, Volume Down.
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.17, by), Pos2::new(chassis.left() + w * 0.215, chassis.bottom() + nub_thick - 0.5)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.255, by), Pos2::new(chassis.left() + w * 0.335, chassis.bottom() + nub_thick - 0.5)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.36, by), Pos2::new(chassis.left() + w * 0.44, chassis.bottom() + nub_thick - 0.5)),
-        );
+        for &(a, b) in right_spans {
+            draw_hardware_key_nub(
+                painter,
+                Rect::from_min_max(
+                    Pos2::new(chassis.left() + w * a, chassis.top() - nub + 0.5),
+                    Pos2::new(chassis.left() + w * b, chassis.top() + 0.5),
+                ),
+            );
+        }
+        for &(a, b) in left_spans {
+            draw_hardware_key_nub(
+                painter,
+                Rect::from_min_max(
+                    Pos2::new(chassis.left() + w * a, chassis.bottom() - 0.5),
+                    Pos2::new(chassis.left() + w * b, chassis.bottom() + nub - 0.5),
+                ),
+            );
+        }
     }
+}
 
-    // Inner black bezel + true rounded screen corner masks.
-    let bezel_black = Color32::from_rgb(10, 11, 14);
-    paint_rounded_screen_corner_masks(painter, screen, screen_r, bezel_black);
-    painter.rect_stroke(
-        screen,
-        screen_r,
-        egui::Stroke::new(bezel, bezel_black),
-        egui::StrokeKind::Outside,
-    );
-
-    // Dark titanium metallic outer chassis rim + subtle specular highlight.
-    painter.rect_stroke(
+fn draw_phone_iphone(painter: &egui::Painter, screen: Rect, chassis: Rect, landscape: bool) {
+    let min_dim = screen.width().min(screen.height());
+    let bezel_w = ((chassis.width() - screen.width()) * 0.5).max(1.0);
+    let screen_r = (min_dim * 0.115).clamp(11.0, 26.0);
+    draw_hardware_shadow(painter, chassis, screen_r + bezel_w);
+    draw_edge_buttons(
+        painter,
         chassis,
-        chassis_r,
-        egui::Stroke::new(2.6, Color32::from_rgb(46, 50, 60)),
-        egui::StrokeKind::Inside,
+        landscape,
+        2.6,
+        &[(0.17, 0.215), (0.255, 0.335), (0.36, 0.44)],
+        &[(0.28, 0.40)],
     );
-    painter.rect_stroke(
-        chassis,
-        chassis_r,
-        egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(156, 168, 190, 132)),
-        egui::StrokeKind::Inside,
-    );
-    // Subtle inner screen glass edge.
-    painter.rect_stroke(
+    draw_mobile_shell(
+        painter,
         screen,
+        chassis,
         screen_r,
-        egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
-        egui::StrokeKind::Outside,
+        Color32::from_rgb(10, 11, 14),
+        Color32::from_rgb(46, 50, 60),
+        2.6,
+        Color32::from_rgba_unmultiplied(156, 168, 190, 132),
+        22,
     );
 
-    // Dynamic Island pill cutout.
-    let island_len = (short_side * 0.275).clamp(36.0, 86.0);
-    let island_thick = (short_side * 0.072).clamp(10.0, 22.0);
-    let island_inset = (short_side * 0.026).clamp(4.0, 9.0);
-    let (island_rect, lens_pos) = if !landscape {
+    let pill_len = (min_dim * 0.275).clamp(36.0, 86.0);
+    let pill_thick = (min_dim * 0.072).clamp(10.0, 22.0);
+    let inset = (min_dim * 0.026).clamp(4.0, 9.0);
+    let (pill_rect, lens_center) = if !landscape {
         let r = Rect::from_center_size(
-            Pos2::new(screen.center().x, screen.top() + island_inset + island_thick * 0.5),
-            Vec2::new(island_len, island_thick),
+            Pos2::new(screen.center().x, screen.top() + inset + pill_thick * 0.5),
+            Vec2::new(pill_len, pill_thick),
         );
-        let lp = Pos2::new(r.right() - island_thick * 0.55, r.center().y);
-        (r, lp)
+        (r, Pos2::new(r.right() - pill_thick * 0.55, r.center().y))
     } else {
         let r = Rect::from_center_size(
-            Pos2::new(screen.left() + island_inset + island_thick * 0.5, screen.center().y),
-            Vec2::new(island_thick, island_len),
+            Pos2::new(screen.left() + inset + pill_thick * 0.5, screen.center().y),
+            Vec2::new(pill_thick, pill_len),
         );
-        let lp = Pos2::new(r.center().x, r.top() + island_thick * 0.55);
-        (r, lp)
+        (r, Pos2::new(r.center().x, r.top() + pill_thick * 0.55))
     };
-    let pill_r = island_thick * 0.5;
-    painter.rect_filled(island_rect, pill_r, Color32::from_rgb(6, 7, 10));
+    painter.rect_filled(pill_rect, pill_thick * 0.5, Color32::from_rgb(6, 7, 10));
     painter.rect_stroke(
-        island_rect,
-        pill_r,
+        pill_rect,
+        pill_thick * 0.5,
         egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(72, 78, 94, 95)),
         egui::StrokeKind::Outside,
     );
-    let lens_r = (island_thick * 0.25).clamp(2.0, 4.5);
-    painter.circle_filled(lens_pos, lens_r, Color32::from_rgb(18, 26, 44));
-    painter.circle_filled(
-        lens_pos + Vec2::new(-lens_r * 0.28, -lens_r * 0.28),
-        (lens_r * 0.32).max(0.8),
-        Color32::from_rgba_unmultiplied(125, 168, 232, 110),
-    );
-
-    // Translucent bottom home indicator pill (always along the bottom edge).
-    paint_home_indicator(
-        painter,
-        screen,
-        if landscape { 0.22 } else { 0.35 },
-        0.013,
-        0.022,
-        168,
-    );
+    draw_camera_lens(painter, lens_center, (pill_thick * 0.25).clamp(2.0, 4.5));
+    draw_gesture_pill(painter, screen, if landscape { 0.22 } else { 0.35 }, 0.013, 0.022, 168);
 }
 
-/// Pixel 7: matte dark outer frame with subtle highlight rim, rounded corners,
-/// punch-hole camera cutout (top-center in portrait, left-center in landscape),
-/// side power + volume button nubs, and bottom gesture pill.
-fn paint_pixel_7_frame(
-    painter: &egui::Painter,
-    screen: Rect,
-    chassis: Rect,
-    landscape: bool,
-) {
-    let short_side = screen.width().min(screen.height());
-    let bezel = ((chassis.width() - screen.width()) * 0.5).max(1.0);
-    let screen_r = (short_side * 0.072).clamp(8.0, 18.0);
-    let chassis_r = screen_r + bezel;
-
-    paint_chassis_shadow(painter, chassis, chassis_r);
-
-    // Pixel 7 hardware buttons: Power + Volume rocker on the same side (right in portrait, top in landscape).
-    let nub_thick = 2.4;
-    if !landscape {
-        let h = chassis.height();
-        let rx = chassis.right() - 0.5;
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(rx, chassis.top() + h * 0.25), Pos2::new(chassis.right() + nub_thick - 0.5, chassis.top() + h * 0.32)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(rx, chassis.top() + h * 0.37), Pos2::new(chassis.right() + nub_thick - 0.5, chassis.top() + h * 0.50)),
-        );
-    } else {
-        let w = chassis.width();
-        let ty = chassis.top() - nub_thick + 0.5;
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.25, ty), Pos2::new(chassis.left() + w * 0.32, chassis.top() + 0.5)),
-        );
-        paint_side_button(
-            painter,
-            Rect::from_min_max(Pos2::new(chassis.left() + w * 0.37, ty), Pos2::new(chassis.left() + w * 0.50, chassis.top() + 0.5)),
-        );
-    }
-
-    // Matte black bezel + rounded screen corner masks.
-    let bezel_matte = Color32::from_rgb(14, 15, 19);
-    paint_rounded_screen_corner_masks(painter, screen, screen_r, bezel_matte);
-    painter.rect_stroke(
+fn draw_phone_pixel(painter: &egui::Painter, screen: Rect, chassis: Rect, landscape: bool) {
+    let min_dim = screen.width().min(screen.height());
+    let bezel_w = ((chassis.width() - screen.width()) * 0.5).max(1.0);
+    let screen_r = (min_dim * 0.072).clamp(8.0, 18.0);
+    draw_hardware_shadow(painter, chassis, screen_r + bezel_w);
+    draw_edge_buttons(painter, chassis, landscape, 2.4, &[], &[(0.25, 0.32), (0.37, 0.50)]);
+    draw_mobile_shell(
+        painter,
         screen,
+        chassis,
         screen_r,
-        egui::Stroke::new(bezel, bezel_matte),
-        egui::StrokeKind::Outside,
+        Color32::from_rgb(14, 15, 19),
+        Color32::from_rgb(42, 46, 54),
+        2.2,
+        Color32::from_rgba_unmultiplied(138, 150, 168, 110),
+        18,
     );
 
-    // Matte charcoal outer chassis + subtle highlight rim.
-    painter.rect_stroke(
-        chassis,
-        chassis_r,
-        egui::Stroke::new(2.2, Color32::from_rgb(42, 46, 54)),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect_stroke(
-        chassis,
-        chassis_r,
-        egui::Stroke::new(0.9, Color32::from_rgba_unmultiplied(138, 150, 168, 110)),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect_stroke(
-        screen,
-        screen_r,
-        egui::Stroke::new(0.7, Color32::from_rgba_unmultiplied(255, 255, 255, 18)),
-        egui::StrokeKind::Outside,
-    );
-
-    // Punch-hole camera circle cutout.
-    let cam_r = (short_side * 0.024).clamp(4.0, 7.5);
-    let cam_inset = (short_side * 0.048).clamp(8.0, 15.0);
-    let cam_pos = if !landscape {
-        Pos2::new(screen.center().x, screen.top() + cam_inset)
+    let hole_r = (min_dim * 0.024).clamp(4.0, 7.5);
+    let inset = (min_dim * 0.048).clamp(8.0, 15.0);
+    let hole_pos = if !landscape {
+        Pos2::new(screen.center().x, screen.top() + inset)
     } else {
-        Pos2::new(screen.left() + cam_inset, screen.center().y)
+        Pos2::new(screen.left() + inset, screen.center().y)
     };
-    painter.circle_filled(cam_pos, cam_r, Color32::from_rgb(7, 8, 11));
+    painter.circle_filled(hole_pos, hole_r, Color32::from_rgb(7, 8, 11));
     painter.circle_stroke(
-        cam_pos,
-        cam_r,
+        hole_pos,
+        hole_r,
         egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(74, 80, 96, 95)),
     );
-    painter.circle_filled(cam_pos, cam_r * 0.56, Color32::from_rgb(20, 29, 46));
-    painter.circle_filled(
-        cam_pos + Vec2::new(-cam_r * 0.22, -cam_r * 0.22),
-        (cam_r * 0.22).max(0.8),
-        Color32::from_rgba_unmultiplied(135, 178, 238, 115),
-    );
+    draw_camera_lens(painter, hole_pos, hole_r * 0.56);
+    draw_gesture_pill(painter, screen, if landscape { 0.18 } else { 0.30 }, 0.011, 0.020, 155);
+}
 
-    // Bottom Android gesture pill.
-    paint_home_indicator(
+fn draw_tablet_ipad(painter: &egui::Painter, screen: Rect, chassis: Rect) {
+    let min_dim = screen.width().min(screen.height());
+    let bezel_w = ((chassis.width() - screen.width()) * 0.5).max(1.0);
+    let screen_r = (min_dim * 0.036).clamp(6.0, 14.0);
+    draw_hardware_shadow(painter, chassis, screen_r + bezel_w);
+    draw_mobile_shell(
         painter,
         screen,
-        if landscape { 0.18 } else { 0.30 },
-        0.011,
-        0.020,
-        155,
-    );
-}
-
-/// iPad Pro: uniform symmetrical tablet bezel with metallic aluminum outer rim,
-/// rounded tablet corners, small front camera dot centered on the top bezel,
-/// and bottom home indicator bar.
-fn paint_ipad_pro_frame(painter: &egui::Painter, screen: Rect, chassis: Rect) {
-    let short_side = screen.width().min(screen.height());
-    let bezel = ((chassis.width() - screen.width()) * 0.5).max(1.0);
-    let screen_r = (short_side * 0.036).clamp(6.0, 14.0);
-    let chassis_r = screen_r + bezel;
-
-    paint_chassis_shadow(painter, chassis, chassis_r);
-
-    // Uniform black tablet bezel + rounded screen corners.
-    let bezel_black = Color32::from_rgb(12, 13, 17);
-    paint_rounded_screen_corner_masks(painter, screen, screen_r, bezel_black);
-    painter.rect_stroke(
-        screen,
-        screen_r,
-        egui::Stroke::new(bezel, bezel_black),
-        egui::StrokeKind::Outside,
-    );
-
-    // Brushed aluminum outer rim + specular highlight.
-    painter.rect_stroke(
         chassis,
-        chassis_r,
-        egui::Stroke::new(2.8, Color32::from_rgb(66, 72, 84)),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect_stroke(
-        chassis,
-        chassis_r,
-        egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(182, 192, 210, 138)),
-        egui::StrokeKind::Inside,
-    );
-    painter.rect_stroke(
-        screen,
         screen_r,
-        egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 20)),
-        egui::StrokeKind::Outside,
+        Color32::from_rgb(12, 13, 17),
+        Color32::from_rgb(66, 72, 84),
+        2.8,
+        Color32::from_rgba_unmultiplied(182, 192, 210, 138),
+        20,
     );
 
-    // Small front camera dot centered in the top bezel (does not intrude into screen).
-    let cam_pos = Pos2::new(screen.center().x, chassis.top() + bezel * 0.5);
-    let cam_r = (bezel * 0.24).clamp(2.2, 4.2);
+    let cam_pos = Pos2::new(screen.center().x, chassis.top() + bezel_w * 0.5);
+    let cam_r = (bezel_w * 0.24).clamp(2.2, 4.2);
     painter.circle_filled(cam_pos, cam_r + 1.0, Color32::from_rgb(24, 26, 32));
-    painter.circle_filled(cam_pos, cam_r, Color32::from_rgb(22, 32, 50));
-    painter.circle_filled(
-        cam_pos + Vec2::new(-cam_r * 0.25, -cam_r * 0.25),
-        (cam_r * 0.30).max(0.7),
-        Color32::from_rgba_unmultiplied(145, 185, 240, 120),
-    );
-
-    // Bottom home indicator bar.
-    paint_home_indicator(painter, screen, 0.24, 0.010, 0.018, 160);
+    draw_camera_lens(painter, cam_pos, cam_r);
+    draw_gesture_pill(painter, screen, 0.24, 0.010, 0.018, 160);
 }
 
-/// Desktop 1080p: sleek monitor bezel with slim dark border, bottom chin with power LED dot,
-/// and minimalist tapered metallic neck + base stand below when space permits.
-fn paint_desktop_monitor_frame(
-    painter: &egui::Painter,
-    viewport: Rect,
-    screen: Rect,
-    chassis: Rect,
-) {
-    let cr_f = 6.0_f32;
-    let cr_u = 6_u8;
-
-    // Minimalist monitor neck & stand below the bezel (drawn before chassis so it tucks cleanly behind chin).
-    let space_below = viewport.bottom() - chassis.bottom();
-    if space_below >= 18.0 {
-        let stand_h = (space_below - 6.0).clamp(14.0, 32.0);
-        let neck_top_w = (chassis.width() * 0.085).clamp(22.0, 48.0);
-        let neck_bot_w = neck_top_w * 1.24;
+fn draw_desktop_display(painter: &egui::Painter, viewport: Rect, screen: Rect, chassis: Rect) {
+    const CORNER: u8 = 6;
+    let clearance = viewport.bottom() - chassis.bottom();
+    if clearance >= 18.0 {
+        let stand_h = (clearance - 6.0).clamp(14.0, 32.0);
+        let top_w = (chassis.width() * 0.085).clamp(22.0, 48.0);
+        let bot_w = top_w * 1.24;
         let neck_h = (stand_h * 0.78).max(8.0);
         let base_w = (chassis.width() * 0.28).clamp(72.0, 180.0);
         let base_h = (stand_h * 0.24).clamp(4.0, 6.5);
         let cx = chassis.center().x;
-        let neck_top_y = chassis.bottom() - 1.0;
-        let neck_bot_y = neck_top_y + neck_h;
+        let y0 = chassis.bottom() - 1.0;
+        let y1 = y0 + neck_h;
 
-        let neck_pts = vec![
-            Pos2::new(cx - neck_top_w * 0.5, neck_top_y),
-            Pos2::new(cx + neck_top_w * 0.5, neck_top_y),
-            Pos2::new(cx + neck_bot_w * 0.5, neck_bot_y),
-            Pos2::new(cx - neck_bot_w * 0.5, neck_bot_y),
-        ];
         painter.add(egui::Shape::convex_polygon(
-            neck_pts,
+            vec![
+                Pos2::new(cx - top_w * 0.5, y0),
+                Pos2::new(cx + top_w * 0.5, y0),
+                Pos2::new(cx + bot_w * 0.5, y1),
+                Pos2::new(cx - bot_w * 0.5, y1),
+            ],
             Color32::from_rgb(42, 46, 56),
             egui::Stroke::new(1.0, Color32::from_rgb(76, 82, 96)),
         ));
-
-        let base_rect = Rect::from_min_max(
-            Pos2::new(cx - base_w * 0.5, neck_bot_y - 1.0),
-            Pos2::new(cx + base_w * 0.5, neck_bot_y - 1.0 + base_h),
+        let foot = Rect::from_min_max(
+            Pos2::new(cx - base_w * 0.5, y1 - 1.0),
+            Pos2::new(cx + base_w * 0.5, y1 - 1.0 + base_h),
         );
-        painter.rect_filled(base_rect, egui::CornerRadius::same(2), Color32::from_rgb(54, 59, 72));
+        painter.rect_filled(foot, egui::CornerRadius::same(2), Color32::from_rgb(54, 59, 72));
         painter.rect_stroke(
-            base_rect,
+            foot,
             egui::CornerRadius::same(2),
             egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(142, 154, 176, 125)),
             egui::StrokeKind::Inside,
         );
     }
 
-    paint_chassis_shadow(painter, chassis, cr_f);
-
-    let bezel_dark = Color32::from_rgb(17, 19, 24);
+    draw_hardware_shadow(painter, chassis, f32::from(CORNER));
+    let bezel_col = Color32::from_rgb(17, 19, 24);
     let chin_col = Color32::from_rgb(24, 27, 34);
-    // Top slim bezel.
     painter.rect_filled(
         Rect::from_min_max(chassis.min, Pos2::new(chassis.right(), screen.top())),
-        egui::CornerRadius { nw: cr_u, ne: cr_u, sw: 0, se: 0 },
-        bezel_dark,
+        egui::CornerRadius { nw: CORNER, ne: CORNER, sw: 0, se: 0 },
+        bezel_col,
     );
-    // Left & right slim bezels.
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(chassis.left(), screen.top()), Pos2::new(screen.left(), screen.bottom())),
         0.0,
-        bezel_dark,
+        bezel_col,
     );
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(screen.right(), screen.top()), Pos2::new(chassis.right(), screen.bottom())),
         0.0,
-        bezel_dark,
+        bezel_col,
     );
-    // Bottom monitor chin.
     painter.rect_filled(
         Rect::from_min_max(Pos2::new(chassis.left(), screen.bottom()), chassis.max),
-        egui::CornerRadius { nw: 0, ne: 0, sw: cr_u, se: cr_u },
+        egui::CornerRadius { nw: 0, ne: 0, sw: CORNER, se: CORNER },
         chin_col,
     );
-    // Subtle chin seam line.
     painter.line_segment(
         [Pos2::new(chassis.left() + 1.0, screen.bottom()), Pos2::new(chassis.right() - 1.0, screen.bottom())],
         egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
     );
-
-    // Outer metallic monitor rim & inner display edge.
     painter.rect_stroke(
         chassis,
-        egui::CornerRadius::same(cr_u),
+        egui::CornerRadius::same(CORNER),
         egui::Stroke::new(1.5, Color32::from_rgb(66, 72, 86)),
         egui::StrokeKind::Inside,
     );
     painter.rect_stroke(
         chassis,
-        egui::CornerRadius::same(cr_u),
+        egui::CornerRadius::same(CORNER),
         egui::Stroke::new(0.8, Color32::from_rgba_unmultiplied(150, 162, 184, 90)),
         egui::StrokeKind::Inside,
     );
@@ -4985,20 +4838,35 @@ fn paint_desktop_monitor_frame(
         egui::StrokeKind::Outside,
     );
 
-    // Subtle minimalist center emblem pill + power LED dot on the chin.
     let chin_h = (chassis.bottom() - screen.bottom()).max(4.0);
-    let chin_mid_y = screen.bottom() + chin_h * 0.5;
-    let emblem_rect = Rect::from_center_size(Pos2::new(chassis.center().x, chin_mid_y), Vec2::new(14.0, 2.2));
-    painter.rect_filled(emblem_rect, 1.1, Color32::from_rgba_unmultiplied(150, 160, 178, 85));
-
-    let led_pos = Pos2::new(chassis.right() - (chin_h * 1.15).max(12.0), chin_mid_y);
-    painter.circle_filled(led_pos, 4.0, Color32::from_rgba_unmultiplied(88, 214, 152, 48));
-    painter.circle_filled(led_pos, 1.8, Color32::from_rgb(104, 224, 164));
+    let chin_y = screen.bottom() + chin_h * 0.5;
+    painter.rect_filled(
+        Rect::from_center_size(Pos2::new(chassis.center().x, chin_y), Vec2::new(14.0, 2.2)),
+        1.1,
+        Color32::from_rgba_unmultiplied(150, 160, 178, 85),
+    );
+    let led = Pos2::new(chassis.right() - (chin_h * 1.15).max(12.0), chin_y);
+    painter.circle_filled(led, 4.0, Color32::from_rgba_unmultiplied(88, 214, 152, 48));
+    painter.circle_filled(led, 1.8, Color32::from_rgb(104, 224, 164));
 }
 
-/// Draws the Roblox Studio-style Device Emulator dim backdrop, vector hardware bezel/cutouts,
-/// and floating top control bar. Returns `true` when the pointer is interacting with the
-/// control bar so clicks/drags never leak through to the 3D viewport underneath.
+fn paint_backdrop_strips(painter: &egui::Painter, outer: Rect, inner: Rect, color: Color32) {
+    let strips = [
+        Rect::from_min_max(outer.min, Pos2::new(outer.right(), inner.top())),
+        Rect::from_min_max(Pos2::new(outer.left(), inner.bottom()), outer.max),
+        Rect::from_min_max(Pos2::new(outer.left(), inner.top()), Pos2::new(inner.left(), inner.bottom())),
+        Rect::from_min_max(Pos2::new(inner.right(), inner.top()), Pos2::new(outer.right(), inner.bottom())),
+    ];
+    for strip in strips {
+        if strip.width() > 0.0 && strip.height() > 0.0 {
+            painter.rect_filled(strip, 0.0, color);
+        }
+    }
+}
+
+/// Renders the Device Emulator dimmed backdrop, hardware bezel overlay, and
+/// floating control toolbar. Returns `true` when pointer input was consumed by
+/// the toolbar so it does not pass through to the 3D scene.
 fn draw_device_emulator_chrome(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -5009,81 +4877,49 @@ fn draw_device_emulator_chrome(
         return false;
     };
 
-    // Dim everything outside the simulated display rect so no stray 3D pixels bleed around rounded chassis corners.
-    let dim = Color32::from_rgba_unmultiplied(8, 10, 14, 195);
-    if screen.top() > rect.top() {
-        painter.rect_filled(
-            Rect::from_min_max(rect.min, Pos2::new(rect.right(), screen.top())),
-            0.0,
-            dim,
-        );
-    }
-    if screen.bottom() < rect.bottom() {
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new(rect.left(), screen.bottom()), rect.max),
-            0.0,
-            dim,
-        );
-    }
-    if screen.left() > rect.left() {
-        painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(rect.left(), screen.top()),
-                Pos2::new(screen.left(), screen.bottom()),
-            ),
-            0.0,
-            dim,
-        );
-    }
-    if screen.right() < rect.right() {
-        painter.rect_filled(
-            Rect::from_min_max(
-                Pos2::new(screen.right(), screen.top()),
-                Pos2::new(rect.right(), screen.bottom()),
-            ),
-            0.0,
-            dim,
-        );
+    paint_backdrop_strips(painter, rect, screen, Color32::from_rgba_unmultiplied(8, 10, 14, 195));
+
+    let preset_idx = rostudio_engine::gui::Gui::device_emulator_preset();
+    let is_landscape = rostudio_engine::gui::Gui::device_emulator_landscape();
+    let (res_w, res_h) = rostudio_engine::gui::Gui::device_emulator_resolution();
+
+    match preset_idx {
+        0 => draw_desktop_display(painter, rect, screen, chassis),
+        1 => draw_phone_iphone(painter, screen, chassis, is_landscape),
+        2 => draw_phone_pixel(painter, screen, chassis, is_landscape),
+        _ => draw_tablet_ipad(painter, screen, chassis),
     }
 
-    let cur_preset = rostudio_engine::gui::Gui::device_emulator_preset();
-    let cur_landscape = rostudio_engine::gui::Gui::device_emulator_landscape();
-    let (rw, rh) = rostudio_engine::gui::Gui::device_emulator_resolution();
-
-    match cur_preset {
-        0 => paint_desktop_monitor_frame(painter, rect, screen, chassis),
-        1 => paint_iphone_15_frame(painter, screen, chassis, cur_landscape),
-        2 => paint_pixel_7_frame(painter, screen, chassis, cur_landscape),
-        _ => paint_ipad_pro_frame(painter, screen, chassis),
-    }
-
-    // Subtle non-interactive TopBar guide (58 logical pt) in Edit mode only;
-    // Playtest already draws the real CoreGui TopBar inside the emulated screen.
     if !playing {
-        let disp_scale = rostudio_engine::gui::Gui::active_display_scale(rect, false);
-        let topbar_h = (58.0 * disp_scale).min(screen.height() * 0.25);
-        if topbar_h >= 6.0 {
-            let bar_r = Rect::from_min_size(screen.min, egui::vec2(screen.width(), topbar_h));
-            painter.rect_filled(bar_r, 0.0, Color32::from_rgba_unmultiplied(18, 22, 30, 42));
-            let pill_h = (topbar_h * 0.62).clamp(6.0, 36.0);
-            let pill_y = screen.min.y + (topbar_h - pill_h) * 0.5;
-            let pad_x = (12.0 * disp_scale).max(4.0);
-            let pill1 = Rect::from_min_size(Pos2::new(screen.min.x + pad_x, pill_y), egui::vec2(pill_h, pill_h));
-            let pill2 = Rect::from_min_size(Pos2::new(pill1.max.x + pad_x * 0.6, pill_y), egui::vec2(pill_h, pill_h));
-            let pill_col = Color32::from_rgba_unmultiplied(235, 240, 250, 46);
-            painter.rect_filled(pill1, pill_h * 0.5, pill_col);
-            painter.rect_filled(pill2, pill_h * 0.5, pill_col);
+        let scale = rostudio_engine::gui::Gui::active_display_scale(rect, false);
+        let bar_h = (58.0 * scale).min(screen.height() * 0.25);
+        if bar_h >= 6.0 {
+            let guide = Rect::from_min_size(screen.min, egui::vec2(screen.width(), bar_h));
+            painter.rect_filled(guide, 0.0, Color32::from_rgba_unmultiplied(18, 22, 30, 42));
+            let btn_sz = (bar_h * 0.62).clamp(6.0, 36.0);
+            let btn_y = screen.min.y + (bar_h - btn_sz) * 0.5;
+            let margin_x = (12.0 * scale).max(4.0);
+            let col = Color32::from_rgba_unmultiplied(235, 240, 250, 46);
+            let first = Rect::from_min_size(Pos2::new(screen.min.x + margin_x, btn_y), egui::vec2(btn_sz, btn_sz));
+            let second = Rect::from_min_size(Pos2::new(first.max.x + margin_x * 0.6, btn_y), egui::vec2(btn_sz, btn_sz));
+            painter.rect_filled(first, btn_sz * 0.5, col);
+            painter.rect_filled(second, btn_sz * 0.5, col);
             painter.line_segment(
-                [Pos2::new(screen.min.x, bar_r.max.y), Pos2::new(screen.max.x, bar_r.max.y)],
+                [Pos2::new(screen.min.x, guide.max.y), Pos2::new(screen.max.x, guide.max.y)],
                 egui::Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 28)),
             );
         }
     }
 
-    let cur_scale = rostudio_engine::gui::Gui::device_emulator_scale();
-    let cur_is_touch = rostudio_engine::gui::Gui::device_emulator_preset_is_touch(cur_preset);
-    let mut bar_took = false;
-    let area_resp = egui::Area::new(egui::Id::new("device_emulator_top_bar"))
+    let scale_opt = rostudio_engine::gui::Gui::device_emulator_scale();
+    let touch_enabled = rostudio_engine::gui::Gui::device_emulator_preset_is_touch(preset_idx);
+    let mut consumed = false;
+
+    let pointer_engaged = |r: &egui::Response| {
+        r.hovered() || r.is_pointer_button_down_on() || r.clicked() || r.dragged()
+    };
+
+    let overlay = egui::Area::new(egui::Id::new("device_emulator_top_bar"))
         .order(egui::Order::Foreground)
         .movable(false)
         .interactable(true)
@@ -5091,7 +4927,7 @@ fn draw_device_emulator_chrome(
         .constrain_to(rect)
         .fixed_pos(Pos2::new(rect.left() + 8.0, rect.top() + 5.0))
         .show(ctx, |ui| {
-            let frame_resp = egui::Frame::new()
+            let bar = egui::Frame::new()
                 .fill(Color32::from_rgba_unmultiplied(24, 26, 32, 240))
                 .stroke(egui::Stroke::new(1.0, Color32::from_rgb(58, 64, 78)))
                 .corner_radius(egui::CornerRadius::same(6))
@@ -5099,72 +4935,59 @@ fn draw_device_emulator_chrome(
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
-                        let combo_resp = egui::ComboBox::from_id_salt("device_emulator_preset_combo")
+                        let picker = egui::ComboBox::from_id_salt("device_emulator_preset_combo")
                             .width(152.0)
-                            .selected_text(rostudio_engine::gui::Gui::device_emulator_preset_label(cur_preset))
+                            .selected_text(rostudio_engine::gui::Gui::device_emulator_preset_label(preset_idx))
                             .show_ui(ui, |ui| {
-                                let count = rostudio_engine::gui::Gui::device_emulator_preset_count();
-                                for idx in 0..count {
-                                    let label = rostudio_engine::gui::Gui::device_emulator_preset_label(idx);
-                                    if ui.selectable_label(cur_preset == idx, label).clicked() {
+                                for idx in 0..rostudio_engine::gui::Gui::device_emulator_preset_count() {
+                                    let text = rostudio_engine::gui::Gui::device_emulator_preset_label(idx);
+                                    if ui.selectable_label(preset_idx == idx, text).clicked() {
                                         rostudio_engine::gui::Gui::set_device_emulator_preset(idx);
                                         ctx.request_repaint();
                                     }
                                 }
                             });
-                        if combo_resp.inner.is_some()
-                            || combo_resp.response.hovered()
-                            || combo_resp.response.clicked()
-                        {
-                            bar_took = true;
+                        if picker.inner.is_some() || picker.response.hovered() || picker.response.clicked() {
+                            consumed = true;
                         }
-                        let orient_label = if cur_landscape { "Landscape ↻" } else { "Portrait ↻" };
-                        if ui.small_button(orient_label).on_hover_text("Flip Portrait / Landscape").clicked() {
+
+                        let orient_text = if is_landscape { "Landscape ↻" } else { "Portrait ↻" };
+                        if ui.small_button(orient_text).on_hover_text("Flip Portrait / Landscape").clicked() {
                             rostudio_engine::gui::Gui::toggle_device_emulator_orientation();
                             ctx.request_repaint();
                         }
-                        let scale_label = match cur_scale {
-                            None => "Fit".to_string(),
-                            Some(s) => format!("{}%", (s * 100.0).round() as u32),
+
+                        let zoom_text = match scale_opt {
+                            None => String::from("Fit"),
+                            Some(factor) => format!("{}%", (factor * 100.0).round() as u32),
                         };
-                        if ui.small_button(scale_label).on_hover_text("Cycle Scale (Fit / 50% / 75% / 100%)").clicked() {
+                        if ui.small_button(zoom_text).on_hover_text("Cycle Scale (Fit / 50% / 75% / 100%)").clicked() {
                             rostudio_engine::gui::Gui::cycle_device_emulator_scale();
                             ctx.request_repaint();
                         }
+
                         ui.label(
-                            egui::RichText::new(format!("{rw}×{rh}"))
+                            egui::RichText::new(format!("{res_w}×{res_h}"))
                                 .monospace()
                                 .size(11.0)
                                 .color(theme::TEXT_DIM),
                         );
-                        if cur_is_touch {
-                            ui.label(
-                                egui::RichText::new("Touch")
-                                    .size(10.5)
-                                    .color(theme::ACCENT),
-                            )
-                            .on_hover_text("Touch Emulation active (UserInputService.TouchEnabled = true)");
+
+                        if touch_enabled {
+                            ui.label(egui::RichText::new("Touch").size(10.5).color(theme::ACCENT))
+                                .on_hover_text("Touch Emulation active (UserInputService.TouchEnabled = true)");
                         }
+
                         if ui.small_button("×").on_hover_text("Close Device Emulator").clicked() {
                             rostudio_engine::gui::Gui::set_device_emulator_enabled(false);
                             ctx.request_repaint();
                         }
                     });
                 });
-            if frame_resp.response.hovered()
-                || frame_resp.response.is_pointer_button_down_on()
-                || frame_resp.response.clicked()
-                || frame_resp.response.dragged()
-            {
-                bar_took = true;
+            if pointer_engaged(&bar.response) {
+                consumed = true;
             }
         });
-    if area_resp.response.hovered()
-        || area_resp.response.is_pointer_button_down_on()
-        || area_resp.response.clicked()
-        || area_resp.response.dragged()
-    {
-        bar_took = true;
-    }
-    bar_took
+
+    consumed || pointer_engaged(&overlay.response)
 }

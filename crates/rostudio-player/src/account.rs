@@ -79,7 +79,7 @@ pub struct QuickView {
     stop: Arc<AtomicBool>,
     /// The browser was sent to the confirm page for this code.
     pub opened: bool,
-    /// The code was copied to the system clipboard.
+    /// Tracks whether the user copied the pairing code to the clipboard.
     pub copied: bool,
 }
 
@@ -372,20 +372,17 @@ impl Account {
         });
     }
 
-    /// Checks the session once at start (and on "Check again"). On Android
-    /// a browser sign-in the last run was waiting on when the system
-    /// stopped the process is taken up again instead (it ends in the same
-    /// session check).
+    /// Restores the saved session once on startup, resuming an interrupted
+    /// Android browser sign-in flow if a pending quick-login token exists.
     pub fn restore(&mut self) {
         if self.restored {
             return;
         }
         self.restored = true;
-        if cfg!(target_os = "android") {
-            if let Some(q) = rostudio_account::quick_login::QuickLogin::pending() {
-                self.resume_browser_sign_in(q);
-                return;
-            }
+        #[cfg(target_os = "android")]
+        if let Some(pending) = rostudio_account::quick_login::QuickLogin::pending() {
+            self.resume_browser_sign_in(pending);
+            return;
         }
         self.check_session();
     }
@@ -514,100 +511,105 @@ impl Account {
     /// code, sends the browser to Roblox's confirm page, and once the person
     /// confirms there, the session it yields is added like a pasted one.
     pub fn browser_sign_in(&mut self) {
-        self.quick_sign_in(None);
+        self.start_quick_login_flow(None);
     }
 
-    /// Goes on with the browser sign-in an earlier run was waiting on
-    /// (Android stopped the process while the browser was in front; the
-    /// code came back through `QuickLogin::pending`). The panel opens so
-    /// the person sees where it stands; the browser isn't sent anywhere
-    /// again, they just came from it.
-    fn resume_browser_sign_in(&mut self, q: rostudio_account::quick_login::QuickLogin) {
+    #[cfg(target_os = "android")]
+    fn resume_browser_sign_in(&mut self, pending: rostudio_account::quick_login::QuickLogin) {
         self.open = true;
-        self.quick_sign_in(Some(q));
+        self.start_quick_login_flow(Some(pending));
     }
 
-    /// The Quick Sign-in job: a new code (`resume` None) or an earlier
-    /// run's. On Android the code is kept on disk until the sign-in ends,
-    /// for `restore` to pick up after a restart.
-    fn quick_sign_in(&mut self, resume: Option<rostudio_account::quick_login::QuickLogin>) {
+    fn start_quick_login_flow(&mut self, resumed: Option<rostudio_account::quick_login::QuickLogin>) {
         use rostudio_account::quick_login::{QuickLogin, QuickStatus};
         self.add_error = None;
         self.adding = true;
         self.adding_pending = true;
-        let mut view = QuickView::default();
-        let (code, note, stop) = (view.code.clone(), view.note.clone(), view.stop.clone());
-        *note.lock().unwrap() = match &resume {
-            Some(q) => {
-                *code.lock().unwrap() = Some(q.code.clone());
-                view.opened = true;
-                "Waiting for you to enter the code…".into()
-            }
-            None => "Getting a code from Roblox…".into(),
-        };
-        self.quick = Some(view);
-        // Each step to stderr (logcat on Android) as well as the panel: a
-        // failed sign-in's report then says how far it got.
-        fn trace(line: &str) {
-            eprintln!("[Info] Roblox: browser sign-in: {line}");
+
+        let mut quick_view = QuickView::default();
+        let code_slot = quick_view.code.clone();
+        let status_slot = quick_view.note.clone();
+        let cancel_flag = quick_view.stop.clone();
+
+        if let Some(existing) = resumed.as_ref() {
+            *code_slot.lock().unwrap() = Some(existing.code.clone());
+            *status_slot.lock().unwrap() = "Waiting for you to enter the code…".into();
+            quick_view.opened = true;
+        } else {
+            *status_slot.lock().unwrap() = "Getting a code from Roblox…".into();
         }
-        let label = if resume.is_some() { "Going on with the browser sign-in" } else { "Signing in with the browser" };
-        self.connect(label, true, move |cfg| {
-            let fail = |m: String| SignedOut::Rejected(m);
-            let keep_on_disk = cfg!(target_os = "android");
-            let q = match resume {
-                Some(q) => {
-                    trace(&format!("taking up code {} again after a restart", q.code));
-                    q
+        self.quick = Some(quick_view);
+
+        let task_title = if resumed.is_some() {
+            "Resuming browser sign-in"
+        } else {
+            "Signing in with the browser"
+        };
+        self.connect(task_title, true, move |cfg| {
+            let persist_for_android = cfg!(target_os = "android");
+            let login_flow = match resumed {
+                Some(existing) => {
+                    eprintln!("[Info] Roblox: browser sign-in: resuming code {}", existing.code);
+                    existing
                 }
                 None => {
-                    let q = QuickLogin::start().map_err(|e| fail(e.to_string()))?;
-                    trace(&format!("code {} shown; waiting for the browser", q.code));
-                    if keep_on_disk {
-                        if let Err(e) = q.remember() {
-                            trace(&format!("couldn't keep the code for a restart: {e}"));
+                    let fresh = QuickLogin::start().map_err(|err| SignedOut::Rejected(err.to_string()))?;
+                    eprintln!("[Info] Roblox: browser sign-in: generated code {}", fresh.code);
+                    if persist_for_android {
+                        if let Err(err) = fresh.remember() {
+                            eprintln!("[Info] Roblox: browser sign-in: failed to persist code: {err}");
                         }
                     }
-                    q
+                    fresh
                 }
             };
-            *code.lock().unwrap() = Some(q.code.clone());
-            *note.lock().unwrap() = "Waiting for you to enter the code…".into();
-            let mut why = "the sign-in code expired; try again".to_string();
-            let got = q
-                .wait(&|| stop.load(Ordering::Relaxed), &mut |st| {
-                    let line = match st {
+
+            *code_slot.lock().unwrap() = Some(login_flow.code.clone());
+            *status_slot.lock().unwrap() = "Waiting for you to enter the code…".into();
+
+            let mut failure_reason = String::from("the sign-in code expired; try again");
+            let wait_result = login_flow.wait(
+                &|| cancel_flag.load(Ordering::Relaxed),
+                &mut |status| {
+                    let update = match status {
                         QuickStatus::UserLinked(Some(name)) => format!("Confirm as @{name} in your browser…"),
-                        QuickStatus::UserLinked(None) => "Confirm in your browser…".into(),
-                        QuickStatus::Validated => "Confirmed, signing in…".into(),
+                        QuickStatus::UserLinked(None) => String::from("Confirm in your browser…"),
+                        QuickStatus::Validated => String::from("Confirmed, signing in…"),
                         QuickStatus::Cancelled => {
-                            why = "the sign-in was turned down in the browser".into();
-                            trace("turned down in the browser");
+                            failure_reason = String::from("the sign-in was turned down in the browser");
+                            eprintln!("[Info] Roblox: browser sign-in: cancelled in browser");
                             return;
                         }
                         QuickStatus::Expired => {
-                            trace("the code expired");
+                            eprintln!("[Info] Roblox: browser sign-in: code expired");
                             return;
                         }
                         _ => return,
                     };
-                    trace(&line);
-                    *note.lock().unwrap() = line;
-                });
-            // Ended one way or another: nothing left to take up.
-            if keep_on_disk {
+                    eprintln!("[Info] Roblox: browser sign-in: {update}");
+                    *status_slot.lock().unwrap() = update;
+                },
+            );
+
+            if persist_for_android {
                 QuickLogin::forget();
             }
-            let got = got.map_err(|e| fail(e.to_string()))?;
-            match got {
-                Some(raw) => {
-                    trace("Roblox issued a session; checking it");
-                    let c = Client::sign_in_with(cfg, &raw)?;
-                    trace(&format!("signed in as @{}", c.session.profile.name));
-                    Ok(c)
+
+            let raw_cookie = wait_result.map_err(|err| SignedOut::Rejected(err.to_string()))?;
+            match raw_cookie {
+                Some(cookie) => {
+                    eprintln!("[Info] Roblox: browser sign-in: verifying session");
+                    let client = Client::sign_in_with(cfg, &cookie)?;
+                    eprintln!(
+                        "[Info] Roblox: browser sign-in: signed in as @{}",
+                        client.session.profile.name
+                    );
+                    Ok(client)
                 }
-                None if stop.load(Ordering::Relaxed) => Err(fail("sign-in cancelled".into())),
-                None => Err(fail(why)),
+                None if cancel_flag.load(Ordering::Relaxed) => {
+                    Err(SignedOut::Rejected(String::from("sign-in cancelled")))
+                }
+                None => Err(SignedOut::Rejected(failure_reason)),
             }
         });
     }
@@ -660,12 +662,12 @@ impl Account {
         });
     }
 
-    /// Returns the cached headshot texture for `id`, if already loaded.
+    /// Looks up a previously uploaded avatar headshot texture by user ID.
     pub fn head_texture(&self, id: u64) -> Option<&egui::TextureHandle> {
         self.heads.get(&id)
     }
 
-    /// Inserts a decoded headshot image into the texture cache on the next `heads()` poll.
+    /// Queues a decoded avatar headshot to be uploaded into the texture cache.
     pub fn push_head_image(&mut self, id: u64, img: egui::ColorImage) {
         self.head_images.push((id, img));
     }

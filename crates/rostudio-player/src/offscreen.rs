@@ -263,148 +263,114 @@ pub fn interactive_mailbox() -> bool {
     rostudio_core::rostudio_settings::performance_value("present") != "fifo"
 }
 
-/// eframe's wgpu setup, shared by the desktop window, the player and the
-/// Android activity: the renderer samples up to 24 textures in one draw
-/// (render.rs), vsync unless measuring. On Android the backends are Vulkan
-/// first, then OpenGL ES (devices without a working Vulkan driver), chosen
-/// by wgpu in that order; the surface is created from the activity's window
-/// on Resumed, so the instance starts without a display handle everywhere.
+/// Default wgpu configuration shared across desktop, standalone player, and Android.
 pub fn wgpu_options(bench_mode: bool) -> egui_wgpu::WgpuConfiguration {
     wgpu_options_with(bench_mode, egui_wgpu::WgpuSetup::CreateNew)
 }
 
-/// `wgpu_options` with the last word on the setup: `finish` takes the
-/// configured `WgpuSetupCreateNew` and answers the setup eframe runs with
-/// (the studio hands a Snapdragon phone's Turnip driver its own objects:
-/// `rostudio::wgpu_setup`).
+/// Builds the wgpu configuration and passes the assembled `WgpuSetupCreateNew`
+/// through `finish` so platform hosts (such as custom Android Vulkan/Turnip setup)
+/// can wrap or customize device creation.
 pub fn wgpu_options_with(
     bench_mode: bool,
     finish: impl FnOnce(egui_wgpu::WgpuSetupCreateNew) -> egui_wgpu::WgpuSetup,
 ) -> egui_wgpu::WgpuConfiguration {
+    let mut create_new = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+    create_new.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty().with_env();
+    create_new.power_preference = egui_wgpu::wgpu::PowerPreference::from_env()
+        .unwrap_or(egui_wgpu::wgpu::PowerPreference::HighPerformance);
+
+    #[cfg(target_os = "android")]
+    {
+        create_new.instance_descriptor.backends = egui_wgpu::wgpu::Backends::from_env()
+            .unwrap_or(egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::GL);
+    }
+
+    let base_descriptor = create_new.device_descriptor.clone();
+    create_new.native_adapter_selector = Some(Arc::new(|adapters, surface| {
+        rostudio_render::gpu_caps::rank_adapters(adapters, surface)
+            .into_iter()
+            .next()
+            .ok_or_else(|| format!("no graphics adapter can draw to this window ({} found)", adapters.len()))
+    }));
+    create_new.device_descriptor = Arc::new(move |adapter| {
+        let mut desc = base_descriptor(adapter);
+        desc.required_limits = rostudio_render::gpu_caps::required_limits(&adapter.limits());
+        let optional_features = egui_wgpu::wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES
+            | egui_wgpu::wgpu::Features::RG11B10UFLOAT_RENDERABLE;
+        desc.required_features |= adapter.features() & optional_features;
+        desc.required_features |= rostudio_render::gpu_timing::features(adapter.features());
+        desc.required_features |= adapter.features() & egui_wgpu::wgpu::Features::PIPELINE_CACHE;
+        if std::env::var("ROSTUDIO_GPU_MEMORY").ok().as_deref() != Some("performance") {
+            desc.memory_hints = egui_wgpu::wgpu::MemoryHints::MemoryUsage;
+        }
+        desc
+    });
+
+    let uncapped = bench_mode || std::env::var_os("ROSTUDIO_CONTROL").is_some();
     egui_wgpu::WgpuConfiguration {
-        wgpu_setup: {
-            let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-            // wgpu's build-config flags turn the Khronos validation layer on
-            // in every debug-assertions build (the dev profile): it checked
-            // every GPU call on the render thread and tore the device down
-            // under it at exit (a SIGSEGV in libVkLayer_khronos_validation
-            // while the render thread freed a buffer, a coredump's stack).
-            // WGPU_VALIDATION=1 / WGPU_DEBUG=1 still turn them on.
-            setup.instance_descriptor.flags = egui_wgpu::wgpu::InstanceFlags::empty().with_env();
-            setup.power_preference = egui_wgpu::wgpu::PowerPreference::from_env()
-                .unwrap_or(egui_wgpu::wgpu::PowerPreference::HighPerformance);
-            #[cfg(target_os = "android")]
-            {
-                setup.instance_descriptor.backends = egui_wgpu::wgpu::Backends::from_env()
-                    .unwrap_or(egui_wgpu::wgpu::Backends::VULKAN | egui_wgpu::wgpu::Backends::GL);
-            }
-            let descriptor = setup.device_descriptor.clone();
-            // A real GPU before a software one, a native API before
-            // OpenGL (gpu_caps::rank_adapters): on Windows an HD 4600's GL
-            // driver before WARP, its only DX12 adapter. The vendored
-            // egui-wgpu tries the next one when a device can't be made.
-            setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, surface| {
-                rostudio_render::gpu_caps::rank_adapters(adapters, surface)
-                    .into_iter()
-                    .next()
-                    .ok_or_else(|| format!("no graphics adapter can draw to this window ({} found)", adapters.len()))
-            }));
-            setup.device_descriptor = std::sync::Arc::new(move |adapter| {
-                let mut d = descriptor(adapter);
-                // Only what the adapter offers (gpu_caps.rs): unchanged on a
-                // capable GPU; OpenGL's 16 texture units, WARP's limits and
-                // the like get the renderer's reduced binding set.
-                d.required_limits = rostudio_render::gpu_caps::required_limits(&adapter.limits());
-                // Studio HBAO writes its full-resolution R8 visibility UAV.
-                d.required_features |= adapter.features() & (egui_wgpu::wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES | egui_wgpu::wgpu::Features::RG11B10UFLOAT_RENDERABLE);
-                // ROSTUDIO_GPU_TIMING: timestamp queries (gpu_timing.rs).
-                d.required_features |= rostudio_render::gpu_timing::features(adapter.features());
-                // The driver's pipeline cache, kept between runs (Vulkan;
-                // pipeline_cache.rs): a second start skips the shader compiles
-                // of its first.
-                d.required_features |= adapter.features() & egui_wgpu::wgpu::Features::PIPELINE_CACHE;
-                // GPU memory in blocks sized for memory use (8-64 MB), not
-                // wgpu's default 128-256 MB device blocks: the allocator keeps
-                // its last empty block, so a 1440 island settled 2.18-2.19 GB
-                // with them and 1.79-1.81 GB with these, with the same frame
-                // instructions, GPU time and texture load time (RX 9070,
-                // Vulkan; Windows RTX 3070: 1.83-2.09 -> 1.58-1.61 GB).
-                // ROSTUDIO_GPU_MEMORY=performance: wgpu's default blocks.
-                if std::env::var("ROSTUDIO_GPU_MEMORY").ok().as_deref() != Some("performance") {
-                    d.memory_hints = egui_wgpu::wgpu::MemoryHints::MemoryUsage;
-                }
-                d
-            });
-            finish(setup)
-        },
+        wgpu_setup: finish(create_new),
         surface: egui_wgpu::SurfaceConfig {
-            // No vsync when measuring or driven for captures: a shot waits
-            // for a few frames after each camera move.
-            present_mode: present_mode(bench_mode || std::env::var_os("ROSTUDIO_CONTROL").is_some()),
+            present_mode: present_mode(uncapped),
             desired_maximum_frame_latency: Some(frame_latency()),
         },
         ..Default::default()
     }
 }
 
-/// Explicit Presentation override from `ROSTUDIO_PERF_PRESENT` or the saved
-/// `"present"` setting in `rostudio-settings.json`.
-fn perf_present_override() -> Option<String> {
-    std::env::var("ROSTUDIO_PERF_PRESENT")
-        .ok()
-        .or_else(|| {
-            rostudio_core::rostudio_settings::saved_value("present")
-                .and_then(|v| v.as_str().map(str::to_owned))
-        })
-        .map(|v| v.trim().to_ascii_lowercase())
-        .filter(|v| !v.is_empty())
+fn parse_present_mode_token(token: &str) -> Option<egui_wgpu::wgpu::PresentMode> {
+    use egui_wgpu::wgpu::PresentMode;
+    match token {
+        "fifo" => Some(PresentMode::Fifo),
+        "vsync" => Some(PresentMode::AutoVsync),
+        "relaxed" => Some(PresentMode::FifoRelaxed),
+        "mailbox" => Some(PresentMode::Mailbox),
+        "immediate" => Some(PresentMode::Immediate),
+        "novsync" => Some(PresentMode::AutoNoVsync),
+        _ => None,
+    }
 }
 
-/// The swapchain's present mode: `ROSTUDIO_PRESENT_MODE` overrides for
-/// measuring (`fifo`, `relaxed`, `mailbox`, `immediate`, `vsync`, `novsync`).
-/// Otherwise, explicit `ROSTUDIO_PERF_PRESENT` / saved `"present"` settings
-/// (`novsync`, `immediate`, `mailbox`, `fifo`, `vsync`, `relaxed`) are honored
-/// on all platforms including Android. When not explicitly set to `"fifo"` or
-/// `"vsync"`, Android defaults to `PresentMode::AutoNoVsync` (selecting
-/// `Immediate` -> `Mailbox` -> `Fifo` safely based on driver support so FPS is
-/// uncapped without crashing on Fifo-only drivers), and `no_vsync` also uses
-/// `PresentMode::AutoNoVsync`. Desktop defaults to `PresentMode::Mailbox` when
-/// interactive_mailbox() is active, or `PresentMode::AutoVsync` for "Wait for
-/// vsync".
+fn explicit_present_preference() -> Option<String> {
+    let raw = std::env::var("ROSTUDIO_PERF_PRESENT").ok().or_else(|| {
+        rostudio_core::rostudio_settings::saved_value("present")
+            .and_then(|val| val.as_str().map(str::to_owned))
+    })?;
+    let normalized = raw.trim().to_ascii_lowercase();
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Resolves the swapchain `PresentMode` from environment overrides, saved
+/// performance settings, Android PowerVR safety rules, and vsync preference.
 pub fn present_mode(no_vsync: bool) -> egui_wgpu::wgpu::PresentMode {
     use egui_wgpu::wgpu::PresentMode;
-    if let Some(env_mode) = std::env::var("ROSTUDIO_PRESENT_MODE").ok().as_deref().map(str::trim) {
-        match env_mode.to_ascii_lowercase().as_str() {
-            "fifo" => return PresentMode::Fifo,
-            "relaxed" => return PresentMode::FifoRelaxed,
-            "mailbox" => return PresentMode::Mailbox,
-            "immediate" => return PresentMode::Immediate,
-            "vsync" => return PresentMode::AutoVsync,
-            "novsync" => return PresentMode::AutoNoVsync,
-            _ => {}
+
+    if let Ok(env_raw) = std::env::var("ROSTUDIO_PRESENT_MODE") {
+        let env_norm = env_raw.trim().to_ascii_lowercase();
+        if let Some(mode) = parse_present_mode_token(&env_norm) {
+            return mode;
         }
     }
-    if let Some(pref) = perf_present_override() {
-        match pref.as_str() {
-            "fifo" => return PresentMode::Fifo,
-            "vsync" => return PresentMode::AutoVsync,
-            "relaxed" => return PresentMode::FifoRelaxed,
-            "mailbox" => return PresentMode::Mailbox,
-            "immediate" => return PresentMode::Immediate,
-            "novsync" => return PresentMode::AutoNoVsync,
-            _ => {}
+
+    if let Some(pref) = explicit_present_preference() {
+        if let Some(mode) = parse_present_mode_token(&pref) {
+            return mode;
         }
     }
+
     #[cfg(target_os = "android")]
     if is_android_powervr_gles() {
         return PresentMode::Fifo;
     }
+
     if no_vsync {
         return PresentMode::AutoNoVsync;
     }
+
+    let setting = rostudio_core::rostudio_settings::performance_value("present");
     #[cfg(target_os = "android")]
     {
-        return match rostudio_core::rostudio_settings::performance_value("present") {
+        return match setting {
             "fifo" | "vsync" => PresentMode::Fifo,
             "novsync" => PresentMode::AutoNoVsync,
             "immediate" => PresentMode::Immediate,
@@ -413,7 +379,9 @@ pub fn present_mode(no_vsync: bool) -> egui_wgpu::wgpu::PresentMode {
             _ => PresentMode::AutoNoVsync,
         };
     }
-    match rostudio_core::rostudio_settings::performance_value("present") {
+
+    #[cfg(not(target_os = "android"))]
+    match setting {
         "fifo" | "vsync" => PresentMode::AutoVsync,
         "novsync" => PresentMode::AutoNoVsync,
         "immediate" => PresentMode::Immediate,
@@ -423,16 +391,8 @@ pub fn present_mode(no_vsync: bool) -> egui_wgpu::wgpu::PresentMode {
     }
 }
 
-/// Frames the presentation engine may hold ahead of the one being drawn:
-/// the swapchain gets one image more than this. 1 (two images) on a
-/// computer, egui's low-latency default. On Android it is 2: the
-/// compositor keeps the image on screen until it has latched the next
-/// one, so with two images every frame first waits for that — a vsync of
-/// nothing, half the refresh rate at best (the first phone measurements:
-/// ~31 ms waited per frame at 60 Hz whether the camera moved or not; egui
-/// notes the same halving on iOS). Three images let the next frame start
-/// while the last one is still queued. `ROSTUDIO_FRAME_LATENCY` (1 to 3)
-/// overrides, for measuring.
+/// Detects PowerVR/MediaTek Android GLES/Vulkan devices that require Fifo and
+/// single-frame swapchain latency for stability.
 #[cfg(target_os = "android")]
 fn is_android_powervr_gles() -> bool {
     const POWERVR_PATHS: &[&str] = &[
@@ -482,13 +442,17 @@ fn is_android_powervr_gles() -> bool {
     false
 }
 
+/// Desired swapchain frame latency (clamped to 1..=3, overridable via
+/// `ROSTUDIO_FRAME_LATENCY`). Defaults to 2 on standard Android devices to
+/// avoid compositor double-buffer stalls, and 1 on desktop or PowerVR Android.
 pub fn frame_latency() -> u32 {
     #[cfg(target_os = "android")]
-    let default = if is_android_powervr_gles() { 1 } else { 2 };
+    let baseline = if is_android_powervr_gles() { 1 } else { 2 };
     #[cfg(not(target_os = "android"))]
-    let default = 1;
+    let baseline = 1;
+
     std::env::var("ROSTUDIO_FRAME_LATENCY")
         .ok()
-        .and_then(|v| v.trim().parse::<u32>().ok())
-        .map_or(default, |n| n.clamp(1, 3))
+        .and_then(|raw| raw.trim().parse::<u32>().ok())
+        .map_or(baseline, |value| value.clamp(1, 3))
 }

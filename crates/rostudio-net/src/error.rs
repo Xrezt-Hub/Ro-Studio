@@ -9,8 +9,8 @@ pub enum NetError {
     Http { what: String, status: u16 },
     /// The join script was missing a field or could not be parsed.
     JoinScript(String),
-    /// The matchmaker never reached a ready status within the poll budget.
-    /// Carries an optional human-readable summary of the last observed status.
+    /// Matchmaking did not produce a ready session before the polling deadline;
+    /// the payload holds optional context from the final server status.
     MatchmakerTimeout(String),
     /// The account cannot collaborate here (age gate, trusted connection,
     /// no edit permission). The reason is the server's `Error` enum value.
@@ -26,17 +26,13 @@ impl fmt::Display for NetError {
         match self {
             NetError::Http { what, status } => write!(f, "{what}: HTTP {status}"),
             NetError::JoinScript(m) => write!(f, "join script: {m}"),
-            NetError::MatchmakerTimeout(detail) => {
-                let detail = detail.trim();
-                if detail.is_empty() {
-                    f.write_str("Team Create server did not become ready before the matchmaker timed out")
-                } else {
-                    write!(
-                        f,
-                        "Team Create server did not become ready before the matchmaker timed out ({detail})"
-                    )
-                }
-            }
+            NetError::MatchmakerTimeout(ctx) => match ctx.trim() {
+                "" => f.write_str("matchmaking timed out waiting for Team Create server"),
+                info => write!(
+                    f,
+                    "matchmaking timed out waiting for Team Create server: {info}"
+                ),
+            },
             NetError::CannotCollaborate(e) => write!(f, "cannot collaborate: {e}"),
             NetError::TransportUnavailable(m) => write!(f, "transport unavailable: {m}"),
             NetError::Other(m) => f.write_str(m),
@@ -64,13 +60,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn matchmaker_timeout_formats_with_and_without_detail() {
-        let plain = NetError::MatchmakerTimeout(String::new()).to_string();
-        assert!(plain.contains("timed out"), "{plain}");
-        assert!(!plain.contains("()"), "{plain}");
+    fn matchmaker_timeout_display_handles_empty_and_present_context() {
+        let bare = NetError::MatchmakerTimeout("   ".into()).to_string();
+        assert!(bare.contains("timed out"), "{bare}");
+        assert!(!bare.ends_with(':'), "{bare}");
 
-        let detailed = NetError::MatchmakerTimeout("Waiting for server allocation".into()).to_string();
-        assert!(detailed.contains("timed out"), "{detailed}");
-        assert!(detailed.contains("Waiting for server allocation"), "{detailed}");
+        let with_ctx = NetError::MatchmakerTimeout("allocating instance".into()).to_string();
+        assert!(with_ctx.contains("timed out"), "{with_ctx}");
+        assert!(with_ctx.contains("allocating instance"), "{with_ctx}");
     }
 }

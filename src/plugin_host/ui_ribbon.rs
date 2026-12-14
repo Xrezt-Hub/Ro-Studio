@@ -766,54 +766,63 @@ impl Editor {
 
     // --------------------------------------------------------- Plugins tab
 
+    /// Collects non-builtin plugins that failed to load or exposed no buttons
+    /// alongside an error, so the ribbon can show a reloadable warning badge.
     fn failed_ribbon_plugins(
         &self,
         groups: &[RibbonGroup],
         bridge_map: &HashMap<super::PluginId, String>,
     ) -> Vec<(Option<super::PluginId>, Option<String>, String, String)> {
-        let mut out: Vec<(Option<super::PluginId>, Option<String>, String, String)> = Vec::new();
-        let mut seen_store: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let store_list = self.plugin_store.store.list();
+        let mut entries = Vec::new();
+        let mut covered_store_ids = std::collections::HashSet::new();
+        let installed = self.plugin_store.store.list();
+
         for info in self.plugins.loaded() {
             if info.source.is_builtin() {
                 continue;
             }
-            let has_buttons = groups.iter().any(|g| g.plugin == info.id && !g.buttons.is_empty());
-            if has_buttons || (info.running && info.errors.is_empty()) {
+            let exposed_button = groups.iter().any(|g| g.plugin == info.id && !g.buttons.is_empty());
+            if exposed_button || (info.running && info.errors.is_empty()) {
                 continue;
             }
-            let store_src = bridge_map
+            let store_rec = bridge_map
                 .get(&info.id)
-                .and_then(|sid| store_list.iter().find(|p| p.id == *sid))
-                .or_else(|| store_list.iter().find(|p| p.id == info.name));
-            let store_id = store_src.map(|p| p.id.clone());
-            if let Some(sid) = &store_id {
-                seen_store.insert(sid.clone());
+                .and_then(|sid| installed.iter().find(|p| p.id == *sid))
+                .or_else(|| installed.iter().find(|p| p.id == info.name));
+            let sid = store_rec.map(|p| p.id.clone());
+            if let Some(ref id_str) = sid {
+                covered_store_ids.insert(id_str.clone());
             }
-            let display_name = store_src
-                .map(|p| p.name.clone())
-                .unwrap_or_else(|| info.name.clone());
-            let err_msg = if !info.errors.is_empty() {
-                info.errors.join("\n")
-            } else {
+            let label = store_rec.map(|p| p.name.clone()).unwrap_or_else(|| info.name.clone());
+            let detail = if info.errors.is_empty() {
                 "Plugin did not finish loading.".to_string()
+            } else {
+                info.errors.join("\n")
             };
-            out.push((Some(info.id), store_id, display_name, err_msg));
+            entries.push((Some(info.id), sid, label, detail));
         }
-        for p in &store_list {
-            if !p.enabled || self.plugin_store.busy.contains(&p.id) || seen_store.contains(&p.id) {
+
+        for rec in &installed {
+            if !rec.enabled
+                || self.plugin_store.busy.contains(&rec.id)
+                || covered_store_ids.contains(&rec.id)
+            {
                 continue;
             }
-            if let Some(err) = self.plugin_store.errors.get(&p.id) {
-                let has_buttons = groups
-                    .iter()
-                    .any(|g| (bridge_map.get(&g.plugin).is_some_and(|sid| sid == &p.id) || g.plugin_name == p.id) && !g.buttons.is_empty());
-                if !has_buttons {
-                    out.push((None, Some(p.id.clone()), p.name.clone(), err.clone()));
-                }
+            let Some(err_text) = self.plugin_store.errors.get(&rec.id) else {
+                continue;
+            };
+            let exposed_button = groups.iter().any(|g| {
+                !g.buttons.is_empty()
+                    && (bridge_map.get(&g.plugin).is_some_and(|sid| sid == &rec.id)
+                        || g.plugin_name == rec.id)
+            });
+            if !exposed_button {
+                entries.push((None, Some(rec.id.clone()), rec.name.clone(), err_text.clone()));
             }
         }
-        out
+
+        entries
     }
 
     /// True when the Plugins tab has at least one visible third-party plugin button

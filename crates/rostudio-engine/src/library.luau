@@ -962,139 +962,159 @@ local function action_matches(k, input)
     return false
 end
 local core_actions = {}
--- An action's info table (GetBoundActionInfo; the touch-button CoreScript's
--- functionInfoTable): its title / image / description / position too once
--- SetTitle… gave them.
-local function action_info(a)
+local touch_button_cache = {}
+local took = {} -- InputObject -> active action claims from Begin
+local new_input_object
+
+local function emit_cas_event(event_name, ...)
+    fire(game:GetService("ContextActionService"), event_name, ...)
+end
+
+local function build_action_snapshot(entry)
     return {
-        inputTypes = a.inputs, priorityLevel = a.priority, stackOrder = a.seq, createTouchButton = a.touch == true,
-        title = a.title, image = a.image, description = a.description, position = a.position,
+        inputTypes = entry.inputs,
+        priorityLevel = entry.priority,
+        stackOrder = entry.seq,
+        createTouchButton = entry.touch == true,
+        title = entry.title,
+        image = entry.image,
+        description = entry.description,
+        position = entry.position,
     }
 end
--- The touch-button CoreScript (ContextActionTouch, which StarterScript runs
--- on a touch screen) draws a button in PlayerGui.ContextActionGui for each
--- action bound with createTouchButton, from these RobloxScriptSecurity
--- events: BoundActionAdded(name, createTouchButton, info, isCore),
--- BoundActionRemoved(name, info, isCore), BoundActionChanged(name, field,
--- { [field] = value }); GetButton asks it with GetActionButtonEvent(name)
--- and it answers with FireActionButtonFoundSignal(name, button).
-local function cas_fire(...) fire(game:GetService("ContextActionService"), ...) end
-local action_buttons = {}
-local took = {} -- InputObject → the actions that took its Begin
-local new_input_object
-local function cancel_action(tbl, name, a)
-    for io, list in took do
-        for i = #list, 1, -1 do
-            if list[i].tbl == tbl and list[i].name == name and list[i].a == a then
-                table.remove(list, i)
+
+local function purge_and_cancel_action(bucket, action_name, entry)
+    for input_obj, claimed in took do
+        local write_idx = 1
+        for read_idx = 1, #claimed do
+            local rec = claimed[read_idx]
+            if not (rec.tbl == bucket and rec.name == action_name and rec.a == entry) then
+                claimed[write_idx] = rec
+                write_idx += 1
             end
         end
-        if #list == 0 then
-            took[io] = nil
+        for idx = #claimed, write_idx, -1 do
+            claimed[idx] = nil
+        end
+        if #claimed == 0 then
+            took[input_obj] = nil
         end
     end
-    local cancel_io = new_input_object({
+    local cancel_obj = new_input_object({
         UserInputType = Enum.UserInputType.None,
         UserInputState = Enum.UserInputState.Cancel,
     })
-    local ok, err = rs_call_action(a.ident, a.fn, name, Enum.UserInputState.Cancel, cancel_io)
+    local ok, err = rs_call_action(entry.ident, entry.fn, action_name, Enum.UserInputState.Cancel, cancel_obj)
     if not ok then
         task.spawn(error, err, 0)
     end
 end
-local function bind_in(tbl, name, fn, touch, priority, ...)
-    local prev = tbl[name]
-    if prev then
-        tbl[name] = nil
-        action_buttons[name] = nil
-        cas_fire("BoundActionRemoved", name, action_info(prev), tbl == core_actions)
-        cancel_action(tbl, name, prev)
+
+local function unregister_action(bucket, action_name)
+    local existing = bucket[action_name]
+    if not existing then return end
+    bucket[action_name] = nil
+    touch_button_cache[action_name] = nil
+    emit_cas_event("BoundActionRemoved", action_name, build_action_snapshot(existing), bucket == core_actions)
+    purge_and_cancel_action(bucket, action_name, existing)
+end
+
+local function register_action(bucket, action_name, callback, make_button, prio, ...)
+    if bucket[action_name] then
+        unregister_action(bucket, action_name)
     end
     action_seq += 1
-    tbl[name] = { fn = fn, inputs = { ... }, priority = priority, seq = action_seq, touch = touch, ident = rs_identity() }
-    action_buttons[name] = nil
-    cas_fire("BoundActionAdded", name, touch == true, action_info(tbl[name]), tbl == core_actions)
+    local rec = {
+        fn = callback,
+        inputs = { ... },
+        priority = prio,
+        seq = action_seq,
+        touch = make_button,
+        ident = rs_identity(),
+    }
+    bucket[action_name] = rec
+    touch_button_cache[action_name] = nil
+    emit_cas_event("BoundActionAdded", action_name, make_button == true, build_action_snapshot(rec), bucket == core_actions)
 end
-local function unbind_in(tbl, name)
-    local a = tbl[name]
-    if not a then return end
-    tbl[name] = nil
-    action_buttons[name] = nil
-    cas_fire("BoundActionRemoved", name, action_info(a), tbl == core_actions)
-    cancel_action(tbl, name, a)
-end
-local function bind(name, fn, touch, priority, ...)
-    bind_in(actions, name, fn, touch, priority, ...)
-end
+
 function M.BindAction(self, name, fn, touch, ...)
-    bind(name, fn, touch, Enum.ContextActionPriority.Medium.Value, ...)
+    register_action(actions, name, fn, touch, Enum.ContextActionPriority.Medium.Value, ...)
 end
 function M.BindActionAtPriority(self, name, fn, touch, priority, ...)
-    bind(name, fn, touch, tonumber(priority) or Enum.ContextActionPriority.Medium.Value, ...)
+    register_action(actions, name, fn, touch, tonumber(priority) or Enum.ContextActionPriority.Medium.Value, ...)
 end
-function M.UnbindAction(self, name) unbind_in(actions, name) end
+function M.UnbindAction(self, name)
+    unregister_action(actions, name)
+end
 function M.UnbindAllActions(self)
-    local names = {}
-    for name in actions do table.insert(names, name) end
-    for _, name in names do unbind_in(actions, name) end
+    local keys = {}
+    for action_name in actions do
+        table.insert(keys, action_name)
+    end
+    for _, action_name in keys do
+        unregister_action(actions, action_name)
+    end
 end
 function M.BindCoreAction(self, name, fn, touch, ...)
-    bind_in(core_actions, name, fn, touch, Enum.ContextActionPriority.Medium.Value, ...)
+    register_action(core_actions, name, fn, touch, Enum.ContextActionPriority.Medium.Value, ...)
 end
 function M.BindCoreActionAtPriority(self, name, fn, touch, priority, ...)
-    bind_in(core_actions, name, fn, touch, tonumber(priority) or Enum.ContextActionPriority.Medium.Value, ...)
+    register_action(core_actions, name, fn, touch, tonumber(priority) or Enum.ContextActionPriority.Medium.Value, ...)
 end
-function M.UnbindCoreAction(self, name) unbind_in(core_actions, name) end
+function M.UnbindCoreAction(self, name)
+    unregister_action(core_actions, name)
+end
 function M.GetBoundCoreActionInfo(self, name)
-    local a = core_actions[name]
-    if not a then return {} end
-    return action_info(a)
+    local rec = core_actions[name]
+    return rec and build_action_snapshot(rec) or {}
 end
 function M.GetAllBoundCoreActionInfo(self)
     local out = {}
-    for name in core_actions do out[name] = M.GetBoundCoreActionInfo(self, name) end
+    for action_name, rec in core_actions do
+        out[action_name] = build_action_snapshot(rec)
+    end
     return out
 end
 function M.GetBoundActionInfo(self, name)
-    local a = actions[name]
-    if not a then return {} end
-    return action_info(a)
+    local rec = actions[name]
+    return rec and build_action_snapshot(rec) or {}
 end
 function M.GetAllBoundActionInfo(self)
     local out = {}
-    for name in actions do out[name] = M.GetBoundActionInfo(self, name) end
+    for action_name, rec in actions do
+        out[action_name] = build_action_snapshot(rec)
+    end
     return out
 end
--- The action's touch button, from the CoreScript (nil when it has none: no
--- createTouchButton, no touch screen, or the CoreScripts not running). Roblox
--- yields for the answer; here two frames, the signal drains between.
 function M.GetButton(self, name)
-    local a = actions[name] or core_actions[name]
-    if not a or a.touch ~= true then return nil end
-    if action_buttons[name] == nil then
-        cas_fire("GetActionButtonEvent", name)
+    local rec = actions[name] or core_actions[name]
+    if not rec or rec.touch ~= true then
+        return nil
+    end
+    if touch_button_cache[name] == nil then
+        emit_cas_event("GetActionButtonEvent", name)
         for _ = 1, 2 do
-            if action_buttons[name] ~= nil then break end
+            if touch_button_cache[name] ~= nil then break end
             task.wait()
         end
     end
-    local b = action_buttons[name]
-    if b == false then return nil end
-    return b
+    local btn = touch_button_cache[name]
+    return btn ~= false and btn or nil
 end
 function M.FireActionButtonFoundSignal(self, name, button)
-    action_buttons[name] = button or false
+    touch_button_cache[name] = button or false
 end
--- SetTitle / SetImage / SetDescription / SetPosition: kept on the action and
--- told to the touch-button CoreScript (an empty string or nil clears).
-for field, method in { title = "SetTitle", image = "SetImage", description = "SetDescription", position = "SetPosition" } do
-    M[method] = function(self, name, value)
-        local a = actions[name] or core_actions[name]
-        if not a then return end
-        a[field] = value
-        cas_fire("BoundActionChanged", name, field, { [field] = value })
-    end
+
+local function update_action_field(name, field, value)
+    local rec = actions[name] or core_actions[name]
+    if not rec then return end
+    rec[field] = value
+    emit_cas_event("BoundActionChanged", name, field, { [field] = value })
 end
+function M.SetTitle(self, name, value) update_action_field(name, "title", value) end
+function M.SetImage(self, name, value) update_action_field(name, "image", value) end
+function M.SetDescription(self, name, value) update_action_field(name, "description", value) end
+function M.SetPosition(self, name, value) update_action_field(name, "position", value) end
 for _, n in { "BindActivate", "UnbindActivate" } do
     M[n] = function() end
 end
@@ -1207,38 +1227,41 @@ new_input_object = function(fields)
 end
 __rs_new_input_object = new_input_object
 local mouse_delta = Vector2.zero
-local mouse_buttons_down = {}
-local keys_pressed = {}
+local active_mouse_btns = {}
+local active_key_objs = {}
+local MOUSE_BTN_TYPES = { MouseButton1 = true, MouseButton2 = true, MouseButton3 = true }
+
 function __rs_is_mouse_button_pressed(uit)
-    return mouse_buttons_down[uit] == true
+    return active_mouse_btns[uit] == true
 end
+
 function __rs_get_keys_pressed(extra_keys)
-    local out = {}
-    local seen = {}
-    for k, io in pairs(keys_pressed) do
-        seen[k] = true
-        table.insert(out, io)
+    local result = {}
+    local included = {}
+    for key_name, obj in pairs(active_key_objs) do
+        included[key_name] = true
+        result[#result + 1] = obj
     end
     if type(extra_keys) == "table" then
-        for _, k in ipairs(extra_keys) do
-            if not seen[k] then
-                seen[k] = true
-                local id = "Keyboard/" .. k
-                local io = input_objects[id]
-                if not io then
-                    local ok, kc = pcall(function() return Enum.KeyCode[k] end)
-                    io = new_input_object({
+        for _, key_name in ipairs(extra_keys) do
+            if not included[key_name] then
+                included[key_name] = true
+                local cache_key = "Keyboard/" .. key_name
+                local obj = input_objects[cache_key]
+                if not obj then
+                    local ok, enum_item = pcall(function() return Enum.KeyCode[key_name] end)
+                    obj = new_input_object({
                         UserInputType = Enum.UserInputType.Keyboard,
-                        KeyCode = ok and kc or keycode_unknown,
+                        KeyCode = ok and enum_item or keycode_unknown,
                         UserInputState = Enum.UserInputState.Begin,
                     })
-                    input_objects[id] = io
+                    input_objects[cache_key] = obj
                 end
-                table.insert(out, io)
+                result[#result + 1] = obj
             end
         end
     end
-    return out
+    return result
 end
 -- The kind of input the player last used (UserInputService's
 -- GetLastInputType / LastInputTypeChanged). Before any input Roblox
@@ -1279,17 +1302,18 @@ function __rs_input_event(state, uit, key, x, y, z, dx, dy, gpe)
         mouse_delta = Vector2.new(dx, dy)
     end
     io.Delta = Vector3.new(dx, dy, 0)
-    if uit == "MouseButton1" or uit == "MouseButton2" or uit == "MouseButton3" then
+    local ended = state == "End" or state == "Cancel"
+    if MOUSE_BTN_TYPES[uit] then
         if state == "Begin" then
-            mouse_buttons_down[uit] = true
-        elseif state == "End" or state == "Cancel" then
-            mouse_buttons_down[uit] = nil
+            active_mouse_btns[uit] = true
+        elseif ended then
+            active_mouse_btns[uit] = nil
         end
     elseif uit == "Keyboard" and key and key ~= "Unknown" then
         if state == "Begin" then
-            keys_pressed[key] = io
-        elseif state == "End" or state == "Cancel" then
-            keys_pressed[key] = nil
+            active_key_objs[key] = io
+        elseif ended then
+            active_key_objs[key] = nil
         end
     end
     local uis = game:GetService("UserInputService")
@@ -1728,9 +1752,10 @@ end
 function M.UnbindFromRenderStep(self, name)
     render_steps[name] = nil
     render_sort()
-    if next(render_steps) == nil and render_conn then
-        render_conn:Disconnect()
+    if render_conn and next(render_steps) == nil then
+        local conn = render_conn
         render_conn = nil
+        conn:Disconnect()
     end
 end
 

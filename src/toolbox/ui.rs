@@ -240,7 +240,7 @@ pub fn grid(w: f32, min: f32) -> (usize, f32) {
     (cols, cell)
 }
 
-/// Action associated with the Toolbox primary button for a plugin asset.
+/// Primary footer button state for a plugin detail page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PluginMainAction {
     Install,
@@ -251,13 +251,17 @@ pub(super) enum PluginMainAction {
     Installed,
 }
 
-/// Returns true iff the plugin's file is present on disk and non-empty.
-/// Catches missing files and 0-byte truncated files left behind by sudden shutdowns.
-pub(super) fn plugin_file_healthy(p: &crate::plugin_store::PluginSource) -> bool {
-    p.present && std::fs::metadata(&p.path).is_ok_and(|m| m.is_file() && m.len() > 0)
+/// Checks that a recorded plugin file exists on disk as a regular, non-empty file.
+pub(super) fn plugin_file_healthy(source: &crate::plugin_store::PluginSource) -> bool {
+    if !source.present {
+        return false;
+    }
+    std::fs::metadata(&source.path)
+        .map(|meta| meta.is_file() && meta.len() > 0)
+        .unwrap_or(false)
 }
 
-/// Computes the primary button `(label, enabled, action)` for a plugin asset in Toolbox.
+/// Resolves the `(label, interactive, action)` tuple for a plugin's primary action button.
 pub(super) fn plugin_main_button(
     a: &Asset,
     busy: bool,
@@ -267,29 +271,28 @@ pub(super) fn plugin_main_button(
     owned: bool,
 ) -> (String, bool, PluginMainAction) {
     if busy {
-        return ("Installing…".into(), false, PluginMainAction::Installing);
+        return ("Installing…".to_owned(), false, PluginMainAction::Installing);
     }
-    if let Some(p) = store_entry {
-        if !plugin_file_healthy(p) {
-            return ("Reinstall".into(), true, PluginMainAction::Reinstall);
-        }
-        if p.moderated {
-            return ("Moderated".into(), false, PluginMainAction::Installed);
-        }
-        if !p.enabled {
-            return ("Enable".into(), true, PluginMainAction::Enable);
-        }
-        if loading_on && !loaded_in_host {
-            return ("Reload".into(), true, PluginMainAction::Reload);
-        }
-        return ("Installed".into(), false, PluginMainAction::Installed);
+    if let Some(entry) = store_entry {
+        let (label, active, action) = if !plugin_file_healthy(entry) {
+            ("Reinstall", true, PluginMainAction::Reinstall)
+        } else if entry.moderated {
+            ("Moderated", false, PluginMainAction::Installed)
+        } else if !entry.enabled {
+            ("Enable", true, PluginMainAction::Enable)
+        } else if loading_on && !loaded_in_host {
+            ("Reload", true, PluginMainAction::Reload)
+        } else {
+            ("Installed", false, PluginMainAction::Installed)
+        };
+        return (label.to_owned(), active, action);
     }
     let label = if owned {
-        "Install".into()
+        "Install".to_owned()
     } else if !a.price.is_free() && a.price != Price::Unknown {
         format!("Buy {}", a.price.label(false))
     } else {
-        "Get".into()
+        "Get".to_owned()
     };
     (label, true, PluginMainAction::Install)
 }
@@ -899,26 +902,20 @@ impl Editor {
     fn store_creator_results(&mut self, ui: &mut egui::Ui, cat: &str, creator_id: u64, group: bool, creator_name: &str, cmds: &mut Vec<Cmd>) {
         let req = self.toolbox.creator_req(cat, creator_id, group);
         self.toolbox.ensure(&req);
-        let c = categories::find(cat);
-        let kind = c.as_ref().map(|c| c.kind).unwrap_or(Kind::Model);
+        let category = categories::find(cat);
+        let kind = category.as_ref().map_or(Kind::Model, |entry| entry.kind);
+        let heading = format!("More From {creator_name}");
         let near_end = self.scroll_view(ui, |ed, ui, vp| {
-            let mut crumbs: Vec<String> = vec!["Home".into()];
-            if let Some(c) = &c {
-                crumbs.push(c.label.into());
+            match &category {
+                Some(entry) => breadcrumb(ui, &["Home", entry.label, &heading], cmds),
+                None => breadcrumb(ui, &["Home", &heading], cmds),
             }
-            crumbs.push(format!("More From {creator_name}"));
-            let crumb_refs: Vec<&str> = crumbs.iter().map(String::as_str).collect();
-            breadcrumb(ui, &crumb_refs, cmds);
             ed.filter_pills(ui, kind);
-            let l = ed.toolbox.list(&req).cloned().unwrap_or_default();
-            ed.results_grid(ui, &req, &l, kind, vp, cmds);
+            let list = ed.toolbox.list(&req).cloned().unwrap_or_default();
+            ed.results_grid(ui, &req, &list, kind, vp, cmds);
         });
-        if near_end {
-            if let Some(l) = self.toolbox.list(&req) {
-                if l.can_load_more() && l.pages > 0 {
-                    cmds.push(Cmd::LoadMore(req));
-                }
-            }
+        if near_end && self.toolbox.list(&req).is_some_and(|list| list.can_load_more() && list.pages > 0) {
+            cmds.push(Cmd::LoadMore(req));
         }
     }
 
@@ -1475,21 +1472,20 @@ impl Editor {
         ui.allocate_rect(avail, Sense::hover());
     }
 
-    /// Returns whether a cloud plugin is currently loaded in the runtime and not
-    /// in a failed/stopped state inside `PluginHost`.
+    /// Checks if a cloud plugin is registered in the runtime and has not halted with errors.
     pub(super) fn plugin_loaded_in_host(&self, asset_id: u64) -> bool {
         let cid = crate::plugin_store::cloud_id(asset_id);
         if !self.plugin_store.runtime.loaded().contains(&cid) {
             return false;
         }
-        let failed_in_host = self.plugins.loaded().iter().any(|info| {
-            matches!(
-                info.source,
-                crate::plugin_host::PluginSource::Cloud { asset_id: aid, .. } if aid == asset_id
-            ) && !info.running
-                && !info.errors.is_empty()
+        let halted_with_error = self.plugins.loaded().iter().any(|plugin| {
+            let matches_id = matches!(
+                plugin.source,
+                crate::plugin_host::PluginSource::Cloud { asset_id: id, .. } if id == asset_id
+            );
+            matches_id && !plugin.running && !plugin.errors.is_empty()
         });
-        !failed_in_host
+        !halted_with_error
     }
 
     /// Insert / Install / Reinstall / Enable / Reload / Installed / Get / Buy, as the account stands.
@@ -1608,118 +1604,135 @@ impl Editor {
 
     // --------------------------------------------------------- catalog (accessories)
 
-    fn toolbox_catalog(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
-        if let Some(id) = self.toolbox.ui.catalog_detail {
-            self.store_asset(ui, id, cmds);
-            return;
-        }
-        if !self.toolbox.ui.catalog_draft_synced {
-            self.toolbox.ui.catalog_draft = self.toolbox.st.catalog_query.clone();
-            self.toolbox.ui.catalog_draft_synced = true;
-        }
-        if self.toolbox.st.catalog_subcat >= categories::CATALOG_SUBCATS.len() {
-            self.toolbox.st.catalog_subcat = 0;
-        }
-        // Header: Catalog (Accessories)
+    fn catalog_search_bar(&mut self, ui: &mut egui::Ui) -> Option<String> {
+        let mut submitted = None;
+        let pal = current_pal();
         ui.horizontal(|ui| {
             ui.add_space(4.0);
-            ui.label(egui::RichText::new("Catalog").font(bold(14.0)).color(current_pal().text));
-            ui.label(egui::RichText::new("Accessories").size(12.0).color(current_pal().text_muted));
-        });
-        // Search bar (supports keywords OR pasting a numeric Roblox Catalog Asset ID)
-        let mut submit_text: Option<String> = None;
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            let w = (ui.available_width() - 42.0).max(80.0);
-            let (r, _) = ui.allocate_exact_size(Vec2::new(w, 28.0), Sense::hover());
-            let pal = current_pal();
-            ui.painter().rect(
-                r,
-                6.0,
-                pal.input_bg,
-                Stroke::new(1.0, if self.toolbox.ui.catalog_search_focused { pal.accent } else { pal.border }),
-                StrokeKind::Inside,
+            let field_w = (ui.available_width() - 42.0).max(80.0);
+            let (box_rect, _) = ui.allocate_exact_size(Vec2::new(field_w, 28.0), Sense::hover());
+            let border = if self.toolbox.ui.catalog_search_focused { pal.accent } else { pal.border };
+            ui.painter().rect(box_rect, 6.0, pal.input_bg, Stroke::new(1.0, border), StrokeKind::Inside);
+
+            let lead_rect = Rect::from_center_size(Pos2::new(box_rect.min.x + 14.0, box_rect.center().y), Vec2::splat(22.0));
+            let lead_resp = ui.interact(lead_rect, ui.id().with("tbcatalog_go"), Sense::click());
+            let lead_tint = if lead_resp.hovered() { pal.text } else { pal.text_muted };
+            icon(ui.painter(), lead_rect.shrink(3.5), "search", lead_tint);
+
+            let input_rect = Rect::from_min_max(
+                Pos2::new(box_rect.min.x + 26.0, box_rect.min.y + 2.0),
+                Pos2::new(box_rect.max.x - 26.0, box_rect.max.y - 2.0),
             );
-            let sr_icon = Rect::from_center_size(Pos2::new(r.min.x + 14.0, r.center().y), Vec2::splat(22.0));
-            let sr_click = ui.interact(sr_icon, ui.id().with("tbcatalog_go"), Sense::click());
-            icon(ui.painter(), sr_icon.shrink(3.5), "search", if sr_click.hovered() { pal.text } else { pal.text_muted });
-            let text_r = Rect::from_min_max(Pos2::new(r.min.x + 26.0, r.min.y + 2.0), Pos2::new(r.max.x - 26.0, r.max.y - 2.0));
-            let te = egui::TextEdit::singleline(&mut self.toolbox.ui.catalog_draft)
+            let edit = egui::TextEdit::singleline(&mut self.toolbox.ui.catalog_draft)
                 .hint_text("Search accessories or paste Asset ID…")
                 .frame(egui::Frame::NONE)
-                .desired_width(text_r.width())
+                .desired_width(input_rect.width())
                 .vertical_align(egui::Align::Center);
-            let resp = ui.put(text_r, te);
-            self.toolbox.ui.catalog_search_focused = resp.has_focus();
+            let edit_resp = ui.put(input_rect, edit);
+            self.toolbox.ui.catalog_search_focused = edit_resp.has_focus();
+
             if !self.toolbox.ui.catalog_draft.is_empty() {
-                let xr = Rect::from_center_size(Pos2::new(r.max.x - 13.0, r.center().y), Vec2::splat(18.0));
-                let x = ui.interact(xr, ui.id().with("tbcatalog_clear"), Sense::click());
-                icon(ui.painter(), xr.shrink(2.0), "x", if x.hovered() { pal.text } else { pal.text_muted });
-                if x.clicked() {
+                let clear_rect = Rect::from_center_size(Pos2::new(box_rect.max.x - 13.0, box_rect.center().y), Vec2::splat(18.0));
+                let clear_resp = ui.interact(clear_rect, ui.id().with("tbcatalog_clear"), Sense::click());
+                let clear_tint = if clear_resp.hovered() { pal.text } else { pal.text_muted };
+                icon(ui.painter(), clear_rect.shrink(2.0), "x", clear_tint);
+                if clear_resp.clicked() {
                     self.toolbox.ui.catalog_draft.clear();
                     self.toolbox.st.catalog_query.clear();
                     self.toolbox.ui.scroll_to_top = true;
                 }
             }
-            let submit_btn = icon_button(ui, "search", 28.0, !self.toolbox.ui.catalog_draft.trim().is_empty(), "Search");
-            if sr_click.clicked() || submit_btn.clicked() || ((resp.lost_focus() || resp.has_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
-                submit_text = Some(self.toolbox.ui.catalog_draft.clone());
+
+            let has_text = !self.toolbox.ui.catalog_draft.trim().is_empty();
+            let go_btn = icon_button(ui, "search", 28.0, has_text, "Search");
+            let pressed_enter = (edit_resp.has_focus() || edit_resp.lost_focus())
+                && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if lead_resp.clicked() || go_btn.clicked() || pressed_enter {
+                submitted = Some(self.toolbox.ui.catalog_draft.clone());
             }
         });
-        // Direct numeric Asset ID quick-insert bar
-        let direct_id = super::api::parse_catalog_asset_id(&self.toolbox.ui.catalog_draft);
-        if let Some(q) = submit_text {
-            if let Some(id) = super::api::parse_catalog_asset_id(&q) {
-                cmds.push(Cmd::Insert(id));
-            } else {
-                self.toolbox.st.catalog_query = q.trim().to_string();
-                self.toolbox.ui.scroll_to_top = true;
-            }
-        }
-        if let Some(id) = direct_id {
-            ui.horizontal(|ui| {
-                ui.add_space(4.0);
-                let pal = current_pal();
-                let btn = egui::Button::new(egui::RichText::new(format!("Insert Accessory #{id}")).font(bold(12.5)).color(pal.text_on_accent)).fill(pal.accent);
-                if ui.add(btn).clicked() {
-                    cmds.push(Cmd::Insert(id));
-                }
-                if ui.button("Details").clicked() {
-                    cmds.push(Cmd::Open(id));
-                }
-            });
-        }
-        // Quick sub-filter pills: All, Hair, Back / Capes, Hat, Face, Neck, Shoulder, Front, Waist
+        submitted
+    }
+
+    fn catalog_subcat_strip(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().id_salt("tbcatalog_subcats").show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.add_space(4.0);
-                for (idx, sub) in categories::CATALOG_SUBCATS.iter().enumerate() {
-                    let active = self.toolbox.st.catalog_subcat == idx;
-                    if pill(ui, sub.label, active, false).clicked() && !active {
-                        self.toolbox.st.catalog_subcat = idx;
+                for (index, subcat) in categories::CATALOG_SUBCATS.iter().enumerate() {
+                    let selected = self.toolbox.st.catalog_subcat == index;
+                    if pill(ui, subcat.label, selected, false).clicked() && !selected {
+                        self.toolbox.st.catalog_subcat = index;
                         self.toolbox.ui.scroll_to_top = true;
                     }
                 }
             });
         });
-        // Show when a Humanoid rig is selected so the user knows accessories attach straight to it
-        let sel_first = self.game.doc.selection.first().copied().filter(|r| self.game.doc.exists(*r));
-        if let Some(rig_ref) = super::insert::selected_humanoid_model(&self.game.doc.dom, sel_first) {
-            if let Some(rig) = self.game.doc.dom.get_by_ref(rig_ref) {
+    }
+
+    fn toolbox_catalog(&mut self, ui: &mut egui::Ui, cmds: &mut Vec<Cmd>) {
+        if let Some(asset_id) = self.toolbox.ui.catalog_detail {
+            self.store_asset(ui, asset_id, cmds);
+            return;
+        }
+        if !self.toolbox.ui.catalog_draft_synced {
+            self.toolbox.ui.catalog_draft.clone_from(&self.toolbox.st.catalog_query);
+            self.toolbox.ui.catalog_draft_synced = true;
+        }
+        if self.toolbox.st.catalog_subcat >= categories::CATALOG_SUBCATS.len() {
+            self.toolbox.st.catalog_subcat = 0;
+        }
+
+        let pal = current_pal();
+        ui.horizontal(|ui| {
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Catalog").font(bold(14.0)).color(pal.text));
+            ui.label(egui::RichText::new("Accessories").size(12.0).color(pal.text_muted));
+        });
+
+        if let Some(query_text) = self.catalog_search_bar(ui) {
+            if let Some(asset_id) = super::api::parse_catalog_asset_id(&query_text) {
+                cmds.push(Cmd::Insert(asset_id));
+            } else {
+                self.toolbox.st.catalog_query = query_text.trim().to_owned();
+                self.toolbox.ui.scroll_to_top = true;
+            }
+        }
+
+        if let Some(parsed_id) = super::api::parse_catalog_asset_id(&self.toolbox.ui.catalog_draft) {
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                let label = egui::RichText::new(format!("Insert Accessory #{parsed_id}"))
+                    .font(bold(12.5))
+                    .color(pal.text_on_accent);
+                if ui.add(egui::Button::new(label).fill(pal.accent)).clicked() {
+                    cmds.push(Cmd::Insert(parsed_id));
+                }
+                if ui.button("Details").clicked() {
+                    cmds.push(Cmd::Open(parsed_id));
+                }
+            });
+        }
+
+        self.catalog_subcat_strip(ui);
+
+        let selected_ref = self.game.doc.selection.first().copied().filter(|&r| self.game.doc.exists(r));
+        if let Some(rig_ref) = super::insert::selected_humanoid_model(&self.game.doc.dom, selected_ref) {
+            if let Some(rig_inst) = self.game.doc.dom.get_by_ref(rig_ref) {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
-                    ui.label(egui::RichText::new(format!("Target rig: {}", rig.name)).size(11.5).color(current_pal().accent));
+                    ui.label(egui::RichText::new(format!("Target rig: {}", rig_inst.name)).size(11.5).color(pal.accent));
                 });
             }
         }
+
         ui.separator();
         let req = self.toolbox.catalog_req();
         self.toolbox.ensure(&req);
-        let l = self.toolbox.list(&req).cloned().unwrap_or_default();
+        let list = self.toolbox.list(&req).cloned().unwrap_or_default();
         let near_end = self.scroll_view(ui, |ed, ui, vp| {
-            ed.results_grid(ui, &req, &l, Kind::Accessory, vp, cmds);
+            ed.results_grid(ui, &req, &list, Kind::Accessory, vp, cmds);
         });
-        if near_end && l.can_load_more() && l.pages > 0 {
+        if near_end && list.can_load_more() && list.pages > 0 {
             cmds.push(Cmd::LoadMore(req));
         }
     }
@@ -2430,17 +2443,17 @@ mod tests {
         assert!((c as f32 * w + (c as f32 - 1.0) * 8.0 - 600.0).abs() < 0.01);
     }
 
-    fn make_plugin_source(asset_id: u64, path: std::path::PathBuf, present: bool, enabled: bool) -> crate::plugin_store::PluginSource {
+    fn stub_plugin_entry(asset_id: u64, path: std::path::PathBuf, present: bool, enabled: bool) -> crate::plugin_store::PluginSource {
         crate::plugin_store::PluginSource {
             id: crate::plugin_store::cloud_id(asset_id),
-            name: "Emitter2D".into(),
+            name: "GridSnapper".into(),
             kind: crate::plugin_store::PluginKind::Installed,
             path,
             enabled,
             asset_id: Some(asset_id),
-            version: Some(1),
-            latest_version: Some(1),
-            creator: Some("Creator".into()),
+            version: Some(2),
+            latest_version: Some(2),
+            creator: Some("StudioTools".into()),
             updated: None,
             moderated: false,
             auto_update: false,
@@ -2450,114 +2463,72 @@ mod tests {
     }
 
     #[test]
-    fn plugin_button_healthy_installed() {
-        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_healthy_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("Plugin.rbxm");
-        std::fs::write(&file, b"<roblox!>test-payload").unwrap();
+    fn plugin_main_button_tracks_disk_health_and_host_state() {
+        let root = std::env::temp_dir().join(format!("rostudio_tb_plugin_btn_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&root);
+        let good_file = root.join("ok.rbxm");
+        std::fs::write(&good_file, b"<roblox!>valid").unwrap();
+        let zero_file = root.join("zero.rbxm");
+        std::fs::write(&zero_file, b"").unwrap();
+        let asset = super::Asset { id: 8001, price: super::Price::Free, ..Default::default() };
 
-        let asset = super::Asset { id: 12345, price: super::Price::Free, ..Default::default() };
-        let src = make_plugin_source(12345, file.clone(), true, true);
+        // Healthy, enabled, loaded -> Installed (disabled)
+        let entry = stub_plugin_entry(8001, good_file.clone(), true, true);
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&entry), true, true, true),
+            ("Installed".into(), false, super::PluginMainAction::Installed)
+        );
+        // Healthy, enabled, not loaded while loading is on -> Reload
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&entry), false, true, true),
+            ("Reload".into(), true, super::PluginMainAction::Reload)
+        );
+        // Healthy, enabled, loading globally off -> Installed
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&entry), false, false, true),
+            ("Installed".into(), false, super::PluginMainAction::Installed)
+        );
+        // Disabled -> Enable
+        let disabled = stub_plugin_entry(8001, good_file.clone(), true, false);
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&disabled), false, true, true),
+            ("Enable".into(), true, super::PluginMainAction::Enable)
+        );
+        // Missing or zero-byte file -> Reinstall
+        let missing = stub_plugin_entry(8001, root.join("absent.rbxm"), false, true);
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&missing), false, true, true),
+            ("Reinstall".into(), true, super::PluginMainAction::Reinstall)
+        );
+        let truncated = stub_plugin_entry(8001, zero_file, true, true);
+        assert_eq!(
+            super::plugin_main_button(&asset, false, Some(&truncated), false, true, true),
+            ("Reinstall".into(), true, super::PluginMainAction::Reinstall)
+        );
 
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src), true, true, true);
-        assert_eq!(label, "Installed");
-        assert!(!enabled);
-        assert_eq!(action, super::PluginMainAction::Installed);
-
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn plugin_button_missing_or_zero_byte_file_shows_reinstall_enabled() {
-        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_missing_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let asset = super::Asset { id: 23456, price: super::Price::Free, ..Default::default() };
-
-        // Case 1: present == false (missing file on disk)
-        let missing = dir.join("missing.rbxm");
-        let src_missing = make_plugin_source(23456, missing, false, true);
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src_missing), false, true, true);
-        assert_eq!(label, "Reinstall");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Reinstall);
-
-        // Case 2: present == true, but file on disk is 0 bytes (e.g. sudden shutdown truncation)
-        let empty = dir.join("empty.rbxm");
-        std::fs::write(&empty, b"").unwrap();
-        let src_empty = make_plugin_source(23456, empty, true, true);
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src_empty), false, true, true);
-        assert_eq!(label, "Reinstall");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Reinstall);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn plugin_button_disabled_shows_enable_enabled() {
-        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_disabled_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("Plugin.rbxm");
-        std::fs::write(&file, b"<roblox!>test-payload").unwrap();
-
-        let asset = super::Asset { id: 34567, price: super::Price::Free, ..Default::default() };
-        let src = make_plugin_source(34567, file, true, false);
-
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src), false, true, true);
-        assert_eq!(label, "Enable");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Enable);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn plugin_button_unloaded_in_host_shows_reload_enabled() {
-        let dir = std::env::temp_dir().join(format!("rostudio_tb_test_reload_{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&dir);
-        let file = dir.join("Plugin.rbxm");
-        std::fs::write(&file, b"<roblox!>test-payload").unwrap();
-
-        let asset = super::Asset { id: 45678, price: super::Price::Free, ..Default::default() };
-        let src = make_plugin_source(45678, file, true, true);
-
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src), false, true, true);
-        assert_eq!(label, "Reload");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Reload);
-
-        // When global plugin loading is off, healthy + enabled reports Installed.
-        let (label, enabled, action) = super::plugin_main_button(&asset, false, Some(&src), false, false, true);
-        assert_eq!(label, "Installed");
-        assert!(!enabled);
-        assert_eq!(action, super::PluginMainAction::Installed);
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn plugin_button_not_installed_and_busy_states() {
-        let free = super::Asset { id: 56789, price: super::Price::Free, ..Default::default() };
-        let (label, enabled, action) = super::plugin_main_button(&free, false, None, false, true, true);
-        assert_eq!(label, "Install");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Install);
-
-        let (label, enabled, action) = super::plugin_main_button(&free, false, None, false, true, false);
-        assert_eq!(label, "Get");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Install);
-
-        let paid = super::Asset { id: 67890, price: super::Price::Cents(499), ..Default::default() };
-        let (label, enabled, action) = super::plugin_main_button(&paid, false, None, false, true, false);
-        assert_eq!(label, "Buy $4.99");
-        assert!(enabled);
-        assert_eq!(action, super::PluginMainAction::Install);
-
-        let (label, enabled, action) = super::plugin_main_button(&free, true, None, false, true, true);
-        assert_eq!(label, "Installing…");
-        assert!(!enabled);
-        assert_eq!(action, super::PluginMainAction::Installing);
+    fn plugin_main_button_uninstalled_and_busy_labels() {
+        let free = super::Asset { id: 9001, price: super::Price::Free, ..Default::default() };
+        assert_eq!(
+            super::plugin_main_button(&free, false, None, false, true, true),
+            ("Install".into(), true, super::PluginMainAction::Install)
+        );
+        assert_eq!(
+            super::plugin_main_button(&free, false, None, false, true, false),
+            ("Get".into(), true, super::PluginMainAction::Install)
+        );
+        assert_eq!(
+            super::plugin_main_button(&free, true, None, false, true, true),
+            ("Installing…".into(), false, super::PluginMainAction::Installing)
+        );
+        let paid = super::Asset { id: 9002, price: super::Price::Cents(750), ..Default::default() };
+        assert_eq!(
+            super::plugin_main_button(&paid, false, None, false, true, false),
+            ("Buy $7.50".into(), true, super::PluginMainAction::Install)
+        );
     }
 
     #[test]

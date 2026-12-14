@@ -1,8 +1,5 @@
-//! ChangeHistoryService's model on the document's one undo stack (a child
-//! module of doc.rs). Everything here was measured in Studio 0.747 with
-//! probe plugins (checks/plugins/services/probes/SvcH*_history.lua,
-//! captures in checks/plugins/services/captures/, and REF's
-//! checks/plugins/ref/captures/scenarios.txt):
+//! ChangeHistoryService undo/redo history model for `Document` (child module
+//! of `doc.rs`), matching Studio waypoint and recording semantics:
 //!
 //! - Script changes (plugins, the edit DataModel) are recorded as they
 //!   happen and wait as "pending" changes; `SetWaypoint(name)` turns
@@ -164,16 +161,16 @@ impl Document {
         if self.history.disabled {
             return;
         }
-        let list = match &mut self.history.recording {
+        let target = match &mut self.history.recording {
             Some(rec) => &mut rec.changes,
             None => &mut self.history.pending,
         };
-        let cap = crate::mech::UNDO_PENDING_CAP;
-        if list.len() >= cap {
-            let drop_n = (cap / 10).max(1);
-            list.drain(0..drop_n);
+        let limit = crate::mech::UNDO_PENDING_CAP;
+        if target.len() >= limit {
+            let trim = (limit / 10).max(1);
+            target.drain(..trim);
         }
-        list.push(c);
+        target.push(c);
     }
 
     /// The instance a script just moved out (its last Parent change) was
@@ -183,16 +180,23 @@ impl Document {
             Some(rec) => &mut rec.changes,
             None => &mut self.history.pending,
         };
-        let last_idx = list
-            .iter()
-            .rposition(|c| matches!(c, Change::Parent { r: x, .. } | Change::Enter { r: x, .. } if *x == r));
-        if let Some(idx) = last_idx {
-            list[idx] = Change::Destroy { r };
-            let mut i = 0usize;
-            list.retain(|c| {
-                let keep = i == idx || !matches!(c, Change::Parent { r: x, .. } | Change::Enter { r: x, .. } | Change::Create { r: x, .. } if *x == r);
-                i += 1;
-                keep
+        let target_pos = list.iter().rposition(|entry| {
+            matches!(entry, Change::Parent { r: id, .. } | Change::Enter { r: id, .. } if *id == r)
+        });
+        if let Some(pos) = target_pos {
+            list[pos] = Change::Destroy { r };
+            let mut cursor = 0usize;
+            list.retain(|entry| {
+                let idx = cursor;
+                cursor += 1;
+                idx == pos
+                    || !matches!(
+                        entry,
+                        Change::Parent { r: id, .. }
+                            | Change::Enter { r: id, .. }
+                            | Change::Create { r: id, .. }
+                            if *id == r
+                    )
             });
         }
     }

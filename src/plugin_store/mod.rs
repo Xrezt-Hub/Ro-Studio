@@ -120,21 +120,6 @@ pub struct InstalledMeta {
     pub local_only: bool,
 }
 
-impl InstalledMeta {
-    /// Projects this local plugin metadata record into the Roblox cloud row payload.
-    pub fn to_cloud(&self) -> rostudio_account::plugins::CloudPlugin {
-        rostudio_account::plugins::CloudPlugin {
-            plugin_asset_id: self.plugin_asset_id,
-            asset_version_id: self.asset_version_id,
-            latest_version: self.latest_version,
-            enabled: self.enabled,
-            moderated: self.moderated,
-            plugin_name: self.plugin_name.clone(),
-            auto_update_enabled: self.auto_update_enabled,
-        }
-    }
-}
-
 fn yes() -> bool {
     true
 }
@@ -536,13 +521,21 @@ impl Store {
             .cloned()
     }
 
-    /// Returns the cloud-sync representation for an installed plugin asset id.
     pub fn cloud_row(&self, asset_id: u64) -> Option<rostudio_account::plugins::CloudPlugin> {
-        self.meta
+        let entry = self
+            .meta
             .plugin_metadata
             .iter()
-            .find(|entry| entry.plugin_asset_id == asset_id)
-            .map(InstalledMeta::to_cloud)
+            .find(|e| e.plugin_asset_id == asset_id)?;
+        Some(rostudio_account::plugins::CloudPlugin {
+            plugin_asset_id: entry.plugin_asset_id,
+            asset_version_id: entry.asset_version_id,
+            latest_version: entry.latest_version,
+            enabled: entry.enabled,
+            moderated: entry.moderated,
+            plugin_name: entry.plugin_name.clone(),
+            auto_update_enabled: entry.auto_update_enabled,
+        })
     }
 
     /// Clears `local_only` after a plugin metadata row has been acknowledged by

@@ -1152,21 +1152,29 @@ thread_local! {
     static IDENTITY: RefCell<HashMap<(u64, Ref), Mat3>> = RefCell::new(HashMap::new());
 }
 
-/// The assembly roots a script gave to a player with SetNetworkOwner (the
-/// client simulates them: physics_humanoid.rs `set_owned_movers`).
-pub fn player_owned_roots(doc_id: u64) -> Vec<Ref> {
+fn collect_assigned_roots(doc_id: u64, keep: impl Fn(&Owner) -> bool) -> Vec<Ref> {
     if rostudio_core::doc::doc_id_server_authority(doc_id) {
         return Vec::new();
     }
-    OWNERS.with(|o| o.borrow().iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player.is_some()).map(|((_, r), _)| *r).collect())
+    OWNERS.with(|table| {
+        table
+            .borrow()
+            .iter()
+            .filter(|((id, _), entry)| *id == doc_id && !entry.auto && keep(entry))
+            .map(|((_, root), _)| *root)
+            .collect()
+    })
+}
+
+/// The assembly roots a script gave to a player with SetNetworkOwner (the
+/// client simulates them: physics_humanoid.rs `set_owned_movers`).
+pub fn player_owned_roots(doc_id: u64) -> Vec<Ref> {
+    collect_assigned_roots(doc_id, |entry| entry.player.is_some())
 }
 
 /// The assembly roots a script gave `player` (SetNetworkOwner(player)).
 pub fn player_owned_roots_of(doc_id: u64, player: Ref) -> Vec<Ref> {
-    if rostudio_core::doc::doc_id_server_authority(doc_id) {
-        return Vec::new();
-    }
-    OWNERS.with(|o| o.borrow().iter().filter(|((d, _), w)| *d == doc_id && !w.auto && w.player == player).map(|((_, r), _)| *r).collect())
+    collect_assigned_roots(doc_id, |entry| entry.player == player)
 }
 
 /// The assembly roots a script kept on the server with SetNetworkOwner(nil).
@@ -1177,7 +1185,7 @@ pub fn server_owned_roots(doc_id: u64) -> Vec<Ref> {
 const NO_WS: &str = "Can only call Network Ownership API on a part that is descendent of Workspace";
 const NO_ANCHORED: &str =
     "Network Ownership API cannot be called on Anchored parts or parts welded to Anchored parts.";
-const NO_SERVER_AUTHORITY: &str =
+const ERR_SERVER_AUTHORITY_LOCKED: &str =
     "Network ownership cannot be modified when Workspace.AuthorityMode is Server";
 
 /// Studio's checks before any ownership call: Err(message).
@@ -1186,6 +1194,33 @@ fn ownership_check(d: &Document, r: Ref) -> Result<Ref, &'static str> {
         return Err(NO_WS);
     }
     with_graph(d, |g| if g.grounded(d, r) { Err(NO_ANCHORED) } else { Ok(g.root(d, r)) })
+}
+
+/// Validates that a part's network ownership may be mutated under the current Workspace mode.
+fn ensure_mutable_ownership(d: &Document, r: Ref) -> Result<Ref, &'static str> {
+    if rostudio_core::doc::workspace_server_authority(d) {
+        return Err(ERR_SERVER_AUTHORITY_LOCKED);
+    }
+    ownership_check(d, r)
+}
+
+/// Resolves the effective network owner and automatic-ownership flag for a part.
+/// When Workspace.AuthorityMode is Server, every assembly is server-owned and non-automatic.
+fn resolve_network_ownership(w: &World, d: &Document, r: Ref) -> Result<(Ref, bool), &'static str> {
+    let root = ownership_check(d, r)?;
+    if rostudio_core::doc::workspace_server_authority(d) {
+        return Ok((Ref::none(), false));
+    }
+    let stored = OWNERS.with(|table| table.borrow().get(&(d.id, root)).copied());
+    let is_auto = stored.is_none_or(|entry| entry.auto);
+    let owner = match stored {
+        Some(entry) if !entry.auto => entry.player,
+        _ if in_dead_character(d, r) => Ref::none(),
+        _ => character_owner(d, r)
+            .or_else(|| auto_owner(w, d, root))
+            .unwrap_or_else(Ref::none),
+    };
+    Ok((owner, is_auto))
 }
 
 thread_local! {
@@ -1384,18 +1419,21 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
         }
         "SetNetworkOwner" if part => {
             (|| {
-                let who = match arg(args, 1) {
+                let target_player = match arg(args, 1) {
                     Value::Nil => Ref::none(),
                     v => opt_inst(&v).ok_or_else(|| rt_err("Unable to cast value to Object"))?,
                 };
                 let w = world(lua)?;
                 let d = w.d();
-                if rostudio_core::doc::workspace_server_authority(d) {
-                    return Err(rt_err(NO_SERVER_AUTHORITY));
-                }
-                let root = ownership_check(d, this).map_err(rt_err)?;
-                let player = if d.class_of(who).is_some_and(|c| c == "Player") { who } else { Ref::none() };
-                OWNERS.with(|o| o.borrow_mut().insert((d.id, root), Owner { player, auto: false }));
+                let root = ensure_mutable_ownership(d, this).map_err(rt_err)?;
+                let player = if d.class_of(target_player).is_some_and(|c| c == "Player") {
+                    target_player
+                } else {
+                    Ref::none()
+                };
+                OWNERS.with(|table| {
+                    table.borrow_mut().insert((d.id, root), Owner { player, auto: false });
+                });
                 none()
             })()
         }
@@ -1403,58 +1441,33 @@ pub fn call(lua: &Lua, name: &str, this: Ref, class: &str, args: &MultiValue) ->
             (|| {
                 let w = world(lua)?;
                 let d = w.d();
-                if rostudio_core::doc::workspace_server_authority(d) {
-                    return Err(rt_err(NO_SERVER_AUTHORITY));
-                }
-                let root = ownership_check(d, this).map_err(rt_err)?;
-                OWNERS.with(|o| o.borrow_mut().insert((d.id, root), Owner { player: Ref::none(), auto: true }));
+                let root = ensure_mutable_ownership(d, this).map_err(rt_err)?;
+                OWNERS.with(|table| {
+                    table.borrow_mut().insert((d.id, root), Owner { player: Ref::none(), auto: true });
+                });
                 none()
             })()
         }
         "GetNetworkOwner" | "GetNetworkOwnershipAuto" if part => {
             (|| {
-                let (owner, doc_id, root, server_auth) = {
+                let (owner, is_auto) = {
                     let w = world(lua)?;
-                    let d = w.d();
-                    let root = ownership_check(d, this).map_err(rt_err)?;
-                    let server_auth = rostudio_core::doc::workspace_server_authority(d);
-                    let owner = if server_auth {
-                        Ref::none()
-                    } else {
-                        let set = OWNERS.with(|o| o.borrow().get(&(d.id, root)).copied());
-                        match set {
-                            Some(o) if !o.auto => o.player,
-                            _ if in_dead_character(d, this) => Ref::none(),
-                            _ => character_owner(d, this)
-                                .or_else(|| auto_owner(&w, d, root))
-                                .unwrap_or_else(Ref::none),
-                        }
-                    };
-                    (owner, d.id, root, server_auth)
+                    resolve_network_ownership(&w, w.d(), this).map_err(rt_err)?
                 };
                 if name == "GetNetworkOwner" {
                     inst_value(lua, owner).and_then(one)
-                } else if server_auth {
-                    one(Value::Boolean(false))
                 } else {
-                    let auto = OWNERS.with(|o| o.borrow().get(&(doc_id, root)).is_none_or(|o| o.auto));
-                    one(Value::Boolean(auto))
+                    one(Value::Boolean(is_auto))
                 }
             })()
         }
         "CanSetNetworkOwnership" if part => {
             let w = world(lua).ok()?;
-            let d = w.d();
-            if rostudio_core::doc::workspace_server_authority(d) {
-                lua.create_string(NO_SERVER_AUTHORITY)
-                    .map(|s| MultiValue::from_iter([Value::Boolean(false), Value::String(s)]))
-            } else {
-                match ownership_check(d, this) {
-                    Ok(_) => Ok(MultiValue::from_iter([Value::Boolean(true), Value::Nil])),
-                    Err(m) => lua
-                        .create_string(m)
-                        .map(|s| MultiValue::from_iter([Value::Boolean(false), Value::String(s)])),
-                }
+            match ensure_mutable_ownership(w.d(), this) {
+                Ok(_) => Ok(MultiValue::from_iter([Value::Boolean(true), Value::Nil])),
+                Err(reason) => lua
+                    .create_string(reason)
+                    .map(|s| MultiValue::from_iter([Value::Boolean(false), Value::String(s)])),
             }
         }
         // A connection that Studio never calls back in a Run session
@@ -2133,27 +2146,27 @@ mod tests {
     }
 
     #[test]
-    fn server_authority_enforces_server_network_ownership() {
+    fn network_ownership_locked_under_server_authority() {
         let mut doc = Document::new_place();
         let root = doc.dom.root_ref();
         let ws = doc.workspace().unwrap();
         let players = doc.find_child(root, "Players").unwrap();
-        let player = doc.dom.insert(players, rbx_dom_weak::InstanceBuilder::new("Player").with_name("Alice"));
-        let character = doc.dom.insert(ws, rbx_dom_weak::InstanceBuilder::new("Model").with_name("Alice"));
-        let hrp = doc.dom.insert(
-            character,
+        let bob = doc.dom.insert(players, rbx_dom_weak::InstanceBuilder::new("Player").with_name("Bob"));
+        let rig = doc.dom.insert(ws, rbx_dom_weak::InstanceBuilder::new("Model").with_name("Bob"));
+        let _rig_root = doc.dom.insert(
+            rig,
             rbx_dom_weak::InstanceBuilder::new("Part")
                 .with_name("HumanoidRootPart")
                 .with_property("Anchored", Variant::Bool(false)),
         );
-        doc.dom.get_by_ref_mut(player).unwrap().properties.insert(
+        doc.dom.get_by_ref_mut(bob).unwrap().properties.insert(
             rbx_dom_weak::ustr("Character"),
-            Variant::Ref(character),
+            Variant::Ref(rig),
         );
-        let loose = doc.dom.insert(
+        let crate_part = doc.dom.insert(
             ws,
             rbx_dom_weak::InstanceBuilder::new("Part")
-                .with_name("LoosePart")
+                .with_name("Crate")
                 .with_property("Anchored", Variant::Bool(false)),
         );
 
@@ -2162,52 +2175,49 @@ mod tests {
         rt.enter(World::new(doc, RunMode::Play));
         rt.bind_globals().unwrap();
 
-        // Default mode: character part belongs to Alice, loose part can be assigned to Alice.
+        // In default authority mode, client ownership works normally.
         rt.lua.load(r#"
-            local alice = game.Players.Alice
-            local hrp = workspace.Alice.HumanoidRootPart
-            local loose = workspace.LoosePart
-            assert(hrp:GetNetworkOwner() == alice)
-            local can, msg = loose:CanSetNetworkOwnership()
-            assert(can == true and msg == nil)
-            loose:SetNetworkOwner(alice)
-            assert(loose:GetNetworkOwner() == alice)
+            local bob = game.Players.Bob
+            local rigRoot = workspace.Bob.HumanoidRootPart
+            local box = workspace.Crate
+            assert(rigRoot:GetNetworkOwner() == bob)
+            local allowed, reason = box:CanSetNetworkOwnership()
+            assert(allowed == true and reason == nil)
+            box:SetNetworkOwner(bob)
+            assert(box:GetNetworkOwner() == bob)
         "#).exec().unwrap();
-        assert_eq!(player_owned_roots(doc_id), vec![loose]);
-        assert_eq!(player_owned_roots_of(doc_id, player), vec![loose]);
+        assert_eq!(player_owned_roots(doc_id), vec![crate_part]);
+        assert_eq!(player_owned_roots_of(doc_id, bob), vec![crate_part]);
 
-        // Enable Server Authority via Document (as Studio Properties does):
+        // Switch Workspace.AuthorityMode to Server (enum value 0).
         {
             let mut w = rt.world_mut().unwrap();
-            let ws = w.d().workspace().unwrap();
+            let ws_ref = w.d().workspace().unwrap();
             w.dm().set_props(
-                "Enable Server Authority",
-                vec![(ws, ustr("AuthorityMode"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)))],
+                "Switch AuthorityMode to Server",
+                vec![(ws_ref, ustr("AuthorityMode"), Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)))],
                 None,
             );
             assert!(rostudio_core::doc::workspace_server_authority(w.d()));
         }
 
-        // Under Server Authority: GetNetworkOwner() == nil, CanSetNetworkOwnership() == (false, ...),
-        // SetNetworkOwner / SetNetworkOwnershipAuto error, and player_owned_roots* return empty.
+        // Under Server authority, all parts report server ownership and mutations error.
         rt.lua.load(r#"
-            local alice = game.Players.Alice
-            local hrp = workspace.Alice.HumanoidRootPart
-            local loose = workspace.LoosePart
-            assert(hrp:GetNetworkOwner() == nil, "character part must be server-owned under Server Authority")
-            assert(loose:GetNetworkOwner() == nil, "loose part must be server-owned under Server Authority")
-            assert(loose:GetNetworkOwnershipAuto() == false)
-            local can, msg = loose:CanSetNetworkOwnership()
-            assert(can == false and msg == "Network ownership cannot be modified when Workspace.AuthorityMode is Server",
-                "unexpected CanSetNetworkOwnership: " .. tostring(can) .. " / " .. tostring(msg))
-            local ok1, err1 = pcall(function() loose:SetNetworkOwner(alice) end)
-            assert(not ok1 and string.find(tostring(err1), "Workspace.AuthorityMode is Server", 1, true))
-            local ok2, err2 = pcall(function() loose:SetNetworkOwnershipAuto() end)
-            assert(not ok2 and string.find(tostring(err2), "Workspace.AuthorityMode is Server", 1, true))
+            local bob = game.Players.Bob
+            local rigRoot = workspace.Bob.HumanoidRootPart
+            local box = workspace.Crate
+            assert(rigRoot:GetNetworkOwner() == nil)
+            assert(box:GetNetworkOwner() == nil)
+            assert(box:GetNetworkOwnershipAuto() == false)
+            local allowed, reason = box:CanSetNetworkOwnership()
+            assert(allowed == false and reason == "Network ownership cannot be modified when Workspace.AuthorityMode is Server")
+            local okSet, errSet = pcall(function() box:SetNetworkOwner(bob) end)
+            assert(not okSet and string.find(tostring(errSet), "Workspace.AuthorityMode is Server", 1, true))
+            local okAuto, errAuto = pcall(function() box:SetNetworkOwnershipAuto() end)
+            assert(not okAuto and string.find(tostring(errAuto), "Workspace.AuthorityMode is Server", 1, true))
         "#).exec().unwrap();
         assert!(player_owned_roots(doc_id).is_empty());
-        assert!(player_owned_roots_of(doc_id, player).is_empty());
-        let _ = hrp;
+        assert!(player_owned_roots_of(doc_id, bob).is_empty());
         rt.leave();
     }
 }

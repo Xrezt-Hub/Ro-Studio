@@ -23,9 +23,11 @@ thread_local! {
     static ACTIVE: RefCell<Option<Active>> = const { RefCell::new(None) };
 }
 
-/// Clears any active drag state when Play stops.
+/// Drops any in-flight drag detector interaction when leaving play mode.
 pub(super) fn reset() {
-    ACTIVE.with(|a| *a.borrow_mut() = None);
+    ACTIVE.with(|slot| {
+        let _ = slot.borrow_mut().take();
+    });
 }
 
 /// The face normal of `part`'s box nearest the point `p`.

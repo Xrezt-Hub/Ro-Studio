@@ -1,131 +1,253 @@
-//! The HTTP agents rostudio makes, built one way: ureq with a resolver
-//! that puts a host's IPv4 addresses before its IPv6 ones, plus mobile-safe
-//! connection pool defaults and bounded transient retry helpers.
+//! Shared HTTP transport utilities for `rostudio-account` and downstream crates.
 //!
-//! ureq tries a host's addresses one after the other, each with a share of
-//! the connect timeout (none set: the kernel's, about two minutes). A
-//! resolver lists IPv6 first, and a network whose IPv6 is advertised but
-//! doesn't route — some phones' Wi-Fi and mobile networks — makes every
-//! new connection wait that share out before IPv4 is tried: an app that
-//! "works, but is very slow". With IPv4 first such a network costs nothing;
-//! an IPv6-only network (its DNS64 giving no A records) is served by the
-//! IPv6 addresses that remain. (`ureq::unversioned` is ureq's "may change
-//! in a minor release" API; Cargo.lock pins the version.)
+//! Provides:
+//! - [`Ipv4FirstResolver`]: a dual-stack DNS resolver that prioritizes IPv4
+//!   endpoints ahead of IPv6 endpoints so broken or black-holed mobile carrier
+//!   IPv6 routes do not stall requests, while keeping full IPv6 fallback on
+//!   IPv6-only networks.
+//! - Mobile-safe connection pool and connect-timeout defaults.
+//! - Bounded retry helpers for idempotent requests and stale keep-alive
+//!   socket disconnects.
+//! - [`probe`]: a phase-by-phase connectivity diagnostic helper.
 
+use std::fmt::Write as _;
 use std::io;
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use ureq::config::Config;
-use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::resolver::{ResolvedSocketAddrs, Resolver};
 use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 use ureq::Agent;
 
 /// Default TCP/TLS connect timeout.
 ///
-/// Android cellular/Wi-Fi handshakes and CGNAT path switches can take longer
-/// than desktop links, so Android gets a slightly wider connect budget.
+/// Mobile networks and CGNAT path transitions often need extra headroom for
+/// initial handshakes compared to desktop links.
 #[cfg(target_os = "android")]
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(not(target_os = "android"))]
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Default per-host idle keep-alive pool limit.
+/// Default per-host idle connection pool capacity.
 ///
-/// On Android, mobile CGNAT gateways and Wi-Fi/cellular handovers silently
-/// half-close idle pooled sockets, causing `Peer disconnected` / `UnexpectedEof`
-/// on the next request. Disabling idle pooling on Android avoids reusing dead
-/// sockets while keeping connection reuse on desktop.
+/// Android carrier NATs and Wi-Fi/cellular handovers frequently half-close
+/// idle sockets silently, causing `UnexpectedEof` / `Peer disconnected` on
+/// reuse. Disabling idle pooling on Android prevents stale-socket failures
+/// while keeping connection reuse enabled on desktop platforms.
 #[cfg(target_os = "android")]
 pub const MAX_IDLE_CONNECTIONS_PER_HOST: usize = 0;
 #[cfg(not(target_os = "android"))]
 pub const MAX_IDLE_CONNECTIONS_PER_HOST: usize = 8;
 
-/// Default total idle keep-alive pool limit across all hosts.
+/// Default global idle connection pool capacity across all hosts.
 #[cfg(target_os = "android")]
 pub const MAX_IDLE_CONNECTIONS: usize = 0;
 #[cfg(not(target_os = "android"))]
 pub const MAX_IDLE_CONNECTIONS: usize = 24;
 
-/// Maximum total attempts for bounded automatic retry on transient failures
-/// (1 initial attempt + 2 retries).
+/// Maximum number of attempts for automatic idempotent retries
+/// (1 initial attempt plus 2 retries).
 pub const MAX_ATTEMPTS: usize = 3;
 
-/// Short backoff delays between retries: 350ms after attempt 1, 900ms after attempt 2.
+/// Backoff schedule between retries (after attempt 1 and after attempt 2).
 pub const RETRY_BACKOFFS: [Duration; 2] = [
     Duration::from_millis(350),
     Duration::from_millis(900),
 ];
 
-/// Returns the backoff delay for a given zero-based retry index.
+/// Dual-stack `ureq` resolver that resolves hostnames via [`ToSocketAddrs`]
+/// and orders IPv4 addresses ahead of IPv6 addresses.
+///
+/// Relative order within each address family is preserved. If a host only
+/// advertises IPv6 records (such as on an IPv6-only / DNS64 network), those
+/// IPv6 addresses are returned intact.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Ipv4FirstResolver;
+
+impl Resolver for Ipv4FirstResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        let authority_target = format_host_port(uri)?;
+        let resolved = lookup_with_timeout(authority_target, timeout)?;
+        let ip_family = config.ip_family();
+        let filtered = ip_family.keep_wanted(resolved);
+        let ordered = partition_ipv4_first(filtered);
+
+        let mut addrs = self.empty();
+        for addr in ordered {
+            if addrs.try_push(addr).is_err() {
+                break;
+            }
+        }
+
+        if addrs.is_empty() {
+            Err(ureq::Error::HostNotFound)
+        } else {
+            Ok(addrs)
+        }
+    }
+}
+
+/// Partitions socket addresses so all IPv4 addresses precede all IPv6
+/// addresses while preserving the original relative order within each family.
+fn partition_ipv4_first(addrs: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr> {
+    let mut ipv4 = Vec::new();
+    let mut ipv6 = Vec::new();
+    for addr in addrs {
+        if addr.is_ipv4() {
+            ipv4.push(addr);
+        } else {
+            ipv6.push(addr);
+        }
+    }
+    ipv4.extend(ipv6);
+    ipv4
+}
+
+fn default_port_for_scheme(scheme: Option<&str>) -> Option<u16> {
+    match scheme {
+        Some(s) if s.eq_ignore_ascii_case("http") => Some(80),
+        Some(s) if s.eq_ignore_ascii_case("https") => Some(443),
+        Some(s)
+            if s.eq_ignore_ascii_case("socks4")
+                || s.eq_ignore_ascii_case("socks4a")
+                || s.eq_ignore_ascii_case("socks5")
+                || s.eq_ignore_ascii_case("socks5h") =>
+        {
+            Some(1080)
+        }
+        _ => None,
+    }
+}
+
+fn format_host_port(uri: &ureq::http::Uri) -> Result<String, ureq::Error> {
+    let host = uri
+        .host()
+        .ok_or_else(|| ureq::Error::BadUri(format!("missing host in URI: {uri}")))?;
+    let port = uri
+        .port_u16()
+        .or_else(|| default_port_for_scheme(uri.scheme_str()))
+        .ok_or_else(|| ureq::Error::BadUri(format!("missing port or known scheme in URI: {uri}")))?;
+    Ok(format!("{host}:{port}"))
+}
+
+fn lookup_with_timeout(
+    target: String,
+    timeout: NextTimeout,
+) -> Result<std::vec::IntoIter<SocketAddr>, ureq::Error> {
+    if timeout.after.is_not_happening() {
+        return Ok(target.to_socket_addrs()?);
+    }
+
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let _ = tx.send(target.to_socket_addrs());
+    });
+
+    match rx.recv_timeout(*timeout.after) {
+        Ok(Ok(addrs)) => Ok(addrs),
+        Ok(Err(io_err)) => Err(ureq::Error::Io(io_err)),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(ureq::Error::Timeout(timeout.reason)),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(ureq::Error::HostNotFound),
+    }
+}
+
+/// Builds a [`ureq::Agent`] from `config` using [`Ipv4FirstResolver`] and
+/// `ureq`'s default transport connector.
+pub fn agent(config: Config) -> Agent {
+    Agent::with_parts(config, DefaultConnector::default(), Ipv4FirstResolver)
+}
+
+/// Builds a baseline [`Config`] populated with mobile-safe connect timeouts,
+/// connection pool limits, and the crate user-agent string.
+pub fn default_config() -> Config {
+    Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(Duration::from_secs(30)))
+        .timeout_resolve(Some(Duration::from_secs(15)))
+        .timeout_connect(Some(CONNECT_TIMEOUT))
+        .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
+        .max_idle_connections(MAX_IDLE_CONNECTIONS)
+        .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
+        .build()
+}
+
+/// Returns the retry backoff duration for a zero-based retry index, clamping
+/// to the final entry in [`RETRY_BACKOFFS`].
 pub fn retry_backoff(retry_index: usize) -> Duration {
     RETRY_BACKOFFS
         .get(retry_index)
         .copied()
-        .unwrap_or(*RETRY_BACKOFFS.last().unwrap())
+        .unwrap_or(RETRY_BACKOFFS[RETRY_BACKOFFS.len() - 1])
 }
 
-/// Returns `true` for HTTP methods that are safe to retry automatically on
-/// transient transport or server failures.
+/// Returns `true` if the HTTP method is safe to retry automatically on
+/// transient network or server failures.
 pub fn is_idempotent_method(method: &str) -> bool {
-    matches!(
-        method.to_ascii_uppercase().as_str(),
-        "GET" | "HEAD" | "OPTIONS" | "TRACE"
-    )
+    method.eq_ignore_ascii_case("GET")
+        || method.eq_ignore_ascii_case("HEAD")
+        || method.eq_ignore_ascii_case("OPTIONS")
+        || method.eq_ignore_ascii_case("TRACE")
 }
 
-/// Returns `true` for transient HTTP status codes that warrant a bounded retry:
-/// `408 Request Timeout`, `429 Too Many Requests`, and `5xx` server errors.
-///
-/// Auth and client errors (`401`, `403`, `404`, etc.) return `false`.
+/// Returns `true` for HTTP status codes that indicate a transient condition
+/// (`408 Request Timeout`, `429 Too Many Requests`, and `5xx` server errors).
 pub fn is_transient_status(status: u16) -> bool {
     matches!(status, 408 | 429 | 500..=599)
 }
 
-/// Returns `true` when an `io::Error` indicates a transient network/socket drop
-/// (such as `Peer disconnected` / `UnexpectedEof`, `ConnectionReset`, or timeouts).
-pub fn is_transient_io_error(err: &io::Error) -> bool {
-    if matches!(
-        err.kind(),
+fn is_dropped_socket_kind(kind: io::ErrorKind) -> bool {
+    matches!(
+        kind,
         io::ErrorKind::UnexpectedEof
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::Interrupted
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::NotConnected
-            | io::ErrorKind::ConnectionRefused
-    ) {
-        return true;
-    }
+    )
+}
+
+fn mentions_peer_disconnect(err: &io::Error) -> bool {
     err.to_string()
         .to_ascii_lowercase()
         .contains("peer disconnected")
 }
 
-/// Returns `true` when a `ureq::Error` is clearly a stale/dropped socket error
-/// (`UnexpectedEof` / `Peer disconnected`, `ConnectionReset`, `ConnectionAborted`,
-/// or `BrokenPipe`) where a non-idempotent request can safely reconnect once.
+/// Returns `true` when an [`io::Error`] represents a transient socket or
+/// transport failure.
+pub fn is_transient_io_error(err: &io::Error) -> bool {
+    let kind_is_transient = is_dropped_socket_kind(err.kind())
+        || matches!(
+            err.kind(),
+            io::ErrorKind::TimedOut
+                | io::ErrorKind::Interrupted
+                | io::ErrorKind::WouldBlock
+                | io::ErrorKind::NotConnected
+                | io::ErrorKind::ConnectionRefused
+        );
+    kind_is_transient || mentions_peer_disconnect(err)
+}
+
+/// Returns `true` when a [`ureq::Error`] indicates a dropped or half-closed
+/// socket where a single immediate reconnect is safe even for non-idempotent
+/// requests.
 pub fn is_stale_socket_disconnect(err: &ureq::Error) -> bool {
     match err {
         ureq::Error::Io(io_err) => {
-            matches!(
-                io_err.kind(),
-                io::ErrorKind::UnexpectedEof
-                    | io::ErrorKind::ConnectionReset
-                    | io::ErrorKind::ConnectionAborted
-                    | io::ErrorKind::BrokenPipe
-            ) || io_err
-                .to_string()
-                .to_ascii_lowercase()
-                .contains("peer disconnected")
+            is_dropped_socket_kind(io_err.kind()) || mentions_peer_disconnect(io_err)
         }
         _ => false,
     }
 }
 
-/// Returns `true` when a `ureq::Error` represents a transient transport, DNS,
-/// TLS hiccup, timeout, or transient HTTP status error (`408`, `429`, `5xx`).
+/// Returns `true` when a [`ureq::Error`] represents a transient DNS, socket,
+/// TLS handshake, timeout, or retryable HTTP status failure.
 pub fn is_transient_ureq_error(err: &ureq::Error) -> bool {
     match err {
         ureq::Error::Io(_)
@@ -137,21 +259,16 @@ pub fn is_transient_ureq_error(err: &ureq::Error) -> bool {
         ureq::Error::StatusCode(code) => is_transient_status(*code),
         ureq::Error::Decompress(_, io_err) => is_transient_io_error(io_err),
         ureq::Error::Rustls(tls_err) => {
-            let msg = tls_err.to_string().to_ascii_lowercase();
-            // Do not retry permanent certificate validation failures.
-            !msg.contains("invalid peer certificate") && !msg.contains("certificate")
+            let text = tls_err.to_string().to_ascii_lowercase();
+            !text.contains("certificate")
         }
         _ => false,
     }
 }
 
-/// Executes an idempotent HTTP operation with up to [`MAX_ATTEMPTS`] attempts
-/// and short exponential-style backoff (`350ms`, `900ms`).
-///
-/// Retries when `op` returns a transient `ureq::Error` or when `status_of`
-/// reports a transient HTTP status (`408`, `429`, `5xx`). Immediately returns
-/// on non-transient statuses (`2xx`, `3xx`, `401`, `403`, `404`, etc.) or
-/// non-transient errors.
+/// Runs an idempotent operation up to [`MAX_ATTEMPTS`] times, retrying on
+/// transient [`ureq::Error`] values or transient HTTP status codes reported
+/// by `status_of`.
 pub fn retry_idempotent<T, F, P>(
     deadline: Option<Instant>,
     op: F,
@@ -161,10 +278,10 @@ where
     F: FnMut(usize) -> Result<T, ureq::Error>,
     P: FnMut(&T) -> Option<u16>,
 {
-    retry_idempotent_with_sleep(MAX_ATTEMPTS, deadline, op, status_of, std::thread::sleep)
+    retry_idempotent_with_sleep(MAX_ATTEMPTS, deadline, op, status_of, thread::sleep)
 }
 
-/// Testable core of [`retry_idempotent`] with an injectable sleep function.
+/// Injectable-sleep core of [`retry_idempotent`] for deterministic testing.
 pub fn retry_idempotent_with_sleep<T, F, P, S>(
     max_attempts: usize,
     deadline: Option<Instant>,
@@ -177,25 +294,21 @@ where
     P: FnMut(&T) -> Option<u16>,
     S: FnMut(Duration),
 {
-    let attempts = max_attempts.max(1);
-    for attempt in 0..attempts {
+    let limit = max_attempts.max(1);
+    for attempt in 0..limit {
+        let has_more_attempts = attempt + 1 < limit;
         match op(attempt) {
             Ok(value) => {
-                let retryable = attempt + 1 < attempts
-                    && status_of(&value).is_some_and(is_transient_status);
-                if !retryable {
-                    return Ok(value);
-                }
-                if !sleep_before_retry(attempt, deadline, &mut sleep) {
+                let transient = status_of(&value).is_some_and(is_transient_status);
+                if !has_more_attempts || !transient || !wait_for_retry(attempt, deadline, &mut sleep)
+                {
                     return Ok(value);
                 }
             }
             Err(err) => {
-                let retryable = attempt + 1 < attempts && is_transient_ureq_error(&err);
-                if !retryable {
-                    return Err(err);
-                }
-                if !sleep_before_retry(attempt, deadline, &mut sleep) {
+                let transient = is_transient_ureq_error(&err);
+                if !has_more_attempts || !transient || !wait_for_retry(attempt, deadline, &mut sleep)
+                {
                     return Err(err);
                 }
             }
@@ -204,16 +317,16 @@ where
     unreachable!("retry loop always returns on the final attempt")
 }
 
-/// Executes a non-idempotent HTTP operation, retrying at most once ONLY if it
-/// fails with a clear stale-socket disconnect ([`is_stale_socket_disconnect`]).
+/// Runs a non-idempotent operation, retrying at most once and only when it
+/// fails with a stale-socket disconnect ([`is_stale_socket_disconnect`]).
 pub fn retry_stale_socket<T, F>(deadline: Option<Instant>, op: F) -> Result<T, ureq::Error>
 where
     F: FnMut(usize) -> Result<T, ureq::Error>,
 {
-    retry_stale_socket_with_sleep(2, deadline, op, std::thread::sleep)
+    retry_stale_socket_with_sleep(2, deadline, op, thread::sleep)
 }
 
-/// Testable core of [`retry_stale_socket`] with an injectable sleep function.
+/// Injectable-sleep core of [`retry_stale_socket`] for deterministic testing.
 pub fn retry_stale_socket_with_sleep<T, F, S>(
     max_attempts: usize,
     deadline: Option<Instant>,
@@ -224,16 +337,17 @@ where
     F: FnMut(usize) -> Result<T, ureq::Error>,
     S: FnMut(Duration),
 {
-    let attempts = max_attempts.max(1);
-    for attempt in 0..attempts {
+    let limit = max_attempts.max(1);
+    for attempt in 0..limit {
+        let has_more_attempts = attempt + 1 < limit;
         match op(attempt) {
             Ok(value) => return Ok(value),
             Err(err) => {
-                let retryable = attempt + 1 < attempts && is_stale_socket_disconnect(&err);
-                if !retryable {
-                    return Err(err);
-                }
-                if !sleep_before_retry(attempt, deadline, &mut sleep) {
+                let disconnected = is_stale_socket_disconnect(&err);
+                if !has_more_attempts
+                    || !disconnected
+                    || !wait_for_retry(attempt, deadline, &mut sleep)
+                {
                     return Err(err);
                 }
             }
@@ -242,14 +356,14 @@ where
     unreachable!("retry loop always returns on the final attempt")
 }
 
-fn sleep_before_retry<S: FnMut(Duration)>(
+fn wait_for_retry<S: FnMut(Duration)>(
     attempt: usize,
     deadline: Option<Instant>,
     sleep: &mut S,
 ) -> bool {
     let mut delay = retry_backoff(attempt);
-    if let Some(deadline) = deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
+    if let Some(limit) = deadline {
+        let remaining = limit.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             return false;
         }
@@ -259,117 +373,201 @@ fn sleep_before_retry<S: FnMut(Duration)>(
     true
 }
 
-#[derive(Debug, Default)]
-struct V4First(DefaultResolver);
-
-impl Resolver for V4First {
-    fn resolve(&self, uri: &ureq::http::Uri, config: &Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let mut addrs = self.0.resolve(uri, config, timeout)?;
-        // (stable: each family keeps the resolver's order)
-        addrs.sort_by_key(|a| a.is_ipv6());
-        Ok(addrs)
-    }
-}
-
-/// An agent for `config` (`ureq::Agent::config_builder()…build()`), with
-/// the resolver above. In place of `Agent::from(config)`.
-pub fn agent(config: Config) -> Agent {
-    Agent::with_parts(config, DefaultConnector::default(), V4First::default())
-}
-
-/// One line on how `url`'s host is reached, phase by phase — DNS, a TCP
-/// connect to its first IPv4 and its first IPv6 address (5 s each), then
-/// an HTTPS GET with the agent above — with the time each took. For the
-/// log of a device where the network "works, but slowly": it tells a slow
-/// DNS from an address family that doesn't route from a slow server.
-/// Takes up to ~40 s; call it on a thread of its own.
+/// Runs a phase-by-phase connectivity check against `url` (DNS lookup,
+/// 5-second IPv4 and IPv6 TCP connect probes, and an HTTP(S) GET using
+/// [`agent`]) and formats a single-line latency report for diagnostics.
 pub fn probe(url: &str) -> Result<String, String> {
-    use std::fmt::Write as _;
-    use std::net::{TcpStream, ToSocketAddrs};
-
     let uri: ureq::http::Uri = url.parse().map_err(|e| format!("{url}: {e}"))?;
-    let host = uri.host().ok_or_else(|| format!("{url}: no host"))?.to_string();
-    let port = uri.port_u16().unwrap_or(443);
-    let mut out = format!("{host}:");
+    let host = uri
+        .host()
+        .ok_or_else(|| format!("{url}: missing host"))?
+        .to_string();
+    let port = uri
+        .port_u16()
+        .or_else(|| default_port_for_scheme(uri.scheme_str()))
+        .unwrap_or(443);
 
-    let t = Instant::now();
-    let addrs: Vec<_> = match (host.as_str(), port).to_socket_addrs() {
-        Ok(a) => a.collect(),
-        Err(e) => return Err(format!("{host}: DNS failed after {} ms: {e}", t.elapsed().as_millis())),
+    let mut report = format!("{host}:");
+
+    let dns_start = Instant::now();
+    let resolved: Vec<SocketAddr> = match format!("{host}:{port}").to_socket_addrs() {
+        Ok(iter) => iter.collect(),
+        Err(err) => {
+            return Err(format!(
+                "{host}: DNS failed after {} ms: {err}",
+                dns_start.elapsed().as_millis()
+            ));
+        }
     };
-    let v4 = addrs.iter().find(|a| a.is_ipv4()).copied();
-    let v6 = addrs.iter().find(|a| a.is_ipv6()).copied();
+
+    let v4_count = resolved.iter().filter(|a| a.is_ipv4()).count();
+    let v6_count = resolved.iter().filter(|a| a.is_ipv6()).count();
+    let v6_first_note = if resolved.first().is_some_and(SocketAddr::is_ipv6) {
+        ", IPv6 listed first"
+    } else {
+        ""
+    };
     let _ = write!(
-        out,
-        " DNS {} ms ({} IPv4, {} IPv6{})",
-        t.elapsed().as_millis(),
-        addrs.iter().filter(|a| a.is_ipv4()).count(),
-        addrs.iter().filter(|a| a.is_ipv6()).count(),
-        if addrs.first().map_or(false, |a| a.is_ipv6()) { ", IPv6 listed first" } else { "" }
+        report,
+        " DNS {} ms ({v4_count} IPv4, {v6_count} IPv6{v6_first_note})",
+        dns_start.elapsed().as_millis(),
     );
 
-    for (name, addr) in [("IPv4", v4), ("IPv6", v6)] {
-        let Some(addr) = addr else { continue };
-        let t = Instant::now();
+    let sample_v4 = resolved.iter().find(|a| a.is_ipv4()).copied();
+    let sample_v6 = resolved.iter().find(|a| a.is_ipv6()).copied();
+    for (family, target) in [("IPv4", sample_v4), ("IPv6", sample_v6)] {
+        let Some(addr) = target else {
+            continue;
+        };
+        let tcp_start = Instant::now();
         match TcpStream::connect_timeout(&addr, Duration::from_secs(5)) {
-            Ok(_) => { let _ = write!(out, "; {name} TCP connect {} ms", t.elapsed().as_millis()); }
-            Err(e) => { let _ = write!(out, "; {name} TCP connect FAILED after {} ms ({e})", t.elapsed().as_millis()); }
+            Ok(_) => {
+                let _ = write!(
+                    report,
+                    "; {family} TCP connect {} ms",
+                    tcp_start.elapsed().as_millis()
+                );
+            }
+            Err(err) => {
+                let _ = write!(
+                    report,
+                    "; {family} TCP connect FAILED after {} ms ({err})",
+                    tcp_start.elapsed().as_millis()
+                );
+            }
         }
     }
 
-    let config = Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_global(Some(Duration::from_secs(30)))
-        .timeout_resolve(Some(Duration::from_secs(15)))
-        .timeout_connect(Some(CONNECT_TIMEOUT))
-        .max_idle_connections_per_host(MAX_IDLE_CONNECTIONS_PER_HOST)
-        .max_idle_connections(MAX_IDLE_CONNECTIONS)
-        .user_agent(concat!("rostudio/", env!("CARGO_PKG_VERSION")))
-        .build();
-    let t = Instant::now();
-    match agent(config).get(url).call() {
-        Ok(mut r) => {
-            let headers_ms = t.elapsed().as_millis();
-            let status = r.status().as_u16();
-            let bytes = r.body_mut().read_to_vec().map(|v| v.len()).unwrap_or(0);
-            let _ = write!(out, "; HTTPS GET {status}: headers in {headers_ms} ms, {bytes} bytes in {} ms", t.elapsed().as_millis());
-            Ok(out)
+    let req_start = Instant::now();
+    match agent(default_config()).get(url).call() {
+        Ok(mut response) => {
+            let headers_ms = req_start.elapsed().as_millis();
+            let status = response.status().as_u16();
+            let byte_len = response
+                .body_mut()
+                .read_to_vec()
+                .map(|body| body.len())
+                .unwrap_or(0);
+            let _ = write!(
+                report,
+                "; HTTPS GET {status}: headers in {headers_ms} ms, {byte_len} bytes in {} ms",
+                req_start.elapsed().as_millis()
+            );
+            Ok(report)
         }
-        Err(e) => Err(format!("{out}; HTTPS GET FAILED after {} ms: {e}", t.elapsed().as_millis())),
+        Err(err) => Err(format!(
+            "{report}; HTTPS GET FAILED after {} ms: {err}",
+            req_start.elapsed().as_millis()
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+    fn v4(octet: u8, port: u16) -> SocketAddr {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, octet)), port)
+    }
+
+    fn v6(last: u16, port: u16) -> SocketAddr {
+        SocketAddr::new(
+            IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, last)),
+            port,
+        )
+    }
 
     #[test]
-    fn v4_before_v6() {
-        // A name every resolver answers with both families, in its own
-        // order; localhost's are "::1" and "127.0.0.1".
-        let r = V4First::default();
+    fn ipv4_addresses_ordered_before_ipv6() {
+        let input = vec![v6(1, 443), v4(10, 443), v6(2, 443), v4(20, 443), v6(3, 443)];
+        let ordered = partition_ipv4_first(input);
+        assert_eq!(
+            ordered,
+            vec![v4(10, 443), v4(20, 443), v6(1, 443), v6(2, 443), v6(3, 443)]
+        );
+    }
+
+    #[test]
+    fn ipv6_only_address_lists_are_preserved() {
+        let input = vec![v6(1, 443), v6(2, 443), v6(3, 443)];
+        let ordered = partition_ipv4_first(input.clone());
+        assert_eq!(ordered, input);
+    }
+
+    #[test]
+    fn resolver_orders_localhost_v4_before_v6() {
+        let resolver = Ipv4FirstResolver;
         let config = Agent::config_builder().build();
         let uri: ureq::http::Uri = "http://localhost:80".parse().unwrap();
-        let addrs = r.resolve(&uri, &config, NextTimeout::default()).unwrap();
-        let first_v6 = addrs.iter().position(|a| a.is_ipv6());
-        let last_v4 = addrs.iter().rposition(|a| a.is_ipv4());
-        if let (Some(v6), Some(v4)) = (first_v6, last_v4) {
-            assert!(v4 < v6, "{addrs:?}");
+        let addrs = resolver
+            .resolve(&uri, &config, NextTimeout::default())
+            .unwrap();
+        assert!(!addrs.is_empty());
+
+        let last_v4 = addrs.iter().rposition(SocketAddr::is_ipv4);
+        let first_v6 = addrs.iter().position(SocketAddr::is_ipv6);
+        if let (Some(v4_idx), Some(v6_idx)) = (last_v4, first_v6) {
+            assert!(v4_idx < v6_idx, "expected IPv4 before IPv6: {addrs:?}");
         }
     }
 
     #[test]
-    fn transient_status_classification() {
+    fn resolver_preserves_ipv6_literal() {
+        let resolver = Ipv4FirstResolver;
+        let config = Agent::config_builder().build();
+        let uri: ureq::http::Uri = "http://[::1]:8080/health".parse().unwrap();
+        let addrs = resolver
+            .resolve(&uri, &config, NextTimeout::default())
+            .unwrap();
+        assert_eq!(addrs.len(), 1);
+        assert_eq!(
+            addrs[0],
+            SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 8080)
+        );
+    }
+
+    #[test]
+    fn agent_construction_succeeds() {
+        let _default_agent = agent(default_config());
+        let _custom_agent = agent(
+            Agent::config_builder()
+                .timeout_connect(Some(CONNECT_TIMEOUT))
+                .build(),
+        );
+    }
+
+    #[test]
+    fn idempotent_method_and_transient_status_classification() {
+        for method in ["GET", "get", "HEAD", "Options", "TRACE"] {
+            assert!(
+                is_idempotent_method(method),
+                "expected {method} to be idempotent"
+            );
+        }
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            assert!(
+                !is_idempotent_method(method),
+                "expected {method} not to be idempotent"
+            );
+        }
+
         for status in [408, 429, 500, 502, 503, 504, 599] {
-            assert!(is_transient_status(status), "expected {status} to be transient");
+            assert!(
+                is_transient_status(status),
+                "expected {status} to be transient"
+            );
         }
         for status in [200, 204, 301, 302, 400, 401, 403, 404, 405, 422] {
-            assert!(!is_transient_status(status), "expected {status} not to be transient");
+            assert!(
+                !is_transient_status(status),
+                "expected {status} not to be transient"
+            );
         }
     }
 
     #[test]
-    fn transient_error_classification() {
+    fn transient_and_stale_socket_error_classification() {
         let peer_disconnected = ureq::Error::Io(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "Peer disconnected",
@@ -388,10 +586,11 @@ mod tests {
         assert!(is_transient_ureq_error(&broken_pipe));
         assert!(is_transient_ureq_error(&ureq::Error::ConnectionFailed));
         assert!(is_transient_ureq_error(&ureq::Error::HostNotFound));
-        assert!(is_transient_ureq_error(&ureq::Error::Timeout(ureq::Timeout::Connect)));
+        assert!(is_transient_ureq_error(&ureq::Error::Timeout(
+            ureq::Timeout::Connect
+        )));
         assert!(is_transient_ureq_error(&ureq::Error::StatusCode(408)));
         assert!(is_transient_ureq_error(&ureq::Error::StatusCode(429)));
-        assert!(is_transient_ureq_error(&ureq::Error::StatusCode(502)));
         assert!(is_transient_ureq_error(&ureq::Error::StatusCode(503)));
 
         assert!(!is_transient_ureq_error(&ureq::Error::StatusCode(401)));
@@ -403,16 +602,18 @@ mod tests {
         assert!(is_stale_socket_disconnect(&peer_disconnected));
         assert!(is_stale_socket_disconnect(&conn_reset));
         assert!(is_stale_socket_disconnect(&broken_pipe));
-        assert!(!is_stale_socket_disconnect(&ureq::Error::Timeout(ureq::Timeout::Global)));
+        assert!(!is_stale_socket_disconnect(&ureq::Error::Timeout(
+            ureq::Timeout::Global
+        )));
         assert!(!is_stale_socket_disconnect(&ureq::Error::StatusCode(503)));
         assert!(!is_stale_socket_disconnect(&ureq::Error::HostNotFound));
     }
 
     #[test]
     fn retry_idempotent_backs_off_and_recovers() {
-        let mut sleeps = Vec::new();
+        let mut recorded_sleeps = Vec::new();
         let mut attempts = 0usize;
-        let result = retry_idempotent_with_sleep(
+        let outcome = retry_idempotent_with_sleep(
             MAX_ATTEMPTS,
             None,
             |attempt| {
@@ -427,24 +628,24 @@ mod tests {
                 }
             },
             |(status, _)| Some(*status),
-            |d| sleeps.push(d),
+            |delay| recorded_sleeps.push(delay),
         )
         .unwrap();
 
-        assert_eq!(result, (200, "ok"));
+        assert_eq!(outcome, (200, "ok"));
         assert_eq!(attempts, 3);
         assert_eq!(
-            sleeps,
+            recorded_sleeps,
             vec![Duration::from_millis(350), Duration::from_millis(900)]
         );
     }
 
     #[test]
-    fn retry_idempotent_does_not_retry_auth_or_not_found() {
+    fn retry_idempotent_skips_auth_and_not_found() {
         for status in [401u16, 403, 404] {
-            let mut sleeps = Vec::new();
+            let mut recorded_sleeps = Vec::new();
             let mut attempts = 0usize;
-            let result = retry_idempotent_with_sleep(
+            let outcome = retry_idempotent_with_sleep(
                 MAX_ATTEMPTS,
                 None,
                 |_| {
@@ -452,18 +653,18 @@ mod tests {
                     Ok((status, "denied"))
                 },
                 |(s, _)| Some(*s),
-                |d| sleeps.push(d),
+                |delay| recorded_sleeps.push(delay),
             )
             .unwrap();
-            assert_eq!(result, (status, "denied"));
+            assert_eq!(outcome, (status, "denied"));
             assert_eq!(attempts, 1);
-            assert!(sleeps.is_empty());
+            assert!(recorded_sleeps.is_empty());
         }
     }
 
     #[test]
-    fn retry_stale_socket_retries_disconnect_only_not_timeout() {
-        let mut sleeps = Vec::new();
+    fn retry_stale_socket_only_retries_disconnects() {
+        let mut recorded_sleeps = Vec::new();
         let mut attempts = 0usize;
         let recovered = retry_stale_socket_with_sleep(
             2,
@@ -479,12 +680,12 @@ mod tests {
                     Ok("sent")
                 }
             },
-            |d| sleeps.push(d),
+            |delay| recorded_sleeps.push(delay),
         )
         .unwrap();
         assert_eq!(recovered, "sent");
         assert_eq!(attempts, 2);
-        assert_eq!(sleeps, vec![Duration::from_millis(350)]);
+        assert_eq!(recorded_sleeps, vec![Duration::from_millis(350)]);
 
         let mut timeout_sleeps = Vec::new();
         let mut timeout_attempts = 0usize;
@@ -495,7 +696,7 @@ mod tests {
                 timeout_attempts += 1;
                 Err(ureq::Error::Timeout(ureq::Timeout::RecvResponse))
             },
-            |d| timeout_sleeps.push(d),
+            |delay| timeout_sleeps.push(delay),
         );
         assert!(err.is_err());
         assert_eq!(timeout_attempts, 1);
@@ -504,10 +705,13 @@ mod tests {
 
     #[test]
     #[ignore = "needs the network"]
-    fn probe_line() {
-        let line = probe("https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64");
-        eprintln!("{line:?}");
-        let line = line.unwrap();
-        assert!(line.contains("DNS") && line.contains("HTTPS GET 200"), "{line}");
+    fn probe_live_endpoint() {
+        let report =
+            probe("https://clientsettingscdn.roblox.com/v2/client-version/WindowsStudio64")
+                .unwrap();
+        assert!(
+            report.contains("DNS") && report.contains("HTTPS GET 200"),
+            "{report}"
+        );
     }
 }

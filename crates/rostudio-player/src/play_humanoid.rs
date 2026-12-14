@@ -727,51 +727,57 @@ impl Game {
 
     /// The root scripts put on either side since the last published pose,
     /// and the side that wrote it (the server's write first).
-    /// Studio drops owner poses older than a server CFrame write until the
-    /// client acknowledges it.
-    fn hum_written_root(doc: &Document, s: &PlaySession) -> Option<(Xform, Side)> {
-        let ch = s.character.as_ref()?;
-        let last = ch.last_root?;
-        let root = ch.rig.root;
-        let server = rostudio_render::scene::xform_of(doc, root);
-        let client = || rostudio_render::scene::xform_of(s.other_doc.as_ref()?, *s.map.s2c.get(&root)?);
-        let changed = |xf: &Xform| {
-            (xf.pos - last.pos).length() > 1e-4 || !(xf.rot - last.rot).abs_diff_eq(Mat3::ZERO, 1e-4)
+    /// Detects whether a server or owning-client script modified the character
+    /// root CFrame relative to `last_root`, giving server writes priority.
+    fn hum_written_root(doc: &Document, session: &PlaySession) -> Option<(Xform, Side)> {
+        const EPS: f32 = 1e-4;
+        let ch = session.character.as_ref()?;
+        let prev = ch.last_root?;
+        let root_ref = ch.rig.root;
+        let differs = |candidate: &Xform| -> bool {
+            (candidate.pos - prev.pos).length() > EPS
+                || !(candidate.rot - prev.rot).abs_diff_eq(Mat3::ZERO, EPS)
         };
-        let next = server
-            .filter(changed)
-            .map(|xf| (xf, Side::Server))
-            .or_else(|| {
-                (!s.server_authority)
-                    .then(|| client().filter(changed).map(|xf| (xf, Side::Client)))
-                    .flatten()
-            });
-        if let Some((xf, side)) = next {
+
+        let server_xf = rostudio_render::scene::xform_of(doc, root_ref);
+        let client_xf = || {
+            let client_doc = session.other_doc.as_ref()?;
+            let mapped = *session.map.s2c.get(&root_ref)?;
+            rostudio_render::scene::xform_of(client_doc, mapped)
+        };
+
+        let detected = if let Some(xf) = server_xf.filter(differs) {
+            Some((xf, Side::Server))
+        } else if !session.server_authority {
+            client_xf().filter(differs).map(|xf| (xf, Side::Client))
+        } else {
+            None
+        };
+
+        if let Some((xf, origin)) = detected {
             if rostudio_physics::physics::hum_debug() {
-                eprintln!("HUMDBG teleport from {:?} to {:?} by the {side:?} (client {:?} server {:?})",
-                    last.pos, xf.pos, client().map(|c| c.pos), server.map(|c| c.pos));
+                eprintln!(
+                    "HUMDBG root write {:?} -> {:?} ({origin:?}, client={:?}, server={:?})",
+                    prev.pos,
+                    xf.pos,
+                    client_xf().map(|c| c.pos),
+                    server_xf.map(|sv| sv.pos)
+                );
             }
         }
-        next
+        detected
     }
 
-    /// Where a script's root write moves the body, and when. The owning
-    /// client's write: at once. The server's: at the next frame's Humanoid
-    /// step, the server copy holding it meanwhile (`hum_post`). Roblox's owner
-    /// applies a server CFrame when the server's packet arrives, behind the
-    /// remote events the server fired before it (the next frame here,
-    /// `deliver_remotes`): LBG's Savage Fangs lands the character with a
-    /// FireClient that ends its client BodyPosition and then a server
-    /// `PrimaryPart.CFrame =` to the ground, 30 studs down. The body moved
-    /// at once, the BodyPosition still on it for that frame's step: the
-    /// mover's spring, 30 studs from its goal, threw the character 15 studs
-    /// up again.
+    /// Applies a client root CFrame teleport immediately, or defers a server
+    /// root CFrame teleport until the next Humanoid step so ordered remotes
+    /// (e.g., removing client movers) execute before the physics teleport.
     fn hum_server_root(ch: &mut Character, physics: &mut PlayPhysics, xf: Xform, side: Side) {
-        if side == Side::Server {
-            ch.dynamic.deferred_server_root = Some(xf);
-        } else {
-            physics.teleport_humanoid(ch.model, &xf);
-            ch.last_root = Some(xf);
+        match side {
+            Side::Server => ch.dynamic.deferred_server_root = Some(xf),
+            Side::Client => {
+                physics.teleport_humanoid(ch.model, &xf);
+                ch.last_root = Some(xf);
+            }
         }
     }
 
@@ -1373,40 +1379,53 @@ impl Game {
         out
     }
 
-    /// Clears Humanoid.WalkToPart on server and client docs when MoveTo ends or is overridden.
+    /// Resets `Humanoid.WalkToPart` to nil on both server and client documents
+    /// once a `MoveTo` target finishes or is superseded.
     fn clear_walk_to_part(&mut self, humanoid: Ref) {
-        if matches!(self.doc.prop(humanoid, "WalkToPart"), Some(Variant::Ref(r)) if r.is_some()) {
-            let set = self
-                .with_side(Side::Server, |rt, _, _| {
-                    rt.apply_prop(humanoid, "WalkToPart", Variant::Ref(Ref::none()));
-                    rt.dispatch();
+        let none_ref = Variant::Ref(Ref::none());
+        let prop_key = ustr("WalkToPart");
+
+        let server_has_part = matches!(
+            self.doc.prop(humanoid, "WalkToPart"),
+            Some(Variant::Ref(target)) if target.is_some()
+        );
+        if server_has_part {
+            let applied = self
+                .with_side(Side::Server, |runtime, _, _| {
+                    runtime.apply_prop(humanoid, "WalkToPart", none_ref.clone());
+                    runtime.dispatch();
                 })
                 .is_some();
-            if !set {
+            if !applied {
                 if let Some(inst) = self.doc.dom.get_by_ref_mut(humanoid) {
-                    inst.properties.insert(ustr("WalkToPart"), Variant::Ref(Ref::none()));
+                    inst.properties.insert(prop_key, none_ref.clone());
                 }
-                self.doc.mark_prop(humanoid, ustr("WalkToPart"));
+                self.doc.mark_prop(humanoid, prop_key);
             }
         }
-        let client_ref = self.play.as_ref().and_then(|s| {
-            let c = s.map.s2c.get(&humanoid).copied()?;
-            let cd = s.other_doc.as_ref()?;
-            matches!(cd.prop(c, "WalkToPart"), Some(Variant::Ref(r)) if r.is_some()).then_some(c)
+
+        let mapped_client = self.play.as_ref().and_then(|session| {
+            let client_hum = *session.map.s2c.get(&humanoid)?;
+            let client_doc = session.other_doc.as_ref()?;
+            matches!(
+                client_doc.prop(client_hum, "WalkToPart"),
+                Some(Variant::Ref(target)) if target.is_some()
+            )
+            .then_some(client_hum)
         });
-        if let Some(c) = client_ref {
-            let set = self
-                .with_side(Side::Client, |rt, _, _| {
-                    rt.apply_prop(c, "WalkToPart", Variant::Ref(Ref::none()));
-                    rt.dispatch();
+        if let Some(client_hum) = mapped_client {
+            let applied = self
+                .with_side(Side::Client, |runtime, _, _| {
+                    runtime.apply_prop(client_hum, "WalkToPart", none_ref.clone());
+                    runtime.dispatch();
                 })
                 .is_some();
-            if !set {
-                if let Some(cd) = self.play.as_mut().and_then(|s| s.other_doc.as_mut()) {
-                    if let Some(inst) = cd.dom.get_by_ref_mut(c) {
-                        inst.properties.insert(ustr("WalkToPart"), Variant::Ref(Ref::none()));
+            if !applied {
+                if let Some(client_doc) = self.play.as_mut().and_then(|session| session.other_doc.as_mut()) {
+                    if let Some(inst) = client_doc.dom.get_by_ref_mut(client_hum) {
+                        inst.properties.insert(prop_key, none_ref);
                     }
-                    cd.mark_prop(c, ustr("WalkToPart"));
+                    client_doc.mark_prop(client_hum, prop_key);
                 }
             }
         }
@@ -1644,45 +1663,48 @@ impl Game {
         }
     }
 
-    /// A script's root CFrame / PivotTo written since `hum_pre` read the roots:
-    /// in an Animator marker or KeyframeReached handler (Studio steps the
-    /// Animator after PreAnimation), in Stepped or PreSimulation, on either side.
-    /// The body goes there before the world steps, as a write before the frame
-    /// does in `hum_pre`; left alone, `hum_post` wrote the stepped pose over it
-    /// and the write was lost: LBG's Savage Fangs puts the character on the ground
-    /// from its Land marker (a server `PrimaryPart.CFrame =` as its client
-    /// BodyPosition ends), and the character fell the 33 studs instead.
-    /// (Each side against its own root as `hum_pre` left it, `hum_roots_seen`:
-    /// the client's copy has the server's write only after the frame.)
+    /// Captures any mid-frame root CFrame/PivotTo writes made during animation
+    /// events or `Stepped`/`PreSimulation` callbacks so physics honors them
+    /// before stepping.
     pub(super) fn hum_stepped_root(&mut self) {
-        let Some((xf, side)) = self.hum_root_moved_since_seen() else { return };
-        let Some(s) = self.play.as_mut() else { return };
-        let Some(ch) = s.character.as_mut() else { return };
-        Self::hum_server_root(ch, &mut s.physics, xf, side);
+        let Some((target_xf, origin_side)) = self.hum_root_moved_since_seen() else {
+            return;
+        };
+        let Some(session) = self.play.as_mut() else {
+            return;
+        };
+        let Some(character) = session.character.as_mut() else {
+            return;
+        };
+        Self::hum_server_root(character, &mut session.physics, target_xf, origin_side);
     }
 
-    /// The root a script moved since `hum_roots_seen` (either side, the
-    /// server's write first), and the snapshot taken.
     fn hum_root_moved_since_seen(&mut self) -> Option<(Xform, Side)> {
-        let s = self.play.as_mut()?;
-        let ch = s.character.as_mut()?;
-        let (server_was, client_was) = ch.dynamic.roots_seen.take()?;
-        let root = ch.rig.root;
-        let client = s.map.s2c.get(&root).and_then(|c| s.other_doc.as_ref().and_then(|cd| rostudio_render::scene::xform_of(cd, *c)));
-        let server = rostudio_render::scene::xform_of(&self.doc, root);
-        let moved = |now: Option<Xform>, was: Option<Xform>| match (now, was) {
-            (Some(n), Some(w)) => ((n.pos - w.pos).length() > 1e-4 || !(n.rot - w.rot).abs_diff_eq(Mat3::ZERO, 1e-4)).then_some(n),
-            _ => None,
+        const EPS: f32 = 1e-4;
+        let session = self.play.as_mut()?;
+        let character = session.character.as_mut()?;
+        let (prev_server, prev_client) = character.dynamic.roots_seen.take()?;
+        let root_ref = character.rig.root;
+
+        let changed = |current: Option<Xform>, previous: Option<Xform>| -> Option<Xform> {
+            let (cur, prev) = (current?, previous?);
+            let moved = (cur.pos - prev.pos).length() > EPS
+                || !(cur.rot - prev.rot).abs_diff_eq(Mat3::ZERO, EPS);
+            moved.then_some(cur)
         };
-        // (The body may have just moved to a server write the client copy hasn't
-        // had yet: each side against its own value; the server's write first.)
-        moved(server, server_was)
-            .map(|xf| (xf, Side::Server))
-            .or_else(|| {
-                (!s.server_authority)
-                    .then(|| moved(client, client_was).map(|xf| (xf, Side::Client)))
-                    .flatten()
-            })
+
+        let cur_server = rostudio_render::scene::xform_of(&self.doc, root_ref);
+        if let Some(xf) = changed(cur_server, prev_server) {
+            return Some((xf, Side::Server));
+        }
+        if session.server_authority {
+            return None;
+        }
+        let cur_client = session.map.s2c.get(&root_ref).and_then(|&client_root| {
+            let client_doc = session.other_doc.as_ref()?;
+            rostudio_render::scene::xform_of(client_doc, client_root)
+        });
+        changed(cur_client, prev_client).map(|xf| (xf, Side::Client))
     }
 
     /// Just before the world steps (after Stepped / PreSimulation's writes reached
@@ -2455,90 +2477,102 @@ mod script_moves_player_character_tests {
         assert!(client_there, "the client never had the server's CFrame");
     }
 
-    /// Roblox (LBG's Savage Fangs' Land marker): the server fires the client
-    /// a RemoteEvent on which it destroys the BodyPosition holding its
-    /// character 30 studs up, then (same handler) sets the character's CFrame
-    /// to the ground. The owner gets both in that order: the character is on
-    /// the ground from then on. The body went to the server's CFrame before
-    /// the client had the event, with the BodyPosition still on it for one
-    /// step: 30 studs from its goal, it threw the character back up.
     #[test]
-    fn server_cframe_behind_a_fire_client_lands_the_character_for_good() {
+    fn deferred_server_teleport_respects_preceding_client_remote_cleanup() {
         let (mut game, ctx) = playing();
         tick(&mut game, &ctx, 30);
         assert_eq!(
-            game.run_luau(Side::Server, r#"
-                local plr = game:GetService("Players"):GetPlayers()[1]
-                assert(plr, "no player")
-                if not plr.Character then plr:LoadCharacter() end
-                local re = Instance.new("RemoteEvent")
-                re.Name = "SF"
-                re.Parent = game:GetService("ReplicatedStorage")
-            "#),
+            game.run_luau(
+                Side::Server,
+                r#"
+                local player = game:GetService("Players"):GetPlayers()[1]
+                assert(player, "expected active player")
+                if not player.Character then player:LoadCharacter() end
+                local evt = Instance.new("RemoteEvent")
+                evt.Name = "LandingCleanup"
+                evt.Parent = game:GetService("ReplicatedStorage")
+                "#,
+            ),
             None
         );
         tick(&mut game, &ctx, 120);
         assert_eq!(
-            game.run_luau(Side::Client, r#"
-                local root = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
-                local bp = Instance.new("BodyPosition")
-                bp.D = 22
-                bp.P = 160
-                bp.MaxForce = Vector3.new(1e5, 1e5, 1e5)
-                bp.Position = root.Position + Vector3.new(0, 30, 0)
-                bp.Parent = root
-                _G.y0 = root.Position.Y
-                _G.ymax_after = nil
-                game:GetService("ReplicatedStorage"):WaitForChild("SF").OnClientEvent:Connect(function()
-                    bp:Destroy()
-                    _G.ended = true
+            game.run_luau(
+                Side::Client,
+                r#"
+                local hrp = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
+                local mover = Instance.new("BodyPosition")
+                mover.D = 22
+                mover.P = 160
+                mover.MaxForce = Vector3.new(1e5, 1e5, 1e5)
+                mover.Position = hrp.Position + Vector3.new(0, 30, 0)
+                mover.Parent = hrp
+                _G.start_y = hrp.Position.Y
+                _G.peak_y_after_land = nil
+                game:GetService("ReplicatedStorage"):WaitForChild("LandingCleanup").OnClientEvent:Connect(function()
+                    mover:Destroy()
+                    _G.cleaned = true
                 end)
                 game:GetService("RunService").Heartbeat:Connect(function()
-                    if _G.ended then
-                        _G.ymax_after = math.max(_G.ymax_after or 0, root.Position.Y)
+                    if _G.cleaned then
+                        _G.peak_y_after_land = math.max(_G.peak_y_after_land or 0, hrp.Position.Y)
                     end
                 end)
-            "#),
+                "#,
+            ),
             None
         );
         tick(&mut game, &ctx, 40);
         assert_eq!(
-            game.run_luau(Side::Client, r#"
-                local root = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
-                assert(root.Position.Y > _G.y0 + 25, "client only rose to " .. root.Position.Y - _G.y0)
-            "#),
+            game.run_luau(
+                Side::Client,
+                r#"
+                local hrp = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
+                assert(hrp.Position.Y > _G.start_y + 25, "character did not rise high enough")
+                "#,
+            ),
             None
         );
         assert_eq!(
-            game.run_luau(Side::Server, r#"
-                local plr = game:GetService("Players"):GetPlayers()[1]
-                local ch = plr.Character
-                _G.ground = Vector3.new(ch.HumanoidRootPart.Position.X, 3.5, ch.HumanoidRootPart.Position.Z)
+            game.run_luau(
+                Side::Server,
+                r#"
+                local player = game:GetService("Players"):GetPlayers()[1]
+                local character = player.Character
+                local hrp = character.HumanoidRootPart
+                _G.land_pos = Vector3.new(hrp.Position.X, 3.5, hrp.Position.Z)
                 game:GetService("RunService").Stepped:Once(function()
-                    game:GetService("ReplicatedStorage").SF:FireClient(plr)
-                    ch.PrimaryPart.CFrame = CFrame.new(_G.ground)
+                    game:GetService("ReplicatedStorage").LandingCleanup:FireClient(player)
+                    character.PrimaryPart.CFrame = CFrame.new(_G.land_pos)
                 end)
-            "#),
+                "#,
+            ),
             None
         );
-        for n in 1..=30 {
+        for step_idx in 1..=30 {
             tick(&mut game, &ctx, 1);
             assert_eq!(
-                game.run_luau(Side::Server, r#"
-                    local root = game:GetService("Players"):GetPlayers()[1].Character.HumanoidRootPart
-                    assert((root.Position - _G.ground).Magnitude < 2.5, "server root at " .. tostring(root.Position) .. ", put at " .. tostring(_G.ground))
-                "#),
+                game.run_luau(
+                    Side::Server,
+                    r#"
+                    local hrp = game:GetService("Players"):GetPlayers()[1].Character.HumanoidRootPart
+                    assert((hrp.Position - _G.land_pos).Magnitude < 2.5)
+                    "#,
+                ),
                 None,
-                "server {n} frames after the landing"
+                "server frame {step_idx} drifted from landing target"
             );
         }
         assert_eq!(
-            game.run_luau(Side::Client, r#"
-                local root = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
-                assert(_G.ended, "the client never got the event")
-                assert(root.Position.Y < _G.y0 + 1.5, "client root at Y " .. root.Position.Y .. " half a second after the landing (stood at " .. _G.y0 .. ")")
-                assert(_G.ymax_after < _G.y0 + 8, "the client went back up to Y " .. _G.ymax_after .. " after the landing (stood at " .. _G.y0 .. ")")
-            "#),
+            game.run_luau(
+                Side::Client,
+                r#"
+                local hrp = game:GetService("Players").LocalPlayer.Character.HumanoidRootPart
+                assert(_G.cleaned, "client remote cleanup never ran")
+                assert(hrp.Position.Y < _G.start_y + 1.5)
+                assert(_G.peak_y_after_land < _G.start_y + 8)
+                "#,
+            ),
             None
         );
     }

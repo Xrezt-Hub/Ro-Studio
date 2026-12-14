@@ -34,63 +34,65 @@ static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 pub(crate) fn push_warning(msg: String) {
     eprintln!("[plugin_host::settings] warning: {msg}");
-    let mut w = WARNINGS.lock().unwrap_or_else(|e| e.into_inner());
-    if !w.contains(&msg) {
-        w.push(msg);
+    let mut list = WARNINGS.lock().unwrap_or_else(|e| e.into_inner());
+    if !list.iter().any(|existing| existing == &msg) {
+        list.push(msg);
     }
 }
 
-/// Drains any settings / persistence recovery warnings for the Output panel.
+/// Returns and clears accumulated settings persistence warnings for Output.
 pub fn take_warnings() -> Vec<String> {
-    let mut w = WARNINGS.lock().unwrap_or_else(|e| e.into_inner());
-    std::mem::take(&mut *w)
+    let mut list = WARNINGS.lock().unwrap_or_else(|e| e.into_inner());
+    std::mem::take(&mut *list)
 }
 
-/// Atomically writes `bytes` to `path` via a sibling temp file + `sync_all` + rename,
-/// so a sudden shutdown mid-write never leaves a truncated or corrupt JSON file.
+/// Persists `bytes` atomically to `path` by writing and fsyncing a uniquely
+/// named sibling temp file before renaming it into place.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let dir = path
+    let parent = path
         .parent()
         .ok_or_else(|| format!("{}: missing parent directory", path.display()))?;
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let base = path
+    std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+
+    let stem = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("settings.json");
-    let pid = std::process::id();
-    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp = dir.join(format!(".{base}.tmp.{pid}.{seq}"));
-    let write_res = (|| -> std::io::Result<()> {
-        let mut f = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        Ok(())
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(format!("{}: {e}", tmp.display()));
+    let nonce = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let staging = parent.join(format!(".{stem}.staging.{}.{}", std::process::id(), nonce));
+
+    let staged_ok = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        });
+    if let Err(err) = staged_ok {
+        let _ = std::fs::remove_file(&staging);
+        return Err(format!("{}: {err}", staging.display()));
     }
-    if let Err(e) = std::fs::rename(&tmp, path) {
+
+    if let Err(err) = std::fs::rename(&staging, path) {
         #[cfg(windows)]
         {
             let _ = std::fs::remove_file(path);
-            if let Err(e2) = std::fs::rename(&tmp, path) {
-                let _ = std::fs::remove_file(&tmp);
-                return Err(format!("{}: {e2}", path.display()));
+            if let Err(retry_err) = std::fs::rename(&staging, path) {
+                let _ = std::fs::remove_file(&staging);
+                return Err(format!("{}: {retry_err}", path.display()));
             }
         }
         #[cfg(not(windows))]
         {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{}: {e}", path.display()));
+            let _ = std::fs::remove_file(&staging);
+            return Err(format!("{}: {err}", path.display()));
         }
     }
+
     #[cfg(unix)]
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
+    if let Ok(dir_handle) = std::fs::File::open(parent) {
+        let _ = dir_handle.sync_all();
     }
     Ok(())
 }
@@ -112,36 +114,36 @@ pub fn file(key: &str) -> PathBuf {
 
 fn read_all(key: &str) -> Map<String, Json> {
     let path = file(key);
-    let bytes = match std::fs::read(&path) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Map::new(),
-        Err(e) => {
+    let raw = match std::fs::read(&path) {
+        Ok(data) => data,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Map::new(),
+        Err(err) => {
             push_warning(format!(
-                "Could not read plugin settings {}: {e}; using empty settings",
+                "Could not read plugin settings {}: {err}; using empty settings",
                 path.display()
             ));
             return Map::new();
         }
     };
-    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+    if raw.iter().all(u8::is_ascii_whitespace) {
         push_warning(format!(
-            "Plugin settings file {} was empty/truncated; recovering with empty settings",
+            "Plugin settings file {} was empty or truncated; recovering with defaults",
             path.display()
         ));
         return Map::new();
     }
-    match serde_json::from_slice::<Json>(&bytes) {
-        Ok(Json::Object(m)) => m,
+    match serde_json::from_slice::<Json>(&raw) {
+        Ok(Json::Object(map)) => map,
         Ok(_) => {
             push_warning(format!(
-                "Plugin settings file {} did not contain a JSON object; recovering with empty settings",
+                "Plugin settings file {} did not contain a JSON object; recovering with defaults",
                 path.display()
             ));
             Map::new()
         }
-        Err(e) => {
+        Err(err) => {
             push_warning(format!(
-                "Plugin settings file {} is corrupt ({e}); recovering with empty settings",
+                "Plugin settings file {} is malformed ({err}); recovering with defaults",
                 path.display()
             ));
             Map::new()

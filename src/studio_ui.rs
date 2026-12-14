@@ -49,14 +49,16 @@ impl RibbonTab {
         }
     }
 
+    /// Tabler icon identifier representing this ribbon section.
     pub fn icon(self) -> &'static str {
+        use RibbonTab::*;
         match self {
-            RibbonTab::Home => "home",
-            RibbonTab::Model => "cube",
-            RibbonTab::Avatar => "user",
-            RibbonTab::Ui => "app-window",
-            RibbonTab::Script => "file-code",
-            RibbonTab::Plugins => "plug",
+            Home => "home",
+            Model => "cube",
+            Avatar => "user",
+            Ui => "app-window",
+            Script => "file-code",
+            Plugins => "plug",
         }
     }
 }
@@ -80,8 +82,10 @@ impl RunType {
             RunType::ServerClients => "Server & Clients",
         }
     }
-    /// All run types (including Server & Clients multi-client playtest) are available.
+    /// Reports whether this run mode can be launched (all modes, including multi-client, are supported).
+    #[inline]
     pub fn available(self) -> bool {
+        let _ = self;
         true
     }
 }
@@ -107,13 +111,13 @@ pub struct UiState {
     /// Screen rects occupied by the floating collapsed viewport toolbar this frame.
     pub collapsed_toolbar_rects: Vec<egui::Rect>,
     pub run_type: RunType,
-    /// Number of simulated clients to launch in `RunType::ServerClients` (1..=4).
+    /// Local simulated client count for `RunType::ServerClients` sessions (`1..=4`).
     pub server_client_count: u8,
-    /// Show the multi-client split / viewport selector bar over the 3D viewport while playing.
+    /// Displays the multi-client viewport switcher overlay during playtests when enabled.
     pub multi_client_split_view: bool,
-    /// When `multi_client_split_view` is open, arrange client tiles in a 2-column grid instead of a single row.
+    /// Arranges multi-client tiles in a 2-column grid rather than a single horizontal strip.
     pub multi_client_grid_layout: bool,
-    /// Screen rect occupied by the floating multi-client viewport selector bar this frame.
+    /// Last-frame bounding rectangle of the floating multi-client switcher overlay.
     pub multi_client_bar_rect: Option<egui::Rect>,
     /// Dock panels to open / close at the end of the frame (None = toggle).
     pub panel_requests: Vec<(Tab, Option<bool>)>,
@@ -142,9 +146,8 @@ pub struct UiState {
     pub zoom: f32,
     pub show_gui: bool,
     pub show_view_selector: bool,
-    /// View > Play Fills the Screen: a played game alone over the window
-    /// (RoStudioApp::play_fills_screen); on by default on a phone or
-    /// tablet, ROSTUDIO_PLAY_FULL=1 / 0 sets it.
+    /// When true, playtest fills the entire window (`View > Play Fills the Screen`).
+    /// Defaults to true on Android and can be overridden via `ROSTUDIO_PLAY_FULL`.
     pub play_full: bool,
     pub grid_size: f32,
     pub about: bool,
@@ -191,11 +194,7 @@ impl Default for UiState {
             zoom: 1.0,
             show_gui: true,
             show_view_selector: rostudio_core::rostudio_settings::show_view_selector(),
-            play_full: match std::env::var("ROSTUDIO_PLAY_FULL").ok().as_deref() {
-                Some("0") => false,
-                Some(_) => true,
-                None => cfg!(target_os = "android"),
-            },
+            play_full: default_play_full(),
             grid_size: rostudio_core::mech::GRID_SPACING,
             about: false,
             graphics_settings: false,
@@ -232,6 +231,14 @@ impl UiState {
     }
 }
 
+
+/// Resolves the initial `play_full` preference from `ROSTUDIO_PLAY_FULL` or platform defaults.
+fn default_play_full() -> bool {
+    match std::env::var("ROSTUDIO_PLAY_FULL") {
+        Ok(val) => val != "0",
+        Err(_) => cfg!(target_os = "android"),
+    }
+}
 
 fn recent_file() -> PathBuf {
     let base = rostudio_core::paths::config();
@@ -363,9 +370,7 @@ pub const VIEW: &[M] = &[
     I("Zoom Out", "Ctrl+-", "zoom_out"),
     I("Full Screen", "F11", "full_screen"),
     I("Play Fills the Screen", "", "play_full"),
-    // Which adapter and driver draw the 3D view; on Android the Mesa
-    // driver switch (src/graphics_settings.rs). The quality settings are
-    // File > Studio Settings > rostudio > Performance.
+    // Adapter and display diagnostics (including Android Mesa driver options in `graphics_settings.rs`).
     I("GPU & Display Info...", "", "graphics_settings"),
     I("Performance Overlay", "", "perf_overlay"),
     I("Editor Virtual Joystick", "", "editor_joystick"),

@@ -1,29 +1,32 @@
-//! Native LiveScripting atomic source updates and edit-session signaling
-//! (Studio 0.746+).
+//! LiveScripting protocol helpers for atomic script edits and collaborator
+//! session notifications (Studio 0.746+).
 
 use crate::replicator::PropValue;
 use md5::{Digest, Md5};
 
-/// Payload for `LiveScriptingService.LiveEditingClientConfiguration`.
+/// Value for `LiveScriptingService.LiveEditingClientConfiguration`.
 pub fn client_configuration() -> PropValue {
     PropValue::String("{\"version\":\"1\"}".into())
 }
 
-/// Event arguments for `LiveScriptingService.BeginEdit`: announces that
-/// `user_id` has started an interactive edit session on `script_guid`.
+/// Encodes arguments for `LiveScriptingService.BeginEdit` to notify peers that
+/// `user_id` opened `script_guid` for live editing.
 pub fn begin_edit(user_id: i64, script_guid: &str) -> Vec<PropValue> {
-    vec![PropValue::Int(user_id), PropValue::String(script_guid.into())]
+    vec![
+        PropValue::Int(user_id),
+        PropValue::String(script_guid.to_owned()),
+    ]
 }
 
-/// Event arguments for `LiveScriptingService.EndEdit`: announces that `user_id`
-/// has ended their active script edit session.
+/// Encodes arguments for `LiveScriptingService.EndEdit` to signal that
+/// `user_id` closed their active live-editing session.
 pub fn end_edit(user_id: i64) -> Vec<PropValue> {
     vec![PropValue::Int(user_id)]
 }
 
-/// Event arguments for requesting collaborator edit status on `script_guid`.
+/// Encodes arguments for querying active collaborator status on `script_guid`.
 pub fn collaborator_status_request(script_guid: &str) -> Vec<PropValue> {
-    vec![PropValue::String(script_guid.into())]
+    vec![PropValue::String(script_guid.to_owned())]
 }
 
 /// Atom positions are zero: replacing the whole draft avoids splitting Unicode.
@@ -51,15 +54,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn edit_session_signaling_helpers_encode_expected_arguments() {
+    fn session_event_arg_builders() {
         assert_eq!(
-            begin_edit(42, "{script-guid}"),
-            vec![PropValue::Int(42), PropValue::String("{script-guid}".into())]
+            begin_edit(99, "{abc-123}"),
+            vec![PropValue::Int(99), PropValue::String("{abc-123}".into())]
         );
-        assert_eq!(end_edit(42), vec![PropValue::Int(42)]);
+        assert_eq!(end_edit(99), vec![PropValue::Int(99)]);
         assert_eq!(
-            collaborator_status_request("{script-guid}"),
-            vec![PropValue::String("{script-guid}".into())]
+            collaborator_status_request("{abc-123}"),
+            vec![PropValue::String("{abc-123}".into())]
         );
     }
 

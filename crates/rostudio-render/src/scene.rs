@@ -234,7 +234,6 @@ fn surface_details(
                         f32_of(doc.prop(*c, "OffsetStudsV")).unwrap_or(0.0),
                     ]
                 });
-                let z_index = i32_of(doc.prop(*c, "ZIndex")).unwrap_or(1);
                 decals.push(DecalDesc {
                     face: enum_u32(doc.prop(*c, "Face")).unwrap_or(5),
                     id,
@@ -242,24 +241,36 @@ fn surface_details(
                     transparency: f32_of(doc.prop(*c, "Transparency")).unwrap_or(0.0),
                     base_surface: false,
                     tiling,
-                    z_index,
+                    z_index: read_decal_z_index(doc, *c),
                 });
             }
             _ => {}
         }
     }
-    decals.sort_by_key(|d| (d.face, d.z_index));
+    order_decals(&mut decals);
     (texture, decals)
 }
 
-fn i32_of(v: Option<Variant>) -> Option<i32> {
-    match v? {
-        Variant::Int32(n) => Some(n),
-        Variant::Int64(n) => i32::try_from(n).ok(),
-        Variant::Float32(f) => Some(f as i32),
-        Variant::Float64(f) => Some(f as i32),
-        _ => None,
+/// Reads an integer `ZIndex` property with Roblox's default of `1`.
+fn read_decal_z_index(doc: &Document, r: Ref) -> i32 {
+    match doc.prop(r, "ZIndex") {
+        Some(Variant::Int32(n)) => n,
+        Some(Variant::Int64(n)) => i32::try_from(n).unwrap_or(1),
+        Some(Variant::Float32(f)) => f as i32,
+        Some(Variant::Float64(f)) => f as i32,
+        _ => 1,
     }
+}
+
+/// Stably orders face overlays: base MaterialVariant surfaces first, then by
+/// `(face, z_index)` preserving DOM child order on ties.
+fn order_decals(decals: &mut [DecalDesc]) {
+    decals.sort_by(|a, b| {
+        (!a.base_surface)
+            .cmp(&!b.base_surface)
+            .then_with(|| a.face.cmp(&b.face))
+            .then_with(|| a.z_index.cmp(&b.z_index))
+    });
 }
 
 /// Shirt / Pants templates (and the T-shirt graphic) on the part's character model.
@@ -290,8 +301,9 @@ fn character_clothing(
                     .or_else(|| content_string(doc.prop(*c, "PantsTemplateContent")))
             }
             Some("ShirtGraphic") => {
-                graphic = content_string(doc.prop(*c, "Graphic"))
-                    .or_else(|| content_string(doc.prop(*c, "GraphicContent")))
+                graphic = ["Graphic", "GraphicContent"]
+                    .into_iter()
+                    .find_map(|key| content_string(doc.prop(*c, key)));
             }
             _ => {}
         }
@@ -318,7 +330,7 @@ fn r15_look(doc: &Document, inst: &Instance) -> Option<rostudio_core::assets::R1
     let colour = |r: Ref| {
         doc.dom
             .get_by_ref(r)
-            .and_then(|i| body_colors_color(doc, i).0)
+            .and_then(|i| sibling_body_color(doc, i).0)
             .or_else(|| color_of(doc.prop(r, "Color")))
             .or_else(|| color_of(doc.prop(r, "BrickColor")))
     };
@@ -500,57 +512,75 @@ fn color_of(v: Option<Variant>) -> Option<[u8; 3]> {
     }
 }
 
-fn body_color_props(name: &str) -> Option<(&'static str, &'static str)> {
-    match name {
-        "Head" => Some(("HeadColor3", "HeadColor")),
-        "Torso" | "UpperTorso" | "LowerTorso" => Some(("TorsoColor3", "TorsoColor")),
-        "Left Arm" | "LeftUpperArm" | "LeftLowerArm" | "LeftHand" => {
-            Some(("LeftArmColor3", "LeftArmColor"))
+#[derive(Clone, Copy)]
+enum LimbGroup {
+    Head,
+    Torso,
+    LeftArm,
+    RightArm,
+    LeftLeg,
+    RightLeg,
+}
+
+impl LimbGroup {
+    fn from_part_name(name: &str) -> Option<Self> {
+        match name {
+            "Head" => Some(Self::Head),
+            "Torso" | "UpperTorso" | "LowerTorso" => Some(Self::Torso),
+            "Left Arm" | "LeftUpperArm" | "LeftLowerArm" | "LeftHand" => Some(Self::LeftArm),
+            "Right Arm" | "RightUpperArm" | "RightLowerArm" | "RightHand" => Some(Self::RightArm),
+            "Left Leg" | "LeftUpperLeg" | "LeftLowerLeg" | "LeftFoot" => Some(Self::LeftLeg),
+            "Right Leg" | "RightUpperLeg" | "RightLowerLeg" | "RightFoot" => Some(Self::RightLeg),
+            _ => None,
         }
-        "Right Arm" | "RightUpperArm" | "RightLowerArm" | "RightHand" => {
-            Some(("RightArmColor3", "RightArmColor"))
+    }
+
+    fn properties(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Head => ("HeadColor3", "HeadColor"),
+            Self::Torso => ("TorsoColor3", "TorsoColor"),
+            Self::LeftArm => ("LeftArmColor3", "LeftArmColor"),
+            Self::RightArm => ("RightArmColor3", "RightArmColor"),
+            Self::LeftLeg => ("LeftLegColor3", "LeftLegColor"),
+            Self::RightLeg => ("RightLegColor3", "RightLegColor"),
         }
-        "Left Leg" | "LeftUpperLeg" | "LeftLowerLeg" | "LeftFoot" => {
-            Some(("LeftLegColor3", "LeftLegColor"))
-        }
-        "Right Leg" | "RightUpperLeg" | "RightLowerLeg" | "RightFoot" => {
-            Some(("RightLegColor3", "RightLegColor"))
-        }
-        _ => None,
     }
 }
 
-/// Limb colour from a sibling `BodyColors` under the part's parent `Model` or `Folder`.
-fn body_colors_color(doc: &Document, inst: &Instance) -> (Option<[u8; 3]>, Option<Ref>) {
-    let Some((c3_prop, bc_prop)) = body_color_props(&inst.name) else {
+/// Resolves an avatar limb's color from a sibling `BodyColors` instance inside
+/// the same `Model` or `Folder`, returning `(rgb, body_colors_ref)`.
+fn sibling_body_color(doc: &Document, part: &Instance) -> (Option<[u8; 3]>, Option<Ref>) {
+    let Some(limb) = LimbGroup::from_part_name(&part.name) else {
         return (None, None);
     };
-    let Some(parent) = doc.dom.get_by_ref(inst.parent()) else {
+    let Some(container) = doc.dom.get_by_ref(part.parent()) else {
         return (None, None);
     };
-    if !matches!(parent.class.as_str(), "Model" | "Folder") {
+    if !matches!(container.class.as_str(), "Model" | "Folder") {
         return (None, None);
     }
-    let Some(bc_ref) = parent
+    let Some(bc_ref) = container
         .children()
         .iter()
         .copied()
-        .find(|c| doc.class_of(*c).is_some_and(|k| k == "BodyColors"))
+        .find(|&child| doc.class_of(child).is_some_and(|cls| cls == "BodyColors"))
     else {
         return (None, None);
     };
-    let rgb = color_of(doc.prop(bc_ref, c3_prop))
-        .or_else(|| color_of(doc.prop(bc_ref, bc_prop)))
-        .or_else(|| match doc.prop(bc_ref, bc_prop) {
-            Some(Variant::Int32(n)) => u16::try_from(n)
+    let (color3_key, brick_key) = limb.properties();
+    let rgb = color_of(doc.prop(bc_ref, color3_key)).or_else(|| {
+        let brick_val = doc.prop(bc_ref, brick_key);
+        color_of(brick_val.clone()).or_else(|| match brick_val {
+            Some(Variant::Int32(num)) => u16::try_from(num)
                 .ok()
                 .and_then(BrickColor::from_number)
-                .map(|b| {
-                    let c = b.to_color3uint8();
+                .map(|bc| {
+                    let c = bc.to_color3uint8();
                     [c.r, c.g, c.b]
                 }),
             _ => None,
-        });
+        })
+    });
     (rgb, Some(bc_ref))
 }
 
@@ -709,12 +739,13 @@ impl Scene {
         self.changes.changed.clear();
     }
 
-    fn remove_owners(&mut self, r: Ref, deps: &[Ref]) {
-        for d in deps {
-            if let Some(o) = self.owners.get_mut(d) {
-                o.retain(|&owner| owner != r);
-                if o.is_empty() {
-                    self.owners.remove(d);
+    fn remove_owners(&mut self, owner: Ref, deps: &[Ref]) {
+        for &dep in deps {
+            if let std::collections::hash_map::Entry::Occupied(mut entry) = self.owners.entry(dep) {
+                let list = entry.get_mut();
+                list.retain(|&r| r != owner);
+                if list.is_empty() {
+                    entry.remove();
                 }
             }
         }
@@ -963,7 +994,7 @@ impl Scene {
                     && can_patch_light
                     && can_patch_mat
                 {
-                    let (body_rgb, _) = body_colors_color(doc, inst);
+                    let (body_rgb, _) = sibling_body_color(doc, inst);
                     let rgb = body_rgb
                         .or_else(|| color_of(doc.prop(r, "Color")))
                         .or_else(|| color_of(doc.prop(r, "BrickColor")))
@@ -1158,7 +1189,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
     let r = inst.referent();
     let xf = xform_of(doc, r)?;
     let size = vec3_of(doc.prop(r, "Size")).unwrap_or(Vec3::new(4.0, 1.0, 2.0));
-    let (body_rgb, body_colors_ref) = body_colors_color(doc, inst);
+    let (body_rgb, body_colors_ref) = sibling_body_color(doc, inst);
     let rgb = body_rgb
         .or_else(|| color_of(doc.prop(r, "Color")))
         .or_else(|| color_of(doc.prop(r, "BrickColor")))
@@ -1309,7 +1340,7 @@ pub fn part_draw(doc: &Document, inst: &Instance) -> Option<ScenePart> {
             tiling: None,
             z_index: 1,
         });
-        decals.sort_by_key(|d| (!d.base_surface, d.face, d.z_index));
+        order_decals(&mut decals);
     }
     let mut mesh_asset = if class == "MeshPart" {
         content_string(doc.prop(r, "MeshId"))

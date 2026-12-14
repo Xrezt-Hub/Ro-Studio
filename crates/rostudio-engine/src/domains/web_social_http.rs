@@ -489,10 +489,11 @@ for _,name in {'PlayerOwnsAsset','PlayerOwnsAssetAsync','PlayerOwnsBundle','Play
     M[name]=function(self,player,id)
         if typeof(player)~='Instance' or not player:IsA('Player') then error('Argument 1 missing or nil',2) end
         local kind=name:find('Bundle') and 'Bundle' or 'Asset'
-        local numeric_id=tonumber(id)
-        if numeric_id and numeric_id<=0 then return false end
-        if numeric_id then
-            local owned=__ws_owned(kind,player.UserId,numeric_id);if owned~=nil then return owned end
+        local item_id=tonumber(id)
+        if item_id~=nil then
+            if item_id<=0 then return false end
+            local cached=__ws_owned(kind,player.UserId,item_id)
+            if cached~=nil then return cached end
         end
         if player.UserId<=0 then return false end
         return fetch(name,player.UserId,id)
@@ -581,12 +582,13 @@ for _,name in {'GetAlliesAsync','GetEnemiesAsync'} do
     end
 end
 M.UserOwnsGamePassAsync=function(self,user,id)
-    local numeric_user,numeric_id=tonumber(user),tonumber(id)
-    if numeric_id and numeric_id<=0 then return false end
-    if numeric_user and numeric_id then
-        local owned=__ws_owned('GamePass',numeric_user,numeric_id);if owned~=nil then return owned end
+    local uid,pass_id=tonumber(user),tonumber(id)
+    if pass_id~=nil and pass_id<=0 then return false end
+    if uid~=nil and pass_id~=nil then
+        local cached=__ws_owned('GamePass',uid,pass_id)
+        if cached~=nil then return cached end
     end
-    if numeric_user and numeric_user<=0 then return false end
+    if uid~=nil and uid<=0 then return false end
     local v=fetch('UserOwnsGamePassAsync',user,id)
     if v.ownerships then
         for _,entry in v.ownerships do
