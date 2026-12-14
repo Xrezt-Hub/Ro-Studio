@@ -1147,7 +1147,7 @@ mod transparent_order_tests {
         // Ensure shader keeps Glass (kind == 3) out of the low-detail shortcut branch.
         let wgsl = include_str!("shader.wgsl");
         assert!(
-            wgsl.contains("spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5)"),
+            wgsl.contains("spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && eff_kind > 2.5 && eff_kind < 3.5)"),
             "shader.wgsl must keep Glass routed through the composite path"
         );
     }

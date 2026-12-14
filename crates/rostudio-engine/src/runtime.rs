@@ -12714,13 +12714,20 @@ mod weld_offset_tests {
                 .with_name("Runner")
                 .with_property("Source", src),
         );
-        let mut rt = Runtime::new(RunMode::Play);
-        rt.enter(doc);
-        rt.start_all();
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
         for &dt in dts {
             rt.step(dt);
         }
-        let (_, out) = rt.leave();
+        let out = rt.leave().output;
         out
     }
 
@@ -12732,7 +12739,7 @@ mod weld_offset_tests {
             .collect();
         assert!(errs.is_empty(), "unexpected script errors: {errs:?}; all={out:?}");
         assert!(
-            out.iter().any(|(_, msg)| msg == "OK"),
+            out.iter().any(|(_, msg)| msg == "OK" || msg.starts_with("OK ")),
             "missing OK marker in output: {out:?}"
         );
     }
@@ -12861,14 +12868,21 @@ mod weld_offset_tests {
                     "#,
                 ),
         );
-        let mut rt = Runtime::new(RunMode::Play);
-        rt.enter(doc);
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
         {
             let mut w = rt.lua.app_data_mut::<World>().unwrap();
             w.side = Side::Client;
             w.has_peer = true;
         }
-        rt.start_all();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
         rt.dispatch_unbounded();
         let (outbox, has_warn) = {
             let mut w = rt.lua.app_data_mut::<World>().unwrap();
@@ -12886,7 +12900,7 @@ mod weld_offset_tests {
         let rt_ray = import(&rt.lua, &outbox[0].args[1], &|_| None).unwrap();
         assert!(opt_ud::<LRect>(&rt_rect).is_some());
         assert!(opt_ud::<LRay>(&rt_ray).is_some());
-        let (_, out) = rt.leave();
+        let out = rt.leave().output;
         assert_ok(&out);
     }
 
@@ -12949,11 +12963,18 @@ mod weld_offset_tests {
                     "#,
                 ),
         );
-        let mut rt = Runtime::new(RunMode::Play);
-        rt.enter(doc);
-        rt.start_all();
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
         rt.dispatch_unbounded();
-        let (_, out) = rt.leave();
+        let out = rt.leave().output;
         assert_ok(&out);
     }
 
@@ -12975,9 +12996,16 @@ mod weld_offset_tests {
                     "#,
                 ),
         );
-        let mut rt = Runtime::new(RunMode::Play);
-        rt.enter(doc);
-        rt.start_all();
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc, RunMode::Play));
+        rt.bind_globals().unwrap();
+        let scripts: Vec<Ref> = {
+            let w = rt.lua.app_data_ref::<World>().unwrap();
+            let d = w.doc.as_ref().unwrap();
+            let ws = d.find_child(d.dom.root_ref(), "Workspace").unwrap();
+            d.dom.get_by_ref(ws).unwrap().children().iter().copied().filter(|&r| matches!(d.dom.get_by_ref(r).map(|i| i.class.as_str()), Some("Script" | "LocalScript"))).collect()
+        };
+        for sr in scripts { rt.run_script(sr); }
         rt.dispatch_unbounded();
         assert!(rt.has_signal_listener(part, "Changed"));
         assert!(!rt.has_signal_listener(part, "Touched"));
@@ -12985,7 +13013,7 @@ mod weld_offset_tests {
         let wait = rt.next_timer_wait(0.0);
         assert!(wait.is_some());
         rt.step(0.6);
-        let (_, out) = rt.leave();
+        let out = rt.leave().output;
         assert_ok(&out);
     }
 

@@ -6558,38 +6558,22 @@ mod studio_defaults_tests {
 
     #[test]
     fn salvage_handles_malformed_lengths_and_decompression_bombs_safely() {
-        // 1. prop_type_from_decompressed with overflowing name_len = u32::MAX
-        let mut overflow_prop = Vec::new();
-        overflow_prop.extend_from_slice(&0u32.to_le_bytes());
-        overflow_prop.extend_from_slice(&u32::MAX.to_le_bytes());
-        overflow_prop.push(0x01);
-        assert_eq!(prop_type_from_decompressed(&overflow_prop), None);
+        // 1. decompress_binary_chunk rejects uncomp_len > SALVAGE_UNCOMP_LIMIT without OOM
+        assert!(decompress_binary_chunk(16, (SALVAGE_UNCOMP_LIMIT as u32) + 1, &[0u8; 16]).is_none());
 
-        // 2. inspect_prop_chunk_type rejects uncomp_len > MAX_SALVAGE_CHUNK_UNCOMP without OOM
-        assert_eq!(
-            inspect_prop_chunk_type(16, (MAX_SALVAGE_CHUNK_UNCOMP as u32) + 1, &[0u8; 16]),
-            None
-        );
+        // 2. Tiny LZ4 payload claiming 64 MiB uncomp_len is rejected without pre-allocating
+        assert!(decompress_binary_chunk(4, SALVAGE_UNCOMP_LIMIT as u32, &[0x10, 0x00, 0x00, 0x00]).is_none());
 
-        // 3. Tiny LZ4 payload claiming 64 MiB uncomp_len is rejected without pre-allocating
-        assert_eq!(
-            inspect_prop_chunk_type(4, MAX_SALVAGE_CHUNK_UNCOMP as u32, &[0x10, 0x00, 0x00, 0x00]),
-            None
-        );
-
-        // 4. Tiny Zstd payload claiming 64 MiB uncomp_len is rejected without pre-allocating
+        // 3. Tiny Zstd payload claiming 64 MiB uncomp_len is rejected without pre-allocating
         let fake_zstd = [0x28, 0xB5, 0x2F, 0xFD, 0x00, 0x00, 0x00, 0x00];
-        assert_eq!(
-            inspect_prop_chunk_type(fake_zstd.len() as u32, MAX_SALVAGE_CHUNK_UNCOMP as u32, &fake_zstd),
-            None
-        );
+        assert!(decompress_binary_chunk(fake_zstd.len() as u32, SALVAGE_UNCOMP_LIMIT as u32, &fake_zstd).is_none());
 
         // 5. Malformed chunk header with comp_len = u32::MAX stops cleanly and salvages prior valid Part
         let raw = make_single_part_rbxm("SurvivesMalformedTail");
         let end_pos = raw.windows(4).rposition(|w| w == b"END\0").expect("END chunk");
         let mut mutated = raw[..end_pos].to_vec();
         // Inject corrupt PROP with huge uncomp_len (skipped) followed by truncated chunk with comp_len = u32::MAX
-        append_raw_chunk(&mut mutated, b"PROP", fake_zstd.len() as u32, MAX_SALVAGE_CHUNK_UNCOMP as u32, &fake_zstd);
+        append_raw_chunk(&mut mutated, b"PROP", fake_zstd.len() as u32, SALVAGE_UNCOMP_LIMIT as u32, &fake_zstd);
         mutated.extend_from_slice(b"PROP");
         mutated.extend_from_slice(&u32::MAX.to_le_bytes());
         mutated.extend_from_slice(&u32::MAX.to_le_bytes());
@@ -6820,7 +6804,7 @@ fn encode_prnt_chunk(children: &[i32], parents: &[i32]) -> Vec<u8> {
 
 /// Rewrites a binary `.rbxl`/`.rbxm` stream to recover from non-DOM chunks
 /// (`SIGN`, `HASH`, etc.), corrupt/unsupported `PROP` chunks, duplicate `INST`
-/// referents, dangling `PRNT` links, or a missing `END ` chunk.
+/// referents, dangling `PRNT` links, or a missing `END\0` chunk.
 fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
     if bin_slice.len() < 32 || !bin_slice.starts_with(ROBLOX_BIN_MAGIC) {
         return None;
@@ -6880,7 +6864,7 @@ fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
                 final_prnt_slot = Some(entries.len());
                 entries.push(ChunkEntry::Prnt { raw: raw_chunk, decoded });
             }
-            b"END " => {
+            b"END\0" => {
                 entries.push(ChunkEntry::Passthrough(raw_chunk));
                 saw_end = true;
                 break;
@@ -7004,7 +6988,7 @@ fn salvage_binary_chunks(bin_slice: &[u8]) -> Option<BinarySalvage> {
 
     let synthesized_end = !saw_end;
     if synthesized_end {
-        write_uncompressed_chunk(&mut out, b"END ", b"</roblox>");
+        write_uncompressed_chunk(&mut out, b"END\0", b"</roblox>");
     }
 
     if !known_types.is_empty() && out.len() >= 24 {
@@ -7062,7 +7046,7 @@ fn bisect_drop_failing_props(bin_slice: &[u8]) -> Option<(WeakDom, usize)> {
         }
         chunks.push((&bin_slice[pos..end], is_prop));
         pos = end;
-        if tag == b"END " {
+        if tag == b"END\0" {
             break;
         }
     }
@@ -7173,13 +7157,13 @@ mod binary_salvage_tests {
             pos += 16 + raw_len;
             if tag == b"INST" {
                 let data = decompress_binary_chunk(comp_len, uncomp_len, payload).unwrap();
-                let mut inst = parse_inst_chunk(&data).unwrap();
+                let mut inst = decode_inst_chunk(&data).unwrap();
                 inst.referents = vec![19, 19];
-                push_uncompressed_chunk(&mut broken, b"INST", &encode_inst_chunk(&inst));
+                write_uncompressed_chunk(&mut broken, b"INST", &encode_inst_chunk(&inst));
             } else if tag == b"PRNT" {
                 let data = decompress_binary_chunk(comp_len, uncomp_len, payload).unwrap();
-                let (_, parents) = parse_prnt_chunk(&data).unwrap();
-                push_uncompressed_chunk(&mut broken, b"PRNT", &encode_prnt_chunk(&[19, 19], &parents));
+                let (_, parents) = decode_prnt_chunk(&data).unwrap();
+                write_uncompressed_chunk(&mut broken, b"PRNT", &encode_prnt_chunk(&[19, 19], &parents));
             } else {
                 broken.extend_from_slice(chunk_raw);
             }

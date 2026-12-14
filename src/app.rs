@@ -147,62 +147,62 @@ pub use crate::run_harness::{EXIT_CODE, HarnessAction, save_png};
 use rostudio_render::{camera::Camera, scene::Scene};
 
 impl Harness {
-    /// A plain interactive run: no screenshots, tests or timed actions (the
-    /// Android app, which has no command line; `run` fills the fields from
-    /// its options).
+    /// Constructs an interactive session harness with automation, capture, and
+    /// benchmark hooks disabled.
     #[cfg_attr(not(target_os = "android"), allow(dead_code))]
     pub fn interactive() -> Self {
-        Harness {
-            run: RunHarness {
-                input: Default::default(),
-                shot_after: None,
-                log_out: None,
-                started: rostudio_core::sim_clock::now(),
-                screenshot: None,
-                screenshot_requested: false,
-                start_play: false,
-                bench: None,
-                profile: None,
-                camera: None,
-                shots: Vec::new(),
-                shot_next: 0,
-                shot_lines: Vec::new(),
-                from_play: false,
-                play_started: None,
-                play_game_time: None,
-                frame_ms: Vec::new(),
-                last_frame: None,
-                no_ui: false,
-                no_render: false,
-                end_after: None,
-                fail_on_error: false,
-                result: None,
-                end_value: None,
-                run_frames: Vec::new(),
-                run_last: None,
-                run_playing: false,
-                finished: false,
-                held: 0.0,
-            },
+        let run = RunHarness {
+            started: rostudio_core::sim_clock::now(),
+            input: Default::default(),
+            no_ui: false,
+            no_render: false,
+            start_play: false,
+            from_play: false,
+            screenshot_requested: false,
+            fail_on_error: false,
+            run_playing: false,
+            finished: false,
+            shot_next: 0,
+            held: 0.0,
+            shot_after: None,
+            log_out: None,
+            screenshot: None,
+            bench: None,
+            profile: None,
+            camera: None,
+            play_started: None,
+            play_game_time: None,
+            last_frame: None,
+            end_after: None,
+            result: None,
+            end_value: None,
+            run_last: None,
+            shots: Vec::new(),
+            shot_lines: Vec::new(),
+            frame_ms: Vec::new(),
+            run_frames: Vec::new(),
+        };
+        Self {
+            run,
             selftest: None,
             ui_shots: None,
             open_roblox: None,
             team_create: None,
             roblox_picker: None,
             roblox_settings: false,
-            ui_due: Vec::new(),
             overlays: false,
+            no_plugins: false,
+            plugins_started: false,
+            ui_due: Vec::new(),
             plugin_files: Vec::new(),
             installed_plugins: Vec::new(),
             plugin_dirs: Vec::new(),
-            no_plugins: false,
-            plugins_started: false,
         }
     }
 }
 
-/// Lightweight metadata for a place open in the viewport tab strip.
-/// Only one active `Document`, `Scene`, and wgpu renderer stays in memory at a time.
+/// Metadata tracked for each place tab in the center viewport strip while only
+/// a single active place document remains resident in memory.
 #[derive(Debug, Clone)]
 pub struct PlaceTabEntry {
     pub place_id: u64,
@@ -419,6 +419,7 @@ pub struct Editor {
     pub local_load: LocalLoadState,
 }
 
+/// In-flight background task loading a local place file off the UI thread.
 pub struct ActiveLocalLoad {
     pub gen: u64,
     pub label: String,
@@ -428,6 +429,7 @@ pub struct ActiveLocalLoad {
     pub rx: std::sync::mpsc::Receiver<Result<(Document, usize, u64), String>>,
 }
 
+/// Generation-guarded state for background local place loads.
 #[derive(Default)]
 pub struct LocalLoadState {
     pub active: Option<ActiveLocalLoad>,
@@ -440,8 +442,8 @@ impl LocalLoadState {
     }
 
     pub fn cancel(&mut self) {
-        self.next_gen = self.next_gen.wrapping_add(1);
         self.active = None;
+        self.next_gen = self.next_gen.wrapping_add(1);
     }
 }
 
@@ -938,43 +940,49 @@ impl RoStudioApp {
 
 #[cfg(target_os = "android")]
 impl RoStudioApp {
-    /// Polls Android window insets (system bars + display cutout) via JNI,
-    /// converting physical pixels to logical egui points and publishing them
-    /// to the engine's GUI safe-area insets.
+    /// Periodically refreshes Android system bar and cutout insets from JNI
+    /// and forwards logical point values to the engine GUI safe-area state.
     fn poll_android_insets(&mut self, ctx: &egui::Context) {
-        let size = ctx.viewport_rect().size();
-        let due = self.android_insets.1.is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(2000))
-            || self.android_insets.2 != size;
-        if !due {
+        const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+        let viewport_size = ctx.viewport_rect().size();
+        let resized = self.android_insets.2 != viewport_size;
+        let expired = self.android_insets.1.map_or(true, |prev| prev.elapsed() >= POLL_INTERVAL);
+        if !resized && !expired {
             return;
         }
         self.android_insets.1 = Some(Instant::now());
-        self.android_insets.2 = size;
-        if let Ok(ins) = crate::android::jni::window_insets() {
-            let ppp = ctx.pixels_per_point().max(0.5);
-            let left = (ins.left.max(0) as f32) / ppp;
-            let top = (ins.top.max(0) as f32) / ppp;
-            let right = (ins.right.max(0) as f32) / ppp;
-            let bottom = (ins.bottom.max(0) as f32) / ppp;
-            self.android_insets.0 = [left, top, right, bottom];
-            rostudio_engine::runtime::domains::gui_input::set_device_safe_insets(left, top, right, bottom);
+        self.android_insets.2 = viewport_size;
+        if let Ok(raw) = crate::android::jni::window_insets() {
+            let scale = ctx.pixels_per_point().max(0.5);
+            let logical = [
+                raw.left.max(0) as f32 / scale,
+                raw.top.max(0) as f32 / scale,
+                raw.right.max(0) as f32 / scale,
+                raw.bottom.max(0) as f32 / scale,
+            ];
+            self.android_insets.0 = logical;
+            rostudio_engine::runtime::domains::gui_input::set_device_safe_insets(
+                logical[0],
+                logical[1],
+                logical[2],
+                logical[3],
+            );
         }
     }
 }
 
-/// The display's refresh rate (Android asks the Display; 0 elsewhere:
-/// unknown, taken as 60 where a budget is needed).
+/// Queries the active display refresh rate in Hz (returns `0.0` when unavailable).
 fn display_refresh_hz() -> f32 {
     #[cfg(target_os = "android")]
     {
         match crate::android::jni::display_refresh_rate() {
-            Ok(hz) if hz > 1.0 => {
-                log::info!("display: {hz:.0} Hz");
-                hz
+            Ok(rate) if rate > 1.0 => {
+                log::info!("display refresh rate: {rate:.0} Hz");
+                rate
             }
             Ok(_) => 0.0,
-            Err(e) => {
-                log::info!("display refresh rate unknown: {e}");
+            Err(err) => {
+                log::info!("could not query display refresh rate: {err}");
                 0.0
             }
         }
@@ -1126,14 +1134,15 @@ impl Editor {
 // ------------------------------------------------------------------ actions
 
 impl Editor {
-    /// A Roblox TextBox has the keyboard: the game's in Play, or a plugin
-    /// GUI's (a widget's, CoreGui's). The soft keyboard comes up for it
-    /// (src/android/keyboard.rs).
+    /// Returns true when a runtime or plugin TextBox currently holds text focus
+    /// so the Android soft keyboard can be displayed.
     #[cfg(target_os = "android")]
     pub fn textbox_focused(&self) -> bool {
-        (self.game.play.is_some()
-            && (self.game.gui.focus.is_some() || rostudio_engine::gui::share().focus.is_some()))
-            || self.plugin_ui.has_text_focus()
+        if self.plugin_ui.has_text_focus() {
+            return true;
+        }
+        let in_play = self.game.play.is_some();
+        in_play && (self.game.gui.focus.is_some() || rostudio_engine::gui::share().focus.is_some())
     }
 
     pub fn set_document(&mut self, doc: Document) {
@@ -1182,30 +1191,38 @@ impl Editor {
     }
 
 
-    /// Refreshes native vs. Roblox built-in tool selections and synchronizes `NativePluginHost`.
+    /// Synchronizes active built-in tool selections and plugin host registrations
+    /// whenever a new place document becomes active.
     fn reconcile_builtin_suite_on_open(&mut self) {
         use rostudio_core::rostudio_settings::{BuiltinTool, BuiltinToolChoices};
-        let choices = BuiltinToolChoices::from_settings();
-        self.builtin_tools = choices;
-        if choices.use_roblox(BuiltinTool::Draggers) {
-            if matches!(self.tool, Tool::Select | Tool::Move | Tool::Scale | Tool::Rotate) {
+        let cfg = BuiltinToolChoices::from_settings();
+        self.builtin_tools = cfg;
+
+        let using_rbx_draggers = cfg.use_roblox(BuiltinTool::Draggers);
+        match self.tool {
+            Tool::Select | Tool::Move | Tool::Scale | Tool::Rotate if using_rbx_draggers => {
                 self.tool = Tool::None;
             }
-        } else if self.tool == Tool::None {
-            self.tool = Tool::Select;
+            Tool::None if !using_rbx_draggers => {
+                self.tool = Tool::Select;
+            }
+            _ => {}
         }
-        if !choices.use_native(BuiltinTool::RigBuilder) {
+
+        if !cfg.use_native(BuiltinTool::RigBuilder) {
             self.chars.open = false;
         }
-        if !choices.use_native(BuiltinTool::TerrainEditor) {
+        if !cfg.use_native(BuiltinTool::TerrainEditor) {
             self.terrain_ed.tool = None;
         }
-        let plugins_active =
-            self.harness.plugins_started && !self.harness.no_plugins && !self.plugin_store.safe_mode;
-        if plugins_active {
-            self.plugins.replace_builtins(choices);
+
+        let host_ready = self.harness.plugins_started
+            && !self.harness.no_plugins
+            && !self.plugin_store.safe_mode;
+        if host_ready {
+            self.plugins.replace_builtins(cfg);
             self.sync_native_builtins();
-            if choices.use_roblox(BuiltinTool::ViewSelector) {
+            if cfg.use_roblox(BuiltinTool::ViewSelector) {
                 self.plugins.wake_plugin_by_name("ViewSelector");
             }
         }
@@ -1531,80 +1548,67 @@ impl Editor {
         }
     }
 
-    /// Renders and polls the Asset Picker modal each frame and commits any
-    /// chosen `rbxassetid://...` value back to the target instance(s).
+    /// Displays the asset picker dialog when active and writes back any selected URI.
     pub fn asset_picker_ui(&mut self, ctx: &egui::Context) {
         if !self.asset_picker.open {
             return;
         }
-        let session = self.game.account.shared_client().and_then(|c| {
-            c.try_lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|cl| cl.session.downloader()))
+        let downloader = self.game.account.shared_client().and_then(|shared| {
+            let guard = shared.try_lock().ok()?;
+            guard.as_ref().map(|client| client.session.downloader())
         });
-        if let Some(apply) = self.asset_picker.show(ctx, session) {
-            self.apply_asset_picker(apply);
+        if let Some(selection) = self.asset_picker.show(ctx, downloader) {
+            self.apply_asset_picker(selection);
         }
     }
 
-    /// Commits an Asset Picker selection to the target instance(s) with proper
-    /// undo recording and paired-property syncing (`AudioContent`/`SoundId`/`Asset`,
-    /// `MeshContent`/`MeshId`).
+    /// Writes an asset URI chosen in the Asset Picker to all target instances,
+    /// keeping paired legacy `ContentId` and modern `Content` properties aligned.
     pub fn apply_asset_picker(&mut self, apply: crate::asset_picker::PickerApply) {
         use rbx_dom_weak::types::{Content, Variant};
         use rbx_dom_weak::ustr;
 
-        let target = apply.target;
-        let uri = apply.uri;
-        let prop_name = target.prop_name;
-        let content_val = Variant::Content(Content::from(uri.clone()));
-        let cid_val = Variant::ContentId(uri.clone().into());
+        let crate::asset_picker::PickerApply { target, uri } = apply;
+        let prop = target.prop_name;
+        let as_content = Variant::Content(Content::from(uri.clone()));
+        let as_id = Variant::ContentId(uri.clone().into());
 
-        let mut changes = Vec::new();
-        for &r in &target.targets {
-            let Some(class) = self.game.doc.class_of(r) else {
+        let mut edits = Vec::new();
+        for &inst_ref in &target.targets {
+            let Some(class_sym) = self.game.doc.class_of(inst_ref) else {
                 continue;
             };
-            let cl = class.as_str();
-            match prop_name.as_str() {
-                "AudioContent" | "SoundId" | "Asset" if matches!(cl, "Sound" | "AudioPlayer") => {
-                    changes.push((r, ustr("AudioContent"), content_val.clone()));
-                    if cl == "Sound" {
-                        changes.push((r, ustr("SoundId"), cid_val.clone()));
-                    } else {
-                        changes.push((r, ustr("Asset"), cid_val.clone()));
-                    }
+            let class_name = class_sym.as_str();
+            let is_audio_prop = matches!(prop.as_str(), "AudioContent" | "SoundId" | "Asset");
+            if is_audio_prop && matches!(class_name, "Sound" | "AudioPlayer") {
+                edits.push((inst_ref, ustr("AudioContent"), as_content.clone()));
+                let legacy_prop = if class_name == "Sound" { "SoundId" } else { "Asset" };
+                edits.push((inst_ref, ustr(legacy_prop), as_id.clone()));
+            } else if matches!(prop.as_str(), "MeshContent" | "MeshId") {
+                if crate::properties::has_prop(class_name, "MeshContent") {
+                    edits.push((inst_ref, ustr("MeshContent"), as_content.clone()));
                 }
-                "MeshContent" | "MeshId" => {
-                    if crate::properties::has_prop(cl, "MeshContent") {
-                        changes.push((r, ustr("MeshContent"), content_val.clone()));
-                    }
-                    if crate::properties::has_prop(cl, "MeshId") {
-                        changes.push((r, ustr("MeshId"), cid_val.clone()));
-                    }
+                if crate::properties::has_prop(class_name, "MeshId") {
+                    edits.push((inst_ref, ustr("MeshId"), as_id.clone()));
                 }
-                _ => {
-                    if crate::properties::has_prop(cl, &prop_name) {
-                        let val = if target.is_content_variant {
-                            content_val.clone()
-                        } else {
-                            cid_val.clone()
-                        };
-                        changes.push((r, ustr(&prop_name), val));
-                    }
-                }
+            } else if crate::properties::has_prop(class_name, &prop) {
+                let value = if target.is_content_variant {
+                    as_content.clone()
+                } else {
+                    as_id.clone()
+                };
+                edits.push((inst_ref, ustr(&prop), value));
             }
         }
 
-        if !changes.is_empty() {
-            self.game
-                .doc
-                .set_props(&format!("Set {prop_name}"), changes, None);
-            if uri.is_empty() {
-                self.info(format!("Cleared {prop_name}"));
-            } else {
-                self.info(format!("Set {prop_name} to {uri}"));
-            }
+        if edits.is_empty() {
+            return;
+        }
+        self.game.doc.set_props(&format!("Set {prop}"), edits, None);
+        if uri.is_empty() {
+            self.info(format!("Cleared {prop}"));
+        } else {
+            self.info(format!("Set {prop} to {uri}"));
         }
     }
 
@@ -1681,51 +1685,55 @@ impl Editor {
         }
     }
 
-    /// Reads up to 4 KiB from `path` and sniffs its model/3D format from magic
-    /// bytes (handling extensionless Android SAF cached files), falling back to extension.
+    /// Probes the leading bytes of `path` to classify its model or 3D mesh format,
+    /// falling back to the filename extension when magic headers are absent.
     pub(crate) fn sniff_model_format(path: &std::path::Path) -> &'static str {
         use std::io::Read;
-        let mut buf = [0u8; 4096];
-        let n = std::fs::File::open(path)
-            .and_then(|mut f| f.read(&mut buf))
+        let mut header = [0u8; 4096];
+        let read_len = std::fs::File::open(path)
+            .and_then(|mut file| file.read(&mut header))
             .unwrap_or(0);
-        Self::detect_model_format(path, &buf[..n])
+        Self::detect_model_format(path, &header[..read_len])
     }
 
+    /// Returns true if `path` refers to an insertable model or 3D asset rather than a full place.
     pub(crate) fn is_model_file(path: &std::path::Path) -> bool {
         if let Some((kind, _)) = Document::kind_for(path) {
-            return kind == rostudio_core::doc::DocKind::Model;
+            return kind == DocKind::Model;
         }
         use std::io::Read;
-        let mut buf = [0u8; 4096];
-        let n = std::fs::File::open(path)
-            .and_then(|mut f| f.read(&mut buf))
+        let mut header = [0u8; 4096];
+        let read_len = std::fs::File::open(path)
+            .and_then(|mut file| file.read(&mut header))
             .unwrap_or(0);
-        let head = &buf[..n];
-        let fmt = Self::detect_model_format(path, head);
-        if matches!(fmt, "glb" | "gltf" | "obj" | "fbx" | "stl" | "ply" | "mesh" | "zip") {
-            return true;
-        }
-        if matches!(fmt, "rbxm" | "rbxmx") {
-            if head.starts_with(b"<roblox!") {
-                if let Ok(bytes) = std::fs::read(path) {
-                    if let Ok(dom) = Document::decode(&bytes) {
-                        return !dom.root().children().iter().any(|&r| {
-                            dom.get_by_ref(r).is_some_and(|i| i.class.as_str() == "Workspace")
-                        });
+        let prefix = &header[..read_len];
+        let fmt = Self::detect_model_format(path, prefix);
+        match fmt {
+            "glb" | "gltf" | "obj" | "fbx" | "stl" | "ply" | "mesh" | "zip" => true,
+            "rbxm" | "rbxmx" => {
+                if prefix.starts_with(b"<roblox!") {
+                    if let Ok(raw) = std::fs::read(path) {
+                        if let Ok(dom) = Document::decode(&raw) {
+                            let has_workspace = dom.root().children().iter().any(|&child| {
+                                dom.get_by_ref(child)
+                                    .is_some_and(|inst| inst.class.as_str() == "Workspace")
+                            });
+                            return !has_workspace;
+                        }
                     }
+                    return true;
                 }
-                return true;
+                !prefix.windows(17).any(|win| win == br#"class="Workspace""#)
             }
-            return !head.windows(17).any(|w| w == br#"class="Workspace""#);
+            _ => false,
         }
-        false
     }
 
+    /// Logs an import failure and queues the error dialog for display.
     pub(crate) fn show_import_error(&mut self, title: impl Into<String>, msg: impl Into<String>) {
-        let msg = msg.into();
-        self.error(msg.clone());
-        self.import_error = Some((title.into(), msg));
+        let detail = msg.into();
+        self.error(detail.clone());
+        self.import_error = Some((title.into(), detail));
     }
 
     pub(crate) fn resolved_tab_title(&self, tab: &Tab) -> String {
@@ -1739,9 +1747,8 @@ impl Editor {
         self.insert_from_file_into(None);
     }
 
-    /// Detects the model or 3D mesh format from magic bytes first (so Android SAF
-    /// cached files with generic or stripped extensions still import cleanly),
-    /// falling back to the file extension or OBJ/mesh parser probe.
+    /// Identifies a model or 3D file format by inspecting binary/text signatures first,
+    /// then checking the filename extension and structural probes (binary STL / Roblox mesh).
     pub(crate) fn detect_model_format(path: &std::path::Path, bytes: &[u8]) -> &'static str {
         if bytes.starts_with(b"glTF") {
             return "glb";
@@ -1755,22 +1762,19 @@ impl Editor {
         if rostudio_core::fbx::is_fbx(bytes) {
             return "fbx";
         }
-        if bytes.starts_with(b"version 1.")
-            || bytes.starts_with(b"version 2.")
-            || bytes.starts_with(b"version 3.")
-            || bytes.starts_with(b"version 4.")
-            || bytes.starts_with(b"version 5.")
-            || bytes.starts_with(b"version 6.")
-            || bytes.starts_with(b"version 7.")
+        if bytes.len() >= 10
+            && bytes.starts_with(b"version ")
+            && matches!(bytes[8], b'1'..=b'7')
+            && bytes[9] == b'.'
         {
             return "mesh";
         }
-        let no_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
-        let trimmed = no_bom
-            .iter()
-            .position(|b| !b.is_ascii_whitespace())
-            .map(|i| &no_bom[i..])
-            .unwrap_or(&[]);
+
+        let stripped = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        let trimmed = match stripped.iter().position(|b| !b.is_ascii_whitespace()) {
+            Some(idx) => &stripped[idx..],
+            None => &[],
+        };
         if trimmed.starts_with(b"<roblox") {
             return "rbxm";
         }
@@ -1788,56 +1792,29 @@ impl Editor {
             return "ply";
         }
         if trimmed.starts_with(b"solid")
-            && trimmed.get(5).is_some_and(|b| b.is_ascii_whitespace())
+            && trimmed.get(5).is_some_and(u8::is_ascii_whitespace)
             && trimmed[..trimmed.len().min(4096)]
                 .windows(12)
                 .any(|w| w.eq_ignore_ascii_case(b"facet normal"))
         {
             return "stl";
         }
+
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            if ext.eq_ignore_ascii_case("glb") {
-                return "glb";
-            }
-            if ext.eq_ignore_ascii_case("gltf") {
-                return "gltf";
-            }
-            if ext.eq_ignore_ascii_case("obj") {
-                return "obj";
-            }
-            if ext.eq_ignore_ascii_case("fbx") {
-                return "fbx";
-            }
-            if ext.eq_ignore_ascii_case("stl") {
-                return "stl";
-            }
-            if ext.eq_ignore_ascii_case("ply") {
-                return "ply";
-            }
-            if ext.eq_ignore_ascii_case("mesh") {
-                return "mesh";
-            }
-            if ext.eq_ignore_ascii_case("rbxm") {
-                return "rbxm";
-            }
-            if ext.eq_ignore_ascii_case("rbxmx") {
-                return "rbxmx";
-            }
-            if ext.eq_ignore_ascii_case("rbxl") {
-                return "rbxl";
-            }
-            if ext.eq_ignore_ascii_case("rbxlx") {
-                return "rbxlx";
+            const KNOWN_EXTS: &[&str] = &[
+                "glb", "gltf", "obj", "fbx", "stl", "ply", "mesh", "rbxm", "rbxmx", "rbxl", "rbxlx",
+            ];
+            for &candidate in KNOWN_EXTS {
+                if ext.eq_ignore_ascii_case(candidate) {
+                    return candidate;
+                }
             }
         }
+
         if bytes.len() >= 84 {
-            let tri_count = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;
-            if tri_count > 0
-                && tri_count
-                    .checked_mul(50)
-                    .and_then(|n| n.checked_add(84))
-                    == Some(bytes.len())
-            {
+            let tri_count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
+            let expected_len = tri_count.checked_mul(50).and_then(|n| n.checked_add(84));
+            if tri_count > 0 && expected_len == Some(bytes.len()) {
                 return "stl";
             }
         }
@@ -1848,168 +1825,184 @@ impl Editor {
     }
 
     pub fn insert_from_file_into(&mut self, parent: Option<Ref>) {
-        use crate::file_dialog::{Kind, Purpose};
-        let d = crate::file_dialog::Request::new()
+        use crate::file_dialog::{Kind, Purpose, Request};
+        let req = Request::new()
             .set_title("Insert from File")
             .add_filter(
                 "Models & 3D files",
-                &["rbxm", "rbxmx", "rbxl", "rbxlx", "glb", "gltf", "obj", "fbx", "stl", "ply", "mesh", "zip"],
+                &[
+                    "rbxm", "rbxmx", "rbxl", "rbxlx", "glb", "gltf", "obj", "fbx", "stl", "ply",
+                    "mesh", "zip",
+                ],
             );
-        self.dialogs.start(Purpose::InsertModel(parent), d, Kind::PickFile);
+        self.dialogs.start(Purpose::InsertModel(parent), req, Kind::PickFile);
     }
 
     pub(crate) fn insert_model_file(&mut self, path: PathBuf) {
         self.insert_model_file_into(path, None);
     }
 
+    /// Loads a model file (or delegates 3D mesh formats to `import_3d_file`),
+    /// inserts its root instances under `explicit_parent` (or Workspace), and
+    /// repositions distant or underground parts in front of the editor camera.
     pub(crate) fn insert_model_file_into(&mut self, path: PathBuf, explicit_parent: Option<Ref>) {
-        match std::fs::read(&path) {
-            Ok(bytes) => {
-                let fmt = Self::detect_model_format(&path, &bytes);
-                if matches!(fmt, "glb" | "gltf" | "obj" | "fbx" | "stl" | "ply" | "mesh" | "zip") {
-                    self.import_3d_file(path);
-                    return;
-                }
-                // Unless an explicit parent was requested from Explorer, insert into Workspace
-                // rather than an arbitrarily selected non-Workspace service (e.g. ReplicatedStorage).
-                let parent = explicit_parent
-                    .filter(|&r| self.game.doc.exists(r))
-                    .map(|target| {
-                        if target == self.game.doc.dom.root_ref() {
-                            self.game.doc.default_parent()
-                        } else {
-                            target
-                        }
-                    })
-                    .unwrap_or_else(|| self.game.doc.default_parent());
-                match Document::decode(&bytes) {
-                    Ok(dom) => {
-                        let roots = dom.root().children().to_vec();
-                        let refs = self.game.doc.paste_dom_groups(
-                            dom,
-                            vec![(roots, parent)],
-                            "Insert from file",
-                        );
-                        if refs.is_empty() {
-                            self.show_import_error(
-                                "Model Import Failed",
-                                format!("Model {} contained no insertable objects", path.display()),
-                            );
-                        } else {
-                            if self.start.visible {
-                                self.start.visible = false;
-                            }
-                            // Reposition inserted BaseParts in front of the camera above ground
-                            // if their combined AABB center is > 128 studs away or below Y = 0.
-                            let mut part_refs: Vec<(Ref, rbx_dom_weak::types::CFrame)> = Vec::new();
-                            let mut min_all = Vec3::splat(f32::MAX);
-                            let mut max_all = Vec3::splat(f32::MIN);
-                            let mut stack: Vec<Ref> = refs.clone();
-                            while let Some(r) = stack.pop() {
-                                if let Some(inst) = self.game.doc.dom.get_by_ref(r) {
-                                    stack.extend_from_slice(inst.children());
-                                    if doc::is_a(&inst.class, "BasePart") {
-                                        if let Some(rbx_dom_weak::types::Variant::CFrame(cf)) =
-                                            inst.properties.get(&rbx_dom_weak::ustr("CFrame"))
-                                        {
-                                            let pos = Vec3::new(cf.position.x, cf.position.y, cf.position.z);
-                                            if pos.is_finite() {
-                                                let half = match inst.properties.get(&rbx_dom_weak::ustr("Size")) {
-                                                    Some(rbx_dom_weak::types::Variant::Vector3(s))
-                                                        if s.x.is_finite() && s.y.is_finite() && s.z.is_finite() =>
-                                                    {
-                                                        Vec3::new(s.x.abs(), s.y.abs(), s.z.abs()) * 0.5
-                                                    }
-                                                    _ => Vec3::splat(1.0),
-                                                };
-                                                min_all = min_all.min(pos - half);
-                                                max_all = max_all.max(pos + half);
-                                                part_refs.push((r, *cf));
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            if !part_refs.is_empty() && min_all.is_finite() && max_all.is_finite() {
-                                let center = (min_all + max_all) * 0.5;
-                                let cam_pos = self.game.cam.pos;
-                                if center.distance(cam_pos) > 128.0 || center.y < 0.0 {
-                                    let extent = (max_all - min_all).max(Vec3::splat(0.5));
-                                    let radius = (extent.length() * 0.5).max(1.0);
-                                    let dist = (radius * 2.5).clamp(8.0, 64.0);
-                                    let target_pt = cam_pos + self.game.cam.forward() * dist;
-                                    let min_center_y = extent.y * 0.5 + 0.5;
-                                    let target_center =
-                                        Vec3::new(target_pt.x, target_pt.y.max(min_center_y), target_pt.z);
-                                    let delta = target_center - center;
-                                    let changes: Vec<_> =
-                                        part_refs
-                                            .into_iter()
-                                            .map(|(r, cf)| {
-                                                let moved = rbx_dom_weak::types::CFrame::new(
-                                                    rbx_dom_weak::types::Vector3::new(
-                                                        cf.position.x + delta.x,
-                                                        cf.position.y + delta.y,
-                                                        cf.position.z + delta.z,
-                                                    ),
-                                                    cf.orientation,
-                                                );
-                                                (
-                                                    r,
-                                                    rbx_dom_weak::ustr("CFrame"),
-                                                    rbx_dom_weak::types::Variant::CFrame(moved),
-                                                )
-                                            })
-                                            .collect();
-                                    self.game.doc.set_props("Place inserted model", changes, None);
-                                }
-                            }
-                            let mut first_anim_clip: Option<Ref> = None;
-                            let mut anim_clip_count = 0usize;
-                            let mut clip_stack = refs.clone();
-                            while let Some(cr) = clip_stack.pop() {
-                                if let Some(ci) = self.game.doc.dom.get_by_ref(cr) {
-                                    if matches!(ci.class.as_str(), "KeyframeSequence" | "CurveAnimation") {
-                                        if first_anim_clip.is_none() {
-                                            first_anim_clip = Some(cr);
-                                        }
-                                        anim_clip_count += 1;
-                                    } else {
-                                        clip_stack.extend_from_slice(ci.children());
-                                    }
-                                }
-                            }
-                            if let Some(clip_r) = first_anim_clip {
-                                self.select_imported_clip(clip_r);
-                            }
-                            self.explorer.expanded.insert(parent);
-                            if anim_clip_count > 0 {
-                                self.info(format!(
-                                    "Inserted {} object(s) ({} animation clip(s)) from {}",
-                                    refs.len(),
-                                    anim_clip_count,
-                                    path.display()
-                                ));
-                            } else {
-                                self.info(format!(
-                                    "Inserted {} object(s) from {}",
-                                    refs.len(),
-                                    path.display()
-                                ));
-                            }
-                            self.select(refs);
-                        }
-                    }
-                    Err(e) => {
-                        self.show_import_error(
-                            "Model Import Failed",
-                            format!("Could not decode Roblox model {}: {e}", path.display()),
-                        );
-                    }
-                }
+        let raw_bytes = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(err) => {
+                self.show_import_error("Model Import Failed", format!("{}: {err}", path.display()));
+                return;
             }
-            Err(e) => self.show_import_error("Model Import Failed", format!("{}: {e}", path.display())),
+        };
+
+        let fmt = Self::detect_model_format(&path, &raw_bytes);
+        if matches!(fmt, "glb" | "gltf" | "obj" | "fbx" | "stl" | "ply" | "mesh" | "zip") {
+            self.import_3d_file(path);
+            return;
         }
+
+        let target_parent = explicit_parent
+            .filter(|&r| self.game.doc.exists(r))
+            .map(|r| {
+                if r == self.game.doc.dom.root_ref() {
+                    self.game.doc.default_parent()
+                } else {
+                    r
+                }
+            })
+            .unwrap_or_else(|| self.game.doc.default_parent());
+
+        let decoded_dom = match Document::decode(&raw_bytes) {
+            Ok(dom) => dom,
+            Err(err) => {
+                self.show_import_error(
+                    "Model Import Failed",
+                    format!("Could not decode Roblox model {}: {err}", path.display()),
+                );
+                return;
+            }
+        };
+
+        let root_children = decoded_dom.root().children().to_vec();
+        let inserted = self.game.doc.paste_dom_groups(
+            decoded_dom,
+            vec![(root_children, target_parent)],
+            "Insert from file",
+        );
+        if inserted.is_empty() {
+            self.show_import_error(
+                "Model Import Failed",
+                format!("Model {} contained no insertable objects", path.display()),
+            );
+            return;
+        }
+
+        self.start.visible = false;
+        self.reposition_inserted_parts(&inserted);
+
+        let (first_clip, clip_count) = self.find_inserted_animation_clips(&inserted);
+        if let Some(clip_ref) = first_clip {
+            self.select_imported_clip(clip_ref);
+        }
+        self.explorer.expanded.insert(target_parent);
+        if clip_count > 0 {
+            self.info(format!(
+                "Inserted {} object(s) ({} animation clip(s)) from {}",
+                inserted.len(),
+                clip_count,
+                path.display()
+            ));
+        } else {
+            self.info(format!(
+                "Inserted {} object(s) from {}",
+                inserted.len(),
+                path.display()
+            ));
+        }
+        self.select(inserted);
+    }
+
+    fn reposition_inserted_parts(&mut self, roots: &[Ref]) {
+        use rbx_dom_weak::types::{CFrame, Variant, Vector3};
+        let mut parts: Vec<(Ref, CFrame)> = Vec::new();
+        let mut bounds_min = Vec3::splat(f32::MAX);
+        let mut bounds_max = Vec3::splat(f32::MIN);
+        let mut worklist = roots.to_vec();
+        while let Some(node_ref) = worklist.pop() {
+            let Some(inst) = self.game.doc.dom.get_by_ref(node_ref) else {
+                continue;
+            };
+            worklist.extend_from_slice(inst.children());
+            if !doc::is_a(&inst.class, "BasePart") {
+                continue;
+            }
+            let Some(Variant::CFrame(cf)) = inst.properties.get(&rbx_dom_weak::ustr("CFrame")) else {
+                continue;
+            };
+            let pos = Vec3::new(cf.position.x, cf.position.y, cf.position.z);
+            if !pos.is_finite() {
+                continue;
+            }
+            let half_extents = match inst.properties.get(&rbx_dom_weak::ustr("Size")) {
+                Some(Variant::Vector3(sz)) if sz.x.is_finite() && sz.y.is_finite() && sz.z.is_finite() => {
+                    Vec3::new(sz.x.abs(), sz.y.abs(), sz.z.abs()) * 0.5
+                }
+                _ => Vec3::ONE,
+            };
+            bounds_min = bounds_min.min(pos - half_extents);
+            bounds_max = bounds_max.max(pos + half_extents);
+            parts.push((node_ref, *cf));
+        }
+
+        if parts.is_empty() || !bounds_min.is_finite() || !bounds_max.is_finite() {
+            return;
+        }
+        let center = (bounds_min + bounds_max) * 0.5;
+        let cam_pos = self.game.cam.pos;
+        if center.distance(cam_pos) <= 128.0 && center.y >= 0.0 {
+            return;
+        }
+
+        let extent = (bounds_max - bounds_min).max(Vec3::splat(0.5));
+        let dist = (extent.length() * 0.5).max(1.0) * 2.5;
+        let target_raw = cam_pos + self.game.cam.forward() * dist.clamp(8.0, 64.0);
+        let floor_y = extent.y * 0.5 + 0.5;
+        let delta = Vec3::new(target_raw.x, target_raw.y.max(floor_y), target_raw.z) - center;
+
+        let edits: Vec<_> = parts
+            .into_iter()
+            .map(|(r, cf)| {
+                let shifted = CFrame::new(
+                    Vector3::new(
+                        cf.position.x + delta.x,
+                        cf.position.y + delta.y,
+                        cf.position.z + delta.z,
+                    ),
+                    cf.orientation,
+                );
+                (r, rbx_dom_weak::ustr("CFrame"), Variant::CFrame(shifted))
+            })
+            .collect();
+        self.game.doc.set_props("Place inserted model", edits, None);
+    }
+
+    fn find_inserted_animation_clips(&self, roots: &[Ref]) -> (Option<Ref>, usize) {
+        let mut first = None;
+        let mut count = 0usize;
+        let mut stack = roots.to_vec();
+        while let Some(r) = stack.pop() {
+            let Some(inst) = self.game.doc.dom.get_by_ref(r) else {
+                continue;
+            };
+            if matches!(inst.class.as_str(), "KeyframeSequence" | "CurveAnimation") {
+                if first.is_none() {
+                    first = Some(r);
+                }
+                count += 1;
+            } else {
+                stack.extend_from_slice(inst.children());
+            }
+        }
+        (first, count)
     }
 
     pub fn save_selection(&mut self) {
@@ -2025,185 +2018,321 @@ impl Editor {
             self.warn("Select something to save as a model");
             return;
         }
-        use crate::file_dialog::{Kind, Purpose};
-        let top = self.game.doc.top_level(&self.game.doc.selection);
-        let single_script = if top.len() == 1 {
-            self.game.doc.dom.get_by_ref(top[0]).and_then(|inst| {
-                matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript")
-                    .then(|| inst.name.clone())
-            })
-        } else {
-            None
-        };
-        let d = if let Some(script_name) = single_script {
-            let safe_name: String = script_name
-                .chars()
-                .map(|c| if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') { c } else { '_' })
-                .collect();
-            let base = if safe_name.is_empty() { "script".to_string() } else { safe_name };
-            if prefer_lua {
-                crate::file_dialog::Request::new()
-                    .add_filter("Luau script", &["luau", "lua"])
-                    .add_filter("Roblox model", &["rbxm", "rbxmx"])
-                    .set_file_name(&format!("{base}.luau"))
-            } else {
-                crate::file_dialog::Request::new()
-                    .add_filter("Roblox model", &["rbxm", "rbxmx"])
-                    .add_filter("Luau script", &["luau", "lua"])
-                    .set_file_name(&format!("{base}.rbxm"))
+        use crate::file_dialog::{Kind, Purpose, Request};
+        let top_refs = self.game.doc.top_level(&self.game.doc.selection);
+        let script_name = (top_refs.len() == 1).then(|| top_refs[0]).and_then(|r| {
+            let inst = self.game.doc.dom.get_by_ref(r)?;
+            matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript")
+                .then(|| inst.name.clone())
+        });
+
+        let request = match script_name {
+            Some(name) => {
+                let cleaned: String = name
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_alphanumeric() || matches!(ch, '_' | '-' | '.') {
+                            ch
+                        } else {
+                            '_'
+                        }
+                    })
+                    .collect();
+                let stem = if cleaned.is_empty() { "script" } else { cleaned.as_str() };
+                if prefer_lua {
+                    Request::new()
+                        .add_filter("Luau script", &["luau", "lua"])
+                        .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                        .set_file_name(&format!("{stem}.luau"))
+                } else {
+                    Request::new()
+                        .add_filter("Roblox model", &["rbxm", "rbxmx"])
+                        .add_filter("Luau script", &["luau", "lua"])
+                        .set_file_name(&format!("{stem}.rbxm"))
+                }
             }
-        } else {
-            crate::file_dialog::Request::new()
+            None => Request::new()
                 .add_filter("Roblox model", &["rbxm", "rbxmx"])
-                .set_file_name("model.rbxm")
+                .set_file_name("model.rbxm"),
         };
-        self.dialogs.start(Purpose::SaveSelection(self.game.doc.selection.clone()), d, Kind::SaveFile);
+
+        self.dialogs.start(
+            Purpose::SaveSelection(self.game.doc.selection.clone()),
+            request,
+            Kind::SaveFile,
+        );
     }
 
     pub fn import_3d_dialog(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        let d = crate::file_dialog::Request::new()
+        use crate::file_dialog::{Kind, Purpose, Request};
+        let req = Request::new()
             .set_title("Import 3D Model")
             .add_filter(
                 "3D & Roblox Models",
-                &["glb", "gltf", "obj", "fbx", "stl", "ply", "mesh", "zip", "rbxm", "rbxmx", "rbxl", "rbxlx"],
+                &[
+                    "glb", "gltf", "obj", "fbx", "stl", "ply", "mesh", "zip", "rbxm", "rbxmx",
+                    "rbxl", "rbxlx",
+                ],
             );
-        self.dialogs.start(Purpose::Import3D, d, Kind::PickFile);
+        self.dialogs.start(Purpose::Import3D, req, Kind::PickFile);
     }
 
     pub fn export_obj_dialog(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        let base = self.game.doc.title.trim();
-        let file = if base.is_empty() { "scene.obj".into() } else { format!("{base}.obj") };
-        let d = crate::file_dialog::Request::new()
+        use crate::file_dialog::{Kind, Purpose, Request};
+        let title = self.game.doc.title.trim();
+        let suggested = if title.is_empty() {
+            "scene.obj".to_string()
+        } else {
+            format!("{title}.obj")
+        };
+        let req = Request::new()
             .set_title("Export as .obj")
             .add_filter("Wavefront OBJ", &["obj"])
-            .set_file_name(&file);
-        self.dialogs.start(Purpose::ExportObj(self.game.doc.selection.clone()), d, Kind::SaveFile);
+            .set_file_name(&suggested);
+        self.dialogs.start(
+            Purpose::ExportObj(self.game.doc.selection.clone()),
+            req,
+            Kind::SaveFile,
+        );
     }
 
     pub fn export_gltf_dialog(&mut self) {
-        use crate::file_dialog::{Kind, Purpose};
-        let base = self.game.doc.title.trim();
-        let file = if base.is_empty() { "scene.glb".into() } else { format!("{base}.glb") };
-        let d = crate::file_dialog::Request::new()
+        use crate::file_dialog::{Kind, Purpose, Request};
+        let title = self.game.doc.title.trim();
+        let suggested = if title.is_empty() {
+            "scene.glb".to_string()
+        } else {
+            format!("{title}.glb")
+        };
+        let req = Request::new()
             .set_title("Export as glTF")
             .add_filter("glTF Binary / JSON", &["glb", "gltf"])
-            .set_file_name(&file);
-        self.dialogs.start(Purpose::ExportGltf(self.game.doc.selection.clone()), d, Kind::SaveFile);
+            .set_file_name(&suggested);
+        self.dialogs.start(
+            Purpose::ExportGltf(self.game.doc.selection.clone()),
+            req,
+            Kind::SaveFile,
+        );
     }
 
+    /// Imports an external 3D asset (OBJ, Roblox `.mesh`, FBX, glTF/GLB, ZIP, STL, or PLY)
+    /// into the active place, synthesizing `MeshPart`, `SurfaceAppearance`, `Bone` rigs,
+    /// and embedded animations as applicable.
     pub(crate) fn import_3d_file(&mut self, path: PathBuf) {
         use rbx_dom_weak::types::{CFrame, Color3, Color3uint8, Content, Matrix3, Variant, Vector3};
         use std::sync::atomic::{AtomicU64, Ordering};
-        static IMPORT_SEQ: AtomicU64 = AtomicU64::new(1);
+        static IMPORT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
-            Err(e) => {
-                self.show_import_error("3D Import Failed", format!("Could not read {}: {e}", path.display()));
+        let raw_bytes = match std::fs::read(&path) {
+            Ok(data) => data,
+            Err(err) => {
+                self.show_import_error(
+                    "3D Import Failed",
+                    format!("Could not read {}: {err}", path.display()),
+                );
                 return;
             }
         };
-        let fmt = Self::detect_model_format(&path, &bytes);
+        let fmt = Self::detect_model_format(&path, &raw_bytes);
         if matches!(fmt, "rbxm" | "rbxmx" | "rbxl" | "rbxlx") {
             self.insert_model_file_into(path, None);
             return;
         }
-        let stem = path
+
+        let asset_stem = path
             .file_stem()
             .and_then(|s| s.to_str())
             .filter(|s| !s.is_empty())
             .unwrap_or("ImportedMesh")
             .to_string();
         let parent = self.game.doc.default_parent();
-        let seq = IMPORT_SEQ.fetch_add(1, Ordering::Relaxed);
+        let import_id = IMPORT_COUNTER.fetch_add(1, Ordering::Relaxed);
 
-        // Spawn imported models right in front of the current camera and cleanly
-        // above Y = 0 so small models are never buried inside the Baseplate or
-        // placed off-screen.
-        let import_scale = self.import_3d_settings.scale.clamp(0.001, 100.0);
-        let import_anchored = self.import_3d_settings.anchored;
+        let base_scale = self.import_3d_settings.scale.clamp(0.001, 100.0);
+        let anchored = self.import_3d_settings.anchored;
         let import_pbr = self.import_3d_settings.import_pbr;
-        let insert_at_camera = self.import_3d_settings.insert_at_camera;
+        let place_at_cam = self.import_3d_settings.insert_at_camera;
         let cam_pos = self.game.cam.pos;
         let cam_fwd = self.game.cam.forward();
-        let placement_offset = |min_all: Vec3, max_all: Vec3| -> Vec3 {
-            if !insert_at_camera {
+
+        let compute_offset = |lo: Vec3, hi: Vec3, scale: f32| -> Vec3 {
+            if !place_at_cam {
                 return Vec3::ZERO;
             }
-            let extent = ((max_all - min_all) * import_scale).max(Vec3::splat(0.001));
+            let extent = ((hi - lo) * scale).max(Vec3::splat(0.001));
             let radius = (extent.length() * 0.5).max(0.5);
             let dist = (radius * 3.0).clamp(6.0, 60.0);
-            let target = cam_pos + cam_fwd * dist;
-            let min_center_y = extent.y * 0.5 + 0.5;
-            let target_center = Vec3::new(target.x, target.y.max(min_center_y), target.z);
-            target_center - ((min_all + max_all) * 0.5 * import_scale)
+            let aim = cam_pos + cam_fwd * dist;
+            let target_y = aim.y.max(extent.y * 0.5 + 0.5);
+            Vec3::new(aim.x, target_y, aim.z) - ((lo + hi) * 0.5 * scale)
         };
 
-        let mut registered_tex: std::collections::HashMap<[u8; 32], String> =
-            std::collections::HashMap::new();
-        let mut register_tex_dedup = |prefix: &str, data: &[u8]| -> String {
-            let hash = *blake3::hash(data).as_bytes();
-            registered_tex
-                .entry(hash)
+        let to_color3u8 = |rgb: [f32; 3]| -> Color3uint8 {
+            Color3uint8::new(
+                (rgb[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+                (rgb[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+            )
+        };
+
+        let mat3_to_rbx = |m: glam::Mat3| -> Matrix3 {
+            Matrix3::new(
+                Vector3::new(m.x_axis.x, m.y_axis.x, m.z_axis.x),
+                Vector3::new(m.x_axis.y, m.y_axis.y, m.z_axis.y),
+                Vector3::new(m.x_axis.z, m.y_axis.z, m.z_axis.z),
+            )
+        };
+
+        let mut tex_cache: HashMap<[u8; 32], String> = HashMap::new();
+        let mut register_texture = |tag: &str, data: &[u8]| -> String {
+            let digest = *blake3::hash(data).as_bytes();
+            tex_cache
+                .entry(digest)
                 .or_insert_with(|| {
-                    let mut hex = String::with_capacity(16);
-                    for b in &hash[..8] {
+                    let mut short_hex = String::with_capacity(16);
+                    for byte in &digest[..8] {
                         use std::fmt::Write;
-                        let _ = write!(&mut hex, "{b:02x}");
+                        let _ = write!(&mut short_hex, "{byte:02x}");
                     }
-                    let id = format!("rbxtemp://rostudio/import/{prefix}/{seq}/{hex}");
-                    let is_png = data.starts_with(b"\x89PNG\r\n\x1a\n");
-                    let is_jpeg = data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
-                    let bytes_out = if is_png || is_jpeg {
+                    let uri = format!("rbxtemp://rostudio/import/{tag}/{import_id}/{short_hex}");
+                    let png_sig = data.starts_with(b"\x89PNG\r\n\x1a\n");
+                    let jpg_sig = data.len() >= 3 && data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF;
+                    let encoded = if png_sig || jpg_sig {
                         data.to_vec()
                     } else {
-                        crate::import_studio::normalize_image_bytes(std::path::Path::new("tex"), data.to_vec())
-                            .map(|(_, norm)| norm)
-                            .unwrap_or_else(|_| data.to_vec())
+                        crate::import_studio::normalize_image_bytes(
+                            std::path::Path::new("tex"),
+                            data.to_vec(),
+                        )
+                        .map(|(_, out)| out)
+                        .unwrap_or_else(|_| data.to_vec())
                     };
-                    rostudio_core::assets::register_generated(&id, bytes_out);
-                    id
+                    rostudio_core::assets::register_generated(&uri, encoded);
+                    uri
                 })
                 .clone()
         };
-        let mut split_mr_cache: std::collections::HashMap<([u8; 32], u32, u32), Option<(String, String)>> =
-            std::collections::HashMap::new();
 
-        match fmt {
-            "obj" => match rostudio_core::mesh::parse_obj_scene(&bytes, path.parent()) {
-                Ok(parts) if !parts.is_empty() => {
-                    let mut min_all = Vec3::splat(f32::MAX);
-                    let mut max_all = Vec3::splat(f32::MIN);
-                    for part in &parts {
-                        if part.mesh.min.is_finite() && part.mesh.max.is_finite() {
-                            min_all = min_all.min(part.mesh.min);
-                            max_all = max_all.max(part.mesh.max);
+        let mut split_mr_cache: HashMap<([u8; 32], u32, u32), Option<(String, String)>> =
+            HashMap::new();
+
+        // Shared helper: inserts a Bone hierarchy under `host_part` in topological order.
+        let spawn_bone_tree = |doc: &mut Document,
+                               host_part: Ref,
+                               centre: Vec3,
+                               scale_vec: Vec3,
+                               bones: &[(String, Option<usize>, glam::Mat3, Vec3)]| {
+            let count = bones.len();
+            let mut created: Vec<Option<Ref>> = vec![None; count];
+            let mut pending: Vec<usize> = (0..count).collect();
+            while !pending.is_empty() {
+                let mut any_placed = false;
+                let mut deferred = Vec::new();
+                for idx in pending {
+                    let (ref name, parent_opt, rot, pos) = bones[idx];
+                    let valid_parent = parent_opt.filter(|&pi| pi < count && pi != idx);
+                    if let Some(pi) = valid_parent {
+                        if created[pi].is_none() {
+                            deferred.push(idx);
+                            continue;
                         }
                     }
-                    let offset = if min_all.is_finite() && max_all.is_finite() {
-                        placement_offset(min_all, max_all)
+                    any_placed = true;
+                    let (parent_ref, local_rot, local_pos) = match valid_parent {
+                        Some(pi) => {
+                            let (_, _, p_rot, p_pos) = bones[pi];
+                            let inv_rot = p_rot.transpose();
+                            (
+                                created[pi].unwrap_or(host_part),
+                                inv_rot * rot,
+                                inv_rot * ((pos - p_pos) * scale_vec),
+                            )
+                        }
+                        None => (host_part, rot, (pos - centre) * scale_vec),
+                    };
+                    let cf = CFrame::new(
+                        Vector3::new(local_pos.x, local_pos.y, local_pos.z),
+                        mat3_to_rbx(local_rot),
+                    );
+                    let bone_ref = doc.insert(
+                        parent_ref,
+                        InstanceBuilder::new("Bone")
+                            .with_name(name.clone())
+                            .with_property("CFrame", cf),
+                    );
+                    created[idx] = Some(bone_ref);
+                }
+                if !any_placed {
+                    for idx in deferred {
+                        let (ref name, _, rot, pos) = bones[idx];
+                        let local_pos = (pos - centre) * scale_vec;
+                        let cf = CFrame::new(
+                            Vector3::new(local_pos.x, local_pos.y, local_pos.z),
+                            mat3_to_rbx(rot),
+                        );
+                        let bone_ref = doc.insert(
+                            host_part,
+                            InstanceBuilder::new("Bone")
+                                .with_name(name.clone())
+                                .with_property("CFrame", cf),
+                        );
+                        created[idx] = Some(bone_ref);
+                    }
+                    break;
+                }
+                pending = deferred;
+            }
+        };
+
+        let bones_match_map = |bones: &[(String, Option<usize>, glam::Mat3, Vec3)],
+                               map: &HashMap<String, (Vec3, glam::Mat3)>|
+         -> bool {
+            bones.iter().all(|(name, _, rot, pos)| {
+                map.get(name).is_some_and(|(m_pos, m_rot)| {
+                    (*m_pos - *pos).length_squared() < 1e-4
+                        && m_rot.x_axis.dot(rot.x_axis) > 0.999
+                        && m_rot.y_axis.dot(rot.y_axis) > 0.999
+                        && m_rot.z_axis.dot(rot.z_axis) > 0.999
+                })
+            })
+        };
+
+        match fmt {
+            "obj" => match rostudio_core::mesh::parse_obj_scene(&raw_bytes, path.parent()) {
+                Ok(parts) if !parts.is_empty() => {
+                    let (mut lo_all, mut hi_all) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                    for part in &parts {
+                        if part.mesh.min.is_finite() && part.mesh.max.is_finite() {
+                            lo_all = lo_all.min(part.mesh.min);
+                            hi_all = hi_all.max(part.mesh.max);
+                        }
+                    }
+                    let offset = if lo_all.is_finite() && hi_all.is_finite() {
+                        compute_offset(lo_all, hi_all, base_scale)
                     } else {
                         Vec3::ZERO
                     };
-                    let container = if parts.len() > 1 {
-                        Some(self.game.doc.insert(parent, InstanceBuilder::new("Model").with_name(stem.clone())))
-                    } else {
-                        None
-                    };
-                    let target_parent = container.unwrap_or(parent);
-                    let mut inserted = Vec::new();
-                    for (i, part) in parts.iter().enumerate() {
+                    let container = (parts.len() > 1).then(|| {
+                        self.game
+                            .doc
+                            .insert(parent, InstanceBuilder::new("Model").with_name(asset_stem.clone()))
+                    });
+                    let dest_parent = container.unwrap_or(parent);
+                    let mut created_parts = Vec::new();
+                    for (idx, part) in parts.iter().enumerate() {
                         if part.mesh.positions.len() < 3 {
                             continue;
                         }
-                        let size = ((part.mesh.max - part.mesh.min) * import_scale).max(Vec3::splat(0.001));
+                        let size = ((part.mesh.max - part.mesh.min) * base_scale).max(Vec3::splat(0.001));
                         let centre = (part.mesh.max + part.mesh.min) * 0.5;
-                        let pos = centre * import_scale + offset;
-                        let centered: Vec<Vec3> = part.mesh.positions.iter().map(|pt| (*pt - centre) * import_scale).collect();
-                        let mesh_id = format!("rbxtemp://rostudio/import/obj/{seq}/{i}");
-                        let colors_u8: Vec<[u8; 4]> = part
+                        let world_pos = centre * base_scale + offset;
+                        let local_verts: Vec<Vec3> = part
+                            .mesh
+                            .positions
+                            .iter()
+                            .map(|pt| (*pt - centre) * base_scale)
+                            .collect();
+                        let vert_colors: Vec<[u8; 4]> = part
                             .mesh
                             .colors
                             .iter()
@@ -2216,446 +2345,398 @@ impl Editor {
                                 ]
                             })
                             .collect();
-                        let v2 = crate::export_3d::mesh_data_to_v2_colored(
-                            &centered,
+                        let mesh_uri = format!("rbxtemp://rostudio/import/obj/{import_id}/{idx}");
+                        let mesh_blob = crate::export_3d::mesh_data_to_v2_colored(
+                            &local_verts,
                             &part.mesh.normals,
                             &part.mesh.uvs,
-                            &colors_u8,
+                            &vert_colors,
                         );
-                        rostudio_core::assets::register_generated(&mesh_id, v2);
-                        let part_name = if parts.len() == 1 { stem.clone() } else { part.name.clone() };
-                        let default_color = if part.diffuse_texture.is_some() || !part.mesh.colors.is_empty() {
+                        rostudio_core::assets::register_generated(&mesh_uri, mesh_blob);
+
+                        let fallback_rgb = if part.diffuse_texture.is_some() || !part.mesh.colors.is_empty() {
                             [1.0, 1.0, 1.0]
                         } else {
                             [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0]
                         };
-                        let color = part.color.unwrap_or(default_color);
-                        let color_u8 = Color3uint8::new(
-                            (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                        );
+                        let name = if parts.len() == 1 {
+                            asset_stem.clone()
+                        } else {
+                            part.name.clone()
+                        };
                         let mut builder = InstanceBuilder::new("MeshPart")
-                            .with_name(part_name)
-                            .with_property("MeshId", Variant::ContentId(mesh_id.clone().into()))
-                            .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_id)))
+                            .with_name(name)
+                            .with_property("MeshId", Variant::ContentId(mesh_uri.clone().into()))
+                            .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_uri)))
                             .with_property("Size", Vector3::new(size.x, size.y, size.z))
                             .with_property("InitialSize", Vector3::new(size.x, size.y, size.z))
                             .with_property("MeshSize", Vector3::new(size.x, size.y, size.z))
                             .with_property(
                                 "CFrame",
-                                CFrame::new(Vector3::new(pos.x, pos.y, pos.z), Matrix3::identity()),
+                                CFrame::new(
+                                    Vector3::new(world_pos.x, world_pos.y, world_pos.z),
+                                    Matrix3::identity(),
+                                ),
                             )
-                            .with_property("Color", color_u8)
-                            .with_property("Anchored", import_anchored);
+                            .with_property("Color", to_color3u8(part.color.unwrap_or(fallback_rgb)))
+                            .with_property("Anchored", anchored);
                         if part.transparency > 0.001 {
                             builder = builder.with_property("Transparency", part.transparency.clamp(0.0, 1.0));
                         }
-                        let mut color_tex_id: Option<String> = None;
+                        let mut diffuse_uri = None;
                         if let Some(tex) = &part.diffuse_texture {
-                            let tid = register_tex_dedup("obj", tex);
-                            color_tex_id = Some(tid.clone());
+                            let uri = register_texture("obj", tex);
+                            diffuse_uri = Some(uri.clone());
                             builder = builder
-                                .with_property("TextureID", Variant::ContentId(tid.clone().into()))
-                                .with_property("TextureContent", Variant::Content(Content::from_uri(tid)));
+                                .with_property("TextureID", Variant::ContentId(uri.clone().into()))
+                                .with_property("TextureContent", Variant::Content(Content::from_uri(uri)));
                         }
-                        let part_ref = self.game.doc.insert(target_parent, builder);
-                        if import_pbr
-                            && (part.normal_texture.is_some()
-                                || part.roughness_texture.is_some()
-                                || part.metalness_texture.is_some()
-                                || part.emissive_texture.is_some())
-                        {
+                        let part_ref = self.game.doc.insert(dest_parent, builder);
+                        let has_pbr_maps = part.normal_texture.is_some()
+                            || part.roughness_texture.is_some()
+                            || part.metalness_texture.is_some()
+                            || part.emissive_texture.is_some();
+                        if import_pbr && has_pbr_maps {
                             let mut sa = InstanceBuilder::new("SurfaceAppearance").with_name("SurfaceAppearance");
-                            if let Some(cid) = &color_tex_id {
+                            if let Some(cid) = &diffuse_uri {
                                 sa = sa
                                     .with_property("ColorMap", Variant::ContentId(cid.clone().into()))
                                     .with_property("ColorMapContent", Variant::Content(Content::from_uri(cid.clone())));
                             }
-                            if let Some(c) = part.color {
-                                sa = sa.with_property("Color", Color3::new(c[0], c[1], c[2]));
+                            if let Some(rgb) = part.color {
+                                sa = sa.with_property("Color", Color3::new(rgb[0], rgb[1], rgb[2]));
                             }
                             if let Some(norm) = &part.normal_texture {
-                                let nid = register_tex_dedup("obj_n", norm);
+                                let uri = register_texture("obj_n", norm);
                                 sa = sa
-                                    .with_property("NormalMap", Variant::ContentId(nid.clone().into()))
-                                    .with_property("NormalMapContent", Variant::Content(Content::from_uri(nid)));
+                                    .with_property("NormalMap", Variant::ContentId(uri.clone().into()))
+                                    .with_property("NormalMapContent", Variant::Content(Content::from_uri(uri)));
                             }
                             if let Some(rough) = &part.roughness_texture {
-                                let rid = register_tex_dedup("obj_r", rough);
+                                let uri = register_texture("obj_r", rough);
                                 sa = sa
-                                    .with_property("RoughnessMap", Variant::ContentId(rid.clone().into()))
-                                    .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(rid)));
+                                    .with_property("RoughnessMap", Variant::ContentId(uri.clone().into()))
+                                    .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(uri)));
                             }
                             if let Some(metal) = &part.metalness_texture {
-                                let mid = register_tex_dedup("obj_m", metal);
+                                let uri = register_texture("obj_m", metal);
                                 sa = sa
-                                    .with_property("MetalnessMap", Variant::ContentId(mid.clone().into()))
-                                    .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(mid)));
+                                    .with_property("MetalnessMap", Variant::ContentId(uri.clone().into()))
+                                    .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(uri)));
                             }
                             if let Some(em) = &part.emissive_texture {
-                                let eid = register_tex_dedup("obj_e", em);
+                                let uri = register_texture("obj_e", em);
                                 sa = sa
-                                    .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)))
+                                    .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(uri)))
                                     .with_property("EmissiveTint", Variant::Color3(Color3::new(1.0, 1.0, 1.0)))
                                     .with_property("EmissiveStrength", Variant::Float32(1.0));
                             }
                             let _ = self.game.doc.insert(part_ref, sa);
                         }
-                        inserted.push(part_ref);
+                        created_parts.push(part_ref);
                     }
                     rostudio_core::assets::bump_mesh_generation();
                     self.explorer.expanded.insert(parent);
                     if let Some(c) = container {
                         self.explorer.expanded.insert(c);
                         self.select(vec![c]);
-                    } else if !inserted.is_empty() {
-                        self.select(inserted.clone());
+                    } else if !created_parts.is_empty() {
+                        self.select(created_parts.clone());
                     }
-                    if self.start.visible { self.start.visible = false; }
-                    self.info(format!("Imported {} OBJ mesh(es) from {}", inserted.len(), path.display()));
+                    self.start.visible = false;
+                    self.info(format!(
+                        "Imported {} OBJ mesh(es) from {}",
+                        created_parts.len(),
+                        path.display()
+                    ));
                 }
-                Ok(_) => self.show_import_error("OBJ Import Failed", format!("OBJ file {} contains no triangles", path.display())),
-                Err(e) => self.show_import_error("OBJ Import Failed", format!("Could not import OBJ {}: {e}", path.display())),
+                Ok(_) => self.show_import_error(
+                    "OBJ Import Failed",
+                    format!("OBJ file {} contains no triangles", path.display()),
+                ),
+                Err(err) => self.show_import_error(
+                    "OBJ Import Failed",
+                    format!("Could not import OBJ {}: {err}", path.display()),
+                ),
             },
-            "mesh" => match rostudio_core::mesh::parse(&bytes) {
-                Ok(m) if m.positions.len() >= 3 => {
-                    let raw_size = (m.max - m.min).max(Vec3::splat(0.001));
-                    let size = (raw_size * import_scale).max(Vec3::splat(0.001));
-                    let centre = (m.max + m.min) * 0.5;
-                    let pos = centre * import_scale + placement_offset(m.min, m.max);
-                    let mesh_id = format!("rbxtemp://rostudio/import/mesh/{seq}");
-                    rostudio_core::assets::register_generated(&mesh_id, bytes);
+
+            "mesh" => match rostudio_core::mesh::parse(&raw_bytes) {
+                Ok(parsed) if parsed.positions.len() >= 3 => {
+                    let raw_size = (parsed.max - parsed.min).max(Vec3::splat(0.001));
+                    let scaled_size = (raw_size * base_scale).max(Vec3::splat(0.001));
+                    let centre = (parsed.max + parsed.min) * 0.5;
+                    let world_pos = centre * base_scale + compute_offset(parsed.min, parsed.max, base_scale);
+                    let mesh_uri = format!("rbxtemp://rostudio/import/mesh/{import_id}");
+                    rostudio_core::assets::register_generated(&mesh_uri, raw_bytes);
                     rostudio_core::assets::bump_mesh_generation();
-                    let has_skin = m.skin.as_ref().is_some_and(|s| !s.bones.is_empty());
-                    let container = if has_skin {
-                        Some(self.game.doc.insert(parent, InstanceBuilder::new("Model").with_name(stem.clone())))
-                    } else {
-                        None
-                    };
-                    let target_parent = container.unwrap_or(parent);
-                    let builder = InstanceBuilder::new("MeshPart")
-                        .with_name(stem)
-                        .with_property("MeshId", Variant::ContentId(mesh_id.clone().into()))
-                        .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_id)))
-                        .with_property("Size", Vector3::new(size.x, size.y, size.z))
-                        .with_property("InitialSize", Vector3::new(raw_size.x, raw_size.y, raw_size.z))
-                        .with_property("MeshSize", Vector3::new(raw_size.x, raw_size.y, raw_size.z))
-                        .with_property(
-                            "CFrame",
-                            CFrame::new(Vector3::new(pos.x, pos.y, pos.z), Matrix3::identity()),
-                        )
-                        .with_property("Anchored", import_anchored);
-                    let r = self.game.doc.insert(target_parent, builder);
-                    let bone_scale = size / raw_size;
-                    if let Some(skin) = &m.skin {
+
+                    let has_skin = parsed.skin.as_ref().is_some_and(|s| !s.bones.is_empty());
+                    let container = has_skin.then(|| {
+                        self.game
+                            .doc
+                            .insert(parent, InstanceBuilder::new("Model").with_name(asset_stem.clone()))
+                    });
+                    let dest_parent = container.unwrap_or(parent);
+                    let part_ref = self.game.doc.insert(
+                        dest_parent,
+                        InstanceBuilder::new("MeshPart")
+                            .with_name(asset_stem)
+                            .with_property("MeshId", Variant::ContentId(mesh_uri.clone().into()))
+                            .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_uri)))
+                            .with_property("Size", Vector3::new(scaled_size.x, scaled_size.y, scaled_size.z))
+                            .with_property("InitialSize", Vector3::new(raw_size.x, raw_size.y, raw_size.z))
+                            .with_property("MeshSize", Vector3::new(raw_size.x, raw_size.y, raw_size.z))
+                            .with_property(
+                                "CFrame",
+                                CFrame::new(
+                                    Vector3::new(world_pos.x, world_pos.y, world_pos.z),
+                                    Matrix3::identity(),
+                                ),
+                            )
+                            .with_property("Anchored", anchored),
+                    );
+                    if let Some(skin) = &parsed.skin {
                         if !skin.bones.is_empty() {
-                            let mut bone_refs: Vec<Option<Ref>> = vec![None; skin.bones.len()];
-                            let mut remaining: Vec<usize> = (0..skin.bones.len()).collect();
-                            while !remaining.is_empty() {
-                                let mut progressed = false;
-                                let mut next_rem = Vec::new();
-                                for idx in remaining {
-                                    let b = &skin.bones[idx];
-                                    let ready = match b.parent {
-                                        Some(pi) if pi < skin.bones.len() && pi != idx => bone_refs[pi].is_some(),
-                                        _ => true,
-                                    };
-                                    if !ready {
-                                        next_rem.push(idx);
-                                        continue;
-                                    }
-                                    progressed = true;
-                                    let parent_ref = b
-                                        .parent
-                                        .and_then(|pi| bone_refs.get(pi).and_then(|o| *o))
-                                        .unwrap_or(r);
-                                    let (local_rot, local_pos) = if let Some(pi) = b.parent.filter(|&pi| pi < skin.bones.len() && pi != idx && bone_refs[pi].is_some()) {
-                                        let pb = &skin.bones[pi];
-                                        let inv_rot = pb.rot.transpose();
-                                        (inv_rot * b.rot, inv_rot * ((b.pos - pb.pos) * bone_scale))
-                                    } else {
-                                        (b.rot, (b.pos - centre) * bone_scale)
-                                    };
-                                    let cf = CFrame::new(
-                                        Vector3::new(local_pos.x, local_pos.y, local_pos.z),
-                                        Matrix3::new(
-                                            Vector3::new(local_rot.x_axis.x, local_rot.y_axis.x, local_rot.z_axis.x),
-                                            Vector3::new(local_rot.x_axis.y, local_rot.y_axis.y, local_rot.z_axis.y),
-                                            Vector3::new(local_rot.x_axis.z, local_rot.y_axis.z, local_rot.z_axis.z),
-                                        ),
-                                    );
-                                    let br = self.game.doc.insert(
-                                        parent_ref,
-                                        InstanceBuilder::new("Bone")
-                                            .with_name(b.name.clone())
-                                            .with_property("CFrame", cf),
-                                    );
-                                    bone_refs[idx] = Some(br);
-                                }
-                                if !progressed {
-                                    for idx in next_rem {
-                                        let b = &skin.bones[idx];
-                                        let local_pos = (b.pos - centre) * bone_scale;
-                                        let cf = CFrame::new(
-                                            Vector3::new(local_pos.x, local_pos.y, local_pos.z),
-                                            Matrix3::new(
-                                                Vector3::new(b.rot.x_axis.x, b.rot.y_axis.x, b.rot.z_axis.x),
-                                                Vector3::new(b.rot.x_axis.y, b.rot.y_axis.y, b.rot.z_axis.y),
-                                                Vector3::new(b.rot.x_axis.z, b.rot.y_axis.z, b.rot.z_axis.z),
-                                            ),
-                                        );
-                                        let br = self.game.doc.insert(
-                                            r,
-                                            InstanceBuilder::new("Bone")
-                                                .with_name(b.name.clone())
-                                                .with_property("CFrame", cf),
-                                        );
-                                        bone_refs[idx] = Some(br);
-                                    }
-                                    break;
-                                }
-                                remaining = next_rem;
-                            }
-                            if let Some(c) = container {
-                                let ac = self.game.doc.insert(c, InstanceBuilder::new("AnimationController").with_name("AnimationController"));
+                            let bone_list: Vec<_> = skin
+                                .bones
+                                .iter()
+                                .map(|b| (b.name.clone(), b.parent, b.rot, b.pos))
+                                .collect();
+                            spawn_bone_tree(&mut self.game.doc, part_ref, centre, scaled_size / raw_size, &bone_list);
+                            if let Some(model_ref) = container {
+                                let ac = self.game.doc.insert(
+                                    model_ref,
+                                    InstanceBuilder::new("AnimationController").with_name("AnimationController"),
+                                );
                                 let _ = self.game.doc.insert(ac, InstanceBuilder::new("Animator").with_name("Animator"));
                             }
                         }
                     }
                     self.explorer.expanded.insert(parent);
-                    if let Some(c) = container {
-                        self.explorer.expanded.insert(c);
-                        self.select(vec![c]);
+                    if let Some(model_ref) = container {
+                        self.explorer.expanded.insert(model_ref);
+                        self.select(vec![model_ref]);
                         self.info(format!("Imported skinned Roblox mesh rig from {}", path.display()));
                     } else {
-                        self.select(vec![r]);
+                        self.select(vec![part_ref]);
                         self.info(format!("Imported Roblox mesh from {}", path.display()));
                     }
-                    if self.start.visible { self.start.visible = false; }
+                    self.start.visible = false;
                 }
-                Ok(_) => self.show_import_error("Mesh Import Failed", format!("Mesh file {} contains no triangles", path.display())),
-                Err(e) => self.show_import_error("Mesh Import Failed", format!("Could not import mesh {}: {e}", path.display())),
+                Ok(_) => self.show_import_error(
+                    "Mesh Import Failed",
+                    format!("Mesh file {} contains no triangles", path.display()),
+                ),
+                Err(err) => self.show_import_error(
+                    "Mesh Import Failed",
+                    format!("Could not import mesh {}: {err}", path.display()),
+                ),
             },
-            "fbx" => match rostudio_core::fbx::import_with_base_dir(&bytes, path.parent()) {
+
+            "fbx" => match rostudio_core::fbx::import_with_base_dir(&raw_bytes, path.parent()) {
                 Ok(nodes) => {
-                    let mut min_all = Vec3::splat(f32::MAX);
-                    let mut max_all = Vec3::splat(f32::MIN);
+                    let (mut lo_all, mut hi_all) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
                     let mut any_skinned = false;
                     let mut mesh_count = 0usize;
                     for node in &nodes {
-                        if let Some(g) = &node.mesh {
-                            if g.positions.len() < 3 {
-                                continue;
-                            }
-                            let mut has_finite = false;
-                            for pt in &g.positions {
-                                if pt.is_finite() {
-                                    min_all = min_all.min(*pt);
-                                    max_all = max_all.max(*pt);
-                                    has_finite = true;
-                                }
-                            }
-                            if has_finite {
-                                mesh_count += 1;
-                                if node.skin.is_some() {
-                                    any_skinned = true;
-                                }
+                        let Some(geom) = &node.mesh else { continue };
+                        if geom.positions.len() < 3 {
+                            continue;
+                        }
+                        let mut finite_seen = false;
+                        for pt in &geom.positions {
+                            if pt.is_finite() {
+                                lo_all = lo_all.min(*pt);
+                                hi_all = hi_all.max(*pt);
+                                finite_seen = true;
                             }
                         }
+                        if finite_seen {
+                            mesh_count += 1;
+                            any_skinned |= node.skin.is_some();
+                        }
                     }
-                    if mesh_count == 0 || !min_all.is_finite() || !max_all.is_finite() || min_all.x > max_all.x {
-                        self.show_import_error("FBX Import Failed", format!("FBX file {} contains no visible geometry", path.display()));
+                    if mesh_count == 0 || !lo_all.is_finite() || !hi_all.is_finite() || lo_all.x > hi_all.x {
+                        self.show_import_error(
+                            "FBX Import Failed",
+                            format!("FBX file {} contains no visible geometry", path.display()),
+                        );
                         return;
                     }
-                    let offset = placement_offset(min_all, max_all);
-                    let root_model = self.game.doc.insert(parent, InstanceBuilder::new("Model").with_name(stem.clone()));
-                    let mut has_mesh_in_subtree = vec![false; nodes.len()];
-                    let mut has_bone_in_subtree = vec![false; nodes.len()];
+
+                    let offset = compute_offset(lo_all, hi_all, base_scale);
+                    let root_model = self
+                        .game
+                        .doc
+                        .insert(parent, InstanceBuilder::new("Model").with_name(asset_stem.clone()));
+
+                    let mut subtree_has_mesh = vec![false; nodes.len()];
+                    let mut subtree_has_bone = vec![false; nodes.len()];
                     for i in (0..nodes.len()).rev() {
-                        if nodes[i].mesh.as_ref().is_some_and(|g| g.positions.len() >= 3) {
-                            has_mesh_in_subtree[i] = true;
-                        }
-                        if nodes[i].is_bone {
-                            has_bone_in_subtree[i] = true;
-                        }
-                        if let Some(p_idx) = nodes[i].parent {
-                            if p_idx < nodes.len() {
-                                if has_mesh_in_subtree[i] {
-                                    has_mesh_in_subtree[p_idx] = true;
-                                }
-                                if has_bone_in_subtree[i] {
-                                    has_bone_in_subtree[p_idx] = true;
-                                }
-                            }
+                        subtree_has_mesh[i] |= nodes[i].mesh.as_ref().is_some_and(|g| g.positions.len() >= 3);
+                        subtree_has_bone[i] |= nodes[i].is_bone;
+                        if let Some(pi) = nodes[i].parent.filter(|&p| p < nodes.len()) {
+                            subtree_has_mesh[pi] |= subtree_has_mesh[i];
+                            subtree_has_bone[pi] |= subtree_has_bone[i];
                         }
                     }
-                    // Track canonical Bone skeletons per parent Model so multi-mesh FBX rigs
-                    // share one Bone hierarchy via WeldConstraint instead of duplicating all
-                    // bones on every MeshPart.
-                    let mut fbx_rig_roots: Vec<(Ref, Ref, std::collections::HashMap<String, (Vec3, glam::Mat3)>)> = Vec::new();
-                    let mut made: Vec<Option<Ref>> = Vec::with_capacity(nodes.len());
-                    for (i, n) in nodes.iter().enumerate() {
-                        let mut p_ref = root_model;
-                        let mut cur_p = n.parent;
-                        let mut steps = 0usize;
-                        while let Some(pi) = cur_p {
-                            if steps >= nodes.len() {
+
+                    let mut rig_roots: Vec<(Ref, Ref, HashMap<String, (Vec3, glam::Mat3)>)> = Vec::new();
+                    let mut node_refs: Vec<Option<Ref>> = Vec::with_capacity(nodes.len());
+
+                    for (idx, node) in nodes.iter().enumerate() {
+                        let mut parent_ref = root_model;
+                        let mut cur = node.parent;
+                        for _ in 0..nodes.len() {
+                            let Some(pi) = cur else { break };
+                            if let Some(Some(r)) = node_refs.get(pi) {
+                                parent_ref = *r;
                                 break;
                             }
-                            steps += 1;
-                            if let Some(Some(r)) = made.get(pi) {
-                                p_ref = *r;
-                                break;
-                            }
-                            cur_p = nodes.get(pi).and_then(|pn| pn.parent);
+                            cur = nodes.get(pi).and_then(|pn| pn.parent);
                         }
-                        let r = match &n.mesh {
-                            Some(g) if g.positions.len() >= 3 => {
+
+                        let inserted_ref = match &node.mesh {
+                            Some(geom) if geom.positions.len() >= 3 => {
                                 let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-                                for pt in &g.positions {
+                                for pt in &geom.positions {
                                     if pt.is_finite() {
                                         lo = lo.min(*pt);
                                         hi = hi.max(*pt);
                                     }
                                 }
                                 if !lo.is_finite() || !hi.is_finite() || lo.x > hi.x {
-                                    made.push(None);
+                                    node_refs.push(None);
                                     continue;
                                 }
-                                let size = ((hi - lo) * import_scale).max(Vec3::splat(0.001));
+                                let size = ((hi - lo) * base_scale).max(Vec3::splat(0.001));
                                 let centre = (hi + lo) * 0.5;
-                                let pos = centre * import_scale + offset;
-                                let centered_geom = rostudio_core::fbx::Geometry {
-                                    positions: g
+                                let world_pos = centre * base_scale + offset;
+                                let local_geom = rostudio_core::fbx::Geometry {
+                                    positions: geom
                                         .positions
                                         .iter()
-                                        .map(|pt| if pt.is_finite() { (*pt - centre) * import_scale } else { Vec3::ZERO })
+                                        .map(|pt| if pt.is_finite() { (*pt - centre) * base_scale } else { Vec3::ZERO })
                                         .collect(),
-                                    normals: g
+                                    normals: geom
                                         .normals
                                         .iter()
-                                        .map(|nn| {
-                                            if nn.is_finite() && nn.length_squared() > 1e-12 {
-                                                nn.normalize()
+                                        .map(|n| {
+                                            if n.is_finite() && n.length_squared() > 1e-12 {
+                                                n.normalize()
                                             } else {
                                                 Vec3::Y
                                             }
                                         })
                                         .collect(),
-                                    uvs: g.uvs.clone(),
+                                    uvs: geom.uvs.clone(),
                                 };
-                                let mesh_id = format!("rbxtemp://rostudio/import/fbx/{seq}/{i}");
-                                let mesh_bytes = if let Some(skin) = &n.skin {
-                                    let scaled_skin = rostudio_core::fbx::FbxSkin {
+                                let mesh_uri = format!("rbxtemp://rostudio/import/fbx/{import_id}/{idx}");
+                                let mesh_blob = if let Some(skin) = &node.skin {
+                                    let scaled = rostudio_core::fbx::FbxSkin {
                                         bones: skin
                                             .bones
                                             .iter()
-                                            .map(|bone| rostudio_core::fbx::FbxBone {
-                                                name: bone.name.clone(),
-                                                parent: bone.parent,
-                                                rot: bone.rot,
-                                                pos: (bone.pos - centre) * import_scale,
+                                            .map(|b| rostudio_core::fbx::FbxBone {
+                                                name: b.name.clone(),
+                                                parent: b.parent,
+                                                rot: b.rot,
+                                                pos: (b.pos - centre) * base_scale,
                                             })
                                             .collect(),
                                         corner_bones: skin.corner_bones.clone(),
                                         corner_weights: skin.corner_weights.clone(),
                                     };
-                                    rostudio_core::fbx::mesh_v4_skinned(&centered_geom, &scaled_skin)
+                                    rostudio_core::fbx::mesh_v4_skinned(&local_geom, &scaled)
                                 } else {
-                                    rostudio_core::fbx::mesh_v2(&centered_geom)
+                                    rostudio_core::fbx::mesh_v2(&local_geom)
                                 };
-                                rostudio_core::assets::register_generated(&mesh_id, mesh_bytes);
-                                let default_color = if n.texture.is_some() {
+                                rostudio_core::assets::register_generated(&mesh_uri, mesh_blob);
+
+                                let fallback_rgb = if node.texture.is_some() {
                                     [1.0, 1.0, 1.0]
                                 } else {
                                     [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0]
                                 };
-                                let color = n.color.unwrap_or(default_color);
-                                let color_u8 = Color3uint8::new(
-                                    (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                                    (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                                    (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                                );
-                                let mut b = InstanceBuilder::new("MeshPart")
-                                    .with_name(n.name.clone())
-                                    .with_property("MeshId", Variant::ContentId(mesh_id.clone().into()))
-                                    .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_id)))
+                                let mut builder = InstanceBuilder::new("MeshPart")
+                                    .with_name(node.name.clone())
+                                    .with_property("MeshId", Variant::ContentId(mesh_uri.clone().into()))
+                                    .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_uri)))
                                     .with_property("Size", Vector3::new(size.x, size.y, size.z))
                                     .with_property("InitialSize", Vector3::new(size.x, size.y, size.z))
                                     .with_property("MeshSize", Vector3::new(size.x, size.y, size.z))
                                     .with_property(
                                         "CFrame",
-                                        CFrame::new(Vector3::new(pos.x, pos.y, pos.z), Matrix3::identity()),
+                                        CFrame::new(
+                                            Vector3::new(world_pos.x, world_pos.y, world_pos.z),
+                                            Matrix3::identity(),
+                                        ),
                                     )
-                                    .with_property("Color", color_u8)
-                                    .with_property("Anchored", import_anchored);
-                                let mut color_tex_id: Option<String> = None;
-                                if let Some((_, tex_bytes)) = &n.texture {
-                                    let tid = register_tex_dedup("fbx", tex_bytes);
-                                    color_tex_id = Some(tid.clone());
-                                    b = b
-                                        .with_property("TextureID", Variant::ContentId(tid.clone().into()))
-                                        .with_property("TextureContent", Variant::Content(Content::from_uri(tid)));
+                                    .with_property("Color", to_color3u8(node.color.unwrap_or(fallback_rgb)))
+                                    .with_property("Anchored", anchored);
+                                let mut diffuse_uri = None;
+                                if let Some((_, tex_data)) = &node.texture {
+                                    let uri = register_texture("fbx", tex_data);
+                                    diffuse_uri = Some(uri.clone());
+                                    builder = builder
+                                        .with_property("TextureID", Variant::ContentId(uri.clone().into()))
+                                        .with_property("TextureContent", Variant::Content(Content::from_uri(uri)));
                                 }
-                                let part_ref = self.game.doc.insert(p_ref, b);
-                                if import_pbr
-                                    && (n.normal_texture.is_some()
-                                        || n.roughness_texture.is_some()
-                                        || n.metalness_texture.is_some()
-                                        || n.emissive_texture.is_some())
-                                {
+                                let part_ref = self.game.doc.insert(parent_ref, builder);
+
+                                let has_pbr_maps = node.normal_texture.is_some()
+                                    || node.roughness_texture.is_some()
+                                    || node.metalness_texture.is_some()
+                                    || node.emissive_texture.is_some();
+                                if import_pbr && has_pbr_maps {
                                     let mut sa = InstanceBuilder::new("SurfaceAppearance").with_name("SurfaceAppearance");
-                                    if let Some(cid) = &color_tex_id {
+                                    if let Some(cid) = &diffuse_uri {
                                         sa = sa
                                             .with_property("ColorMap", Variant::ContentId(cid.clone().into()))
                                             .with_property("ColorMapContent", Variant::Content(Content::from_uri(cid.clone())));
                                     }
-                                    if let Some(c) = n.color {
-                                        sa = sa.with_property("Color", Color3::new(c[0], c[1], c[2]));
+                                    if let Some(rgb) = node.color {
+                                        sa = sa.with_property("Color", Color3::new(rgb[0], rgb[1], rgb[2]));
                                     }
-                                    if let Some((_, norm)) = &n.normal_texture {
-                                        let nid = register_tex_dedup("fbx_n", norm);
+                                    if let Some((_, norm)) = &node.normal_texture {
+                                        let uri = register_texture("fbx_n", norm);
                                         sa = sa
-                                            .with_property("NormalMap", Variant::ContentId(nid.clone().into()))
-                                            .with_property("NormalMapContent", Variant::Content(Content::from_uri(nid)));
+                                            .with_property("NormalMap", Variant::ContentId(uri.clone().into()))
+                                            .with_property("NormalMapContent", Variant::Content(Content::from_uri(uri)));
                                     }
-                                    if let Some((_, rough)) = &n.roughness_texture {
-                                        let rid = register_tex_dedup("fbx_r", rough);
+                                    if let Some((_, rough)) = &node.roughness_texture {
+                                        let uri = register_texture("fbx_r", rough);
                                         sa = sa
-                                            .with_property("RoughnessMap", Variant::ContentId(rid.clone().into()))
-                                            .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(rid)));
+                                            .with_property("RoughnessMap", Variant::ContentId(uri.clone().into()))
+                                            .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(uri)));
                                     }
-                                    if let Some((_, metal)) = &n.metalness_texture {
-                                        let mid = register_tex_dedup("fbx_m", metal);
+                                    if let Some((_, metal)) = &node.metalness_texture {
+                                        let uri = register_texture("fbx_m", metal);
                                         sa = sa
-                                            .with_property("MetalnessMap", Variant::ContentId(mid.clone().into()))
-                                            .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(mid)));
+                                            .with_property("MetalnessMap", Variant::ContentId(uri.clone().into()))
+                                            .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(uri)));
                                     }
-                                    if let Some((_, em)) = &n.emissive_texture {
-                                        let eid = register_tex_dedup("fbx_e", em);
+                                    if let Some((_, em)) = &node.emissive_texture {
+                                        let uri = register_texture("fbx_e", em);
                                         sa = sa
-                                            .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)))
+                                            .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(uri)))
                                             .with_property("EmissiveTint", Variant::Color3(Color3::new(1.0, 1.0, 1.0)))
                                             .with_property("EmissiveStrength", Variant::Float32(1.0));
                                     }
                                     let _ = self.game.doc.insert(part_ref, sa);
                                 }
-                                if let Some(skin) = &n.skin {
-                                    let shared_root = fbx_rig_roots.iter().find_map(|(parent_m, root_part, map)| {
-                                        if *parent_m != p_ref || skin.bones.is_empty() {
-                                            return None;
-                                        }
-                                        let all_match = skin.bones.iter().all(|b| {
-                                            map.get(&b.name).is_some_and(|(pos, rot)| {
-                                                (*pos - b.pos).length_squared() < 1e-4
-                                                    && rot.x_axis.dot(b.rot.x_axis) > 0.999
-                                                    && rot.y_axis.dot(b.rot.y_axis) > 0.999
-                                                    && rot.z_axis.dot(b.rot.z_axis) > 0.999
-                                            })
-                                        });
-                                        all_match.then_some(*root_part)
-                                    });
+
+                                if let Some(skin) = &node.skin {
+                                    let bone_list: Vec<_> = skin
+                                        .bones
+                                        .iter()
+                                        .map(|b| (b.name.clone(), b.parent, b.rot, b.pos))
+                                        .collect();
+                                    let shared_root = (!bone_list.is_empty()).then(|| {
+                                        rig_roots.iter().find_map(|(pm, rp, map)| {
+                                            (*pm == parent_ref && bones_match_map(&bone_list, map)).then_some(*rp)
+                                        })
+                                    }).flatten();
                                     if let Some(root_part) = shared_root {
                                         let _ = self.game.doc.insert(
                                             part_ref,
@@ -2666,779 +2747,693 @@ impl Editor {
                                                 .with_property("Enabled", Variant::Bool(true)),
                                         );
                                     } else {
-                                    let mut bone_refs: Vec<Option<Ref>> = vec![None; skin.bones.len()];
-                                    let mut remaining: Vec<usize> = (0..skin.bones.len()).collect();
-                                    while !remaining.is_empty() {
-                                        let mut progressed = false;
-                                        let mut next_rem = Vec::new();
-                                        for idx in remaining {
-                                            let bone = &skin.bones[idx];
-                                            let ready = match bone.parent {
-                                                Some(pi) if pi < skin.bones.len() && pi != idx => bone_refs[pi].is_some(),
-                                                _ => true,
-                                            };
-                                            if !ready {
-                                                next_rem.push(idx);
-                                                continue;
+                                        spawn_bone_tree(
+                                            &mut self.game.doc,
+                                            part_ref,
+                                            centre,
+                                            Vec3::splat(base_scale),
+                                            &bone_list,
+                                        );
+                                        if !bone_list.is_empty() {
+                                            let mut bone_map = HashMap::with_capacity(bone_list.len());
+                                            for (bname, _, brot, bpos) in &bone_list {
+                                                bone_map.entry(bname.clone()).or_insert((*bpos, *brot));
                                             }
-                                            progressed = true;
-                                            let b_parent = bone
-                                                .parent
-                                                .and_then(|pi| bone_refs.get(pi).and_then(|o| *o))
-                                                .unwrap_or(part_ref);
-                                            let (lrot, lpos) = if let Some(pi) = bone.parent.filter(|&pi| pi < skin.bones.len() && pi != idx && bone_refs[pi].is_some()) {
-                                                let pb = &skin.bones[pi];
-                                                let inv = pb.rot.transpose();
-                                                (inv * bone.rot, inv * (bone.pos - pb.pos) * import_scale)
-                                            } else {
-                                                (bone.rot, (bone.pos - centre) * import_scale)
-                                            };
-                                            let cf = CFrame::new(
-                                                Vector3::new(lpos.x, lpos.y, lpos.z),
-                                                Matrix3::new(
-                                                    Vector3::new(lrot.x_axis.x, lrot.y_axis.x, lrot.z_axis.x),
-                                                    Vector3::new(lrot.x_axis.y, lrot.y_axis.y, lrot.z_axis.y),
-                                                    Vector3::new(lrot.x_axis.z, lrot.y_axis.z, lrot.z_axis.z),
-                                                ),
-                                            );
-                                            let br = self.game.doc.insert(
-                                                b_parent,
-                                                InstanceBuilder::new("Bone")
-                                                    .with_name(bone.name.clone())
-                                                    .with_property("CFrame", cf),
-                                            );
-                                            bone_refs[idx] = Some(br);
+                                            rig_roots.push((parent_ref, part_ref, bone_map));
                                         }
-                                        if !progressed {
-                                            for idx in next_rem {
-                                                let bone = &skin.bones[idx];
-                                                let lpos = (bone.pos - centre) * import_scale;
-                                                let cf = CFrame::new(
-                                                    Vector3::new(lpos.x, lpos.y, lpos.z),
-                                                    Matrix3::new(
-                                                        Vector3::new(bone.rot.x_axis.x, bone.rot.y_axis.x, bone.rot.z_axis.x),
-                                                        Vector3::new(bone.rot.x_axis.y, bone.rot.y_axis.y, bone.rot.z_axis.y),
-                                                        Vector3::new(bone.rot.x_axis.z, bone.rot.y_axis.z, bone.rot.z_axis.z),
-                                                    ),
-                                                );
-                                                let br = self.game.doc.insert(
-                                                    part_ref,
-                                                    InstanceBuilder::new("Bone")
-                                                        .with_name(bone.name.clone())
-                                                        .with_property("CFrame", cf),
-                                                );
-                                                bone_refs[idx] = Some(br);
-                                            }
-                                            break;
-                                        }
-                                        remaining = next_rem;
-                                    }
-                                    if !skin.bones.is_empty() {
-                                        let mut map = std::collections::HashMap::with_capacity(skin.bones.len());
-                                        for b in &skin.bones {
-                                            map.entry(b.name.clone()).or_insert((b.pos, b.rot));
-                                        }
-                                        fbx_rig_roots.push((p_ref, part_ref, map));
-                                    }
                                     }
                                 }
                                 Some(part_ref)
                             }
-                            _ if n.is_bone || (!has_mesh_in_subtree[i] && has_bone_in_subtree[i]) => None,
-                            _ => Some(self.game.doc.insert(p_ref, InstanceBuilder::new("Model").with_name(n.name.clone()))),
+                            _ if node.is_bone || (!subtree_has_mesh[idx] && subtree_has_bone[idx]) => None,
+                            _ => Some(
+                                self.game
+                                    .doc
+                                    .insert(parent_ref, InstanceBuilder::new("Model").with_name(node.name.clone())),
+                            ),
                         };
-                        made.push(r);
+                        node_refs.push(inserted_ref);
                     }
+
                     rostudio_core::assets::bump_mesh_generation();
-                    let mut imported_anims = 0usize;
+                    let mut anim_count = 0usize;
                     if any_skinned {
                         let ac = self.game.doc.insert(
                             root_model,
                             InstanceBuilder::new("AnimationController").with_name("AnimationController"),
                         );
                         let _ = self.game.doc.insert(ac, InstanceBuilder::new("Animator").with_name("Animator"));
-                        imported_anims = self.import_embedded_animations_into(
+                        anim_count = self.import_embedded_animations_into(
                             root_model,
-                            &bytes,
+                            &raw_bytes,
                             path.parent(),
                             "fbx",
-                            &stem,
+                            &asset_stem,
                         );
                     }
                     self.explorer.expanded.insert(parent);
                     self.explorer.expanded.insert(root_model);
                     self.select(vec![root_model]);
-                    let kind_label = if any_skinned { "FBX rig" } else { "FBX" };
-                    if imported_anims > 0 {
-                        self.info(format!("Imported {kind_label} ({mesh_count} mesh(es), {imported_anims} animation(s)) from {}", path.display()));
+                    let kind = if any_skinned { "FBX rig" } else { "FBX" };
+                    if anim_count > 0 {
+                        self.info(format!(
+                            "Imported {kind} ({mesh_count} mesh(es), {anim_count} animation(s)) from {}",
+                            path.display()
+                        ));
                     } else {
-                        self.info(format!("Imported {kind_label} ({mesh_count} mesh(es)) from {}", path.display()));
+                        self.info(format!(
+                            "Imported {kind} ({mesh_count} mesh(es)) from {}",
+                            path.display()
+                        ));
                     }
-                    if self.start.visible { self.start.visible = false; }
+                    self.start.visible = false;
                 }
-                Err(e) => self.show_import_error("FBX Import Failed", format!("Could not import FBX {}: {e}", path.display())),
+                Err(err) => self.show_import_error(
+                    "FBX Import Failed",
+                    format!("Could not import FBX {}: {err}", path.display()),
+                ),
             },
+
             "glb" | "gltf" | "zip" | "stl" | "ply" => {
-                let fmt_label = match fmt {
-                    "stl" => "STL",
-                    "ply" => "PLY",
-                    _ => "glTF",
+                let (fmt_label, uri_prefix) = match fmt {
+                    "stl" => ("STL", "stl"),
+                    "ply" => ("PLY", "ply"),
+                    _ => ("glTF", "gltf"),
                 };
-                let mesh_prefix = match fmt {
-                    "stl" => "stl",
-                    "ply" => "ply",
-                    _ => "gltf",
+                let parsed = match fmt {
+                    "zip" => crate::export_3d::parse_zip_gltf(&raw_bytes),
+                    "stl" => crate::export_3d::parse_stl(&path, &raw_bytes),
+                    "ply" => crate::export_3d::parse_ply(&path, &raw_bytes),
+                    _ => crate::export_3d::parse_gltf(&path, &raw_bytes),
                 };
-                match match fmt {
-                    "zip" => crate::export_3d::parse_zip_gltf(&bytes),
-                    "stl" => crate::export_3d::parse_stl(&path, &bytes),
-                    "ply" => crate::export_3d::parse_ply(&path, &bytes),
-                    _ => crate::export_3d::parse_gltf(&path, &bytes),
-                } {
-                Ok(meshes) => {
-                    let mut min_all = Vec3::splat(f32::MAX);
-                    let mut max_all = Vec3::splat(f32::MIN);
-                    let mut any_skinned = false;
-                    for m in &meshes {
-                        if m.skin.is_some() {
-                            any_skinned = true;
-                        }
-                        for pt in &m.positions {
-                            if pt.is_finite() {
-                                min_all = min_all.min(*pt);
-                                max_all = max_all.max(*pt);
+                match parsed {
+                    Ok(meshes) => {
+                        let (mut lo_all, mut hi_all) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                        let mut any_skinned = false;
+                        for mesh in &meshes {
+                            any_skinned |= mesh.skin.is_some();
+                            for pt in &mesh.positions {
+                                if pt.is_finite() {
+                                    lo_all = lo_all.min(*pt);
+                                    hi_all = hi_all.max(*pt);
+                                }
                             }
                         }
-                    }
-                    if !min_all.is_finite() || !max_all.is_finite() || min_all.x > max_all.x {
-                        self.show_import_error(format!("{fmt_label} Import Failed"), format!("{fmt_label} file {} contains no finite triangle geometry", path.display()));
-                        return;
-                    }
-                    // Sketchfab FBX->GLB exports sometimes bake double 0.01 cm->m scale
-                    // (e.g. a full character at 0.04 studs). Auto-normalize microscopic imports
-                    // at default scale=1.0 so meshes, Bones, and animations stay 1:1 with zero
-                    // 0.001-clamp or manual Scale-tool distortion.
-                    let raw_extent = (max_all - min_all).max_element();
-                    let import_scale = if (import_scale - 1.0).abs() < 1e-4 && raw_extent > 1e-6 && raw_extent < 0.25 {
-                        (6.0 / raw_extent).clamp(1.0, 200.0)
-                    } else {
-                        import_scale
-                    };
-                    let offset = if !insert_at_camera {
-                        Vec3::ZERO
-                    } else {
-                        let extent = ((max_all - min_all) * import_scale).max(Vec3::splat(0.001));
-                        let radius = (extent.length() * 0.5).max(0.5);
-                        let dist = (radius * 3.0).clamp(6.0, 60.0);
-                        let target = cam_pos + cam_fwd * dist;
-                        let min_center_y = extent.y * 0.5 + 0.5;
-                        let target_center = Vec3::new(target.x, target.y.max(min_center_y), target.z);
-                        target_center - ((min_all + max_all) * 0.5 * import_scale)
-                    };
-                    let container = if meshes.len() > 1 || any_skinned {
-                        Some(self.game.doc.insert(parent, InstanceBuilder::new("Model").with_name(&stem)))
-                    } else {
-                        None
-                    };
-                    let target_parent = container.unwrap_or(parent);
-                    // Track canonical Bone skeletons under `container` (Model) so multi-part
-                    // skinned glTF/GLB rigs create ONE Bone hierarchy and connect sibling
-                    // MeshParts via WeldConstraint instead of duplicating ~50+ Bones on every part.
-                    let mut gltf_rig_roots: Vec<(Ref, std::collections::HashMap<String, (Vec3, glam::Mat3)>)> = Vec::new();
-                    let can_share_skeleton = container.is_some();
-                    let mut inserted = Vec::new();
-                    for (i, m) in meshes.iter().enumerate() {
-                        let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-                        for pt in &m.positions {
-                            if pt.is_finite() {
-                                lo = lo.min(*pt);
-                                hi = hi.max(*pt);
+                        if !lo_all.is_finite() || !hi_all.is_finite() || lo_all.x > hi_all.x {
+                            self.show_import_error(
+                                format!("{fmt_label} Import Failed"),
+                                format!(
+                                    "{fmt_label} file {} contains no finite triangle geometry",
+                                    path.display()
+                                ),
+                            );
+                            return;
+                        }
+
+                        // Normalize centimeter-baked microscopic models when importing at 1.0 scale.
+                        let max_dim = (hi_all - lo_all).max_element();
+                        let effective_scale = if (base_scale - 1.0).abs() < 1e-4 && max_dim > 1e-6 && max_dim < 0.25 {
+                            (6.0 / max_dim).clamp(1.0, 200.0)
+                        } else {
+                            base_scale
+                        };
+                        let offset = compute_offset(lo_all, hi_all, effective_scale);
+
+                        let container = (meshes.len() > 1 || any_skinned).then(|| {
+                            self.game
+                                .doc
+                                .insert(parent, InstanceBuilder::new("Model").with_name(&asset_stem))
+                        });
+                        let dest_parent = container.unwrap_or(parent);
+                        let can_share_rig = container.is_some();
+                        let mut rig_roots: Vec<(Ref, HashMap<String, (Vec3, glam::Mat3)>)> = Vec::new();
+                        let mut created_parts = Vec::new();
+
+                        for (idx, mesh) in meshes.iter().enumerate() {
+                            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                            for pt in &mesh.positions {
+                                if pt.is_finite() {
+                                    lo = lo.min(*pt);
+                                    hi = hi.max(*pt);
+                                }
                             }
-                        }
-                        if !lo.is_finite() || !hi.is_finite() || lo.x > hi.x {
-                            continue;
-                        }
-                        let size = ((hi - lo) * import_scale).max(Vec3::splat(0.001));
-                        let centre = (hi + lo) * 0.5;
-                        let pos = centre * import_scale + offset;
-                        let centered: Vec<Vec3> = m.positions.iter().map(|pt| (*pt - centre) * import_scale).collect();
-                        let mesh_id = format!("rbxtemp://rostudio/import/{mesh_prefix}/{seq}/{i}");
-                        let mesh_bytes = if let Some(skin) = &m.skin {
-                            let scaled_skin = crate::export_3d::ImportedSkin {
-                                bones: skin
+                            if !lo.is_finite() || !hi.is_finite() || lo.x > hi.x {
+                                continue;
+                            }
+                            let size = ((hi - lo) * effective_scale).max(Vec3::splat(0.001));
+                            let centre = (hi + lo) * 0.5;
+                            let world_pos = centre * effective_scale + offset;
+                            let local_verts: Vec<Vec3> = mesh
+                                .positions
+                                .iter()
+                                .map(|pt| (*pt - centre) * effective_scale)
+                                .collect();
+                            let mesh_uri = format!("rbxtemp://rostudio/import/{uri_prefix}/{import_id}/{idx}");
+                            let mesh_blob = if let Some(skin) = &mesh.skin {
+                                let scaled = crate::export_3d::ImportedSkin {
+                                    bones: skin
+                                        .bones
+                                        .iter()
+                                        .map(|b| crate::export_3d::ImportedBone {
+                                            name: b.name.clone(),
+                                            parent: b.parent,
+                                            rot: b.rot,
+                                            pos: (b.pos - centre) * effective_scale,
+                                            local_rot: b.local_rot,
+                                            local_pos: b.local_pos * effective_scale,
+                                        })
+                                        .collect(),
+                                    corner_bones: skin.corner_bones.clone(),
+                                    corner_weights: skin.corner_weights.clone(),
+                                };
+                                crate::export_3d::mesh_data_to_v4_skinned(
+                                    &local_verts,
+                                    &mesh.normals,
+                                    &mesh.uvs,
+                                    &mesh.colors,
+                                    &scaled,
+                                )
+                            } else {
+                                crate::export_3d::mesh_data_to_v2_colored(
+                                    &local_verts,
+                                    &mesh.normals,
+                                    &mesh.uvs,
+                                    &mesh.colors,
+                                )
+                            };
+                            rostudio_core::assets::register_generated(&mesh_uri, mesh_blob);
+
+                            let fallback_rgb = if mesh.texture.is_some() || !mesh.colors.is_empty() {
+                                [1.0, 1.0, 1.0]
+                            } else {
+                                [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0]
+                            };
+                            let mut builder = InstanceBuilder::new("MeshPart")
+                                .with_name(mesh.name.clone())
+                                .with_property("MeshId", Variant::ContentId(mesh_uri.clone().into()))
+                                .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_uri)))
+                                .with_property("Size", Vector3::new(size.x, size.y, size.z))
+                                .with_property("InitialSize", Vector3::new(size.x, size.y, size.z))
+                                .with_property("MeshSize", Vector3::new(size.x, size.y, size.z))
+                                .with_property(
+                                    "CFrame",
+                                    CFrame::new(
+                                        Vector3::new(world_pos.x, world_pos.y, world_pos.z),
+                                        Matrix3::identity(),
+                                    ),
+                                )
+                                .with_property("Color", to_color3u8(mesh.color.unwrap_or(fallback_rgb)))
+                                .with_property("Anchored", anchored);
+                            if mesh.double_sided {
+                                builder = builder.with_property("DoubleSided", Variant::Bool(true));
+                            }
+                            if mesh.alpha < 0.999 {
+                                builder = builder.with_property("Transparency", (1.0 - mesh.alpha).clamp(0.0, 1.0));
+                            }
+                            let mut diffuse_uri = None;
+                            if let Some(tex) = &mesh.texture {
+                                let uri = register_texture("gltf", tex);
+                                diffuse_uri = Some(uri.clone());
+                                builder = builder
+                                    .with_property("TextureID", Variant::ContentId(uri.clone().into()))
+                                    .with_property("TextureContent", Variant::Content(Content::from_uri(uri)));
+                            }
+                            let part_ref = self.game.doc.insert(dest_parent, builder);
+
+                            if let Some(skin) = &mesh.skin {
+                                let bone_list: Vec<_> = skin
                                     .bones
                                     .iter()
-                                    .map(|b| crate::export_3d::ImportedBone {
-                                        name: b.name.clone(),
-                                        parent: b.parent,
-                                        rot: b.rot,
-                                        pos: (b.pos - centre) * import_scale,
-                                        local_rot: b.local_rot,
-                                        local_pos: b.local_pos * import_scale,
+                                    .map(|b| (b.name.clone(), b.parent, b.rot, b.pos))
+                                    .collect();
+                                let shared_root = (can_share_rig && !bone_list.is_empty()).then(|| {
+                                    rig_roots.iter().find_map(|(rp, map)| {
+                                        bones_match_map(&bone_list, map).then_some(*rp)
                                     })
-                                    .collect(),
-                                corner_bones: skin.corner_bones.clone(),
-                                corner_weights: skin.corner_weights.clone(),
-                            };
-                            crate::export_3d::mesh_data_to_v4_skinned(
-                                &centered,
-                                &m.normals,
-                                &m.uvs,
-                                &m.colors,
-                                &scaled_skin,
-                            )
-                        } else {
-                            crate::export_3d::mesh_data_to_v2_colored(
-                                &centered,
-                                &m.normals,
-                                &m.uvs,
-                                &m.colors,
-                            )
-                        };
-                        rostudio_core::assets::register_generated(&mesh_id, mesh_bytes);
-                        let default_color = if m.texture.is_some() || !m.colors.is_empty() {
-                            [1.0, 1.0, 1.0]
-                        } else {
-                            [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0]
-                        };
-                        let color = m.color.unwrap_or(default_color);
-                        let color_u8 = Color3uint8::new(
-                            (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
-                            (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
-                        );
-                        let mut builder = InstanceBuilder::new("MeshPart")
-                            .with_name(m.name.clone())
-                            .with_property("MeshId", Variant::ContentId(mesh_id.clone().into()))
-                            .with_property("MeshContent", Variant::Content(Content::from_uri(mesh_id)))
-                            .with_property("Size", Vector3::new(size.x, size.y, size.z))
-                            .with_property("InitialSize", Vector3::new(size.x, size.y, size.z))
-                            .with_property("MeshSize", Vector3::new(size.x, size.y, size.z))
-                            .with_property(
-                                "CFrame",
-                                CFrame::new(Vector3::new(pos.x, pos.y, pos.z), Matrix3::identity()),
-                            )
-                            .with_property("Color", color_u8)
-                            .with_property("Anchored", import_anchored);
-                        if m.double_sided {
-                            builder = builder.with_property("DoubleSided", Variant::Bool(true));
-                        }
-                        if m.alpha < 0.999 {
-                            builder = builder.with_property("Transparency", (1.0 - m.alpha).clamp(0.0, 1.0));
-                        }
-                        let mut color_tex_id: Option<String> = None;
-                        if let Some(tex) = &m.texture {
-                            let tex_id = register_tex_dedup("gltf", tex);
-                            color_tex_id = Some(tex_id.clone());
-                            builder = builder
-                                .with_property("TextureID", Variant::ContentId(tex_id.clone().into()))
-                                .with_property("TextureContent", Variant::Content(Content::from_uri(tex_id)));
-                        }
-                        let part_ref = self.game.doc.insert(target_parent, builder);
-                        if let Some(skin) = &m.skin {
-                            let shared_root = if can_share_skeleton && !skin.bones.is_empty() {
-                                gltf_rig_roots.iter().find_map(|(root_part, map)| {
-                                    let all_match = skin.bones.iter().all(|b| {
-                                        map.get(&b.name).is_some_and(|(pos, rot)| {
-                                            (*pos - b.pos).length_squared() < 1e-4
-                                                && rot.x_axis.dot(b.rot.x_axis) > 0.999
-                                                && rot.y_axis.dot(b.rot.y_axis) > 0.999
-                                                && rot.z_axis.dot(b.rot.z_axis) > 0.999
+                                }).flatten();
+                                if let Some(root_part) = shared_root {
+                                    let _ = self.game.doc.insert(
+                                        part_ref,
+                                        InstanceBuilder::new("WeldConstraint")
+                                            .with_name("RigWeld")
+                                            .with_property("Part0", Variant::Ref(root_part))
+                                            .with_property("Part1", Variant::Ref(part_ref))
+                                            .with_property("Enabled", Variant::Bool(true)),
+                                    );
+                                } else {
+                                    spawn_bone_tree(
+                                        &mut self.game.doc,
+                                        part_ref,
+                                        centre,
+                                        Vec3::splat(effective_scale),
+                                        &bone_list,
+                                    );
+                                    if can_share_rig && !bone_list.is_empty() {
+                                        let mut bone_map = HashMap::with_capacity(bone_list.len());
+                                        for (bname, _, brot, bpos) in &bone_list {
+                                            bone_map.entry(bname.clone()).or_insert((*bpos, *brot));
+                                        }
+                                        rig_roots.push((part_ref, bone_map));
+                                    }
+                                }
+                            }
+
+                            let non_opaque = !matches!(mesh.alpha_mode, crate::export_3d::GltfAlphaMode::Opaque);
+                            let needs_surface = mesh.normal_texture.is_some()
+                                || mesh.metallic_roughness_texture.is_some()
+                                || mesh.emissive_texture.is_some()
+                                || (non_opaque && diffuse_uri.is_some());
+                            if import_pbr && needs_surface {
+                                let mut sa = InstanceBuilder::new("SurfaceAppearance")
+                                    .with_name("SurfaceAppearance")
+                                    .with_property(
+                                        "AlphaMode",
+                                        Variant::Enum(rbx_types::Enum::from_u32(u32::from(non_opaque))),
+                                    );
+                                if let Some(cid) = &diffuse_uri {
+                                    sa = sa
+                                        .with_property("ColorMap", Variant::ContentId(cid.clone().into()))
+                                        .with_property("ColorMapContent", Variant::Content(Content::from_uri(cid.clone())));
+                                }
+                                if let Some(rgb) = mesh.color {
+                                    sa = sa.with_property("Color", Color3::new(rgb[0], rgb[1], rgb[2]));
+                                }
+                                if let Some(norm) = &mesh.normal_texture {
+                                    let uri = register_texture("gltf_n", norm);
+                                    sa = sa
+                                        .with_property("NormalMap", Variant::ContentId(uri.clone().into()))
+                                        .with_property("NormalMapContent", Variant::Content(Content::from_uri(uri)));
+                                }
+                                if let Some(mr_bytes) = &mesh.metallic_roughness_texture {
+                                    let key = (
+                                        *blake3::hash(mr_bytes).as_bytes(),
+                                        mesh.metallic_factor.to_bits(),
+                                        mesh.roughness_factor.to_bits(),
+                                    );
+                                    let split = split_mr_cache.entry(key).or_insert_with(|| {
+                                        crate::import_studio::split_gltf_metallic_roughness_with_factors(
+                                            mr_bytes,
+                                            mesh.metallic_factor,
+                                            mesh.roughness_factor,
+                                        )
+                                        .map(|(r_png, m_png)| {
+                                            (
+                                                register_texture("gltf_r", &r_png),
+                                                register_texture("gltf_m", &m_png),
+                                            )
                                         })
                                     });
-                                    all_match.then_some(*root_part)
-                                })
-                            } else {
-                                None
-                            };
-                            if let Some(root_part) = shared_root {
-                                let _ = self.game.doc.insert(
-                                    part_ref,
-                                    InstanceBuilder::new("WeldConstraint")
-                                        .with_name("RigWeld")
-                                        .with_property("Part0", Variant::Ref(root_part))
-                                        .with_property("Part1", Variant::Ref(part_ref))
-                                        .with_property("Enabled", Variant::Bool(true)),
-                                );
-                            } else {
-                            let mut bone_refs: Vec<Option<Ref>> = vec![None; skin.bones.len()];
-                            let mut remaining: Vec<usize> = (0..skin.bones.len()).collect();
-                            while !remaining.is_empty() {
-                                let mut progressed = false;
-                                let mut next_rem = Vec::new();
-                                for idx in remaining {
-                                    let bone = &skin.bones[idx];
-                                    let ready = match bone.parent {
-                                        Some(pi) if pi < skin.bones.len() && pi != idx => bone_refs[pi].is_some(),
-                                        _ => true,
-                                    };
-                                    if !ready {
-                                        next_rem.push(idx);
-                                        continue;
+                                    if let Some((r_uri, m_uri)) = split.clone() {
+                                        sa = sa
+                                            .with_property("RoughnessMap", Variant::ContentId(r_uri.clone().into()))
+                                            .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(r_uri)))
+                                            .with_property("MetalnessMap", Variant::ContentId(m_uri.clone().into()))
+                                            .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(m_uri)));
                                     }
-                                    progressed = true;
-                                    let b_parent = bone
-                                        .parent
-                                        .and_then(|pi| bone_refs.get(pi).and_then(|o| *o))
-                                        .unwrap_or(part_ref);
-                                    let (lrot, lpos) = if let Some(pi) = bone.parent.filter(|&pi| pi < skin.bones.len() && pi != idx && bone_refs[pi].is_some()) {
-                                        let pb = &skin.bones[pi];
-                                        let inv = pb.rot.transpose();
-                                        (inv * bone.rot, inv * (bone.pos - pb.pos) * import_scale)
-                                    } else {
-                                        (bone.rot, (bone.pos - centre) * import_scale)
-                                    };
-                                    let cf = CFrame::new(
-                                        Vector3::new(lpos.x, lpos.y, lpos.z),
-                                        Matrix3::new(
-                                            Vector3::new(lrot.x_axis.x, lrot.y_axis.x, lrot.z_axis.x),
-                                            Vector3::new(lrot.x_axis.y, lrot.y_axis.y, lrot.z_axis.y),
-                                            Vector3::new(lrot.x_axis.z, lrot.y_axis.z, lrot.z_axis.z),
-                                        ),
-                                    );
-                                    let br = self.game.doc.insert(
-                                        b_parent,
-                                        InstanceBuilder::new("Bone")
-                                            .with_name(bone.name.clone())
-                                            .with_property("CFrame", cf),
-                                    );
-                                    bone_refs[idx] = Some(br);
                                 }
-                                if !progressed {
-                                    for idx in next_rem {
-                                        let bone = &skin.bones[idx];
-                                        let lpos = (bone.pos - centre) * import_scale;
-                                        let cf = CFrame::new(
-                                            Vector3::new(lpos.x, lpos.y, lpos.z),
-                                            Matrix3::new(
-                                                Vector3::new(bone.rot.x_axis.x, bone.rot.y_axis.x, bone.rot.z_axis.x),
-                                                Vector3::new(bone.rot.x_axis.y, bone.rot.y_axis.y, bone.rot.z_axis.y),
-                                                Vector3::new(bone.rot.x_axis.z, bone.rot.y_axis.z, bone.rot.z_axis.z),
-                                            ),
-                                        );
-                                        let br = self.game.doc.insert(
-                                            part_ref,
-                                            InstanceBuilder::new("Bone")
-                                                .with_name(bone.name.clone())
-                                                .with_property("CFrame", cf),
-                                        );
-                                        bone_refs[idx] = Some(br);
-                                    }
-                                    break;
-                                }
-                                remaining = next_rem;
-                            }
-                            if can_share_skeleton && !skin.bones.is_empty() {
-                                let mut map = std::collections::HashMap::with_capacity(skin.bones.len());
-                                for b in &skin.bones {
-                                    map.entry(b.name.clone()).or_insert((b.pos, b.rot));
-                                }
-                                gltf_rig_roots.push((part_ref, map));
-                            }
-                            }
-                        }
-                        let has_alpha_mode = !matches!(m.alpha_mode, crate::export_3d::GltfAlphaMode::Opaque);
-                        if import_pbr
-                            && (m.normal_texture.is_some()
-                                || m.metallic_roughness_texture.is_some()
-                                || m.emissive_texture.is_some()
-                                || (has_alpha_mode && color_tex_id.is_some()))
-                        {
-                            let mut sa = InstanceBuilder::new("SurfaceAppearance").with_name("SurfaceAppearance");
-                            if let Some(cid) = &color_tex_id {
-                                sa = sa
-                                    .with_property("ColorMap", Variant::ContentId(cid.clone().into()))
-                                    .with_property("ColorMapContent", Variant::Content(Content::from_uri(cid.clone())));
-                            }
-                            let alpha_mode_val = if has_alpha_mode { 1u32 } else { 0u32 };
-                            sa = sa.with_property("AlphaMode", Variant::Enum(rbx_types::Enum::from_u32(alpha_mode_val)));
-                            if let Some(c) = m.color { sa = sa.with_property("Color", Color3::new(c[0], c[1], c[2])); }
-                            if let Some(norm) = &m.normal_texture {
-                                let nid = register_tex_dedup("gltf_n", norm);
-                                sa = sa
-                                    .with_property("NormalMap", Variant::ContentId(nid.clone().into()))
-                                    .with_property("NormalMapContent", Variant::Content(Content::from_uri(nid)));
-                            }
-                            if let Some(mr) = &m.metallic_roughness_texture {
-                                let mr_key = (
-                                    *blake3::hash(mr).as_bytes(),
-                                    m.metallic_factor.to_bits(),
-                                    m.roughness_factor.to_bits(),
-                                );
-                                let split = split_mr_cache.entry(mr_key).or_insert_with(|| {
-                                    crate::import_studio::split_gltf_metallic_roughness_with_factors(
-                                        mr,
-                                        m.metallic_factor,
-                                        m.roughness_factor,
-                                    )
-                                    .map(|(rough_png, metal_png)| {
-                                        let rid = register_tex_dedup("gltf_r", &rough_png);
-                                        let mid = register_tex_dedup("gltf_m", &metal_png);
-                                        (rid, mid)
-                                    })
-                                });
-                                if let Some((rid, mid)) = split.clone() {
+                                if let Some(em) = &mesh.emissive_texture {
+                                    let uri = register_texture("gltf_e", em);
                                     sa = sa
-                                        .with_property("RoughnessMap", Variant::ContentId(rid.clone().into()))
-                                        .with_property("RoughnessMapContent", Variant::Content(Content::from_uri(rid)))
-                                        .with_property("MetalnessMap", Variant::ContentId(mid.clone().into()))
-                                        .with_property("MetalnessMapContent", Variant::Content(Content::from_uri(mid)));
+                                        .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(uri)))
+                                        .with_property(
+                                            "EmissiveTint",
+                                            Color3::new(
+                                                mesh.emissive_factor[0],
+                                                mesh.emissive_factor[1],
+                                                mesh.emissive_factor[2],
+                                            ),
+                                        )
+                                        .with_property("EmissiveStrength", mesh.emissive_strength.max(0.0));
                                 }
+                                let _ = self.game.doc.insert(part_ref, sa);
                             }
-                            if let Some(em) = &m.emissive_texture {
-                                let eid = register_tex_dedup("gltf_e", em);
-                                sa = sa
-                                    .with_property("EmissiveMaskContent", Variant::Content(Content::from_uri(eid)))
-                                    .with_property(
-                                        "EmissiveTint",
-                                        Color3::new(m.emissive_factor[0], m.emissive_factor[1], m.emissive_factor[2]),
-                                    )
-                                    .with_property("EmissiveStrength", m.emissive_strength.max(0.0));
+                            created_parts.push(part_ref);
+                        }
+
+                        let mut anim_count = 0usize;
+                        if any_skinned {
+                            if let Some(model_ref) = container {
+                                let ac = self.game.doc.insert(
+                                    model_ref,
+                                    InstanceBuilder::new("AnimationController").with_name("AnimationController"),
+                                );
+                                let _ = self.game.doc.insert(ac, InstanceBuilder::new("Animator").with_name("Animator"));
+                                anim_count = self.import_embedded_animations_into(
+                                    model_ref,
+                                    &raw_bytes,
+                                    path.parent(),
+                                    fmt,
+                                    &asset_stem,
+                                );
                             }
-                            let _ = self.game.doc.insert(part_ref, sa);
                         }
-                        inserted.push(part_ref);
-                    }
-                    let mut imported_anims = 0usize;
-                    if any_skinned {
-                        if let Some(c) = container {
-                            let ac = self.game.doc.insert(
-                                c,
-                                InstanceBuilder::new("AnimationController").with_name("AnimationController"),
-                            );
-                            let _ = self.game.doc.insert(ac, InstanceBuilder::new("Animator").with_name("Animator"));
-                            imported_anims = self.import_embedded_animations_into(
-                                c,
-                                &bytes,
-                                path.parent(),
-                                fmt,
-                                &stem,
-                            );
+
+                        rostudio_core::assets::bump_mesh_generation();
+                        self.explorer.expanded.insert(parent);
+                        let part_count = created_parts.len();
+                        if let Some(model_ref) = container {
+                            self.explorer.expanded.insert(model_ref);
+                            self.select(vec![model_ref]);
+                        } else {
+                            self.select(created_parts);
                         }
+                        let kind = if any_skinned {
+                            format!("{fmt_label} rig")
+                        } else {
+                            fmt_label.to_string()
+                        };
+                        if anim_count > 0 {
+                            self.info(format!(
+                                "Imported {part_count} {kind} mesh(es) and {anim_count} animation(s) from {}",
+                                path.display()
+                            ));
+                        } else {
+                            self.info(format!(
+                                "Imported {part_count} {kind} mesh(es) from {}",
+                                path.display()
+                            ));
+                        }
+                        self.start.visible = false;
                     }
-                    rostudio_core::assets::bump_mesh_generation();
-                    self.explorer.expanded.insert(parent);
-                    let inserted_count = inserted.len();
-                    if let Some(c) = container {
-                        self.explorer.expanded.insert(c);
-                        self.select(vec![c]);
-                    } else {
-                        self.select(inserted);
-                    }
-                    let kind_label = if any_skinned {
-                        format!("{fmt_label} rig")
-                    } else {
-                        fmt_label.to_string()
-                    };
-                    if imported_anims > 0 {
-                        self.info(format!("Imported {inserted_count} {kind_label} mesh(es) and {imported_anims} animation(s) from {}", path.display()));
-                    } else {
-                        self.info(format!("Imported {inserted_count} {kind_label} mesh(es) from {}", path.display()));
-                    }
-                    if self.start.visible { self.start.visible = false; }
+                    Err(err) => self.show_import_error(
+                        format!("{fmt_label} Import Failed"),
+                        format!("Could not import {fmt_label} {}: {err}", path.display()),
+                    ),
                 }
-                Err(e) => self.show_import_error(format!("{fmt_label} Import Failed"), format!("Could not import {fmt_label} {}: {e}", path.display())),
             }
-            },
-            _ => self.show_import_error("3D Import Failed", format!("Unsupported 3D model format: {}", path.display())),
+
+            _ => self.show_import_error(
+                "3D Import Failed",
+                format!("Unsupported 3D model format: {}", path.display()),
+            ),
         }
     }
 
+    /// Opens the RoStudio configuration folder in the system file manager,
+    /// falling back to the built-in viewer on Android or when spawning fails.
     pub fn open_configs_action(&mut self) {
-        let dir = rostudio_core::paths::config().join("rostudio");
-        let _ = std::fs::create_dir_all(&dir);
+        let config_dir = rostudio_core::paths::config().join("rostudio");
+        let _ = std::fs::create_dir_all(&config_dir);
+        #[cfg(target_os = "android")]
+        {
+            self.configs_window_open = true;
+        }
         #[cfg(not(target_os = "android"))]
         {
             if std::env::var_os("ROSTUDIO_NO_OPEN").is_some() {
                 self.configs_window_open = true;
                 return;
             }
-            let opener = if cfg!(windows) {
+            let cmd = if cfg!(windows) {
                 "explorer"
             } else if cfg!(target_os = "macos") {
                 "open"
             } else {
                 "xdg-open"
             };
-            if std::process::Command::new(opener).arg(&dir).spawn().is_err() {
+            if std::process::Command::new(cmd).arg(&config_dir).spawn().is_err() {
                 self.configs_window_open = true;
             }
         }
-        #[cfg(target_os = "android")]
-        {
-            self.configs_window_open = true;
-        }
     }
 
-    /// File > Open Configs in-app viewer (Android, or Desktop fallback).
+    /// In-app configuration directory viewer (File > Open Configs).
     pub fn configs_window_ui(&mut self, ctx: &egui::Context) {
         if !self.configs_window_open {
             return;
         }
-        let dir = rostudio_core::paths::config().join("rostudio");
-        let screen = ctx.content_rect();
-        let win_w = (screen.width() - 32.0).clamp(300.0, 500.0);
-        let win_h = (screen.height() - 28.0).clamp(220.0, 420.0);
-        let mut open = true;
-        let mut close_clicked = false;
+        let config_dir = rostudio_core::paths::config().join("rostudio");
+        let bounds = ctx.content_rect();
+        let size = egui::vec2(
+            (bounds.width() - 32.0).clamp(300.0, 500.0),
+            (bounds.height() - 28.0).clamp(220.0, 420.0),
+        );
+        let pal = theme::current();
+        let mut keep_open = true;
+        let mut dismissed = false;
+
         egui::Window::new("Config Files")
             .order(egui::Order::Foreground)
-            .open(&mut open)
+            .open(&mut keep_open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
-            .constrain_to(screen.shrink(8.0))
-            .fixed_size(egui::vec2(win_w, win_h))
+            .constrain_to(bounds.shrink(8.0))
+            .fixed_size(size)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::current().chrome)
-                    .stroke(egui::Stroke::new(1.0, theme::current().divider))
+                    .fill(pal.chrome)
+                    .stroke(egui::Stroke::new(1.0, pal.divider))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(26.0);
-                let scroll_h = (ui.available_height() - 44.0).max(100.0);
+                let body_h = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(scroll_h)
+                    .max_height(body_h)
                     .show(ui, |ui| {
-                        egui::Frame::new()
-                            .fill(theme::current().canvas)
-                            .stroke(egui::Stroke::new(1.0, theme::current().divider))
+                        let card_frame = egui::Frame::new()
+                            .fill(pal.canvas)
+                            .stroke(egui::Stroke::new(1.0, pal.divider))
                             .corner_radius(5.0)
-                            .inner_margin(egui::Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(RichText::new("Folder:").strong());
-                                    ui.label(RichText::new(dir.display().to_string()).color(theme::current().text_dim));
-                                    if ui
-                                        .add(egui::Button::new("Copy Path").min_size(egui::vec2(68.0, 24.0)))
-                                        .clicked()
-                                    {
-                                        ctx.copy_text(dir.display().to_string());
-                                    }
-                                });
+                            .inner_margin(egui::Margin::same(8));
+                        card_frame.show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("Folder:").strong());
+                                let path_str = config_dir.display().to_string();
+                                ui.label(RichText::new(&path_str).color(pal.text_dim));
+                                if ui
+                                    .add(egui::Button::new("Copy Path").min_size(egui::vec2(68.0, 24.0)))
+                                    .clicked()
+                                {
+                                    ctx.copy_text(path_str);
+                                }
                             });
+                        });
+
                         ui.add_space(8.0);
-                        let mut entries: Vec<(String, u64, bool)> = std::fs::read_dir(&dir)
-                            .ok()
+                        let mut rows: Vec<(String, u64, bool)> = std::fs::read_dir(&config_dir)
                             .into_iter()
                             .flatten()
                             .flatten()
-                            .map(|e| {
-                                let name = e.file_name().to_string_lossy().into_owned();
-                                let meta = e.metadata().ok();
+                            .map(|entry| {
+                                let name = entry.file_name().to_string_lossy().into_owned();
+                                let meta = entry.metadata().ok();
                                 let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
-                                let len = meta.map(|m| m.len()).unwrap_or(0);
-                                (name, len, is_dir)
+                                let bytes = meta.map_or(0, |m| m.len());
+                                (name, bytes, is_dir)
                             })
                             .collect();
-                        entries.sort_by(|a, b| a.0.cmp(&b.0));
-                        if entries.is_empty() {
-                            ui.label(RichText::new("No config files created yet.").color(theme::current().text_dim));
+                        rows.sort_by(|a, b| a.0.cmp(&b.0));
+
+                        if rows.is_empty() {
+                            ui.label(RichText::new("No config files created yet.").color(pal.text_dim));
                         } else {
-                            egui::Frame::new()
-                                .fill(theme::current().canvas)
-                                .stroke(egui::Stroke::new(1.0, theme::current().divider))
-                                .corner_radius(5.0)
-                                .inner_margin(egui::Margin::same(8))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    egui::Grid::new("configs_list")
-                                        .num_columns(2)
-                                        .spacing([16.0, 6.0])
-                                        .striped(true)
-                                        .show(ui, |ui| {
-                                            ui.strong("Name");
-                                            ui.strong("Size");
+                            card_frame.show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                egui::Grid::new("configs_list")
+                                    .num_columns(2)
+                                    .spacing([16.0, 6.0])
+                                    .striped(true)
+                                    .show(ui, |ui| {
+                                        ui.strong("Name");
+                                        ui.strong("Size");
+                                        ui.end_row();
+                                        for (name, bytes, is_dir) in rows {
+                                            ui.label(if is_dir { format!("{name}/") } else { name });
+                                            let size_text = if is_dir {
+                                                "folder".to_string()
+                                            } else if bytes >= 1024 {
+                                                format!("{:.1} KB", bytes as f64 / 1024.0)
+                                            } else {
+                                                format!("{bytes} B")
+                                            };
+                                            ui.label(RichText::new(size_text).color(pal.text_dim));
                                             ui.end_row();
-                                            for (name, len, is_dir) in entries {
-                                                ui.label(if is_dir { format!("{name}/") } else { name });
-                                                ui.label(RichText::new(if is_dir {
-                                                    "folder".to_string()
-                                                } else if len >= 1024 {
-                                                    format!("{:.1} KB", len as f64 / 1024.0)
-                                                } else {
-                                                    format!("{len} B")
-                                                }).color(theme::current().text_dim));
-                                                ui.end_row();
-                                            }
-                                        });
-                                });
+                                        }
+                                    });
+                            });
                         }
                     });
+
                 ui.separator();
                 ui.add_space(4.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Done").strong().color(theme::current().text_on_accent))
-                                .fill(theme::current().accent)
-                                .min_size(egui::vec2(76.0, 28.0)),
-                        )
-                        .clicked()
+                    let done_btn = egui::Button::new(
+                        RichText::new("Done").strong().color(pal.text_on_accent),
+                    )
+                    .fill(pal.accent)
+                    .min_size(egui::vec2(76.0, 28.0));
+                    if ui.add(done_btn).clicked()
+                        || ui.add(egui::Button::new("Close").min_size(egui::vec2(72.0, 28.0))).clicked()
                     {
-                        close_clicked = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Close").min_size(egui::vec2(72.0, 28.0)))
-                        .clicked()
-                    {
-                        close_clicked = true;
+                        dismissed = true;
                     }
                 });
             });
-        if close_clicked {
-            open = false;
-        }
-        self.configs_window_open = open;
+
+        self.configs_window_open = keep_open && !dismissed;
     }
 
-    /// File > Beta Features window.
+    /// Experimental and platform feature toggles dialog (File > Beta Features).
     pub fn beta_features_ui(&mut self, ctx: &egui::Context) {
         if !self.beta_features_open {
             return;
         }
-        use rostudio_core::rostudio_settings as rs;
-        let screen = ctx.content_rect();
-        let win_w = (screen.width() - 32.0).clamp(300.0, 520.0);
-        let win_h = (screen.height() - 28.0).clamp(220.0, 460.0);
-        let mut open = true;
-        let mut close_clicked = false;
-        let mut do_restart = false;
+        use rostudio_core::rostudio_settings as settings;
+        let bounds = ctx.content_rect();
+        let size = egui::vec2(
+            (bounds.width() - 32.0).clamp(300.0, 520.0),
+            (bounds.height() - 28.0).clamp(220.0, 460.0),
+        );
+        let pal = theme::current();
+        let mut keep_open = true;
+        let mut dismissed = false;
+        let mut restart_requested = false;
+
         egui::Window::new("Beta Features")
             .order(egui::Order::Foreground)
-            .open(&mut open)
+            .open(&mut keep_open)
             .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .collapsible(false)
             .resizable(false)
-            .constrain_to(screen.shrink(8.0))
-            .fixed_size(egui::vec2(win_w, win_h))
+            .constrain_to(bounds.shrink(8.0))
+            .fixed_size(size)
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::current().chrome)
-                    .stroke(egui::Stroke::new(1.0, theme::current().divider))
+                    .fill(pal.chrome)
+                    .stroke(egui::Stroke::new(1.0, pal.divider))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(12)),
             )
             .show(ctx, |ui| {
                 ui.spacing_mut().interact_size.y = ui.spacing().interact_size.y.max(26.0);
-                let scroll_h = (ui.available_height() - 44.0).max(100.0);
+                let body_h = (ui.available_height() - 44.0).max(100.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .max_height(scroll_h)
+                    .max_height(body_h)
                     .show(ui, |ui| {
                         ui.label(
-                            RichText::new("Opt-in experimental and platform features. Changes are saved automatically.")
-                                .color(theme::current().text_dim)
-                                .small(),
+                            RichText::new(
+                                "Opt-in experimental and platform features. Changes are saved automatically.",
+                            )
+                            .color(pal.text_dim)
+                            .small(),
                         );
                         ui.add_space(8.0);
 
-                        let mut card = |ui: &mut egui::Ui, checked: &mut bool, title: &str, desc: &str| -> bool {
-                            let mut changed = false;
-                            egui::Frame::new()
-                                .fill(theme::current().canvas)
-                                .stroke(egui::Stroke::new(1.0, theme::current().divider))
-                                .corner_radius(5.0)
-                                .inner_margin(egui::Margin::symmetric(10, 7))
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    if ui.checkbox(checked, RichText::new(title).strong()).changed() {
-                                        changed = true;
-                                    }
-                                    ui.label(RichText::new(desc).small().color(theme::current().text_dim));
-                                });
-                            ui.add_space(6.0);
-                            changed
-                        };
+                        let toggle_row =
+                            |ui: &mut egui::Ui, value: &mut bool, heading: &str, summary: &str| -> bool {
+                                let mut toggled = false;
+                                egui::Frame::new()
+                                    .fill(pal.canvas)
+                                    .stroke(egui::Stroke::new(1.0, pal.divider))
+                                    .corner_radius(5.0)
+                                    .inner_margin(egui::Margin::symmetric(10, 7))
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        toggled = ui
+                                            .checkbox(value, RichText::new(heading).strong())
+                                            .changed();
+                                        ui.label(RichText::new(summary).small().color(pal.text_dim));
+                                    });
+                                ui.add_space(6.0);
+                                toggled
+                            };
 
-                        let mut builtin = rs::builtin_plugins();
-                        if card(
+                        let mut builtin = settings::builtin_plugins();
+                        if toggle_row(
                             ui,
                             &mut builtin,
                             "Built-in Roblox Plugins (experimental)",
                             "Loads Roblox Studio's built-in plugins in Edit mode when installed. Requires restart.",
                         ) {
-                            rs::set_bool("builtin_plugins", builtin);
+                            settings::set_bool("builtin_plugins", builtin);
                             self.beta_features_changed = true;
                         }
 
-                        let mut core_scripts = rs::core_scripts();
-                        if card(
+                        let mut core_scripts = settings::core_scripts();
+                        if toggle_row(
                             ui,
                             &mut core_scripts,
                             "Roblox's CoreScripts",
                             "Runs Roblox's own CoreScripts (in-game chat, top bar, player list, escape menu) during Play.",
                         ) {
-                            rs::set_bool("core_scripts", core_scripts);
+                            settings::set_bool("core_scripts", core_scripts);
                             self.beta_features_changed = true;
                         }
 
-                        let mut floating = rs::mobile_floating_windows();
-                        if card(
+                        let mut floating = settings::mobile_floating_windows();
+                        if toggle_row(
                             ui,
                             &mut floating,
                             "Mobile Floating Windows",
                             "Opens Explorer, Properties, Toolbox, and other panels as draggable floating windows over the viewport.",
                         ) {
-                            rs::set_mobile_floating_windows(floating);
+                            settings::set_mobile_floating_windows(floating);
                             self.beta_features_changed = true;
                         }
 
-                        let mut joystick = rs::joystick_enabled();
-                        if card(
+                        let mut joystick = settings::joystick_enabled();
+                        if toggle_row(
                             ui,
                             &mut joystick,
                             "On-Screen Movement Joystick",
                             "Shows a touch thumbstick in the viewport for camera and character movement.",
                         ) {
-                            rs::set_joystick_enabled(joystick);
+                            settings::set_joystick_enabled(joystick);
                             self.beta_features_changed = true;
                         }
 
-                        let mut perf = rs::perf_overlay_enabled();
-                        if card(
+                        let mut perf = settings::perf_overlay_enabled();
+                        if toggle_row(
                             ui,
                             &mut perf,
                             "Performance Overlay",
                             "Shows a compact FPS, frame-time, 3D resolution scale, GPU, and memory HUD in the viewport.",
                         ) {
-                            rs::set_perf_overlay_enabled(perf);
+                            settings::set_perf_overlay_enabled(perf);
                             self.beta_features_changed = true;
                         }
 
-                        let mut vsync = matches!(rs::performance_value("present"), "fifo" | "vsync");
-                        if card(
+                        let mut vsync = matches!(settings::performance_value("present"), "fifo" | "vsync");
+                        if toggle_row(
                             ui,
                             &mut vsync,
                             "VSync",
                             "Synchronizes frame presentation to display refresh (AutoVsync) to prevent tearing. Turn off for uncapped AutoNoVsync / Immediate FPS.",
                         ) {
-                            rs::set_choice(
+                            let default_mode = if cfg!(target_os = "android") {
+                                "novsync"
+                            } else {
+                                "mailbox"
+                            };
+                            settings::set_choice(
                                 "present",
                                 if vsync { "fifo" } else { "novsync" },
-                                if cfg!(target_os = "android") { "novsync" } else { "mailbox" },
+                                default_mode,
                             );
-                            eframe::egui_wgpu::winit::set_runtime_present_mode(crate::offscreen::present_mode(false));
+                            eframe::egui_wgpu::winit::set_runtime_present_mode(
+                                crate::offscreen::present_mode(false),
+                            );
                             self.beta_features_changed = true;
                         }
 
-                        let mut live_data = rs::live_data_now();
-                        if card(
+                        let mut live_data = settings::live_data_now();
+                        if toggle_row(
                             ui,
                             &mut live_data,
                             "Use Live DataStores",
                             "Reads and writes the place's real DataStores, MemoryStores, and Messaging during Play.",
                         ) {
-                            rs::set_bool("live_data", live_data);
+                            settings::set_bool("live_data", live_data);
                             self.beta_features_changed = true;
                         }
 
                         if self.beta_features_changed {
-                            let pal = theme::current();
                             egui::Frame::new()
                                 .fill(pal.warning.gamma_multiply(0.18))
                                 .stroke(egui::Stroke::new(1.0, pal.warning.gamma_multiply(0.65)))
@@ -3455,38 +3450,31 @@ impl Editor {
                                             .add(egui::Button::new("Restart Now").min_size(egui::vec2(88.0, 26.0)))
                                             .clicked()
                                         {
-                                            do_restart = true;
+                                            restart_requested = true;
                                         }
                                     });
                                 });
                         }
                     });
+
                 ui.separator();
                 ui.add_space(4.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(RichText::new("Save").strong().color(theme::current().text_on_accent))
-                                .fill(theme::current().accent)
-                                .min_size(egui::vec2(76.0, 28.0)),
-                        )
-                        .clicked()
+                    let save_btn = egui::Button::new(
+                        RichText::new("Save").strong().color(pal.text_on_accent),
+                    )
+                    .fill(pal.accent)
+                    .min_size(egui::vec2(76.0, 28.0));
+                    if ui.add(save_btn).clicked()
+                        || ui.add(egui::Button::new("Cancel").min_size(egui::vec2(72.0, 28.0))).clicked()
                     {
-                        close_clicked = true;
-                    }
-                    if ui
-                        .add(egui::Button::new("Cancel").min_size(egui::vec2(72.0, 28.0)))
-                        .clicked()
-                    {
-                        close_clicked = true;
+                        dismissed = true;
                     }
                 });
             });
-        if close_clicked {
-            open = false;
-        }
-        self.beta_features_open = open;
-        if do_restart {
+
+        self.beta_features_open = keep_open && !dismissed;
+        if restart_requested {
             self.request(PendingAction::Restart);
         }
     }
@@ -4956,69 +4944,75 @@ impl Editor {
         }
     }
 
-    /// Local binary cache path for a place tab snapshot.
+    /// Returns the on-disk `.rbxl` cache path used to snapshot a subplace tab.
     pub fn subplace_cache_path(place_id: u64) -> PathBuf {
         rostudio_core::paths::data()
             .join("subplace_tabs")
             .join(format!("{place_id}.rbxl"))
     }
 
-    /// Registers the current place (as Start Place if needed) and queues opening/focusing
-    /// a lightweight subplace tab above the 3D viewport.
+    /// Registers a subplace tab (seeding the active place as the Start Place when
+    /// needed) and queues focusing or switching to it.
     pub fn open_subplace_tab(&mut self, place_id: u64, title: String, universe_id: Option<u64>) {
         if self.open_places.is_empty() {
-            let cur_pid = self
+            let start_pid = self
                 .live_team_create_place()
-                .or_else(|| self.game.doc.cloud.as_ref().map(|o| o.place_id))
+                .or_else(|| self.game.doc.cloud.as_ref().map(|c| c.place_id))
                 .unwrap_or(0);
-            let cur_uid = self
+            let start_uid = self
                 .live_team_create_ids()
-                .map(|(u, _)| u)
-                .or_else(|| self.game.doc.cloud.as_ref().map(|o| o.universe_id).filter(|u| *u > 0))
+                .map(|(uid, _)| uid)
+                .or_else(|| self.game.doc.cloud.as_ref().map(|c| c.universe_id).filter(|&u| u > 0))
                 .or(universe_id);
-            let cur_title = if !self.game.doc.title.is_empty() {
+            let start_title = if !self.game.doc.title.is_empty() {
                 self.game.doc.title.clone()
-            } else if cur_pid > 0 {
-                format!("Place {cur_pid}")
+            } else if start_pid > 0 {
+                format!("Place {start_pid}")
             } else {
                 "Start Place".to_string()
             };
-            let cur_tc = self.live_team_create_ids().is_some()
+            let start_tc = self.live_team_create_ids().is_some()
                 || self
                     .game
                     .doc
                     .cloud
                     .as_ref()
-                    .is_some_and(|o| o.team_create == Some(true) && !o.local_copy);
+                    .is_some_and(|c| c.team_create == Some(true) && !c.local_copy);
             self.open_places.push(PlaceTabEntry {
-                place_id: cur_pid,
-                universe_id: cur_uid,
-                title: cur_title,
-                cache_path: Self::subplace_cache_path(cur_pid),
+                place_id: start_pid,
+                universe_id: start_uid,
+                title: start_title,
+                cache_path: Self::subplace_cache_path(start_pid),
                 saved_cam: Some(self.game.cam.clone()),
                 is_start_place: true,
                 cloud_origin: self.game.doc.cloud.clone(),
-                is_team_create: cur_tc,
+                is_team_create: start_tc,
             });
-            self.active_place_tab = Some(cur_pid);
+            self.active_place_tab = Some(start_pid);
         }
-        if let Some(existing) = self.open_places.iter_mut().find(|p| p.place_id == place_id) {
-            if !title.is_empty() && existing.title.starts_with("Place ") {
-                existing.title = title;
+
+        if let Some(tab) = self.open_places.iter_mut().find(|entry| entry.place_id == place_id) {
+            if !title.is_empty() && tab.title.starts_with("Place ") {
+                tab.title = title;
             }
-            if existing.universe_id.is_none() {
-                existing.universe_id = universe_id;
+            if tab.universe_id.is_none() {
+                tab.universe_id = universe_id;
             }
-            if existing.is_start_place {
+            if tab.is_start_place {
                 self.focus_viewport_tab = true;
             } else if !self.open_subplace_tabs.contains(&place_id) {
                 self.open_subplace_tabs.push(place_id);
             }
         } else {
+            let resolved_title = if title.is_empty() {
+                format!("Place {place_id}")
+            } else {
+                title
+            };
             self.open_places.push(PlaceTabEntry {
                 place_id,
                 universe_id,
-                title: if title.is_empty() { format!("Place {place_id}") } else { title },
+                title: resolved_title,
                 cache_path: Self::subplace_cache_path(place_id),
                 saved_cam: None,
                 is_start_place: false,
@@ -5029,36 +5023,40 @@ impl Editor {
                 self.open_subplace_tabs.push(place_id);
             }
         }
+
         if self.active_place_tab != Some(place_id) {
             self.pending_place_tab_switch = Some(place_id);
         }
     }
 
-    /// Auto-saves the currently active place tab to its binary `.rbxl` cache snapshot
-    /// and records camera state without mutating `doc.path` or `doc.title`.
+    /// Snapshots the currently loaded place tab into its binary cache file and
+    /// stores camera/cloud metadata prior to switching tabs.
     fn auto_save_active_place_tab(&mut self, target_title: &str) {
-        let Some(out_id) = self.active_place_tab else { return };
-        let loaded_id = self
+        let Some(active_id) = self.active_place_tab else {
+            return;
+        };
+        let current_loaded_id = self
             .live_team_create_ids()
             .map(|(_, pid)| pid)
-            .or_else(|| self.game.doc.cloud.as_ref().map(|o| o.place_id))
+            .or_else(|| self.game.doc.cloud.as_ref().map(|c| c.place_id))
             .unwrap_or(0);
-        if loaded_id != out_id {
+        if current_loaded_id != active_id {
             return;
         }
-        let is_live_tc = self.live_team_create_ids().is_some();
-        let (cache_path, out_title) = {
-            let Some(entry) = self.open_places.iter_mut().find(|p| p.place_id == out_id) else {
+
+        let live_tc = self.live_team_create_ids().is_some();
+        let (snapshot_path, outgoing_title) = {
+            let Some(entry) = self.open_places.iter_mut().find(|p| p.place_id == active_id) else {
                 return;
             };
             entry.saved_cam = Some(self.game.cam.clone());
-            if let Some(c) = self.game.doc.cloud.clone() {
-                if c.universe_id > 0 {
-                    entry.universe_id = Some(c.universe_id);
+            if let Some(origin) = self.game.doc.cloud.clone() {
+                if origin.universe_id > 0 {
+                    entry.universe_id = Some(origin.universe_id);
                 }
-                entry.cloud_origin = Some(c);
+                entry.cloud_origin = Some(origin);
             }
-            if is_live_tc {
+            if live_tc {
                 entry.is_team_create = true;
             }
             if !self.game.doc.title.is_empty() {
@@ -5066,144 +5064,166 @@ impl Editor {
             }
             (entry.cache_path.clone(), entry.title.clone())
         };
-        if let Some(parent) = cache_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+
+        if let Some(dir) = snapshot_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
         }
         match self.game.doc.encode_all(false) {
-            Ok(bytes) => {
-                let tmp = cache_path.with_extension("rbxl.tmp");
-                let wrote = std::fs::write(&tmp, &bytes)
-                    .and_then(|()| std::fs::rename(&tmp, &cache_path))
-                    .or_else(|_| std::fs::write(&cache_path, &bytes));
-                match wrote {
-                    Ok(()) => {
-                        self.info(format!("Auto-saved {out_title} — switching to {target_title}"));
-                    }
-                    Err(e) => {
-                        self.warn(format!("Could not auto-save {out_title}: {e}"));
-                    }
+            Ok(encoded) => {
+                let staging = snapshot_path.with_extension("rbxl.tmp");
+                let saved = std::fs::write(&staging, &encoded)
+                    .and_then(|()| std::fs::rename(&staging, &snapshot_path))
+                    .or_else(|_| std::fs::write(&snapshot_path, &encoded));
+                match saved {
+                    Ok(()) => self.info(format!(
+                        "Auto-saved {outgoing_title} — switching to {target_title}"
+                    )),
+                    Err(err) => self.warn(format!("Could not auto-save {outgoing_title}: {err}")),
                 }
             }
-            Err(e) => {
-                self.warn(format!("Could not encode {out_title} for auto-save: {e}"));
-            }
+            Err(err) => self.warn(format!(
+                "Could not encode {outgoing_title} for auto-save: {err}"
+            )),
         }
     }
 
-    /// Handles closing a `Tab::Subplace(pid)` tab: auto-saves if active, removes it
-    /// from `open_places`, and switches back cleanly to the Start Place (`Tab::Viewport`).
+    /// Closes a subplace tab, auto-saving it if active and returning focus to the Start Place.
     pub fn close_subplace_tab(&mut self, place_id: u64) {
-        let was_active = self.active_place_tab == Some(place_id);
-        let start_place = self
+        let closing_active = self.active_place_tab == Some(place_id);
+        let start_entry = self
             .open_places
             .iter()
             .find(|p| p.is_start_place)
             .map(|p| (p.place_id, p.title.clone()));
-        if was_active {
-            let target_title = start_place
+
+        if closing_active {
+            let dest_label = start_entry
                 .as_ref()
                 .map(|(_, t)| t.as_str())
                 .unwrap_or("Start Place");
-            self.auto_save_active_place_tab(target_title);
+            self.auto_save_active_place_tab(dest_label);
             self.active_place_tab = None;
-            if let Some((start_id, _)) = start_place {
+            if let Some((start_id, _)) = start_entry {
                 self.pending_place_tab_switch = Some(start_id);
                 self.focus_viewport_tab = true;
             }
         }
-        self.open_places.retain(|p| p.place_id != place_id || p.is_start_place);
+
+        self.open_places
+            .retain(|entry| entry.place_id != place_id || entry.is_start_place);
         self.open_subplace_tabs.retain(|&id| id != place_id);
         if self.pending_place_tab_switch == Some(place_id) {
             self.pending_place_tab_switch = None;
         }
     }
 
-    /// Applies queued subplace tab docking/focusing and executes deferred place switching.
-    fn process_place_tab_actions(&mut self, dock: &mut DockState<Tab>, panels: &mut crate::panels::Panels) {
+    /// Executes pending dock tab opens/closes and performs any deferred place switch.
+    fn process_place_tab_actions(
+        &mut self,
+        dock: &mut DockState<Tab>,
+        panels: &mut crate::panels::Panels,
+    ) {
+        let activate_tab = |dock: &mut DockState<Tab>, tab: &Tab| -> bool {
+            if let Some((node, idx)) = dock.main_surface_mut().find_tab(tab) {
+                let _ = dock.main_surface_mut().set_active_tab(node, idx);
+                dock.main_surface_mut().set_focused_node(node);
+                true
+            } else {
+                false
+            }
+        };
+
         if std::mem::take(&mut self.close_all_subplace_tabs) {
             dock.retain_tabs(|t| !matches!(t, Tab::Subplace(_)));
         }
         for pid in std::mem::take(&mut self.open_subplace_tabs) {
             let tab = Tab::Subplace(pid);
-            if let Some((node, tab_idx)) = dock.main_surface_mut().find_tab(&tab) {
-                let _ = dock.main_surface_mut().set_active_tab(node, tab_idx);
-                dock.main_surface_mut().set_focused_node(node);
-            } else {
+            if !activate_tab(dock, &tab) {
                 crate::panels::place(dock, tab, &panels.homes);
-                if let Some((node, tab_idx)) = dock.main_surface_mut().find_tab(&tab) {
-                    let _ = dock.main_surface_mut().set_active_tab(node, tab_idx);
-                    dock.main_surface_mut().set_focused_node(node);
-                }
+                let _ = activate_tab(dock, &tab);
             }
         }
         if std::mem::take(&mut self.focus_viewport_tab) {
-            if let Some((node, tab_idx)) = dock.main_surface_mut().find_tab(&Tab::Viewport) {
-                let _ = dock.main_surface_mut().set_active_tab(node, tab_idx);
-                dock.main_surface_mut().set_focused_node(node);
-            }
+            let _ = activate_tab(dock, &Tab::Viewport);
         }
-        let Some(target_id) = self.pending_place_tab_switch.take() else {
+
+        let Some(next_id) = self.pending_place_tab_switch.take() else {
             return;
         };
-        if self.active_place_tab == Some(target_id) || self.game.play.is_some() {
+        if self.active_place_tab == Some(next_id) || self.game.play.is_some() {
             return;
         }
-        let Some(target) = self.open_places.iter().find(|p| p.place_id == target_id).cloned() else {
+        let Some(entry) = self
+            .open_places
+            .iter()
+            .find(|p| p.place_id == next_id)
+            .cloned()
+        else {
             return;
         };
-        self.auto_save_active_place_tab(&target.title);
-        self.active_place_tab = Some(target_id);
-        if target.cache_path.exists() && !target.is_team_create {
+
+        self.auto_save_active_place_tab(&entry.title);
+        self.active_place_tab = Some(next_id);
+
+        if entry.cache_path.exists() && !entry.is_team_create {
             self.drop_live_session();
-            match std::fs::read(&target.cache_path) {
-                Ok(bytes) => match Document::from_place_bytes(&bytes, target.title.clone()) {
+            match std::fs::read(&entry.cache_path) {
+                Ok(raw) => match Document::from_place_bytes(&raw, entry.title.clone()) {
                     Ok(mut doc) => {
-                        let origin = target.cloud_origin.clone().or_else(|| {
-                            (target.place_id > 0).then(|| rostudio_account::CloudOrigin {
-                                universe_id: target.universe_id.unwrap_or(0),
-                                place_id: target.place_id,
-                                name: target.title.clone(),
+                        let restored_origin = entry.cloud_origin.clone().or_else(|| {
+                            (entry.place_id > 0).then(|| rostudio_account::CloudOrigin {
+                                universe_id: entry.universe_id.unwrap_or(0),
+                                place_id: entry.place_id,
+                                name: entry.title.clone(),
                                 ..Default::default()
                             })
                         });
-                        if let Some(ref o) = origin {
-                            Self::apply_restored_cloud_ids(&mut doc, Some(o), o.place_id, o.universe_id);
-                            doc.cloud = Some(o.clone());
+                        if let Some(ref origin) = restored_origin {
+                            Self::apply_restored_cloud_ids(
+                                &mut doc,
+                                Some(origin),
+                                origin.place_id,
+                                origin.universe_id,
+                            );
+                            doc.cloud = Some(origin.clone());
                         }
                         self.set_document(doc);
-                        if let Some(cam) = target.saved_cam {
+                        if let Some(cam) = entry.saved_cam {
                             self.game.cam = cam;
                         }
-                        if target.place_id > 0 {
-                            rostudio_account::session::set_place_context(target.place_id);
+                        if entry.place_id > 0 {
+                            rostudio_account::session::set_place_context(entry.place_id);
                         }
                         return;
                     }
-                    Err(e) => {
-                        self.warn(format!("Cached place {} unreadable ({e}); reloading from Roblox", target.title));
-                    }
+                    Err(err) => self.warn(format!(
+                        "Cached place {} unreadable ({err}); reloading from Roblox",
+                        entry.title
+                    )),
                 },
-                Err(e) => {
-                    self.warn(format!("Could not read cached place {} ({e}); reloading from Roblox", target.title));
-                }
+                Err(err) => self.warn(format!(
+                    "Could not read cached place {} ({err}); reloading from Roblox",
+                    entry.title
+                )),
             }
         }
-        if target.place_id > 0 {
-            rostudio_account::session::set_place_context(target.place_id);
-            self.perform_open_cloud(target.place_id, None, false);
+
+        if entry.place_id > 0 {
+            rostudio_account::session::set_place_context(entry.place_id);
+            self.perform_open_cloud(entry.place_id, None, false);
         }
     }
 
     fn play_starting_modal(&mut self, ctx: &egui::Context) {
-        let Some(mode) = self.game.starting_play_mode() else {
+        let Some(run_mode) = self.game.starting_play_mode() else {
             return;
         };
-        let title = match mode {
+        let heading = match run_mode {
             rostudio_engine::runtime::RunMode::Run => "Opening Run…",
             _ => "Opening Play Test…",
         };
-        let mut cancel = false;
-        egui::Window::new(title)
+        let mut aborted = false;
+        egui::Window::new(heading)
             .order(egui::Order::Foreground)
             .collapsible(false)
             .resizable(false)
@@ -5216,183 +5236,203 @@ impl Editor {
                 });
                 ui.add_space(8.0);
                 if ui.button("Cancel").clicked() {
-                    cancel = true;
+                    aborted = true;
                 }
             });
-        if cancel {
+        if aborted {
             self.stop_play();
         }
     }
 
+    /// Polls the background local place loader and commits the opened document on completion.
     pub fn poll_local_load(&mut self) {
-        let Some(active) = self.local_load.active.as_ref() else { return };
-        let res = match active.rx.try_recv() {
-            Ok(r) => r,
-            Err(std::sync::mpsc::TryRecvError::Empty) => return,
-            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("File loader stopped unexpectedly".into()),
+        let outcome = {
+            let Some(active) = self.local_load.active.as_ref() else {
+                return;
+            };
+            match active.rx.try_recv() {
+                Ok(res) => res,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Err("File loader stopped unexpectedly".to_string())
+                }
+            }
         };
-        let Some(active) = self.local_load.active.take() else { return };
-        if active.gen != self.local_load.next_gen {
+        let Some(finished) = self.local_load.active.take() else {
+            return;
+        };
+        if finished.gen != self.local_load.next_gen {
             return;
         }
-        match res {
-            Ok((d, n, place)) => {
+        match outcome {
+            Ok((doc, count, place_id)) => {
                 if std::env::var_os("ROSTUDIO_PLACE_CONTEXT").is_none() {
-                    rostudio_account::session::set_place_context(place);
+                    rostudio_account::session::set_place_context(place_id);
                 }
                 rostudio_core::load_trace::mark("document built");
-                self.set_document(d);
-                if !active.harness {
-                    self.autosave.check_local_recovery(&active.path);
+                self.set_document(doc);
+                if !finished.harness {
+                    self.autosave.check_local_recovery(&finished.path);
                 }
-                rostudio_core::load_trace::mark(&format!("opened ({n} instances)"));
-                self.info(format!("Opened {} ({n} instances)", active.path.display()));
+                rostudio_core::load_trace::mark(&format!("opened ({count} instances)"));
+                self.info(format!(
+                    "Opened {} ({count} instances)",
+                    finished.path.display()
+                ));
             }
-            Err(e) => self.show_import_error("Could Not Open File", format!("Could not open {}: {e}", active.path.display())),
+            Err(err) => self.show_import_error(
+                "Could Not Open File",
+                format!("Could not open {}: {err}", finished.path.display()),
+            ),
         }
     }
 
+    /// Progress modal shown while a local place file is being parsed off-thread.
     pub(crate) fn local_load_modal(&mut self, ctx: &egui::Context) {
-        let Some(active) = self.local_load.active.as_ref() else { return };
-        let label = active.label.clone();
-        let secs = active.started.elapsed().as_secs_f32();
-        let mut cancel = false;
+        let Some((title, elapsed)) = self
+            .local_load
+            .active
+            .as_ref()
+            .map(|a| (a.label.clone(), a.started.elapsed().as_secs_f32()))
+        else {
+            return;
+        };
+        let mut cancelled = false;
         egui::Modal::new(egui::Id::new("local_load_modal")).show(ctx, |ui| {
             ui.set_min_width(280.0);
             ui.set_max_width(420.0);
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.add_space(6.0);
-                ui.strong(format!("Opening {label}..."));
+                ui.strong(format!("Opening {title}..."));
             });
             ui.add_space(4.0);
-            ui.weak(format!("Loading place in background ({secs:.1}s)"));
+            ui.weak(format!("Loading place in background ({elapsed:.1}s)"));
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Cancel").clicked() {
-                    cancel = true;
+                    cancelled = true;
                 }
             });
         });
-        if cancel {
+        if cancelled {
             self.local_load.cancel();
         } else {
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         }
     }
 
+    /// Displays the queued import error modal with an option to open the Output panel.
     pub(crate) fn import_error_modal(&mut self, ctx: &egui::Context) {
-        let Some((title, msg)) = self.import_error.clone() else {
+        let Some((heading, detail)) = self.import_error.clone() else {
             return;
         };
-        let screen = ctx.content_rect();
-        let modal_w = (screen.width() - 32.0).clamp(300.0, 440.0);
-        let max_scroll_h = (screen.height() - 140.0).clamp(80.0, 220.0);
-        let mut close = false;
-        let mut open_output = false;
-        let modal_resp = egui::Modal::new(egui::Id::new("import_error_modal"))
+        let bounds = ctx.content_rect();
+        let width = (bounds.width() - 32.0).clamp(300.0, 440.0);
+        let body_h = (bounds.height() - 140.0).clamp(80.0, 220.0);
+        let pal = theme::current();
+        let mut dismiss = false;
+        let mut show_output = false;
+
+        let resp = egui::Modal::new(egui::Id::new("import_error_modal"))
             .frame(
                 egui::Frame::window(&ctx.global_style())
-                    .fill(theme::current().chrome)
-                    .stroke(egui::Stroke::new(1.0, theme::current().divider))
+                    .fill(pal.chrome)
+                    .stroke(egui::Stroke::new(1.0, pal.divider))
                     .corner_radius(6.0)
                     .inner_margin(egui::Margin::same(14)),
             )
             .show(ctx, |ui| {
-                ui.set_min_width(modal_w - 28.0);
-                ui.set_max_width(modal_w - 28.0);
-                ui.label(
-                    RichText::new(&title)
-                        .strong()
-                        .size(14.5)
-                        .color(theme::current().danger),
-                );
+                let inner_w = width - 28.0;
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                ui.label(RichText::new(&heading).strong().size(14.5).color(pal.danger));
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, true])
-                    .max_height(max_scroll_h)
+                    .max_height(body_h)
                     .show(ui, |ui| {
-                        ui.label(RichText::new(&msg).color(theme::current().text));
+                        ui.label(RichText::new(&detail).color(pal.text));
                     });
                 ui.add_space(8.0);
                 ui.separator();
                 ui.add_space(6.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                RichText::new("Close")
-                                    .strong()
-                                    .color(theme::current().text_on_accent),
-                            )
-                            .fill(theme::current().accent)
-                            .min_size(egui::vec2(76.0, 28.0)),
-                        )
-                        .clicked()
-                    {
-                        close = true;
+                    let close_btn = egui::Button::new(
+                        RichText::new("Close").strong().color(pal.text_on_accent),
+                    )
+                    .fill(pal.accent)
+                    .min_size(egui::vec2(76.0, 28.0));
+                    if ui.add(close_btn).clicked() {
+                        dismiss = true;
                     }
                     if ui
                         .add(egui::Button::new("Open Output").min_size(egui::vec2(96.0, 28.0)))
                         .clicked()
                     {
-                        open_output = true;
-                        close = true;
+                        show_output = true;
+                        dismiss = true;
                     }
                 });
             });
-        if modal_resp.should_close() {
-            close = true;
+
+        if resp.should_close() {
+            dismiss = true;
         }
-        if open_output {
+        if show_output {
             self.ui.panel_requests.push((Tab::Output, Some(true)));
         }
-        if close {
+        if dismiss {
             self.import_error = None;
         }
     }
 
     pub(crate) fn studio_content_offline_modal_open(&self) -> bool {
         use rostudio_core::studio_content::{self, DownloadUiStatus};
-        matches!(studio_content::download_ui_status(), DownloadUiStatus::OfflineError(_))
-            && !STUDIO_CONTENT_OFFLINE_DISMISSED.load(std::sync::atomic::Ordering::Relaxed)
+        use std::sync::atomic::Ordering;
+        let is_offline = matches!(
+            studio_content::download_ui_status(),
+            DownloadUiStatus::OfflineError(_)
+        );
+        is_offline && !STUDIO_CONTENT_OFFLINE_DISMISSED.load(Ordering::Relaxed)
     }
 
-    /// Single source of truth for whether any blocking modal, dialog, picker,
-    /// popover, or egui popup is currently open in the editor.
+    /// Returns true if any editor modal window, confirmation prompt, picker, or popup is active.
     pub(crate) fn is_modal_open(&self, ctx: &egui::Context) -> bool {
-        self.ui.studio_settings.open
+        let editor_windows = self.ui.studio_settings.open
             || self.ui.graphics_settings
             || self.ui.about
             || self.beta_features_open
             || self.configs_window_open
-            || self.project_choice.is_some()
+            || self.chars.open
+            || self.asset_picker.open
+            || self.game.account.open
+            || self.mcp.panel_open
+            || self.ui.smart_bones.open
+            || self.plugin_bar.shortcuts.open;
+
+        let prompts_and_dialogs = self.project_choice.is_some()
             || self.project_export.is_some()
             || self.project_settings.is_some()
             || self.confirm_discard.is_some()
             || self.import_error.is_some()
             || self.autosave.pending_recovery.is_some()
-            || self.cloud.has_modal_open()
-            || self.asset_picker.open
-            || self.game.account.open
             || self.account_destination.is_some()
-            || self.dialogs.busy()
             || self.import_3d_settings.pending_path.is_some()
             || self.game.starting_play_mode().is_some()
-            || self.mcp.panel_open
-            || self.ui.smart_bones.open
+            || self.dialogs.busy()
             || !self.mcp.confirm.is_empty()
-            || self.file_sync.popover
-            || self.file_sync.never_confirm.is_some()
-            || crate::plugin_store::ui::any_modal_open(&self.plugin_store)
-            || self.plugin_bar.shortcuts.open
-            || crate::plugin_host::prompts::any_open()
+            || self.cloud.has_modal_open()
             || self.asset_manager.has_modal_open()
+            || self.ui.anim.has_modal_open()
+            || crate::plugin_store::ui::any_modal_open(&self.plugin_store)
+            || crate::plugin_host::prompts::any_open();
+
+        let popovers_and_pickers = self.file_sync.popover
+            || self.file_sync.never_confirm.is_some()
             || self.toolbox.ask.is_some()
             || self.toolbox.ui.filters_open
             || self.toolbox.ui.hamburger
-            || self.ui.anim.has_modal_open()
-            || self.chars.open
             || self.props.color_dialog.is_some()
             || self.props.brick_popup.is_some()
             || self.props.ribbon_brick.is_some()
@@ -5400,23 +5440,26 @@ impl Editor {
             || self.props.number_seq_dialog.is_some()
             || self.props.ref_picker.is_some()
             || self.ui.insert_popup.is_some()
-            || egui::Popup::is_any_open(ctx)
+            || egui::Popup::is_any_open(ctx);
+
+        editor_windows || prompts_and_dialogs || popovers_and_pickers
     }
 
     fn studio_content_offline_modal(&mut self, ctx: &egui::Context) {
         use rostudio_core::studio_content::{self, DownloadUiStatus};
-        let status = studio_content::download_ui_status();
-        match status {
+        use std::sync::atomic::Ordering;
+
+        match studio_content::download_ui_status() {
             DownloadUiStatus::Ready | DownloadUiStatus::Idle => {
-                STUDIO_CONTENT_OFFLINE_DISMISSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                STUDIO_CONTENT_OFFLINE_DISMISSED.store(false, Ordering::Relaxed);
             }
             DownloadUiStatus::Downloading(_) => {}
-            DownloadUiStatus::OfflineError(ref err) => {
-                if STUDIO_CONTENT_OFFLINE_DISMISSED.load(std::sync::atomic::Ordering::Relaxed) {
+            DownloadUiStatus::OfflineError(ref reason) => {
+                if STUDIO_CONTENT_OFFLINE_DISMISSED.load(Ordering::Relaxed) {
                     return;
                 }
-                let mut retry = false;
-                let mut dismiss = false;
+                let mut do_retry = false;
+                let mut do_dismiss = false;
                 egui::Window::new("Roblox Studio Assets Unavailable")
                     .order(egui::Order::Foreground)
                     .collapsible(false)
@@ -5426,23 +5469,23 @@ impl Editor {
                     .show(ctx, |ui| {
                         ui.label("RoStudio could not download Roblox Studio's built-in assets (default character, player scripts, fonts, and textures) over the network.");
                         ui.add_space(6.0);
-                        ui.label(egui::RichText::new(err).small().weak());
+                        ui.label(RichText::new(reason).small().weak());
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
                             if ui.button("Retry Download").clicked() {
-                                retry = true;
+                                do_retry = true;
                             }
                             if ui.button("Continue Offline (Limited Mode)").clicked() {
-                                dismiss = true;
+                                do_dismiss = true;
                             }
                         });
                     });
-                if retry {
-                    STUDIO_CONTENT_OFFLINE_DISMISSED.store(false, std::sync::atomic::Ordering::Relaxed);
+                if do_retry {
+                    STUDIO_CONTENT_OFFLINE_DISMISSED.store(false, Ordering::Relaxed);
                     self.game.assets.retry_failed();
                     studio_content::retry_background_install();
-                } else if dismiss {
-                    STUDIO_CONTENT_OFFLINE_DISMISSED.store(true, std::sync::atomic::Ordering::Relaxed);
+                } else if do_dismiss {
+                    STUDIO_CONTENT_OFFLINE_DISMISSED.store(true, Ordering::Relaxed);
                 }
             }
         }
@@ -6291,7 +6334,7 @@ const PLUGIN_RECENT_INPUT_WINDOW: std::time::Duration = std::time::Duration::fro
 const HIDDEN_PLAY_INTERVAL: std::time::Duration = std::time::Duration::from_micros(16_667);
 /// 20 Hz cadence for Team Create polling when no redraws are arriving.
 const HIDDEN_LIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
-/// Background MCP polling cadence when the window receives no presentation frames.
+/// Interval between background MCP ticks while the window is hidden or occluded.
 const HIDDEN_MCP_INTERVAL: std::time::Duration = std::time::Duration::from_millis(16);
 
 impl RoStudioApp {
@@ -6343,11 +6386,15 @@ impl RoStudioApp {
         [next_plugin, next_sim, next_mcp].into_iter().flatten().min()
     }
 
-    /// Pumps active MCP tasks from the event loop when the window is not receiving redraws.
+    /// Drives pending MCP requests from the event loop when redraw frames are paused.
     fn pump_background_mcp(&mut self, now: Instant) -> Option<Instant> {
-        let ctx = self.egui_ctx.clone()?;
-        self.ed.mcp_tick(&ctx);
-        self.ed.mcp.has_work().then(|| now + HIDDEN_MCP_INTERVAL)
+        let egui_ctx = self.egui_ctx.as_ref()?.clone();
+        self.ed.mcp_tick(&egui_ctx);
+        if self.ed.mcp.has_work() {
+            Some(now + HIDDEN_MCP_INTERVAL)
+        } else {
+            None
+        }
     }
 
     /// Computes the background simulation cadence, or `None` when hidden ticking is disabled.
@@ -7872,6 +7919,7 @@ impl RoStudioApp {
     }
 }
 
+/// Tracks whether the user dismissed the offline built-in assets prompt for this session.
 static STUDIO_CONTENT_OFFLINE_DISMISSED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
@@ -7972,17 +8020,19 @@ impl RoStudioApp {
 
     fn studio_content_offline_visible(&self) -> bool {
         #[cfg(target_os = "android")]
-        if self.bootstrapper.continued_offline() {
-            return false;
+        {
+            if self.bootstrapper.continued_offline() {
+                return false;
+            }
         }
         self.ed.studio_content_offline_modal_open()
     }
 
     fn is_modal_open(&self, ctx: &egui::Context) -> bool {
-        self.ed.is_modal_open(ctx)
-            || self.crash_dialog.is_open()
+        self.crash_dialog.is_open()
             || self.updater.is_visible()
             || self.studio_content_offline_visible()
+            || self.ed.is_modal_open(ctx)
     }
 
     /// The end of every frame, the editor's and the no-UI mode's: the
@@ -8081,98 +8131,107 @@ impl RoStudioApp {
         self.watchdog.complete();
     }
 
-    /// View > Play Fills the Screen (on by default on a phone or tablet):
-    /// while a game is played, the game alone over the whole window, at
-    /// the display's own scale, as Roblox's app shows it — the menu bar,
-    /// ribbon, status bar and the other panels come back when it ends.
-    /// A phone's Studio is zoomed out to fit the ribbon (android::touch
-    /// auto_zoom), which left a game in the dock's 3D view a canvas a
-    /// third of the screen's, in units a fifth smaller than Roblox's
-    /// density-independent pixels: LBG's PlayerModule and its own Dash /
-    /// M1 / Block / Shiftlock buttons, laid out from the bottom up in
-    /// those units, ran off the top of the view (the same phone gives
-    /// Roblox a 886 × 411 unit canvas: the phone layout, 70-unit jump
-    /// button, every button on the screen).
+    /// Returns true when Play mode should occupy the full window without Studio chrome.
     fn play_fills_screen(&self) -> bool {
-        self.ed.ui.play_full && !self.ed.play_full_exit && self.ed.game.play.is_some()
+        self.ed.game.play.is_some() && self.ed.ui.play_full && !self.ed.play_full_exit
     }
 
-    fn play_full_frame(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, frame_start: Instant, dt: f32) {
-        let ed = &mut self.ed;
+    /// Renders a full-screen Play frame (at native 1.0 UI scale) with top-right
+    /// Stop/Windowed controls while keeping virtual mouse, modals, and mobile keyboard active.
+    fn play_full_frame(
+        &mut self,
+        ui: &mut egui::Ui,
+        ctx: &egui::Context,
+        frame_start: Instant,
+        dt: f32,
+    ) {
         {
-            let _p = rostudio_core::bench::scope("scene_sync");
-            ed.game.scene.sync(&mut ed.game.doc);
-            ed.game.scene_synced_frame = ed.game.frame_no;
-            ed.game.scene_synced_rev = (ed.game.doc.id, ed.game.doc.revision);
+            let _scope = rostudio_core::bench::scope("scene_sync");
+            let game = &mut self.ed.game;
+            game.scene.sync(&mut game.doc);
+            game.scene_synced_frame = game.frame_no;
+            game.scene_synced_rev = (game.doc.id, game.doc.revision);
         }
-        // The display's scale: a point is a density-independent pixel,
-        // Roblox's GUI unit on Android (the editor's zoom returns with its
-        // chrome: `frame` sets it back every frame).
+
         if (ctx.zoom_factor() - 1.0).abs() > 1e-3 {
             ctx.set_zoom_factor(1.0);
             ctx.request_repaint();
         }
         self.watchdog.stage("scene synchronization", "3D view");
-        // (Shift+F5 stops, and the game's keys)
-        ed.shortcuts(ctx);
-        // (the dock's 3D view tab is the one drawn here: the same state)
+
+        self.ed.shortcuts(ctx);
         self.sync_orientation_unified(false, false);
         self.ed.ui.viewport_hidden = false;
         self.ed.mobile_window_rects.clear();
-        if let Some(vm_r) = self.ed.virtual_mouse.active_rect() {
-            self.ed.mobile_window_rects.push(vm_r);
+        if let Some(vm_rect) = self.ed.virtual_mouse.active_rect() {
+            self.ed.mobile_window_rects.push(vm_rect);
         }
-        let modal_open = self.is_modal_open(ctx);
-        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rostudio_modal_open"), modal_open));
-        rostudio_engine::touch_input::set_modal_open(modal_open);
-        let ed = &mut self.ed;
-        let mut stop = false;
-        let mut dock = false;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme::current().canvas))
-            .show(ui, |ui| {
-                let _p = rostudio_core::bench::scope("viewport");
-                ed.viewport_ui(ui);
-                stop = ed.play_stop_button(ui);
-                dock = ed.play_full_button(ui, true);
-            });
-        if stop {
-            ed.stop_play();
-            ctx.request_repaint();
-        } else if dock {
-            // Back to Studio around the game: the next frame is the editor's
-            // (`frame`), the game in the dock's 3D view until Fill the Screen.
-            ed.play_full_exit = true;
-            ctx.request_repaint();
+
+        let blocking_modal = self.is_modal_open(ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("rostudio_modal_open"), blocking_modal));
+        rostudio_engine::touch_input::set_modal_open(blocking_modal);
+
+        let mut stop_clicked = false;
+        let mut exit_full_clicked = false;
+        {
+            let ed = &mut self.ed;
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(theme::current().canvas))
+                .show(ui, |ui| {
+                    let _scope = rostudio_core::bench::scope("viewport");
+                    ed.viewport_ui(ui);
+                    stop_clicked = ed.play_stop_button(ui);
+                    exit_full_clicked = ed.play_full_button(ui, true);
+                });
+            if stop_clicked {
+                ed.stop_play();
+                ctx.request_repaint();
+            } else if exit_full_clicked {
+                ed.play_full_exit = true;
+                ctx.request_repaint();
+            }
+            ed.user_screenshot_tick(ctx);
+            rostudio_engine::runtime::domains::assets_cloud::capture::frame_tick(
+                ctx,
+                ed.game.viewport_rect,
+            );
+            ed.confirm_ui(ctx);
+            ed.account_window(ctx);
+            ed.cloud_windows(ctx);
+            ed.mcp_windows(ctx);
         }
-        ed.user_screenshot_tick(ctx);
-        rostudio_engine::runtime::domains::assets_cloud::capture::frame_tick(ctx, ed.game.viewport_rect);
-        ed.confirm_ui(ctx);
-        ed.account_window(ctx);
-        ed.cloud_windows(ctx);
-        ed.mcp_windows(ctx);
+
         #[cfg(target_os = "android")]
-        let vm_kb_open = self.keyboard.height(ctx) > 0.0;
+        let kb_open = self.keyboard.height(ctx) > 0.0;
         #[cfg(not(target_os = "android"))]
-        let vm_kb_open = false;
-        self.ed.virtual_mouse.show(ctx, ctx.content_rect(), vm_kb_open, &mut self.ed.game.touch.zones);
-        if let Some(vm_r) = self.ed.virtual_mouse.active_rect() {
-            self.ed.mobile_window_rects.push(vm_r);
+        let kb_open = false;
+
+        self.ed
+            .virtual_mouse
+            .show(ctx, ctx.content_rect(), kb_open, &mut self.ed.game.touch.zones);
+        if let Some(vm_rect) = self.ed.virtual_mouse.active_rect() {
+            self.ed.mobile_window_rects.push(vm_rect);
         }
+
         self.watchdog.stage("3D view", "harness and screenshot readback");
         self.finish_frame(ctx, frame_start, dt);
-        // The soft keyboard over a game's TextBox (the chat), as in `frame`.
+
         #[cfg(target_os = "android")]
         {
-            let textbox = self.ed.textbox_focused();
-            let want = crate::android::keyboard::wanted(ctx, textbox);
-            self.text_bar.end_frame(ctx, &self.keyboard, want);
-            self.keyboard.end_frame(ctx, textbox, false);
-            let doing = match &self.ed.game.doc.path {
-                Some(p) => format!("playing {}", p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                None => String::new(),
-            };
-            crate::android::memory::tick(&doing);
+            let textbox_active = self.ed.textbox_focused();
+            let want_kb = crate::android::keyboard::wanted(ctx, textbox_active);
+            self.text_bar.end_frame(ctx, &self.keyboard, want_kb);
+            self.keyboard.end_frame(ctx, textbox_active, false);
+            let activity = self
+                .ed
+                .game
+                .doc
+                .path
+                .as_ref()
+                .and_then(|p| p.file_name())
+                .map(|n| format!("playing {}", n.to_string_lossy()))
+                .unwrap_or_default();
+            crate::android::memory::tick(&activity);
         }
     }
 
@@ -8642,52 +8701,64 @@ impl Editor {
     /// bar keeps nothing (its Roblox and chat buttons are at the left,
     /// play_game.rs `top_bar`; a game's TopbarPlus icons follow them). The
     /// ribbon's Stop and Shift+F5 are the editor's, which this mode hides,
-    /// and a phone has no keyboard: Back opens Roblox's menu, whose Leave
-    /// ends the session too, but a Studio tester looks for Stop. Drawn as
-    /// one of the bar's IconButtons (iconBase under a stop square), after
-    /// the view so it is over the game's GUIs and the menu's shield; a
-    /// finger landing on it stays egui's (`Zones::ui`, src/touch_input.rs).
-    /// Returns whether it was tapped.
+    /// Top-right Stop button overlaid on the active playtest viewport.
+    /// Styled in Ro-Studio's Obsidian AMOLED circle with a coral stop glyph.
     pub fn play_stop_button(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut pressed = self.stop_pressed;
-        let hit = self.play_top_right_button(ui, 0, "play_full_stop", "Stop (Shift+F5)", &mut pressed, |painter, r| {
-            rostudio_engine::ti::paint(
-                painter,
-                egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
-                "player-stop-filled",
-                egui::Color32::from_rgb(0xF8, 0x71, 0x71),
-            );
-        });
-        self.stop_pressed = pressed;
-        hit
+        let mut is_down = self.stop_pressed;
+        let triggered = self.play_top_right_button(
+            ui,
+            0,
+            "play_full_stop",
+            "Stop (Shift+F5)",
+            &mut is_down,
+            |painter, bounds| {
+                rostudio_engine::ti::paint(
+                    painter,
+                    egui::Rect::from_center_size(bounds.center(), egui::vec2(20.0, 20.0)),
+                    "player-stop-filled",
+                    egui::Color32::from_rgb(0xF8, 0x71, 0x71),
+                );
+            },
+        );
+        self.stop_pressed = is_down;
+        triggered
     }
 
-    /// Beside Stop, toggles between filled-screen playtest and docked Studio view.
-    /// Uses original Ro-Studio Tabler icons with crisp Obsidian high-contrast colors.
+    /// Top-right toggle between full-screen playtest and docked Studio chrome,
+    /// using Ro-Studio's Tabler icons and Obsidian high-contrast colors.
     pub fn play_full_button(&mut self, ui: &mut egui::Ui, full: bool) -> bool {
-        let mut pressed = self.full_pressed;
-        let (id, tip) = if full {
-            ("play_full_studio", "Studio around the game (Output, Explorer, plugins; View > Play Fills the Screen)")
+        let mut is_down = self.full_pressed;
+        let (slot, id, tooltip, icon_name) = if full {
+            (
+                1,
+                "play_full_studio",
+                "Studio around the game (Output, Explorer, plugins; View > Play Fills the Screen)",
+                "rs-windowed",
+            )
         } else {
-            ("play_full_fill", "Fill the screen with the game")
+            (0, "play_full_fill", "Fill the screen with the game", "maximize")
         };
-        let slot = if full { 1 } else { 0 };
-        let hit = self.play_top_right_button(ui, slot, id, tip, &mut pressed, |painter, r| {
-            let icon = if full { "rs-windowed" } else { "maximize" };
-            rostudio_engine::ti::paint(
-                painter,
-                egui::Rect::from_center_size(r.center(), egui::vec2(20.0, 20.0)),
-                icon,
-                egui::Color32::from_rgb(0xF4, 0xF5, 0xF8),
-            );
-        });
-        self.full_pressed = pressed;
-        hit
+        let triggered = self.play_top_right_button(
+            ui,
+            slot,
+            id,
+            tooltip,
+            &mut is_down,
+            |painter, bounds| {
+                rostudio_engine::ti::paint(
+                    painter,
+                    egui::Rect::from_center_size(bounds.center(), egui::vec2(20.0, 20.0)),
+                    icon_name,
+                    egui::Color32::from_rgb(0xF4, 0xF5, 0xF8),
+                );
+            },
+        );
+        self.full_pressed = is_down;
+        triggered
     }
 
-    /// One of the top-right buttons over a played game, in `slot` (0 at the
-    /// right edge, 1 beside it …): styled in Ro-Studio's Obsidian AMOLED
-    /// translucent circle with crisp hairline border and high-contrast icon.
+    /// Renders a circular Obsidian AMOLED overlay button at top-right `slot`
+    /// (respecting safe-area insets and touch-tolerant press/release handling).
     fn play_top_right_button(
         &mut self,
         ui: &mut egui::Ui,
@@ -8695,64 +8766,87 @@ impl Editor {
         id: &str,
         tip: &str,
         pressed: &mut bool,
-        glyph: impl FnOnce(&egui::Painter, egui::Rect),
+        draw_icon: impl FnOnce(&egui::Painter, egui::Rect),
     ) -> bool {
         use egui::{Color32, Pos2, Rect, Stroke, StrokeKind};
         if !self.game.is_playing() {
             return false;
         }
-        let rect = self.game.viewport_rect.intersect(ui.clip_rect());
-        if !rect.is_positive() || rect.width() < 160.0 {
+        let view = self.game.viewport_rect.intersect(ui.clip_rect());
+        if !view.is_positive() || view.width() < 160.0 {
             return false;
         }
-        const BAR_H: f32 = mech::GUI_TOP_INSET; // TopBarHeight
-        const BUTTON: f32 = 44.0; // TopBarButtonHeight
-        const BUTTON_PAD: f32 = 2.0; // TopBarButtonPadding
-        const GAP: f32 = 12.0; // between the bar's buttons
-        const TOP_MARGIN: f32 = BAR_H - BUTTON - 2.0 * BUTTON_PAD;
-        const SIDE: f32 = 16.0;
-        let [_, raw_t, raw_r, _] = rostudio_engine::runtime::domains::gui_input::device_safe_insets();
-        let win = ui.ctx().viewport_rect();
-        let st = (win.min.y + raw_t - rect.min.y).max(0.0);
-        let sr = (rect.max.x - (win.max.x - raw_r)).max(0.0);
-        let y = rect.min.y + TOP_MARGIN.max(st) + (BAR_H - TOP_MARGIN - BUTTON) * 0.5;
-        let x = rect.max.x - SIDE.max(sr) - BUTTON - slot as f32 * (BUTTON + GAP);
-        let r = Rect::from_min_size(Pos2::new(x, y), egui::vec2(BUTTON, BUTTON));
-        let touch_rect = r.expand(6.0);
-        self.game.touch.zones.ui.push(touch_rect);
-        self.game.touch.zones.direct_drag.push(touch_rect);
-        let resp = ui.interact(r, ui.id().with(id), egui::Sense::click()).on_hover_text(tip);
-        let painter = ui.painter_at(rect);
-        const RADIUS: f32 = BUTTON * 0.5;
-        let hit_rect = r.expand(8.0);
-        let (released, at, any_down, touch_end_on) = ui.input(|i| {
-            let touch_end = i.events.iter().any(|e| {
+
+        const TOP_BAR_H: f32 = mech::GUI_TOP_INSET;
+        const DIAMETER: f32 = 44.0;
+        const PAD: f32 = 2.0;
+        const SPACING: f32 = 12.0;
+        const EDGE_INSET: f32 = 16.0;
+        const BASE_TOP: f32 = TOP_BAR_H - DIAMETER - 2.0 * PAD;
+
+        let [_, inset_top, inset_right, _] =
+            rostudio_engine::runtime::domains::gui_input::device_safe_insets();
+        let window_rect = ui.ctx().viewport_rect();
+        let safe_top = (window_rect.min.y + inset_top - view.min.y).max(0.0);
+        let safe_right = (view.max.x - (window_rect.max.x - inset_right)).max(0.0);
+
+        let top_y = view.min.y + BASE_TOP.max(safe_top) + (TOP_BAR_H - BASE_TOP - DIAMETER) * 0.5;
+        let left_x =
+            view.max.x - EDGE_INSET.max(safe_right) - DIAMETER - slot as f32 * (DIAMETER + SPACING);
+        let btn_rect = Rect::from_min_size(Pos2::new(left_x, top_y), egui::vec2(DIAMETER, DIAMETER));
+
+        let guard_zone = btn_rect.expand(6.0);
+        self.game.touch.zones.ui.push(guard_zone);
+        self.game.touch.zones.direct_drag.push(guard_zone);
+
+        let resp = ui
+            .interact(btn_rect, ui.id().with(id), egui::Sense::click())
+            .on_hover_text(tip);
+        let hit_zone = btn_rect.expand(8.0);
+        let (released, pointer_pos, any_down, ended_in_zone) = ui.input(|inp| {
+            let touch_up = inp.events.iter().any(|ev| {
                 matches!(
-                    e,
-                    egui::Event::Touch { phase: egui::TouchPhase::End, pos, .. } if hit_rect.contains(*pos)
+                    ev,
+                    egui::Event::Touch { phase: egui::TouchPhase::End, pos, .. }
+                        if hit_zone.contains(*pos)
                 )
             });
-            (i.pointer.any_released(), i.pointer.interact_pos(), i.pointer.any_down(), touch_end)
+            (
+                inp.pointer.any_released(),
+                inp.pointer.interact_pos(),
+                inp.pointer.any_down(),
+                touch_up,
+            )
         });
-        let down_on = resp.is_pointer_button_down_on();
-        let (fill, border) = if down_on {
-            (Color32::from_rgba_unmultiplied(36, 39, 54, 245), Color32::from_rgb(0x4A, 0x51, 0x6D))
+
+        let held_on = resp.is_pointer_button_down_on();
+        let (bg_color, rim_color) = if held_on {
+            (
+                Color32::from_rgba_unmultiplied(36, 39, 54, 245),
+                Color32::from_rgb(0x4A, 0x51, 0x6D),
+            )
         } else if resp.hovered() {
-            (Color32::from_rgba_unmultiplied(28, 30, 40, 232), Color32::from_rgb(0x3B, 0x41, 0x58))
+            (
+                Color32::from_rgba_unmultiplied(28, 30, 40, 232),
+                Color32::from_rgb(0x3B, 0x41, 0x58),
+            )
         } else {
-            (Color32::from_rgba_unmultiplied(17, 18, 24, 215), Color32::from_rgb(0x2A, 0x2D, 0x3D))
+            (
+                Color32::from_rgba_unmultiplied(17, 18, 24, 215),
+                Color32::from_rgb(0x2A, 0x2D, 0x3D),
+            )
         };
-        painter.rect_filled(r, RADIUS, fill);
-        painter.rect_stroke(r, RADIUS, Stroke::new(1.0, border), StrokeKind::Inside);
-        glyph(&painter, r);
-        // A click, or a press on it let go over it: egui's click needs the
-        // release within 0.8 s and 6 points of the press, and a game's long
-        // frame (a phone loading one) or a finger that rests on the button
-        // breaks that — the buttons that leave the game have to work
-        // regardless (the harness's `--ui-click` lost Stop that way at 1 fps).
-        let let_go = *pressed && ((released && at.is_some_and(|p| hit_rect.contains(p))) || touch_end_on);
-        *pressed = down_on || (*pressed && !released && !touch_end_on && any_down);
-        if resp.clicked() || let_go {
+
+        let painter = ui.painter_at(view);
+        let corner_r = DIAMETER * 0.5;
+        painter.rect_filled(btn_rect, corner_r, bg_color);
+        painter.rect_stroke(btn_rect, corner_r, Stroke::new(1.0, rim_color), StrokeKind::Inside);
+        draw_icon(&painter, btn_rect);
+
+        let release_hit = *pressed
+            && ((released && pointer_pos.is_some_and(|pt| hit_zone.contains(pt))) || ended_in_zone);
+        *pressed = held_on || (*pressed && !released && !ended_in_zone && any_down);
+        if resp.clicked() || release_hit {
             *pressed = false;
             return true;
         }
@@ -9009,60 +9103,80 @@ pub struct SelectionInfo {
 }
 
 
-/// Coalesces consecutive `egui::Event::Touch { phase: TouchPhase::Move, .. }`
-/// events per `TouchId` within a frame while preserving exact ordering around
-/// `Start` / `End` / `Cancel` events for each finger.
+/// Compacts redundant `TouchPhase::Move` events per touch ID in place while
+/// preserving relative order across `Start`, `End`, and `Cancel` boundaries.
 pub(crate) fn coalesce_touch_moves(events: &mut Vec<egui::Event>) {
-    if events.len() <= 1 {
+    if events.len() < 2 {
         return;
     }
-    let mut out: Vec<egui::Event> = Vec::with_capacity(events.len());
-    let mut last_move: std::collections::HashMap<u64, usize> =
-        std::collections::HashMap::new();
-    for ev in events.drain(..) {
-        match ev {
-            egui::Event::Touch { id, phase: egui::TouchPhase::Move, .. } => {
-                if let Some(&idx) = last_move.get(&id.0) {
-                    out[idx] = ev;
+    let mut active_slots: Vec<(u64, usize)> = Vec::new();
+    let mut write_idx = 0usize;
+    for read_idx in 0..events.len() {
+        match events[read_idx] {
+            egui::Event::Touch {
+                id,
+                phase: egui::TouchPhase::Move,
+                ..
+            } => {
+                if let Some(&(_, slot)) = active_slots.iter().find(|&&(tid, _)| tid == id.0) {
+                    events.swap(slot, read_idx);
                 } else {
-                    last_move.insert(id.0, out.len());
-                    out.push(ev);
+                    active_slots.push((id.0, write_idx));
+                    if write_idx != read_idx {
+                        events.swap(write_idx, read_idx);
+                    }
+                    write_idx += 1;
                 }
             }
             egui::Event::Touch { id, .. } => {
-                last_move.remove(&id.0);
-                out.push(ev);
+                active_slots.retain(|&(tid, _)| tid != id.0);
+                if write_idx != read_idx {
+                    events.swap(write_idx, read_idx);
+                }
+                write_idx += 1;
             }
-            other => out.push(other),
+            _ => {
+                if write_idx != read_idx {
+                    events.swap(write_idx, read_idx);
+                }
+                write_idx += 1;
+            }
         }
     }
-    *events = out;
+    events.truncate(write_idx);
 }
 
+/// Collapses adjacent `egui::Event::PointerMoved` entries in place, retaining
+/// only the latest position in each contiguous run.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub(crate) fn coalesce_pointer_moves(events: &mut Vec<egui::Event>) {
-    if events.len() <= 1 {
+    if events.len() < 2 {
         return;
     }
-    let mut out: Vec<egui::Event> = Vec::with_capacity(events.len());
-    for ev in events.drain(..) {
-        if matches!(ev, egui::Event::PointerMoved(_))
-            && matches!(out.last(), Some(egui::Event::PointerMoved(_)))
-        {
-            *out.last_mut().unwrap() = ev;
+    let mut write_idx = 0usize;
+    for read_idx in 0..events.len() {
+        let is_move = matches!(events[read_idx], egui::Event::PointerMoved(_));
+        let prev_is_move =
+            write_idx > 0 && matches!(events[write_idx - 1], egui::Event::PointerMoved(_));
+        if is_move && prev_is_move {
+            events.swap(write_idx - 1, read_idx);
         } else {
-            out.push(ev);
+            if write_idx != read_idx {
+                events.swap(write_idx, read_idx);
+            }
+            write_idx += 1;
         }
     }
-    *events = out;
+    events.truncate(write_idx);
 }
 
 #[cfg(test)]
-mod playtest_touch_tests {
-    use super::coalesce_touch_moves;
+mod app_cleanroom_tests {
+    use super::{coalesce_pointer_moves, coalesce_touch_moves, Editor, LocalLoadState};
     use egui::{Event, Pos2, TouchDeviceId, TouchId, TouchPhase};
+    use std::path::Path;
 
-    fn touch(id: u64, phase: TouchPhase, x: f32, y: f32) -> Event {
+    fn make_touch(id: u64, phase: TouchPhase, x: f32, y: f32) -> Event {
         Event::Touch {
             device_id: TouchDeviceId(0),
             id: TouchId(id),
@@ -9073,20 +9187,18 @@ mod playtest_touch_tests {
     }
 
     #[test]
-    fn coalesces_90hz_touch_move_storms_per_touch_id() {
-        let mut events = vec![
-            touch(1, TouchPhase::Start, 10.0, 10.0),
-            touch(1, TouchPhase::Move, 12.0, 10.0),
-            touch(2, TouchPhase::Start, 500.0, 200.0),
-            touch(1, TouchPhase::Move, 15.0, 10.0),
-            touch(2, TouchPhase::Move, 510.0, 200.0),
-            touch(1, TouchPhase::Move, 20.0, 10.0),
-            touch(2, TouchPhase::Move, 530.0, 200.0),
-            touch(2, TouchPhase::Move, 560.0, 200.0),
-            touch(1, TouchPhase::End, 20.0, 10.0),
+    fn touch_coalescing_merges_interleaved_finger_moves() {
+        let mut queue = vec![
+            make_touch(7, TouchPhase::Start, 0.0, 0.0),
+            make_touch(7, TouchPhase::Move, 4.0, 1.0),
+            make_touch(9, TouchPhase::Start, 100.0, 50.0),
+            make_touch(7, TouchPhase::Move, 9.0, 2.0),
+            make_touch(9, TouchPhase::Move, 110.0, 50.0),
+            make_touch(9, TouchPhase::Move, 125.0, 50.0),
+            make_touch(7, TouchPhase::End, 9.0, 2.0),
         ];
-        coalesce_touch_moves(&mut events);
-        let summary: Vec<(u64, TouchPhase, f32)> = events
+        coalesce_touch_moves(&mut queue);
+        let got: Vec<(u64, TouchPhase, f32)> = queue
             .iter()
             .filter_map(|e| match e {
                 Event::Touch { id, phase, pos, .. } => Some((id.0, *phase, pos.x)),
@@ -9094,29 +9206,29 @@ mod playtest_touch_tests {
             })
             .collect();
         assert_eq!(
-            summary,
+            got,
             vec![
-                (1, TouchPhase::Start, 10.0),
-                (1, TouchPhase::Move, 20.0),
-                (2, TouchPhase::Start, 500.0),
-                (2, TouchPhase::Move, 560.0),
-                (1, TouchPhase::End, 20.0),
+                (7, TouchPhase::Start, 0.0),
+                (7, TouchPhase::Move, 9.0),
+                (9, TouchPhase::Start, 100.0),
+                (9, TouchPhase::Move, 125.0),
+                (7, TouchPhase::End, 9.0),
             ]
         );
     }
 
     #[test]
-    fn does_not_reorder_moves_across_end_and_start() {
-        let mut events = vec![
-            touch(1, TouchPhase::Move, 10.0, 0.0),
-            touch(1, TouchPhase::Move, 20.0, 0.0),
-            touch(1, TouchPhase::End, 20.0, 0.0),
-            touch(1, TouchPhase::Start, 30.0, 0.0),
-            touch(1, TouchPhase::Move, 40.0, 0.0),
-            touch(1, TouchPhase::Move, 50.0, 0.0),
+    fn touch_coalescing_respects_phase_boundaries() {
+        let mut queue = vec![
+            make_touch(3, TouchPhase::Move, 5.0, 0.0),
+            make_touch(3, TouchPhase::Move, 15.0, 0.0),
+            make_touch(3, TouchPhase::Cancel, 15.0, 0.0),
+            make_touch(3, TouchPhase::Start, 20.0, 0.0),
+            make_touch(3, TouchPhase::Move, 25.0, 0.0),
+            make_touch(3, TouchPhase::Move, 35.0, 0.0),
         ];
-        coalesce_touch_moves(&mut events);
-        let summary: Vec<(TouchPhase, f32)> = events
+        coalesce_touch_moves(&mut queue);
+        let got: Vec<(TouchPhase, f32)> = queue
             .iter()
             .filter_map(|e| match e {
                 Event::Touch { phase, pos, .. } => Some((*phase, pos.x)),
@@ -9124,13 +9236,52 @@ mod playtest_touch_tests {
             })
             .collect();
         assert_eq!(
-            summary,
+            got,
             vec![
-                (TouchPhase::Move, 20.0),
-                (TouchPhase::End, 20.0),
-                (TouchPhase::Start, 30.0),
-                (TouchPhase::Move, 50.0),
+                (TouchPhase::Move, 15.0),
+                (TouchPhase::Cancel, 15.0),
+                (TouchPhase::Start, 20.0),
+                (TouchPhase::Move, 35.0),
             ]
         );
+    }
+
+    #[test]
+    fn pointer_coalescing_keeps_latest_in_contiguous_runs() {
+        let mut queue = vec![
+            Event::PointerMoved(Pos2::new(1.0, 2.0)),
+            Event::PointerMoved(Pos2::new(3.0, 4.0)),
+            Event::PointerGone,
+            Event::PointerMoved(Pos2::new(10.0, 20.0)),
+            Event::PointerMoved(Pos2::new(30.0, 40.0)),
+        ];
+        coalesce_pointer_moves(&mut queue);
+        assert_eq!(queue.len(), 3);
+        assert!(matches!(queue[0], Event::PointerMoved(p) if p == Pos2::new(3.0, 4.0)));
+        assert!(matches!(queue[1], Event::PointerGone));
+        assert!(matches!(queue[2], Event::PointerMoved(p) if p == Pos2::new(30.0, 40.0)));
+    }
+
+    #[test]
+    fn model_format_detection_handles_magic_and_extensions() {
+        assert_eq!(Editor::detect_model_format(Path::new("blob"), b"glTF\x02\x00"), "glb");
+        assert_eq!(Editor::detect_model_format(Path::new("blob"), b"PK\x03\x04abc"), "zip");
+        assert_eq!(Editor::detect_model_format(Path::new("blob"), b"<roblox!"), "rbxm");
+        assert_eq!(Editor::detect_model_format(Path::new("blob"), b"version 4.00\n"), "mesh");
+        assert_eq!(
+            Editor::detect_model_format(Path::new("blob"), b"  {\"asset\":{\"version\":\"2.0\"}}"),
+            "gltf"
+        );
+        assert_eq!(Editor::detect_model_format(Path::new("mesh.OBJ"), b"v 0 0 0\n"), "obj");
+    }
+
+    #[test]
+    fn local_load_state_cancel_advances_generation() {
+        let mut state = LocalLoadState::default();
+        assert!(!state.is_active());
+        let initial_gen = state.next_gen;
+        state.cancel();
+        assert_eq!(state.next_gen, initial_gen.wrapping_add(1));
+        assert!(!state.is_active());
     }
 }

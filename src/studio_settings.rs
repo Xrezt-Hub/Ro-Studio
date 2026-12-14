@@ -147,66 +147,55 @@ pub struct Def {
 /// The dialog's Roblox Studio pages in order.
 pub const PAGES: &[&str] = &["Studio", "Selection", "Script Editor", "Diagnostics", "Network", "Physics", "Rendering"];
 
-/// Dedicated RoStudio sub-pages displayed beneath the `ROSTUDIO` sidebar header.
+/// Sidebar page indices for RoStudio-specific settings sections.
 pub const ROSTUDIO_THEMES_PAGE: usize = PAGES.len();
 pub const ROSTUDIO_PERF_PAGE: usize = PAGES.len() + 1;
 pub const ROSTUDIO_CONTROLS_PAGE: usize = PAGES.len() + 2;
 pub const ROSTUDIO_PLUGINS_PAGE: usize = PAGES.len() + 3;
 pub const ROSTUDIO_GENERAL_PAGE: usize = PAGES.len() + 4;
 
-/// Backwards-compatible alias for the first RoStudio settings page.
+/// Default entry page under the RoStudio settings section.
 pub const ROSTUDIO_PAGE: usize = ROSTUDIO_THEMES_PAGE;
 const ROSTUDIO_PAGE_NAME: &str = "rostudio";
 
 #[derive(Clone, Copy, Debug)]
-struct RoStudioSubPage {
+struct SubPageSpec {
     index: usize,
     label: &'static str,
     icon: &'static str,
 }
 
-const ROSTUDIO_SUBPAGES: &[RoStudioSubPage] = &[
-    RoStudioSubPage { index: ROSTUDIO_THEMES_PAGE, label: "Themes", icon: "palette" },
-    RoStudioSubPage { index: ROSTUDIO_PERF_PAGE, label: "Performance", icon: "gauge" },
-    RoStudioSubPage { index: ROSTUDIO_CONTROLS_PAGE, label: "Controls & Input", icon: "device-gamepad-2" },
-    RoStudioSubPage { index: ROSTUDIO_PLUGINS_PAGE, label: "Plugins & Tools", icon: "puzzle" },
-    RoStudioSubPage { index: ROSTUDIO_GENERAL_PAGE, label: "General & Sync", icon: "settings" },
+const ROSTUDIO_SUBPAGES: &[SubPageSpec] = &[
+    SubPageSpec { index: ROSTUDIO_THEMES_PAGE, label: "Themes", icon: "palette" },
+    SubPageSpec { index: ROSTUDIO_PERF_PAGE, label: "Performance", icon: "gauge" },
+    SubPageSpec { index: ROSTUDIO_CONTROLS_PAGE, label: "Controls & Input", icon: "device-gamepad-2" },
+    SubPageSpec { index: ROSTUDIO_PLUGINS_PAGE, label: "Plugins & Tools", icon: "puzzle" },
+    SubPageSpec { index: ROSTUDIO_GENERAL_PAGE, label: "General & Sync", icon: "settings" },
 ];
 
 fn rostudio_subpage_for_opt(o: &rostudio_core::rostudio_settings::Opt) -> usize {
-    if o.cat == "Performance" {
-        ROSTUDIO_PERF_PAGE
-    } else if o.cat == "Plugins" || o.cat == "Play" || o.cat == "Physics" {
-        ROSTUDIO_PLUGINS_PAGE
-    } else if o.cat == "Auto-Save"
-        || o.cat == "Updates"
-        || o.cat == "Assets"
-        || o.cat == "Data"
-        || o.cat == "Projects"
-    {
-        ROSTUDIO_GENERAL_PAGE
-    } else {
-        // Interface controls: virtual mouse, joystick, view selector, floating windows, ui_scale, cutout
-        ROSTUDIO_CONTROLS_PAGE
+    match o.cat {
+        "Performance" => ROSTUDIO_PERF_PAGE,
+        "Plugins" | "Play" | "Physics" => ROSTUDIO_PLUGINS_PAGE,
+        "Auto-Save" | "Updates" | "Assets" | "Data" | "Projects" => ROSTUDIO_GENERAL_PAGE,
+        _ => ROSTUDIO_CONTROLS_PAGE,
     }
 }
 
+fn subpage_spec(page_idx: usize) -> Option<&'static SubPageSpec> {
+    ROSTUDIO_SUBPAGES.iter().find(|spec| spec.index == page_idx)
+}
+
 fn page_name(i: usize) -> &'static str {
-    if let Some(p) = PAGES.get(i) {
-        return p;
-    }
-    ROSTUDIO_SUBPAGES
-        .iter()
-        .find(|sp| sp.index == i)
-        .map(|sp| sp.label)
+    PAGES
+        .get(i)
+        .copied()
+        .or_else(|| subpage_spec(i).map(|spec| spec.label))
         .unwrap_or(ROSTUDIO_PAGE_NAME)
 }
 
 fn page_icon(i: usize) -> Option<&'static str> {
-    ROSTUDIO_SUBPAGES
-        .iter()
-        .find(|sp| sp.index == i)
-        .map(|sp| sp.icon)
+    subpage_spec(i).map(|spec| spec.icon)
 }
 
 
@@ -429,7 +418,8 @@ pub fn reset_all() {
     apply_all();
 }
 
-const SCRIPT_COLOR_PROPS: &[&str] = &[
+/// Script Editor syntax-color properties governed by `Script Editor Color Preset`.
+const SCRIPT_COLOR_PROPS: [&str; 8] = [
     "Text Color",
     "Background Color",
     "Keyword Color",
@@ -440,49 +430,55 @@ const SCRIPT_COLOR_PROPS: &[&str] = &[
     "Operator Color",
 ];
 
-fn apply_script_color_preset(preset: u32) {
-    // 0 = Roblox Default (Dark), 1 = Extra 1 (Light), 2 = Extra 2 (High-Contrast Dark)
-    let palette: Option<[(&str, [f32; 3]); 8]> = match preset {
+/// RGB triples aligned 1:1 with `SCRIPT_COLOR_PROPS` for each built-in preset:
+/// `0` = Dark default, `1` = Light, `2` = High-contrast dark.
+fn script_color_preset_rgb(preset: u32) -> Option<[[f32; 3]; 8]> {
+    match preset {
         0 => Some([
-            ("Text Color", [0.80, 0.80, 0.80]),
-            ("Background Color", [0.145, 0.145, 0.145]),
-            ("Keyword Color", [0.973, 0.427, 0.486]),
-            ("Built-in Function Color", [0.518, 0.839, 0.969]),
-            ("String Color", [0.678, 0.945, 0.584]),
-            ("Number Color", [1.0, 0.776, 0.0]),
-            ("Comment Color", [0.40, 0.40, 0.40]),
-            ("Operator Color", [0.80, 0.80, 0.80]),
+            [0.800, 0.800, 0.800],
+            [0.145, 0.145, 0.145],
+            [0.973, 0.427, 0.486],
+            [0.518, 0.839, 0.969],
+            [0.678, 0.945, 0.584],
+            [1.000, 0.776, 0.000],
+            [0.400, 0.400, 0.400],
+            [0.800, 0.800, 0.800],
         ]),
         1 => Some([
-            ("Text Color", [0.12, 0.13, 0.16]),
-            ("Background Color", [0.97, 0.97, 0.98]),
-            ("Keyword Color", [0.0, 0.25, 0.72]),
-            ("Built-in Function Color", [0.0, 0.46, 0.48]),
-            ("String Color", [0.64, 0.10, 0.10]),
-            ("Number Color", [0.04, 0.48, 0.20]),
-            ("Comment Color", [0.42, 0.47, 0.52]),
-            ("Operator Color", [0.22, 0.24, 0.28]),
+            [0.120, 0.130, 0.160],
+            [0.970, 0.970, 0.980],
+            [0.000, 0.250, 0.720],
+            [0.000, 0.460, 0.480],
+            [0.640, 0.100, 0.100],
+            [0.040, 0.480, 0.200],
+            [0.420, 0.470, 0.520],
+            [0.220, 0.240, 0.280],
         ]),
         2 => Some([
-            ("Text Color", [0.94, 0.95, 0.98]),
-            ("Background Color", [0.08, 0.09, 0.11]),
-            ("Keyword Color", [1.0, 0.48, 0.62]),
-            ("Built-in Function Color", [0.45, 0.88, 1.0]),
-            ("String Color", [0.62, 0.96, 0.68]),
-            ("Number Color", [1.0, 0.82, 0.30]),
-            ("Comment Color", [0.54, 0.58, 0.66]),
-            ("Operator Color", [0.88, 0.90, 0.96]),
+            [0.940, 0.950, 0.980],
+            [0.080, 0.090, 0.110],
+            [1.000, 0.480, 0.620],
+            [0.450, 0.880, 1.000],
+            [0.620, 0.960, 0.680],
+            [1.000, 0.820, 0.300],
+            [0.540, 0.580, 0.660],
+            [0.880, 0.900, 0.960],
         ]),
         _ => None,
+    }
+}
+
+fn apply_script_color_preset(preset: u32) {
+    let Some(colors) = script_color_preset_rgb(preset) else {
+        return;
     };
-    let Some(entries) = palette else { return };
-    let mut s = store().write().unwrap();
-    for (prop, rgb) in entries {
-        if let Some(idx) = index("Studio", prop) {
-            s.vals[idx] = Val::Color(rgb);
+    let mut guard = store().write().unwrap();
+    for (prop, rgb) in SCRIPT_COLOR_PROPS.iter().zip(colors) {
+        if let Some(slot) = index("Studio", prop) {
+            guard.vals[slot] = Val::Color(rgb);
         }
     }
-    s.dirty = Some(Instant::now());
+    guard.dirty = Some(Instant::now());
 }
 
 /// Pushes a value into the engine parts that keep their own copy.
@@ -2267,8 +2263,8 @@ impl Dialog {
 
 }
 
-/// Paints a single-line label clipped and ellipsized to `rect`'s width so it
-/// never bleeds across a column divider.
+/// Draws a single-line label truncated to `rect.width()` and clipped to `rect`,
+/// returning the painted galley bounds.
 fn paint_clipped_label(
     ui: &egui::Ui,
     p: &egui::Painter,
@@ -2277,22 +2273,17 @@ fn paint_clipped_label(
     font: FontId,
     color: Color32,
 ) -> Rect {
-    let max_w = rect.width().max(1.0);
-    let mut job = egui::text::LayoutJob::single_section(
-        text.to_string(),
-        egui::TextFormat {
-            font_id: font,
-            color,
-            ..Default::default()
-        },
+    let mut layout = egui::text::LayoutJob::single_section(
+        text.to_owned(),
+        egui::TextFormat::simple(font, color),
     );
-    job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
-    let galley = ui.fonts_mut(|f| f.layout_job(job));
-    let size = galley.size();
-    let pos = Pos2::new(rect.min.x, rect.center().y - size.y * 0.5);
-    let clip = rect.intersect(p.clip_rect());
-    p.with_clip_rect(clip).galley(pos, galley, color);
-    Rect::from_min_size(pos, size)
+    layout.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(1.0));
+    let galley = ui.fonts_mut(|fonts| fonts.layout_job(layout));
+    let extent = galley.size();
+    let origin = Pos2::new(rect.min.x, rect.center().y - extent.y * 0.5);
+    p.with_clip_rect(rect.intersect(p.clip_rect()))
+        .galley(origin, galley, color);
+    Rect::from_min_size(origin, extent)
 }
 
 /// A grid category header: the caret and the spaced bold name.
@@ -2318,14 +2309,13 @@ fn paint_category(ui: &egui::Ui, r: Rect, cat: &str, open: bool) {
 
 // ------------------------------------------------------------------ Luau (settings())
 
-/// Clamps a 64-bit signed integer into the active target's `mlua::Integer` range
-/// so 32-bit platforms never overflow or wrap when exposing settings to Luau.
+/// Saturates an `i64` into the target architecture's `mlua::Integer` bounds.
 #[inline]
 fn clamp_i64_to_lua_int(value: i64) -> mlua::Integer {
-    value.clamp(mlua::Integer::MIN as i64, mlua::Integer::MAX as i64) as mlua::Integer
+    value.clamp(i64::from(mlua::Integer::MIN), i64::from(mlua::Integer::MAX)) as mlua::Integer
 }
 
-/// Renders an editable float slider with an inline Reset button for RoStudio float options.
+/// Paints a horizontal float slider and optional Reset trigger inside `value_rect`.
 #[allow(clippy::too_many_arguments)]
 fn paint_float_option_control(
     ui: &mut egui::Ui,
@@ -2339,39 +2329,37 @@ fn paint_float_option_control(
     disabled: bool,
     dim_color: Color32,
 ) {
-    use rostudio_core::rostudio_settings as rs;
-    let (min_v, max_v) = bounds;
-    let (s_min, s_max) = slider_bounds;
-    let mut edited = current;
-    let at_default = (edited - default).abs() <= 1e-4;
-    let show_reset = !at_default && !disabled;
+    use rostudio_core::rostudio_settings as settings;
 
-    let mut row_ui = ui.new_child(
+    let (hard_min, hard_max) = bounds;
+    let (track_min, track_max) = slider_bounds;
+    let mut val = current;
+    let can_reset = !disabled && (val - default).abs() > 1e-4;
+
+    let mut cell = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(value_rect.shrink2(Vec2::new(4.0, 1.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
-    row_ui.spacing_mut().item_spacing.x = 6.0;
-    let reserved_reset = if show_reset { 42.0 } else { 0.0 };
-    row_ui.spacing_mut().slider_width =
-        (row_ui.available_width() - 64.0 - reserved_reset).clamp(60.0, 180.0);
+    cell.spacing_mut().item_spacing.x = 6.0;
+    let reset_reserve = if can_reset { 42.0 } else { 0.0 };
+    cell.spacing_mut().slider_width =
+        (cell.available_width() - 64.0 - reset_reserve).clamp(60.0, 180.0);
 
-    let control = egui::Slider::new(&mut edited, s_min..=s_max)
+    let slider = egui::Slider::new(&mut val, track_min..=track_max)
         .logarithmic(logarithmic)
         .clamping(egui::SliderClamping::Never)
-        .custom_formatter(|v, _| rs::format_float(v as f32))
-        .custom_parser(|text| rs::parse_float(text, min_v, max_v).map(f64::from));
+        .custom_formatter(|v, _| settings::format_float(v as f32))
+        .custom_parser(|raw| settings::parse_float(raw, hard_min, hard_max).map(f64::from));
 
-    if row_ui.add_enabled(!disabled, control).changed() {
-        rs::set_float(key, edited, default, min_v, max_v);
+    if cell.add_enabled(!disabled, slider).changed() {
+        settings::set_float(key, val, default, hard_min, hard_max);
     }
-    if show_reset {
-        let reset_btn = egui::Button::new(
-            egui::RichText::new("Reset").size(11.0).color(dim_color),
-        )
-        .frame(false);
-        if row_ui.add(reset_btn).clicked() {
-            rs::set_float(key, default, default, min_v, max_v);
+    if can_reset {
+        let reset = egui::Button::new(egui::RichText::new("Reset").size(11.0).color(dim_color))
+            .frame(false);
+        if cell.add(reset).clicked() {
+            settings::set_float(key, default, default, hard_min, hard_max);
         }
     }
 }

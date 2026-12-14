@@ -23,7 +23,12 @@ const E_QUALITYLEVEL: &[(&str, u32, &str)] = &[("Automatic", 0, "Automatic"), ("
 const E_MESHPARTDETAILLEVEL: &[(&str, u32, &str)] = &[("DistanceBased", 0, "DistanceBased"), ("Level00", 1, "Level00"), ("Level01", 2, "Level01"), ("Level02", 3, "Level02"), ("Level03", 4, "Level03"), ("Level04", 5, "Level04"), ("Level05", 6, "Level05"), ("Level06", 7, "Level06"), ("Level07", 8, "Level07"), ("Level08", 9, "Level08"), ("Level09", 10, "Level09")];
 const E_GRAPHICSMODE: &[(&str, u32, &str)] = &[("Automatic", 1, "Automatic"), ("Direct3D11", 2, "Direct3D11"), ("OpenGL", 4, "OpenGL"), ("Metal", 5, "Metal"), ("Vulkan", 6, "Vulkan"), ("NoGraphics", 9, "NoGraphics")];
 const E_FRAMERATEMANAGERMODE: &[(&str, u32, &str)] = &[("Automatic", 0, "Automatic"), ("On", 1, "On"), ("Off", 2, "Off")];
-const E_DEFAULTTYPECHECKMODE: &[(&str, u32, &str)] = &[("Nonstrict", 0, "Nonstrict"), ("Strict", 1, "Strict"), ("Nocheck", 2, "Nocheck")];
+/// Luau static type-checking strictness options for the Script Editor.
+const TYPE_CHECK_MODES: &[(&str, u32, &str)] = &[
+    ("Nonstrict", 0, "Nonstrict"),
+    ("Strict", 1, "Strict"),
+    ("Nocheck", 2, "Nocheck"),
+];
 
 /// 218 rows, in the dialog's order.
 pub const DEFS: &[Def] = &[
@@ -131,10 +136,43 @@ pub const DEFS: &[Def] = &[
     Def { page: "Script Editor", cat: "General", label: "Autocomplete Plugin-security methods", class: "Studio", prop: "ScriptEditorShouldShowPluginMethods", kind: Kind::Bool, dflt: Dflt::B(false) },
     Def { page: "Script Editor", cat: "General", label: "Enable On-Type Autocomplete", class: "Studio", prop: "EnableOnTypeAutocomplete", kind: Kind::Bool, dflt: Dflt::B(true) },
     Def { page: "Script Editor", cat: "General", label: "Enable Script Analysis", class: "Studio", prop: "Enable Script Analysis", kind: Kind::Bool, dflt: Dflt::B(true) },
-    Def { page: "Script Editor", cat: "General", label: "Default Type Check Mode", class: "Studio", prop: "DefaultTypeCheckMode", kind: Kind::Enum("DefaultTypeCheckMode", E_DEFAULTTYPECHECKMODE), dflt: Dflt::E(0) },
-    Def { page: "Script Editor", cat: "General", label: "Enable Luau Type Checking", class: "Studio", prop: "EnableLuauTypeChecking", kind: Kind::Bool, dflt: Dflt::B(true) },
-    Def { page: "Script Editor", cat: "General", label: "Enable Unused Local Lint", class: "Studio", prop: "EnableUnusedLocalLint", kind: Kind::Bool, dflt: Dflt::B(true) },
-    Def { page: "Script Editor", cat: "General", label: "Enable Deprecated API Lint", class: "Studio", prop: "EnableDeprecatedApiLint", kind: Kind::Bool, dflt: Dflt::B(true) },
+    // Luau static analysis and linter toggles exposed in Script Editor > General.
+    Def {
+        page: "Script Editor",
+        cat: "General",
+        label: "Default Luau Type Check Mode",
+        class: "Studio",
+        prop: "DefaultTypeCheckMode",
+        kind: Kind::Enum("DefaultTypeCheckMode", TYPE_CHECK_MODES),
+        dflt: Dflt::E(0),
+    },
+    Def {
+        page: "Script Editor",
+        cat: "General",
+        label: "Luau Type Checking",
+        class: "Studio",
+        prop: "EnableLuauTypeChecking",
+        kind: Kind::Bool,
+        dflt: Dflt::B(true),
+    },
+    Def {
+        page: "Script Editor",
+        cat: "General",
+        label: "Unused Local Variable Lint",
+        class: "Studio",
+        prop: "EnableUnusedLocalLint",
+        kind: Kind::Bool,
+        dflt: Dflt::B(true),
+    },
+    Def {
+        page: "Script Editor",
+        cat: "General",
+        label: "Deprecated API Lint",
+        class: "Studio",
+        prop: "EnableDeprecatedApiLint",
+        kind: Kind::Bool,
+        dflt: Dflt::B(true),
+    },
     Def { page: "Script Editor", cat: "General", label: "Enable Type Hover", class: "Studio", prop: "Enable Type Hover", kind: Kind::Bool, dflt: Dflt::B(true) },
     Def { page: "Script Editor", cat: "General", label: "Enable Signature Help", class: "Studio", prop: "Enable Signature Help", kind: Kind::Bool, dflt: Dflt::B(true) },
     Def { page: "Script Editor", cat: "General", label: "Enable Signature Help Documentation", class: "Studio", prop: "Enable Signature Help Doc View", kind: Kind::Bool, dflt: Dflt::B(true) },
@@ -238,7 +276,16 @@ pub const DEFS: &[Def] = &[
     Def { page: "Physics", cat: "Display", label: "Show Collision Performance", class: "PhysicsSettings", prop: "AreCollisionCostsShown", kind: Kind::Bool, dflt: Dflt::B(false) },
     Def { page: "Physics", cat: "Display", label: "Show fluid forces for selected or hovered mechanisms", class: "PhysicsSettings", prop: "ShowFluidForcesForSelectedOrHoveredMechanisms", kind: Kind::Bool, dflt: Dflt::B(false) },
     Def { page: "Physics", cat: "Display", label: "Fluid Force Draw Scale", class: "PhysicsSettings", prop: "FluidForceDrawScale", kind: Kind::Float, dflt: Dflt::N(1.0) },
-    Def { page: "Rendering", cat: "Performance", label: "Editor Quality Level", class: "RenderSettings", prop: "EditQualityLevel", kind: Kind::Enum("QualityLevel", E_QUALITYLEVEL), dflt: Dflt::E(1) },
+    // Default to Level 01 for responsive mobile GPU performance.
+    Def {
+        page: "Rendering",
+        cat: "Performance",
+        label: "Editor Quality Level",
+        class: "RenderSettings",
+        prop: "EditQualityLevel",
+        kind: Kind::Enum("QualityLevel", E_QUALITYLEVEL),
+        dflt: Dflt::E(1),
+    },
     Def { page: "Rendering", cat: "Debug", label: "Mesh Detail Level", class: "RenderSettings", prop: "MeshPartDetailLevel", kind: Kind::Enum("MeshPartDetailLevel", E_MESHPARTDETAILLEVEL), dflt: Dflt::E(0) },
     Def { page: "Rendering", cat: "Debug", label: "Render CSG Triangles Debug", class: "RenderSettings", prop: "RenderCSGTrianglesDebug", kind: Kind::Bool, dflt: Dflt::B(false) },
     Def { page: "Rendering", cat: "Debug", label: "Show Bounding Boxes", class: "RenderSettings", prop: "ShowBoundingBoxes", kind: Kind::Bool, dflt: Dflt::B(false) },

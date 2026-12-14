@@ -30,60 +30,88 @@ pub struct ClassMeta {
     pub service_visibility: Option<i32>,
 }
 
-/// Studio's ReflectionMetadata.xml, by class (empty until downloaded; never permanently latches empty).
-pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
-    static M: OnceLock<HashMap<String, ClassMeta>> = OnceLock::new();
-    static EMPTY: OnceLock<HashMap<String, ClassMeta>> = OnceLock::new();
-    static LAST_TRY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    if let Some(m) = M.get() {
-        return m;
+/// Cooldown-throttled cache that retries loading until a non-empty map is available,
+/// preventing an empty initial read before assets unpack from latching permanently.
+struct RetryableMapCache<K, V> {
+    ready: OnceLock<HashMap<K, V>>,
+    fallback_empty: OnceLock<HashMap<K, V>>,
+    last_attempt: std::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl<K, V> RetryableMapCache<K, V> {
+    const fn new() -> Self {
+        Self {
+            ready: OnceLock::new(),
+            fallback_empty: OnceLock::new(),
+            last_attempt: std::sync::Mutex::new(None),
+        }
     }
-    let mut guard = LAST_TRY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = M.get() {
-        return m;
-    }
-    if guard.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
-        return EMPTY.get_or_init(HashMap::new);
-    }
-    *guard = Some(std::time::Instant::now());
-    let mut out = HashMap::new();
-    if let Some(dir) = rostudio_core::default_scripts::studio_dir() {
-        if let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) {
-            let field = |chunk: &str, name: &str| -> Option<String> {
-                let key = format!("<string name=\"{name}\">");
-                let i = chunk.find(&key)? + key.len();
-                let j = chunk[i..].find("</string>")? + i;
-                Some(chunk[i..j].to_string())
-            };
-            let field_tok = |chunk: &str, name: &str| -> Option<String> {
-                let key = format!("<token name=\"{name}\">");
-                let i = chunk.find(&key)? + key.len();
-                let j = chunk[i..].find("</token>")? + i;
-                Some(chunk[i..j].to_string())
-            };
-            for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
-                let head = chunk.split("</Properties>").next().unwrap_or("");
-                let Some(name) = field(head, "Name") else {
-                    continue;
-                };
-                out.insert(
-                    name,
-                    ClassMeta {
-                        category: field(head, "ClassCategory").unwrap_or_default(),
-                        explorer_order: field(head, "ExplorerOrder").and_then(|v| v.trim().parse().ok()),
-                        service_visibility: field_tok(head, "ServiceVisibility").and_then(|v| v.trim().parse().ok()),
-                    },
-                );
+
+    fn get_or_retry(&self, load: impl FnOnce() -> HashMap<K, V>) -> &HashMap<K, V> {
+        if let Some(map) = self.ready.get() {
+            return map;
+        }
+        let mut attempt = self.last_attempt.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = self.ready.get() {
+            return map;
+        }
+        let retry_cooldown = std::time::Duration::from_secs(2);
+        if attempt.is_some_and(|prev| prev.elapsed() < retry_cooldown) {
+            return self.fallback_empty.get_or_init(HashMap::new);
+        }
+        *attempt = Some(std::time::Instant::now());
+        let parsed = load();
+        if !parsed.is_empty() {
+            let _ = self.ready.set(parsed);
+            if let Some(map) = self.ready.get() {
+                return map;
             }
         }
+        self.fallback_empty.get_or_init(HashMap::new)
     }
-    if !out.is_empty() {
-        let _ = M.set(out);
-        if let Some(m) = M.get() {
-            return m;
+}
+
+fn read_reflection_metadata_xml() -> Option<String> {
+    let dir = rostudio_core::default_scripts::studio_dir()?;
+    std::fs::read_to_string(dir.join("ReflectionMetadata.xml")).ok()
+}
+
+fn extract_xml_prop<'a>(props_block: &'a str, tag: &str, name: &str) -> Option<&'a str> {
+    let open = format!("<{tag} name=\"{name}\">");
+    let start = props_block.find(&open)? + open.len();
+    let tail = &props_block[start..];
+    let end = tail.find('<')?;
+    Some(&tail[..end])
+}
+
+/// Loads class-level entries from `ReflectionMetadata.xml`, retrying periodically until available.
+pub fn class_meta() -> &'static HashMap<String, ClassMeta> {
+    static CACHE: RetryableMapCache<String, ClassMeta> = RetryableMapCache::new();
+    CACHE.get_or_retry(|| {
+        let mut table = HashMap::new();
+        let Some(xml) = read_reflection_metadata_xml() else {
+            return table;
+        };
+        for section in xml.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
+            let props = section.split("</Properties>").next().unwrap_or("");
+            let Some(class_name) = extract_xml_prop(props, "string", "Name") else {
+                continue;
+            };
+            table.insert(
+                class_name.to_owned(),
+                ClassMeta {
+                    category: extract_xml_prop(props, "string", "ClassCategory")
+                        .unwrap_or_default()
+                        .to_owned(),
+                    explorer_order: extract_xml_prop(props, "string", "ExplorerOrder")
+                        .and_then(|raw| raw.trim().parse().ok()),
+                    service_visibility: extract_xml_prop(props, "token", "ServiceVisibility")
+                        .and_then(|raw| raw.trim().parse().ok()),
+                },
+            );
         }
-    }
-    EMPTY.get_or_init(HashMap::new)
+        table
+    })
 }
 
 /// Studio's Explorer order for a class (lower first; classes without one last).
@@ -95,58 +123,35 @@ pub fn explorer_order(class: &str) -> i32 {
         .unwrap_or(i32::MAX)
 }
 
-/// Per-member ReflectionMetadata: (PropertyOrder, Browsable), by (class, member).
-/// Never permanently latches empty so Android picks up ReflectionMetadata.xml once unpacked/downloaded.
+/// Loads per-member `(PropertyOrder, Browsable)` entries from `ReflectionMetadata.xml`,
+/// retrying periodically until assets are unpacked.
 pub fn member_meta() -> &'static HashMap<(String, String), (Option<i32>, bool)> {
-    static M: OnceLock<HashMap<(String, String), (Option<i32>, bool)>> = OnceLock::new();
-    static EMPTY: OnceLock<HashMap<(String, String), (Option<i32>, bool)>> = OnceLock::new();
-    static LAST_TRY: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
-    if let Some(m) = M.get() {
-        return m;
-    }
-    let mut guard = LAST_TRY.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(m) = M.get() {
-        return m;
-    }
-    if guard.is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(2)) {
-        return EMPTY.get_or_init(HashMap::new);
-    }
-    *guard = Some(std::time::Instant::now());
-    let mut out = HashMap::new();
-    if let Some(dir) = rostudio_core::default_scripts::studio_dir() {
-        if let Ok(text) = std::fs::read_to_string(dir.join("ReflectionMetadata.xml")) {
-            let field = |chunk: &str, tag: &str, name: &str| -> Option<String> {
-                let key = format!("<{tag} name=\"{name}\">");
-                let i = chunk.find(&key)? + key.len();
-                let j = chunk[i..].find('<')? + i;
-                Some(chunk[i..j].to_string())
+    static CACHE: RetryableMapCache<(String, String), (Option<i32>, bool)> = RetryableMapCache::new();
+    CACHE.get_or_retry(|| {
+        let mut table = HashMap::new();
+        let Some(xml) = read_reflection_metadata_xml() else {
+            return table;
+        };
+        for class_block in xml.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
+            let class_props = class_block.split("</Properties>").next().unwrap_or("");
+            let Some(class_name) = extract_xml_prop(class_props, "string", "Name") else {
+                continue;
             };
-            for chunk in text.split("<Item class=\"ReflectionMetadataClass\"").skip(1) {
-                let head = chunk.split("</Properties>").next().unwrap_or("");
-                let Some(class) = field(head, "string", "Name") else {
+            for member_block in class_block.split("<Item class=\"ReflectionMetadataMember\"").skip(1) {
+                let member_props = member_block.split("</Properties>").next().unwrap_or("");
+                let Some(member_name) = extract_xml_prop(member_props, "string", "Name") else {
                     continue;
                 };
-                for mem in chunk.split("<Item class=\"ReflectionMetadataMember\"").skip(1) {
-                    let mh = mem.split("</Properties>").next().unwrap_or("");
-                    let Some(name) = field(mh, "string", "Name") else {
-                        continue;
-                    };
-                    let order = field(mh, "string", "PropertyOrder").and_then(|v| v.trim().parse().ok());
-                    let browsable = field(mh, "bool", "Browsable")
-                        .or_else(|| field(mh, "string", "Browsable"))
-                        .is_none_or(|v| !v.trim().eq_ignore_ascii_case("false"));
-                    out.insert((class.clone(), name), (order, browsable));
-                }
+                let order = extract_xml_prop(member_props, "string", "PropertyOrder")
+                    .and_then(|raw| raw.trim().parse().ok());
+                let browsable = extract_xml_prop(member_props, "bool", "Browsable")
+                    .or_else(|| extract_xml_prop(member_props, "string", "Browsable"))
+                    .is_none_or(|raw| !raw.trim().eq_ignore_ascii_case("false"));
+                table.insert((class_name.to_owned(), member_name.to_owned()), (order, browsable));
             }
         }
-    }
-    if !out.is_empty() {
-        let _ = M.set(out);
-        if let Some(m) = M.get() {
-            return m;
-        }
-    }
-    EMPTY.get_or_init(HashMap::new)
+        table
+    })
 }
 
 const PANEL_ANIM_SECS: f32 = 0.155;
@@ -176,28 +181,136 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 }
 
 #[inline]
-fn starts_with_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    haystack.len() >= needle.len()
-        && haystack.as_bytes()[..needle.len()].eq_ignore_ascii_case(needle.as_bytes())
+fn ascii_starts_with_ci(text: &str, prefix: &str) -> bool {
+    text.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
 }
 
 #[inline]
-fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
-    if needle.is_empty() {
+fn ascii_contains_ci(text: &str, pattern: &str) -> bool {
+    if pattern.is_empty() {
         return true;
     }
-    let nb = needle.as_bytes();
-    haystack.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb))
+    let pat = pattern.as_bytes();
+    text.as_bytes()
+        .windows(pat.len())
+        .any(|slice| slice.eq_ignore_ascii_case(pat))
 }
 
 #[derive(Default)]
 struct InsertClassCache {
-    query: String,
-    meta_len: usize,
-    api_ready: bool,
-    initialized: bool,
-    /// Cached `(class_name, category)` pairs already filtered and sorted for `query`.
-    entries: Vec<(&'static str, &'static str)>,
+    last_query: String,
+    last_meta_count: usize,
+    last_api_loaded: bool,
+    populated: bool,
+    /// Filtered and sorted `(class_name, category)` pairs for `last_query`.
+    items: Vec<(&'static str, &'static str)>,
+}
+
+impl InsertClassCache {
+    fn sync(
+        &mut self,
+        query: &str,
+        meta: &'static HashMap<String, ClassMeta>,
+        api: Option<&'static rostudio_core::api::Api>,
+    ) {
+        let meta_count = meta.len();
+        let api_loaded = api.is_some();
+        if self.populated
+            && self.last_query == query
+            && self.last_meta_count == meta_count
+            && self.last_api_loaded == api_loaded
+        {
+            return;
+        }
+        self.last_query.clear();
+        self.last_query.push_str(query);
+        self.last_meta_count = meta_count;
+        self.last_api_loaded = api_loaded;
+        self.populated = true;
+        self.items.clear();
+
+        let category_for = |name: &str| -> &'static str {
+            meta.get(name)
+                .map(|m| m.category.as_str())
+                .filter(|cat| !cat.is_empty())
+                .unwrap_or("Other")
+        };
+
+        let mut dedup: std::collections::HashSet<&'static str> =
+            std::collections::HashSet::with_capacity(256);
+        let db_names = rostudio_core::doc::db().classes.keys().copied();
+        let api_names = api
+            .into_iter()
+            .flat_map(|dump| dump.classes.keys().map(String::as_str));
+
+        for name in db_names.chain(api_names) {
+            if rostudio_core::doc::is_creatable(name)
+                && ascii_contains_ci(name, query)
+                && dedup.insert(name)
+            {
+                self.items.push((name, category_for(name)));
+            }
+        }
+
+        if query.is_empty() {
+            self.items
+                .sort_unstable_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)));
+        } else {
+            self.items.sort_unstable_by(|a, b| {
+                let a_prefix = ascii_starts_with_ci(a.0, query);
+                let b_prefix = ascii_starts_with_ci(b.0, query);
+                b_prefix
+                    .cmp(&a_prefix)
+                    .then_with(|| a.0.len().cmp(&b.0.len()))
+                    .then_with(|| a.0.cmp(b.0))
+            });
+        }
+    }
+}
+
+fn suggested_classes_for_parent(parent_class: Option<&str>) -> &'static [&'static str] {
+    match parent_class {
+        Some("Lighting") => &[
+            "Sky", "Atmosphere", "BloomEffect", "BlurEffect",
+            "ColorCorrectionEffect", "DepthOfFieldEffect",
+            "SunRaysEffect", "ColorGradingEffect", "Clouds",
+        ],
+        Some("Terrain") => &["Clouds"],
+        Some("Attachment") => &[
+            "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
+            "BillboardGui", "Sound", "ProximityPrompt", "Beam", "Trail",
+            "Fire", "Smoke", "Sparkles",
+        ],
+        Some(cls) if rostudio_core::doc::is_a(cls, "BasePart") => &[
+            "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
+            "Attachment", "Decal", "Texture", "SurfaceGui",
+            "BillboardGui", "Sound", "ClickDetector", "ProximityPrompt",
+        ],
+        _ => &[],
+    }
+}
+
+fn paint_insert_class_row(
+    ui: &mut egui::Ui,
+    pal: &crate::studio_ui::theme::ThemePalette,
+    class_name: &str,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, 4.0, pal.hover);
+    }
+    let icon_rect = egui::Rect::from_min_size(rect.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
+    crate::icons::paint_class_icon(ui.painter(), icon_rect, class_name);
+    ui.painter().text(
+        egui::pos2(rect.min.x + 24.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        class_name,
+        egui::FontId::proportional(13.0),
+        pal.text,
+    );
+    resp.clicked()
 }
 
 /// StarterPlayer.GameSettingsAvatar (Enum.GameAvatarType): R6 0, R15 1, PlayerChoice 2.
@@ -213,77 +326,91 @@ impl Editor {
         self.game.doc.find_child(root, "StarterPlayer")
     }
 
-    /// The place's avatar type (StarterPlayer.GameSettingsAvatar), Studio's default R15.
     fn avatar_body_rules(&self) -> Option<Ref> {
         self.game.doc.find_avatar_body_rules()
     }
 
+    /// Reads the place's configured avatar type from `StarterPlayer` or `AvatarBodyRules`, defaulting to R15 (`1`).
     pub fn avatar_type(&self) -> u32 {
-        self.starter_player()
-            .and_then(|sp| rostudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")))
+        let from_sp = self
+            .starter_player()
+            .and_then(|sp| rostudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")));
+        from_sp
             .or_else(|| {
                 self.avatar_body_rules()
-                    .and_then(|b| rostudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")))
+                    .and_then(|rules| rostudio_render::scene::enum_u32(self.game.doc.prop(rules, "AvatarType")))
             })
             .unwrap_or(1)
     }
 
-    /// Sets the place's avatar type (undoable, saved with the place).
-    /// Studio's setter (, on
-    /// StarterPlayer, category "Character", value at with
-    /// the component at) returns at once when the value
-    /// is unchanged: no change is recorded, so no undo step either.
+    /// Updates both `StarterPlayer.GameSettingsAvatar` and `AvatarSettings/DefaultAvatarRules/AvatarBodyRules.AvatarType`
+    /// in a single undoable edit, skipping no-op updates.
     pub fn set_avatar_type(&mut self, v: u32) {
         if v > 2 {
             return;
         }
         let root = self.game.doc.dom.root_ref();
-        let sp = self.starter_player();
-        let sp_matches = sp.is_none_or(|sp| {
+        let starter_player = self.starter_player();
+        let sp_synced = starter_player.is_none_or(|sp| {
             rostudio_render::scene::enum_u32(self.game.doc.prop(sp, "GameSettingsAvatar")) == Some(v)
         });
-        let settings_existing = self.game.doc.find_child(root, "AvatarSettings");
-        let stray_direct = settings_existing.and_then(|s| self.game.doc.find_child(s, "AvatarBodyRules"));
-        let nested_rules = settings_existing
+
+        let existing_settings = self.game.doc.find_child(root, "AvatarSettings");
+        let has_orphan_rules = existing_settings
+            .and_then(|s| self.game.doc.find_child(s, "AvatarBodyRules"))
+            .is_some();
+        let existing_body_rules = existing_settings
             .and_then(|s| self.game.doc.find_child(s, "AvatarRules"))
             .and_then(|r| self.game.doc.find_child(r, "AvatarBodyRules"));
-        let rules_matches = stray_direct.is_none()
-            && nested_rules.is_some_and(|b| {
-                rostudio_render::scene::enum_u32(self.game.doc.prop(b, "AvatarType")) == Some(v)
+        let rules_synced = !has_orphan_rules
+            && existing_body_rules.is_some_and(|body| {
+                rostudio_render::scene::enum_u32(self.game.doc.prop(body, "AvatarType")) == Some(v)
             });
-        if sp_matches && rules_matches {
+
+        if sp_synced && rules_synced {
             return;
         }
-        let settings = settings_existing.unwrap_or_else(|| {
+
+        let settings_ref = existing_settings.unwrap_or_else(|| {
             self.game.doc.insert(
                 root,
                 rbx_dom_weak::InstanceBuilder::new("AvatarSettings").with_name("AvatarSettings"),
             )
         });
-        // Remove any stray orphaned direct child AvatarSettings/AvatarBodyRules from earlier builds.
-        while let Some(stray) = self.game.doc.find_child(settings, "AvatarBodyRules") {
-            if self.game.doc.remove(&[stray]) == 0 {
+        // Clean up any legacy direct `AvatarSettings/AvatarBodyRules` child before writing the nested hierarchy.
+        while let Some(orphan) = self.game.doc.find_child(settings_ref, "AvatarBodyRules") {
+            if self.game.doc.remove(&[orphan]) == 0 {
                 break;
             }
         }
-        let avatar_rules = self.game.doc.find_child(settings, "AvatarRules").unwrap_or_else(|| {
-            self.game.doc.insert(
-                settings,
-                rbx_dom_weak::InstanceBuilder::new("AvatarRules").with_name("DefaultAvatarRules"),
-            )
-        });
-        let body_rules = self.game.doc.find_child(avatar_rules, "AvatarBodyRules").unwrap_or_else(|| {
-            self.game.doc.insert(
-                avatar_rules,
-                rbx_dom_weak::InstanceBuilder::new("AvatarBodyRules").with_name("AvatarBodyRules"),
-            )
-        });
-        let mut edit = Vec::with_capacity(2);
-        if let Some(sp) = sp {
-            edit.push((sp, rbx_dom_weak::ustr("GameSettingsAvatar"), Variant::Enum(Enum::from_u32(v))));
+        let rules_ref = self
+            .game
+            .doc
+            .find_child(settings_ref, "AvatarRules")
+            .unwrap_or_else(|| {
+                self.game.doc.insert(
+                    settings_ref,
+                    rbx_dom_weak::InstanceBuilder::new("AvatarRules").with_name("DefaultAvatarRules"),
+                )
+            });
+        let body_ref = self
+            .game
+            .doc
+            .find_child(rules_ref, "AvatarBodyRules")
+            .unwrap_or_else(|| {
+                self.game.doc.insert(
+                    rules_ref,
+                    rbx_dom_weak::InstanceBuilder::new("AvatarBodyRules").with_name("AvatarBodyRules"),
+                )
+            });
+
+        let enum_val = Variant::Enum(Enum::from_u32(v));
+        let mut changes = Vec::with_capacity(2);
+        if let Some(sp) = starter_player {
+            changes.push((sp, rbx_dom_weak::ustr("GameSettingsAvatar"), enum_val.clone()));
         }
-        edit.push((body_rules, rbx_dom_weak::ustr("AvatarType"), Variant::Enum(Enum::from_u32(v))));
-        self.game.doc.set_props("Avatar Type", edit, None);
+        changes.push((body_ref, rbx_dom_weak::ustr("AvatarType"), enum_val));
+        self.game.doc.set_props("Avatar Type", changes, None);
     }
 
     /// The Avatar Settings panel (Studio: File > Avatar Settings).
@@ -456,143 +583,50 @@ impl Editor {
                     }
                     let meta = class_meta();
                     let api = rostudio_core::api::get();
-                    let q_empty = pop.query.is_empty();
-                    let suggested: &[&str] = if q_empty {
-                        match self.game.doc.class_of(pop.parent).as_deref() {
-                            Some("Lighting") => &[
-                                "Sky", "Atmosphere", "BloomEffect", "BlurEffect",
-                                "ColorCorrectionEffect", "DepthOfFieldEffect",
-                                "SunRaysEffect", "ColorGradingEffect", "Clouds",
-                            ],
-                            Some("Terrain") => &["Clouds"],
-                            Some("Attachment") => &[
-                                "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
-                                "BillboardGui", "Sound", "ProximityPrompt", "Beam", "Trail",
-                                "Fire", "Smoke", "Sparkles",
-                            ],
-                            Some(pc) if rostudio_core::doc::is_a(pc, "BasePart") => &[
-                                "PointLight", "SpotLight", "SurfaceLight", "ParticleEmitter",
-                                "Attachment", "Decal", "Texture", "SurfaceGui",
-                                "BillboardGui", "Sound", "ClickDetector", "ProximityPrompt",
-                            ],
-                            _ => &[],
-                        }
+                    let empty_query = pop.query.is_empty();
+                    let suggested = if empty_query {
+                        suggested_classes_for_parent(self.game.doc.class_of(pop.parent).as_deref())
                     } else {
                         &[]
                     };
                     thread_local! {
-                        static CACHE: std::cell::RefCell<InsertClassCache> =
+                        static CLASS_CACHE: std::cell::RefCell<InsertClassCache> =
                             std::cell::RefCell::new(InsertClassCache::default());
                     }
-                    CACHE.with(|cell| {
+                    CLASS_CACHE.with(|cell| {
                         let mut cache = cell.borrow_mut();
-                        let meta_len = meta.len();
-                        let api_ready = api.is_some();
-                        if !cache.initialized
-                            || cache.query != pop.query
-                            || cache.meta_len != meta_len
-                            || cache.api_ready != api_ready
-                        {
-                            cache.query.clear();
-                            cache.query.push_str(&pop.query);
-                            cache.meta_len = meta_len;
-                            cache.api_ready = api_ready;
-                            cache.initialized = true;
-                            cache.entries.clear();
-                            let cat_of = |c: &str| -> &'static str {
-                                meta.get(c)
-                                    .map(|m| m.category.as_str())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or("Other")
-                            };
-                            let mut seen: std::collections::HashSet<&'static str> =
-                                std::collections::HashSet::with_capacity(256);
-                            for &c in rostudio_core::doc::db().classes.keys() {
-                                if rostudio_core::doc::is_creatable(c)
-                                    && contains_ignore_ascii_case(c, &pop.query)
-                                    && seen.insert(c)
-                                {
-                                    cache.entries.push((c, cat_of(c)));
-                                }
-                            }
-                            if let Some(api) = api {
-                                for c in api.classes.keys() {
-                                    let s: &'static str = c.as_str();
-                                    if rostudio_core::doc::is_creatable(s)
-                                        && contains_ignore_ascii_case(s, &pop.query)
-                                        && seen.insert(s)
-                                    {
-                                        cache.entries.push((s, cat_of(s)));
-                                    }
-                                }
-                            }
-                            if q_empty {
-                                cache.entries.sort_unstable_by(|a, b| a.1.cmp(b.1).then_with(|| a.0.cmp(b.0)));
-                            } else {
-                                let q = pop.query.as_str();
-                                cache.entries.sort_unstable_by(|a, b| {
-                                    (!starts_with_ignore_ascii_case(a.0, q))
-                                        .cmp(&!starts_with_ignore_ascii_case(b.0, q))
-                                        .then_with(|| a.0.len().cmp(&b.0.len()))
-                                        .then_with(|| a.0.cmp(b.0))
-                                });
-                            }
-                        }
+                        cache.sync(&pop.query, meta, api);
 
                         if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                             chosen = suggested
                                 .first()
                                 .copied()
-                                .or_else(|| cache.entries.first().map(|(c, _)| *c))
-                                .map(str::to_string);
+                                .or_else(|| cache.items.first().map(|(cls, _)| *cls))
+                                .map(str::to_owned);
                         }
+
                         egui::ScrollArea::vertical().max_height(max_list_h).show(ui, |ui| {
                             if !suggested.is_empty() {
                                 ui.label(RichText::new("Suggested").color(pal.text_muted));
-                                for &c in suggested {
-                                    let (r, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
-                                    if resp.hovered() {
-                                        ui.painter().rect_filled(r, 4.0, pal.hover);
-                                    }
-                                    let icon = egui::Rect::from_min_size(r.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
-                                    crate::icons::paint_class_icon(ui.painter(), icon, c);
-                                    ui.painter().text(
-                                        egui::pos2(r.min.x + 24.0, r.center().y),
-                                        egui::Align2::LEFT_CENTER,
-                                        c,
-                                        egui::FontId::proportional(13.0),
-                                        pal.text,
-                                    );
-                                    if resp.clicked() {
-                                        chosen = Some(c.to_string());
+                                for &cls in suggested {
+                                    if paint_insert_class_row(ui, &pal, cls) {
+                                        chosen = Some(cls.to_owned());
                                     }
                                 }
                                 ui.add_space(4.0);
                             }
-                            let mut last: &str = "";
-                            for &(c, k) in cache.entries.iter().take(400) {
-                                if !suggested.is_empty() && suggested.contains(&c) {
+
+                            let mut active_cat = "";
+                            for &(cls, cat) in cache.items.iter().take(400) {
+                                if !suggested.is_empty() && suggested.contains(&cls) {
                                     continue;
                                 }
-                                if q_empty && k != last {
-                                    ui.label(RichText::new(k).color(pal.text_muted));
-                                    last = k;
+                                if empty_query && cat != active_cat {
+                                    ui.label(RichText::new(cat).color(pal.text_muted));
+                                    active_cat = cat;
                                 }
-                                let (r, resp) = ui.allocate_exact_size(Vec2::new(230.0, 22.0), Sense::click());
-                                if resp.hovered() {
-                                    ui.painter().rect_filled(r, 4.0, pal.hover);
-                                }
-                                let icon = egui::Rect::from_min_size(r.min + Vec2::new(2.0, 3.0), Vec2::splat(16.0));
-                                crate::icons::paint_class_icon(ui.painter(), icon, c);
-                                ui.painter().text(
-                                    egui::pos2(r.min.x + 24.0, r.center().y),
-                                    egui::Align2::LEFT_CENTER,
-                                    c,
-                                    egui::FontId::proportional(13.0),
-                                    pal.text,
-                                );
-                                if resp.clicked() {
-                                    chosen = Some(c.to_string());
+                                if paint_insert_class_row(ui, &pal, cls) {
+                                    chosen = Some(cls.to_owned());
                                 }
                             }
                         });

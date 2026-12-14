@@ -10,11 +10,14 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use glam::{Mat3, Vec3};
-use rbx_dom_weak::types::Ref;
-use rbx_dom_weak::{InstanceBuilder, WeakDom};
+use rbx_dom_weak::types::{Ref, Variant};
+use rbx_dom_weak::{Instance, InstanceBuilder, WeakDom};
 
 use super::api::Failure;
 use rostudio_core::math::Xform;
+
+const MAX_CACHED_TREES: usize = 32;
+const OPAQUE_CUTOFF: f32 = 0.999;
 
 /// One row of the instance tree view.
 #[derive(Debug, Clone, PartialEq)]
@@ -69,14 +72,24 @@ impl Previews {
         self.state.insert(id, PState::Loading);
     }
 
+    fn trim_tree_cache(&mut self, max_entries: usize, pinned: Option<u64>) {
+        while self.trees.len() > max_entries {
+            let candidate = self.trees.keys().copied().find(|&k| Some(k) != pinned);
+            match candidate {
+                Some(key) => {
+                    self.trees.remove(&key);
+                }
+                None => break,
+            }
+        }
+    }
+
     pub fn loaded(&mut self, id: u64, r: Result<WeakDom, Failure>) {
         match r {
             Ok(dom) => {
-                if self.trees.len() >= 32 && !self.trees.contains_key(&id) {
-                    let keep = self.shown.map(|s| s.0);
-                    if let Some(&evict) = self.trees.keys().find(|&&k| Some(k) != keep) {
-                        self.trees.remove(&evict);
-                    }
+                if !self.trees.contains_key(&id) {
+                    let active = self.shown.map(|(shown_id, _)| shown_id);
+                    self.trim_tree_cache(MAX_CACHED_TREES.saturating_sub(1), active);
                 }
                 self.trees.insert(id, tree_rows(&dom));
                 self.state.insert(id, PState::Loaded(Box::new(dom)));
@@ -125,11 +138,13 @@ impl Previews {
             self.shown = None;
         }
         let shown = self.shown.map(|s| s.0);
-        let ids: Vec<u64> = self.state.keys().copied().collect();
-        for id in ids {
-            if Some(id) == shown {
-                continue;
-            }
+        let stale_ids: Vec<u64> = self
+            .state
+            .keys()
+            .copied()
+            .filter(|&id| Some(id) != shown)
+            .collect();
+        for id in stale_ids {
             match self.state.get(&id) {
                 Some(PState::Installed { vf, .. }) => {
                     self.dying.push((*vf, 0));
@@ -141,13 +156,7 @@ impl Previews {
                 _ => {}
             }
         }
-        while self.trees.len() > 32 {
-            if let Some(&evict) = self.trees.keys().find(|&&k| Some(k) != shown) {
-                self.trees.remove(&evict);
-            } else {
-                break;
-            }
-        }
+        self.trim_tree_cache(MAX_CACHED_TREES, shown);
         let mut out = HashMap::new();
         let Some((id, size)) = self.shown else { return out };
         if let Some(PState::Loaded(_)) = self.state.get(&id) {
@@ -162,52 +171,7 @@ impl Previews {
                 Some((lo, hi)) => ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.5)),
                 None => (Vec3::ZERO, 2.0),
             };
-            // Check whether the model actually has visible 3D BasePart geometry (or a Decal/Texture
-            // on a BasePart). Models made purely of Transparency=1 parts with BillboardGui/Beam
-            // (e.g. Nextbots) render empty in ViewportFrame, so keep their 2D thumbnail instead.
-            let mut has_opaque_part = false;
-            let mut has_non_face_decal = false;
-            let mut has_2d_overlay = false;
-            let mut stack = vec![vf];
-            while let Some(r) = stack.pop() {
-                if let Some(inst) = doc.dom.get_by_ref(r) {
-                    if matches!(inst.class.as_str(), "BillboardGui" | "SurfaceGui" | "ParticleEmitter" | "Beam" | "Trail") {
-                        has_2d_overlay = true;
-                    } else if matches!(inst.class.as_str(), "Decal" | "Texture") {
-                        let tr = match inst.properties.get(&rbx_dom_weak::ustr("Transparency")) {
-                            Some(rbx_dom_weak::types::Variant::Float32(v)) => *v,
-                            Some(rbx_dom_weak::types::Variant::Float64(v)) => *v as f32,
-                            _ => 0.0,
-                        };
-                        let has_tex = ["Texture", "TextureContent"].iter().any(|k| match inst.properties.get(&rbx_dom_weak::ustr(k)) {
-                            Some(rbx_dom_weak::types::Variant::ContentId(c)) => !c.as_str().is_empty(),
-                            Some(rbx_dom_weak::types::Variant::Content(c)) => c.as_uri().is_some_and(|u| !u.is_empty()),
-                            Some(rbx_dom_weak::types::Variant::String(u)) => !u.is_empty(),
-                            _ => false,
-                        });
-                        let parent_is_part = doc.dom.get_by_ref(inst.parent()).is_some_and(|par| {
-                            matches!(par.class.as_str(), "Part" | "WedgePart" | "CornerWedgePart" | "TrussPart" | "MeshPart" | "UnionOperation" | "NegateOperation" | "IntersectOperation" | "SpawnLocation" | "Seat" | "VehicleSeat" | "SkateboardPlatform" | "FlagStand")
-                        });
-                        if parent_is_part && tr < 0.999 && has_tex && !inst.name.eq_ignore_ascii_case("face") {
-                            has_non_face_decal = true;
-                        }
-                    } else if matches!(inst.class.as_str(), "Part" | "WedgePart" | "CornerWedgePart" | "TrussPart" | "MeshPart" | "UnionOperation" | "NegateOperation" | "IntersectOperation" | "SpawnLocation" | "Seat" | "VehicleSeat" | "SkateboardPlatform" | "FlagStand") {
-                        let tr = match inst.properties.get(&rbx_dom_weak::ustr("Transparency")) {
-                            Some(rbx_dom_weak::types::Variant::Float32(v)) => *v,
-                            Some(rbx_dom_weak::types::Variant::Float64(v)) => *v as f32,
-                            _ => 0.0,
-                        };
-                        if tr < 0.999 {
-                            has_opaque_part = true;
-                        }
-                    }
-                    stack.extend_from_slice(inst.children());
-                }
-            }
-            // If all BaseParts are invisible (Transparency=1) and the model relies on
-            // BillboardGui/SurfaceGui/ParticleEmitter (which ViewportFrame cannot draw),
-            // keep the crisp 2D Roblox thumbnail instead of a blank gray 3D box.
-            let has_visible_3d = has_opaque_part || (has_non_face_decal && !has_2d_overlay);
+            let has_visible_3d = subtree_has_visible_3d(&doc.dom, vf);
             self.orbit = Orbit::default();
             self.state.insert(id, PState::Installed { vf, center, radius, has_visible_3d });
         }
@@ -248,6 +212,82 @@ impl Previews {
     }
 }
 
+fn is_renderable_part_class(class: &str) -> bool {
+    matches!(
+        class,
+        "Part"
+            | "WedgePart"
+            | "CornerWedgePart"
+            | "TrussPart"
+            | "MeshPart"
+            | "UnionOperation"
+            | "NegateOperation"
+            | "IntersectOperation"
+            | "SpawnLocation"
+            | "Seat"
+            | "VehicleSeat"
+            | "SkateboardPlatform"
+            | "FlagStand"
+    )
+}
+
+fn is_non_viewport_overlay(class: &str) -> bool {
+    matches!(class, "BillboardGui" | "SurfaceGui" | "ParticleEmitter" | "Beam" | "Trail")
+}
+
+fn read_transparency(inst: &Instance) -> f32 {
+    match inst.properties.get(&rbx_dom_weak::ustr("Transparency")) {
+        Some(Variant::Float32(v)) => *v,
+        Some(Variant::Float64(v)) => *v as f32,
+        _ => 0.0,
+    }
+}
+
+fn has_decal_texture(inst: &Instance) -> bool {
+    ["Texture", "TextureContent"].into_iter().any(|prop| {
+        match inst.properties.get(&rbx_dom_weak::ustr(prop)) {
+            Some(Variant::ContentId(cid)) => !cid.as_str().is_empty(),
+            Some(Variant::Content(content)) => content.as_uri().is_some_and(|u| !u.is_empty()),
+            Some(Variant::String(uri)) => !uri.is_empty(),
+            _ => false,
+        }
+    })
+}
+
+/// Checks whether the previewed subtree contains visible 3D geometry that the
+/// ViewportFrame renderer can display. Assets built solely from invisible parts
+/// plus 2D overlays (such as BillboardGui/Beam rigs) fall back to their 2D thumbnail.
+fn subtree_has_visible_3d(dom: &WeakDom, root: Ref) -> bool {
+    let mut found_opaque_part = false;
+    let mut found_textured_decal = false;
+    let mut found_2d_overlay = false;
+    let mut pending = vec![root];
+
+    while let Some(node_ref) = pending.pop() {
+        let Some(inst) = dom.get_by_ref(node_ref) else { continue };
+        let cls = inst.class.as_str();
+        if is_non_viewport_overlay(cls) {
+            found_2d_overlay = true;
+        } else if matches!(cls, "Decal" | "Texture") {
+            let on_part = dom
+                .get_by_ref(inst.parent())
+                .is_some_and(|par| is_renderable_part_class(par.class.as_str()));
+            if on_part
+                && read_transparency(inst) < OPAQUE_CUTOFF
+                && has_decal_texture(inst)
+                && !inst.name.eq_ignore_ascii_case("face")
+            {
+                found_textured_decal = true;
+            }
+        } else if is_renderable_part_class(cls) && read_transparency(inst) < OPAQUE_CUTOFF {
+            found_opaque_part = true;
+        }
+        pending.extend_from_slice(inst.children());
+    }
+
+    found_opaque_part || (found_textured_decal && !found_2d_overlay)
+}
+
 /// The model's instances, depth first (the detail page's tree view).
 pub fn tree_rows(dom: &WeakDom) -> Vec<TreeRow> {
     let mut out = Vec::new();
@@ -263,4 +303,53 @@ pub fn tree_rows(dom: &WeakDom) -> Vec<TreeRow> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rbx_dom_weak::types::ContentId;
+
+    #[test]
+    fn tree_cache_caps_at_32_and_preserves_shown() {
+        let mut previews = Previews::default();
+        previews.show(1, [128, 128]);
+        for id in 1..=40u64 {
+            let dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+            previews.loaded(id, Ok(dom));
+        }
+        assert_eq!(previews.trees.len(), MAX_CACHED_TREES);
+        assert!(previews.trees.contains_key(&1));
+    }
+
+    #[test]
+    fn visible_3d_detection_distinguishes_parts_decals_and_billboards() {
+        let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let root = dom.root_ref();
+        let invisible_part = dom.insert(
+            root,
+            InstanceBuilder::new("Part").with_property("Transparency", Variant::Float32(1.0)),
+        );
+        dom.insert(invisible_part, InstanceBuilder::new("BillboardGui"));
+        assert!(!subtree_has_visible_3d(&dom, root));
+
+        let mut dom_decal = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let r2 = dom_decal.root_ref();
+        let holder = dom_decal.insert(
+            r2,
+            InstanceBuilder::new("Part").with_property("Transparency", Variant::Float32(1.0)),
+        );
+        dom_decal.insert(
+            holder,
+            InstanceBuilder::new("Decal")
+                .with_name("Poster")
+                .with_property("Texture", Variant::ContentId(ContentId::from("rbxassetid://99"))),
+        );
+        assert!(subtree_has_visible_3d(&dom_decal, r2));
+
+        let mut dom_solid = WeakDom::new(InstanceBuilder::new("DataModel"));
+        let r3 = dom_solid.root_ref();
+        dom_solid.insert(r3, InstanceBuilder::new("MeshPart"));
+        assert!(subtree_has_visible_3d(&dom_solid, r3));
+    }
 }

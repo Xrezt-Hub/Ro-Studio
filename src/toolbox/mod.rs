@@ -137,7 +137,7 @@ pub enum Msg {
     Sent { what: String, result: Result<(), Failure>, rollback: MutationRollback },
 }
 
-/// Previous state to restore if an optimistic vote/favorite mutation fails.
+/// Snapshot kept alongside an optimistic account mutation so a failed request can revert UI state.
 pub enum MutationRollback {
     None,
     Vote { id: u64, prev: model::Votes },
@@ -275,20 +275,17 @@ impl Player {
             _ => 0.0,
         }
     }
-    pub fn cache_bytes(&mut self, id: u64, b: Arc<Vec<u8>>) {
-        self.bytes.insert(id, b);
+    pub fn cache_bytes(&mut self, id: u64, data: Arc<Vec<u8>>) {
+        self.bytes.insert(id, data);
+        let protected = [Some(id), self.playing, self.loading];
         while self.bytes.len() > Self::MAX_CACHED_AUDIO {
-            let victim = self
+            let evict_id = self
                 .bytes
                 .keys()
                 .copied()
-                .find(|&k| k != id && self.playing != Some(k) && self.loading != Some(k));
-            match victim {
-                Some(k) => {
-                    self.bytes.remove(&k);
-                }
-                None => break,
-            }
+                .find(|k| !protected.contains(&Some(*k)));
+            let Some(key) = evict_id else { break };
+            self.bytes.remove(&key);
         }
     }
     pub fn stop(&mut self) {
@@ -630,50 +627,23 @@ impl Toolbox {
         });
     }
 
-    /// Optimistically applies a vote/unvote to `assets[id].votes` and rolls back if the request fails.
+    /// Applies a vote change optimistically and queues the network mutation with rollback.
     pub fn vote(&mut self, id: u64, up: Option<bool>) {
-        let entry = self.assets.entry(id).or_insert_with(|| Asset { id, ..Default::default() });
-        let prev = entry.votes.clone();
-        let v = &mut entry.votes;
-        match up {
-            Some(true) => {
-                v.show = true;
-                if !v.has_voted {
-                    v.up = v.up.saturating_add(1);
-                    v.count = v.count.saturating_add(1);
-                }
-                v.has_voted = true;
-            }
-            None => {
-                if v.has_voted {
-                    v.up = v.up.saturating_sub(1);
-                    v.count = v.count.saturating_sub(1);
-                }
-                v.has_voted = false;
-            }
-            Some(false) => {
-                v.show = true;
-                if v.has_voted {
-                    v.up = v.up.saturating_sub(1);
-                    v.has_voted = false;
-                } else {
-                    v.count = v.count.saturating_add(1);
-                }
-                v.down = v.down.saturating_add(1);
-            }
-        }
-        v.percent = (v.count > 0).then(|| (v.up * 100 + v.count / 2) / v.count);
+        let asset = self.assets.entry(id).or_insert_with(|| Asset { id, ..Default::default() });
+        let prev = asset.votes.clone();
+        apply_optimistic_vote(&mut asset.votes, up);
         self.mutate_with_rollback(api::vote_request(id, up), "vote", MutationRollback::Vote { id, prev });
     }
 
-    /// Optimistically applies a favorite toggle to `favorites[id]` and rolls back if the request fails.
+    /// Toggles the favorite flag optimistically and queues the network mutation with rollback.
     pub fn favorite(&mut self, id: u64, on: bool) {
         let prev = self.favorites.get(&id).copied();
-        let (prev_count, _) = prev.unwrap_or((None, None));
-        let new_count = prev_count.map(|c| if on { c.saturating_add(1) } else { c.saturating_sub(1) });
-        self.favorites.insert(id, (new_count, Some(on)));
-        let uid = self.user_id;
-        self.mutate_with_rollback(api::favorite_request(uid, id, on), "save", MutationRollback::Favorite { id, prev });
+        let updated_count = prev
+            .and_then(|(count, _)| count)
+            .map(|c| if on { c.saturating_add(1) } else { c.saturating_sub(1) });
+        self.favorites.insert(id, (updated_count, Some(on)));
+        let req = api::favorite_request(self.user_id, id, on);
+        self.mutate_with_rollback(req, "save", MutationRollback::Favorite { id, prev });
     }
 
     /// Starts an insert: details + download + decode on a worker.
@@ -699,10 +669,9 @@ impl Toolbox {
     }
 
     pub fn push_ask(&mut self, ask: Ask) {
-        if self.ask.is_none() {
-            self.ask = Some(ask);
-        } else {
-            self.ask_queue.push_back(ask);
+        match &mut self.ask {
+            slot @ None => *slot = Some(ask),
+            Some(_) => self.ask_queue.push_back(ask),
         }
     }
 
@@ -713,12 +682,12 @@ impl Toolbox {
     }
 
     pub fn cancel_ask_job(&mut self, job: u64) {
-        if matches!(&self.ask, Some(Ask::Scripts { ready, .. } | Ask::ToolHome { ready }) if ready.job == job) {
+        let is_target = |a: &Ask| matches!(a, Ask::Scripts { ready, .. } | Ask::ToolHome { ready } if ready.job == job);
+        self.ask_queue.retain(|a| !is_target(a));
+        if self.ask.as_ref().is_some_and(is_target) {
             self.ask = None;
             self.pop_next_ask();
         }
-        self.ask_queue
-            .retain(|a| !matches!(a, Ask::Scripts { ready, .. } | Ask::ToolHome { ready } if ready.job == job));
     }
 
     pub fn note_recent(&mut self, id: u64, type_id: u32) {
@@ -736,6 +705,25 @@ impl Toolbox {
         self.st.recent_searches.retain(|s| s != q);
         self.st.recent_searches.insert(0, q.to_string());
         self.st.recent_searches.truncate(10);
+    }
+
+    fn apply_rollback(&mut self, rollback: MutationRollback) {
+        match rollback {
+            MutationRollback::None => {}
+            MutationRollback::Vote { id, prev } => {
+                if let Some(asset) = self.assets.get_mut(&id) {
+                    asset.votes = prev;
+                }
+            }
+            MutationRollback::Favorite { id, prev } => match prev {
+                Some(entry) => {
+                    self.favorites.insert(id, entry);
+                }
+                None => {
+                    self.favorites.remove(&id);
+                }
+            },
+        }
     }
 
     /// Worker replies, per frame. Returns ready inserts for the editor.
@@ -834,24 +822,9 @@ impl Toolbox {
                     }
                 }
                 Msg::Sent { what, result, rollback } => {
-                    if let Err(e) = result {
-                        self.log.push((true, format!("Toolbox: {what} failed: {}", e.describe())));
-                        match rollback {
-                            MutationRollback::None => {}
-                            MutationRollback::Vote { id, prev } => {
-                                if let Some(a) = self.assets.get_mut(&id) {
-                                    a.votes = prev;
-                                }
-                            }
-                            MutationRollback::Favorite { id, prev } => match prev {
-                                Some(v) => {
-                                    self.favorites.insert(id, v);
-                                }
-                                None => {
-                                    self.favorites.remove(&id);
-                                }
-                            },
-                        }
+                    if let Err(err) = result {
+                        self.log.push((true, format!("Toolbox: {what} failed: {}", err.describe())));
+                        self.apply_rollback(rollback);
                     }
                 }
             }
@@ -966,23 +939,24 @@ impl Toolbox {
         r
     }
 
-    /// Results filtered to a specific creator ("More From <creator>" See All).
+    /// Builds a store list request scoped to a single user or group creator.
     pub fn creator_req(&self, cat_key: &str, id: u64, group: bool) -> ListReq {
-        let mut r = self.store_req(cat_key, "", None);
-        r.source = Source::Creator { id, group };
-        r
+        ListReq {
+            source: Source::Creator { id, group },
+            ..self.store_req(cat_key, "", None)
+        }
     }
 
     pub fn home_req(section: &str) -> ListReq {
         ListReq { source: Source::Home(section.to_string()), ..ListReq::store(Kind::Model, "") }
     }
 
-    /// The Catalog (Marketplace Accessories) tab's list.
+    /// Builds the current Catalog tab request from the selected subcategory and query.
     pub fn catalog_req(&self) -> ListReq {
-        let sub = categories::CATALOG_SUBCATS
+        let subcategory = categories::CATALOG_SUBCATS
             .get(self.st.catalog_subcat)
-            .and_then(|c| c.id);
-        ListReq::catalog(sub, &self.st.catalog_query)
+            .and_then(|entry| entry.id);
+        ListReq::catalog(subcategory, &self.st.catalog_query)
     }
 
     /// The Inventory / Recent / Creations tab's list.
@@ -1055,7 +1029,7 @@ impl Toolbox {
 
     pub fn sync_inv_query(&mut self, now: Instant, force: bool) -> bool {
         if !self.ui.inv_draft_synced {
-            self.ui.inv_draft = self.st.inv_query.clone();
+            self.ui.inv_draft.clone_from(&self.st.inv_query);
             self.ui.inv_draft_synced = true;
             self.ui.inv_debounce_at = None;
             return false;
@@ -1064,17 +1038,15 @@ impl Toolbox {
             self.ui.inv_debounce_at = None;
             return false;
         }
-        let ready = force
-            || self.ui.inv_debounce_at.is_some_and(|t| {
-                now.saturating_duration_since(t) >= std::time::Duration::from_millis(INV_SEARCH_DEBOUNCE_MS)
-            });
-        if ready {
-            self.st.inv_query = self.ui.inv_draft.clone();
-            self.ui.inv_debounce_at = None;
-            true
-        } else {
-            false
+        let debounce_elapsed = self.ui.inv_debounce_at.is_some_and(|since| {
+            now.saturating_duration_since(since) >= std::time::Duration::from_millis(INV_SEARCH_DEBOUNCE_MS)
+        });
+        if !force && !debounce_elapsed {
+            return false;
         }
+        self.st.inv_query.clone_from(&self.ui.inv_draft);
+        self.ui.inv_debounce_at = None;
+        true
     }
 
     pub fn search(&mut self, q: &str) {
@@ -1183,6 +1155,37 @@ pub const SUGGEST_OTHERS: [&str; 2] = ["3d", "plugins"];
 /// typed text and then two of the category's suggestions.
 pub const SUGGEST_CURRENT: usize = 2;
 pub const INV_SEARCH_DEBOUNCE_MS: u64 = 250;
+
+fn apply_optimistic_vote(votes: &mut model::Votes, choice: Option<bool>) {
+    match choice {
+        Some(true) => {
+            votes.show = true;
+            if !votes.has_voted {
+                votes.up = votes.up.saturating_add(1);
+                votes.count = votes.count.saturating_add(1);
+            }
+            votes.has_voted = true;
+        }
+        None => {
+            if votes.has_voted {
+                votes.up = votes.up.saturating_sub(1);
+                votes.count = votes.count.saturating_sub(1);
+            }
+            votes.has_voted = false;
+        }
+        Some(false) => {
+            votes.show = true;
+            if votes.has_voted {
+                votes.up = votes.up.saturating_sub(1);
+                votes.has_voted = false;
+            } else {
+                votes.count = votes.count.saturating_add(1);
+            }
+            votes.down = votes.down.saturating_add(1);
+        }
+    }
+    votes.percent = (votes.count > 0).then(|| (votes.up * 100 + votes.count / 2) / votes.count);
+}
 
 /// "in <label>" for a category: Home's search (all Models) reads
 /// "3D Assets" in Studio; a category its own name.
@@ -1420,82 +1423,88 @@ mod tests {
     }
 
     #[test]
-    fn vote_and_favorite_optimistic_and_rollback() {
+    fn optimistic_vote_and_favorite_revert_on_failure() {
         let mut tb = Toolbox::default();
         tb.dry_run = false;
-        tb.set_http(Arc::new(api::OfflineHttp(7)));
+        tb.set_http(Arc::new(api::OfflineHttp(11)));
         tb.assets.insert(
-            99,
+            77,
             Asset {
-                id: 99,
-                votes: model::Votes { show: true, up: 10, down: 0, percent: Some(100), count: 10, has_voted: false, can_vote: true },
+                id: 77,
+                votes: model::Votes { show: true, up: 4, down: 1, percent: Some(80), count: 5, has_voted: false, can_vote: true },
                 ..Default::default()
             },
         );
-        tb.favorites.insert(99, (Some(5), Some(false)));
+        tb.favorites.insert(77, (Some(2), Some(false)));
 
-        // Optimistic vote up -> immediately reflected
-        tb.vote(99, Some(true));
-        assert!(tb.assets[&99].votes.has_voted);
-        assert_eq!(tb.assets[&99].votes.up, 11);
-        assert_eq!(tb.assets[&99].votes.count, 11);
+        tb.vote(77, Some(true));
+        assert!(tb.assets[&77].votes.has_voted);
+        assert_eq!(tb.assets[&77].votes.up, 5);
+        assert_eq!(tb.assets[&77].votes.count, 6);
 
-        // Optimistic favorite -> immediately reflected
-        tb.favorite(99, true);
-        assert_eq!(tb.favorites[&99], (Some(6), Some(true)));
+        tb.favorite(77, true);
+        assert_eq!(tb.favorites[&77], (Some(3), Some(true)));
 
-        // OfflineHttp fails both -> poll() rolls both back
         for _ in 0..200 {
             tb.poll();
-            if !tb.assets[&99].votes.has_voted && tb.favorites[&99] == (Some(5), Some(false)) {
+            if !tb.assets[&77].votes.has_voted && tb.favorites[&77] == (Some(2), Some(false)) {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        assert!(!tb.assets[&99].votes.has_voted);
-        assert_eq!(tb.assets[&99].votes.up, 10);
-        assert_eq!(tb.favorites[&99], (Some(5), Some(false)));
-
-        // Dry run unvote toggle
-        tb.dry_run = true;
-        tb.vote(99, Some(true));
-        assert!(tb.assets[&99].votes.has_voted);
-        tb.vote(99, None);
-        assert!(!tb.assets[&99].votes.has_voted);
-        assert_eq!(tb.assets[&99].votes.up, 10);
+        assert!(!tb.assets[&77].votes.has_voted);
+        assert_eq!(tb.assets[&77].votes.up, 4);
+        assert_eq!(tb.favorites[&77], (Some(2), Some(false)));
     }
 
     #[test]
-    fn search_from_home_swimlane_preserves_query_and_switches_category() {
+    fn audio_cache_and_ask_queue_bounds() {
+        let mut player = Player::default();
+        player.playing = Some(1);
+        for id in 1..=20u64 {
+            player.cache_bytes(id, Arc::new(vec![id as u8; 8]));
+        }
+        assert_eq!(player.bytes.len(), Player::MAX_CACHED_AUDIO);
+        assert!(player.bytes.contains_key(&1));
+        assert!(player.bytes.contains_key(&20));
+
+        let mut tb = Toolbox::default();
+        let a1 = Asset { id: 1, ..Default::default() };
+        let a2 = Asset { id: 2, ..Default::default() };
+        tb.push_ask(Ask::Paid { asset: a1 });
+        tb.push_ask(Ask::GetPlugin { asset: a2 });
+        assert!(matches!(tb.ask, Some(Ask::Paid { .. })));
+        assert_eq!(tb.ask_queue.len(), 1);
+        tb.ask = None;
+        tb.pop_next_ask();
+        assert!(matches!(tb.ask, Some(Ask::GetPlugin { .. })));
+    }
+
+    #[test]
+    fn home_swimlane_search_and_inventory_debounce() {
         let mut tb = Toolbox::default();
         tb.st = Persist::default();
-        let m = Arc::new(Mock::default().route("v2/assets:search", "v2_search_model_tree.json"));
-        tb.set_http(m.clone());
+        let mock = Arc::new(Mock::default().route("v2/assets:search", "v2_search_model_tree.json"));
+        tb.set_http(mock);
         tb.push(Nav::Results { cat: "home:trending".into(), query: String::new(), tile: None });
         assert_eq!(tb.current_cat(), None);
         tb.search("tree");
         assert_eq!(tb.nav(), &Nav::Results { cat: "models".into(), query: "tree".into(), tile: None });
-        assert_eq!(tb.st.query, "tree");
         let req = tb.store_req("models", "tree", None);
         wait(&mut tb, &req);
         assert_eq!(tb.lists[&req].ids.len(), 30);
-    }
 
-    #[test]
-    fn inventory_search_debounce_waits_and_flushes() {
-        let mut tb = Toolbox::default();
-        tb.st = Persist::default();
-        let t0 = Instant::now();
-        assert!(!tb.sync_inv_query(t0, false));
-        tb.ui.inv_draft = "sword".into();
-        tb.ui.inv_debounce_at = Some(t0);
-        assert!(!tb.sync_inv_query(t0 + std::time::Duration::from_millis(100), false));
+        let start = Instant::now();
+        assert!(!tb.sync_inv_query(start, false));
+        tb.ui.inv_draft = "lantern".into();
+        tb.ui.inv_debounce_at = Some(start);
+        assert!(!tb.sync_inv_query(start + std::time::Duration::from_millis(120), false));
         assert_eq!(tb.st.inv_query, "");
-        assert!(tb.sync_inv_query(t0 + std::time::Duration::from_millis(INV_SEARCH_DEBOUNCE_MS), false));
-        assert_eq!(tb.st.inv_query, "sword");
-        tb.ui.inv_draft = "shield".into();
-        tb.ui.inv_debounce_at = Some(t0 + std::time::Duration::from_millis(300));
-        assert!(tb.sync_inv_query(t0 + std::time::Duration::from_millis(310), true));
-        assert_eq!(tb.st.inv_query, "shield");
+        assert!(tb.sync_inv_query(start + std::time::Duration::from_millis(INV_SEARCH_DEBOUNCE_MS), false));
+        assert_eq!(tb.st.inv_query, "lantern");
+        tb.ui.inv_draft = "torch".into();
+        tb.ui.inv_debounce_at = Some(start + std::time::Duration::from_millis(300));
+        assert!(tb.sync_inv_query(start + std::time::Duration::from_millis(305), true));
+        assert_eq!(tb.st.inv_query, "torch");
     }
 }

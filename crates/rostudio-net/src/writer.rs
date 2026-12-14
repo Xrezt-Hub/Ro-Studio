@@ -1661,7 +1661,7 @@ mod tests {
             ..Default::default()
         };
         let frame_cf = property(&schema, 5, "Part", "CFrame", &PropValue::CFrame { pos, rot }).unwrap();
-        let ops = crate::replicator::parse_item(&frame_cf, &schema).unwrap();
+        let ops = decode_frame_with_schema(&frame_cf, &schema);
         assert_eq!(ops.len(), 1);
 
         let frame_opt = property(
@@ -1672,8 +1672,14 @@ mod tests {
             &PropValue::Typed { ty: 0x32, bytes: raw_cframe },
         )
         .unwrap();
-        let ops_opt = crate::replicator::parse_item(&frame_opt, &schema).unwrap();
+        let ops_opt = decode_frame_with_schema(&frame_opt, &schema);
         assert_eq!(ops_opt.len(), 1);
+    }
+
+    fn decode_frame_with_schema(frame: &[u8], schema: &Schema) -> Vec<crate::replicator::RepOp> {
+        let mut dec = crate::replicator::Decoder::new();
+        dec.schema = Some(schema.clone());
+        dec.decode_frame(frame[0], &frame[1..])
     }
 
     #[test]
@@ -1693,7 +1699,7 @@ mod tests {
         };
         let frame = terrain(7, true, &[chunk]).unwrap();
         assert_eq!(frame[0], crate::replicator::packet_id::TERRAIN);
-        let ops = crate::replicator::parse_item(&frame, &Schema::default()).unwrap();
+        let ops = decode_frame_with_schema(&frame, &Schema::default());
         assert_eq!(ops.len(), 1);
     }
 }

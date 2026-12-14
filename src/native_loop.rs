@@ -47,11 +47,9 @@ pub fn run(
         hook(&mut builder);
     }
     let event_loop = builder.build()?;
-    // Mailbox doesn't hold frames back to the refresh: pace them ourselves,
-    // except on Wayland where egui-wgpu calls window.pre_present_notify() every
-    // frame and winit already holds RedrawRequested until the compositor's
-    // wl_surface.frame callback (the exact display refresh). A second timer on
-    // top of wl_surface.frame drifts past vblank and drops frames to half rate.
+    // Enable manual refresh pacing on non-Wayland platforms; `pace_period`
+    // queries `root_surface_uses_mailbox()` dynamically at runtime so Wayland's
+    // compositor frame callbacks are never double-paced.
     let pace_refresh = !is_wayland(&event_loop);
     let app_handle = RefCell::new(None);
     let initialized = Cell::new(false);
@@ -131,18 +129,9 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
         self.wheel_received = None;
         self.last_wheel = None;
         self.redraw_wanted = None;
+        // Persist pending user settings before the OS can freeze or reclaim the process.
         rostudio_core::rostudio_settings::flush();
-        #[cfg(target_os = "android")]
-        {
-            if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
-                if let Ok(mut app) = app.try_borrow_mut() {
-                    app.ed.game.trim_memory(None, false);
-                }
-            }
-            rostudio_core::mesh_bvh::clear_cache();
-            rostudio_physics::collision::clear_cache();
-            rostudio_core::heap::trim();
-        }
+        self.release_android_caches_on_suspend();
         self.eframe.suspended(event_loop);
     }
 
@@ -214,14 +203,11 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, mut event: UserEvent) {
         let _s = rostudio_core::bench::scope("loop_user_event");
-        // On mobile platforms, drop repaint requests while suspended so eframe
-        // does not try to draw onto a torn-down GPU surface; receiving the user
-        // event still wakes the loop into `about_to_wait` to service MCP work.
+        // Skip repaint delivery while a mobile surface is suspended so rendering
+        // is never attempted against a destroyed swapchain; waking the loop still
+        // allows `about_to_wait` to service background tasks.
         #[allow(irrefutable_let_patterns)]
-        if cfg!(any(target_os = "ios", target_os = "android"))
-            && self.suspended
-            && matches!(event, UserEvent::RequestRepaint { .. })
-        {
+        if self.is_suspended_mobile() && matches!(event, UserEvent::RequestRepaint { .. }) {
             return;
         }
         // Schedule requested frames without sleeping in the UI thread. Winit
@@ -255,7 +241,7 @@ impl ApplicationHandler<UserEvent> for NativeLoop<'_> {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if cfg!(any(target_os = "ios", target_os = "android")) && self.suspended {
+        if self.is_suspended_mobile() {
             self.tick_suspended_mobile(event_loop);
             return;
         }
@@ -320,24 +306,42 @@ impl NativeLoop<'_> {
         self.app_handle.borrow().as_ref().and_then(Weak::upgrade).and_then(|app| app.borrow().last_ui_frame)
     }
 
-    /// Drives background MCP/plugin ticking while a mobile app is suspended,
-    /// clamping the next wakeup deadline to avoid spinning the CPU when idle.
+    #[inline]
+    fn is_suspended_mobile(&self) -> bool {
+        cfg!(any(target_os = "ios", target_os = "android")) && self.suspended
+    }
+
+    /// Drops transient caches and trims heap memory when Android backgrounds the activity.
+    fn release_android_caches_on_suspend(&self) {
+        #[cfg(target_os = "android")]
+        {
+            if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
+                if let Ok(mut app) = app.try_borrow_mut() {
+                    app.ed.game.trim_memory(None, false);
+                }
+            }
+            rostudio_core::mesh_bvh::clear_cache();
+            rostudio_physics::collision::clear_cache();
+            rostudio_core::heap::trim();
+        }
+    }
+
+    /// Services background MCP/plugin timers while suspended on mobile with bounded wake intervals.
     fn tick_suspended_mobile(&self, event_loop: &ActiveEventLoop) {
-        const URGENT_FLOOR: Duration = Duration::from_millis(25);
-        const IDLE_FLOOR: Duration = Duration::from_millis(100);
+        const ACTIVE_POLL_MIN: Duration = Duration::from_millis(25);
+        const IDLE_POLL_MIN: Duration = Duration::from_millis(100);
 
         #[cfg(target_os = "android")]
-        if let Some(app) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
-            if let Ok(mut app) = app.try_borrow_mut() {
+        if let Some(app_rc) = self.app_handle.borrow().as_ref().and_then(Weak::upgrade) {
+            if let Ok(mut app) = app_rc.try_borrow_mut() {
                 let now = Instant::now();
-                if let Some(next_due) = app.tick_between_frames(now, true) {
-                    let floor = if app.ed.mcp.has_urgent_work() {
-                        URGENT_FLOOR
+                if let Some(deadline) = app.tick_between_frames(now, true) {
+                    let min_delay = if app.ed.mcp.has_urgent_work() {
+                        ACTIVE_POLL_MIN
                     } else {
-                        IDLE_FLOOR
+                        IDLE_POLL_MIN
                     };
-                    let wake_at = next_due.max(now + floor);
-                    event_loop.set_control_flow(ControlFlow::WaitUntil(wake_at));
+                    event_loop.set_control_flow(ControlFlow::WaitUntil(deadline.max(now + min_delay)));
                     return;
                 }
             }

@@ -4040,7 +4040,7 @@ mod csg_union_regression_tests {
         let u_dict = dom.insert(
             root,
             InstanceBuilder::new("UnionOperation")
-                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKdeadbeef ".to_vec()))),
+                .with_property("MeshData2", Variant::SharedString(SharedString::new(b"CSGKdeadbeef\0".to_vec()))),
         );
 
         // 3. Corrupt MeshData2 + corrupt MeshData -> falls back to AssetId with #partcolor

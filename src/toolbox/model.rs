@@ -15,7 +15,7 @@ pub enum Price {
     Free,
     /// US cents.
     Cents(u64),
-    /// Avatar Marketplace Robux price (still insertable into Studio places for free).
+    /// Robux listing price from the Avatar Catalog (free to insert into Studio).
     Robux(u64),
     /// Not on sale (own creations, inventory items).
     OffSale,
@@ -118,9 +118,7 @@ impl Asset {
             self.price = o.price;
         }
         self.has_scripts |= o.has_scripts;
-        if self.script_count == 0 {
-            self.script_count = o.script_count;
-        }
+        self.script_count = if self.script_count > 0 { self.script_count } else { o.script_count };
         if self.created.is_empty() {
             self.created = o.created.clone();
             self.updated = o.updated.clone();
@@ -128,8 +126,8 @@ impl Asset {
         if self.category_path.is_empty() {
             self.category_path = o.category_path.clone();
         }
-        if self.sub_types.is_empty() {
-            self.sub_types = o.sub_types.clone();
+        if self.sub_types.is_empty() && !o.sub_types.is_empty() {
+            self.sub_types.clone_from(&o.sub_types);
         }
         if self.triangles.is_none() {
             self.triangles = o.triangles;
@@ -312,55 +310,64 @@ pub fn parse_id_list(v: &Value) -> Page {
     page
 }
 
-/// `catalog.roblox.com/v1/search/items/details`: Avatar Marketplace accessories.
-pub fn parse_catalog_search(v: &Value) -> Page {
-    let mut page = Page::default();
-    for e in arr(v, "data") {
-        // Only insertable Asset items (skip Bundles if any appear).
-        if let Some(it) = e.get("itemType").and_then(|x| x.as_str()) {
-            if !it.eq_ignore_ascii_case("Asset") {
-                continue;
-            }
-        }
-        let Some(id) = num(e.get("id")).filter(|i| *i > 0) else { continue };
-        let creator_kind = if s(e, "creatorType").eq_ignore_ascii_case("Group") { 2 } else { 1 };
-        let price_status = s(e, "priceStatus");
-        let price = if price_status.eq_ignore_ascii_case("Free") {
-            Price::Free
-        } else if price_status.eq_ignore_ascii_case("Off Sale") {
-            Price::OffSale
-        } else {
-            match num(e.get("price")).or_else(|| num(e.get("lowestPrice"))) {
-                Some(0) => Price::Free,
-                Some(r) => Price::Robux(r),
-                None => Price::Unknown,
-            }
-        };
-        let asset = Asset {
-            id,
-            name: s(e, "name"),
-            description: s(e, "description"),
-            type_id: num(e.get("assetType")).unwrap_or(8) as u32,
-            creator: Creator {
-                id: num(e.get("creatorTargetId")).unwrap_or(0),
-                name: s(e, "creatorName"),
-                kind: creator_kind,
-                verified: b(e.get("creatorHasVerifiedBadge")),
-            },
-            price,
-            detailed: true,
-            ..Default::default()
-        };
-        page.ids.push(id);
-        page.assets.push(asset);
+fn decode_catalog_price(row: &Value) -> Price {
+    let status = s(row, "priceStatus");
+    if status.eq_ignore_ascii_case("Free") {
+        return Price::Free;
     }
-    page.next = v
+    if status.eq_ignore_ascii_case("Off Sale") {
+        return Price::OffSale;
+    }
+    match num(row.get("price")).or_else(|| num(row.get("lowestPrice"))) {
+        Some(0) => Price::Free,
+        Some(robux) => Price::Robux(robux),
+        None => Price::Unknown,
+    }
+}
+
+fn decode_catalog_row(row: &Value) -> Option<Asset> {
+    let is_non_asset = row
+        .get("itemType")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| !kind.eq_ignore_ascii_case("Asset"));
+    if is_non_asset {
+        return None;
+    }
+    let id = num(row.get("id")).filter(|&n| n > 0)?;
+    let creator = Creator {
+        id: num(row.get("creatorTargetId")).unwrap_or(0),
+        name: s(row, "creatorName"),
+        kind: if s(row, "creatorType").eq_ignore_ascii_case("Group") { 2 } else { 1 },
+        verified: b(row.get("creatorHasVerifiedBadge")),
+    };
+    Some(Asset {
+        id,
+        name: s(row, "name"),
+        description: s(row, "description"),
+        type_id: num(row.get("assetType")).unwrap_or(8) as u32,
+        creator,
+        price: decode_catalog_price(row),
+        detailed: true,
+        ..Default::default()
+    })
+}
+
+/// Parses a `catalog.roblox.com/v1/search/items/details` accessory page.
+pub fn parse_catalog_search(v: &Value) -> Page {
+    let assets: Vec<Asset> = arr(v, "data").iter().filter_map(decode_catalog_row).collect();
+    let ids = assets.iter().map(|item| item.id).collect();
+    let next = v
         .get("nextPageCursor")
-        .and_then(|x| x.as_str())
-        .filter(|x| !x.is_empty())
-        .map(str::to_string);
-    page.total = num(v.get("totalResults"));
-    page
+        .and_then(Value::as_str)
+        .filter(|cursor| !cursor.is_empty())
+        .map(ToOwned::to_owned);
+    Page {
+        ids,
+        assets,
+        next,
+        total: num(v.get("totalResults")),
+        ..Default::default()
+    }
 }
 
 /// `toolbox-service/v1/items/details`.
@@ -703,5 +710,32 @@ mod tests {
         let priced = parse_v2_search(&fixture("v2_search_model_priced.json"));
         assert_eq!(priced.assets[0].price, Price::Cents(299));
         assert!(priced.assets.iter().all(|a| matches!(a.price, Price::Cents(_))));
+    }
+
+    #[test]
+    fn catalog_search_and_merge_fields() {
+        let payload: Value = serde_json::from_str(r#"{
+            "nextPageCursor": "cursor_2",
+            "totalResults": 12,
+            "data": [
+                {"id": 101, "itemType": "Asset", "assetType": 42, "name": "Wizard Hat", "creatorTargetId": 9, "creatorName": "Guild", "creatorType": "Group", "creatorHasVerifiedBadge": true, "price": 75},
+                {"id": 102, "itemType": "Bundle", "name": "Ignored Bundle"},
+                {"id": 103, "itemType": "Asset", "name": "Offsale Scarf", "priceStatus": "Off Sale"}
+            ]
+        }"#).unwrap();
+        let page = parse_catalog_search(&payload);
+        assert_eq!(page.ids, vec![101, 103]);
+        assert_eq!(page.next.as_deref(), Some("cursor_2"));
+        assert_eq!(page.total, Some(12));
+        assert_eq!(page.assets[0].price, Price::Robux(75));
+        assert_eq!(page.assets[0].price.label(true), "R$ 75");
+        assert_eq!(page.assets[0].creator.kind, 2);
+        assert_eq!(page.assets[1].price, Price::OffSale);
+
+        let mut base = Asset { id: 101, ..Default::default() };
+        let extra = Asset { id: 101, script_count: 3, sub_types: vec!["Package".into()], ..Default::default() };
+        base.merge(&extra);
+        assert_eq!(base.script_count, 3);
+        assert_eq!(base.sub_types, vec!["Package".to_string()]);
     }
 }

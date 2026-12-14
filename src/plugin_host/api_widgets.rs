@@ -346,10 +346,11 @@ pub fn drag_fire(rt: &rostudio_engine::runtime::Runtime, r: Ref, name: &str) {
     }
 }
 
-/// PluginDragEntered / Moved / Left / Dropped on widget `r` for Explorer
-/// instances dragged onto it. Studio 0.747 gives the same plain table for
-/// one or several instances; the instances themselves are the Selection
-/// (checks/plugins/ref/captures/xdrag.txt).
+/// Fires `PluginDragEntered`, `PluginDragMoved`, `PluginDragLeft`, or
+/// `PluginDragDropped` on widget `r` when Explorer instances are dragged onto
+/// it. Roblox Studio delivers the same plain table payload whether one or
+/// multiple instances are dragged; the dragged instances themselves are
+/// exposed through `Selection`.
 pub fn explorer_drag_fire(rt: &rostudio_engine::runtime::Runtime, r: Ref, name: &str) {
     let lua = &rt.lua;
     let ev = (|| -> mlua::Result<mlua::Table> {

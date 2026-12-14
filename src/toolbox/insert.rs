@@ -126,44 +126,64 @@ pub fn download(h: &dyn Http, id: u64, cancel: &dyn Fn() -> bool) -> Result<Vec<
     api::get_bytes(h, loc, false, cancel)
 }
 
-fn wrap_raw_decal(id: u64, name: &str) -> Prepared {
-    let uri = format!("rbxassetid://{id}");
-    let name = if name.is_empty() { format!("Asset {id}") } else { name.to_string() };
+fn fallback_asset_name(id: u64, raw_name: &str) -> String {
+    if raw_name.is_empty() { format!("Asset {id}") } else { raw_name.to_owned() }
+}
+
+fn single_instance_dom(builder: InstanceBuilder) -> Prepared {
     let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
     let root = dom.root_ref();
-    dom.insert(
-        root,
-        InstanceBuilder::new("Decal")
-            .with_name(name)
-            .with_property("Texture", Variant::ContentId(uri.clone().into()))
-            .with_property("TextureContent", Variant::Content(Content::from_uri(uri))),
-    );
+    dom.insert(root, builder);
     Prepared::Model { dom, scripts: 0 }
+}
+
+fn wrap_raw_decal(id: u64, name: &str) -> Prepared {
+    let content_uri = format!("rbxassetid://{id}");
+    let builder = InstanceBuilder::new("Decal")
+        .with_name(fallback_asset_name(id, name))
+        .with_property("Texture", Variant::ContentId(content_uri.clone().into()))
+        .with_property("TextureContent", Variant::Content(Content::from_uri(content_uri)));
+    single_instance_dom(builder)
 }
 
 fn wrap_raw_mesh(id: u64, name: &str) -> Prepared {
-    let uri = format!("rbxassetid://{id}");
-    let name = if name.is_empty() { format!("Asset {id}") } else { name.to_string() };
-    let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
-    let root = dom.root_ref();
-    dom.insert(
-        root,
-        InstanceBuilder::new("MeshPart")
-            .with_name(name)
-            .with_property("CFrame", Variant::CFrame(CFrame::identity()))
-            .with_property("Size", Variant::Vector3(Vector3::new(4.0, 4.0, 4.0)))
-            .with_property("MeshId", Variant::ContentId(uri.clone().into()))
-            .with_property("MeshContent", Variant::Content(Content::from_uri(uri))),
-    );
-    Prepared::Model { dom, scripts: 0 }
+    let content_uri = format!("rbxassetid://{id}");
+    let builder = InstanceBuilder::new("MeshPart")
+        .with_name(fallback_asset_name(id, name))
+        .with_property("CFrame", Variant::CFrame(CFrame::identity()))
+        .with_property("Size", Variant::Vector3(Vector3::new(4.0, 4.0, 4.0)))
+        .with_property("MeshId", Variant::ContentId(content_uri.clone().into()))
+        .with_property("MeshContent", Variant::Content(Content::from_uri(content_uri)));
+    single_instance_dom(builder)
 }
 
 fn is_raw_audio(bytes: &[u8]) -> bool {
-    bytes.starts_with(b"OggS")
-        || bytes.starts_with(b"ID3")
-        || bytes.starts_with(b"RIFF")
-        || bytes.starts_with(b"fLaC")
-        || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0)
+    const AUDIO_MAGIC: [&[u8]; 4] = [b"OggS", b"ID3", b"RIFF", b"fLaC"];
+    let matches_container = AUDIO_MAGIC.iter().any(|hdr| bytes.starts_with(hdr));
+    let matches_mpeg_sync = matches!(bytes, [0xFF, b1, ..] if (b1 & 0xE0) == 0xE0);
+    matches_container || matches_mpeg_sync
+}
+
+fn decode_or_wrap_payload(bytes: &[u8], asset: &Asset, kind: &mut Kind) -> Result<Prepared, Failure> {
+    if image::guess_format(bytes).is_ok() {
+        *kind = Kind::Decal;
+        return Ok(wrap_raw_decal(asset.id, &asset.name));
+    }
+    if bytes.starts_with(b"version ") {
+        *kind = Kind::MeshPart;
+        return Ok(wrap_raw_mesh(asset.id, &asset.name));
+    }
+    if is_raw_audio(bytes) {
+        *kind = Kind::Audio;
+        return Ok(Prepared::Sound);
+    }
+    let dom = rostudio_core::doc::Document::decode(bytes)
+        .map_err(|e| Failure::Other(format!("The asset file can't be read: {e}")))?;
+    let scripts = dom
+        .descendants()
+        .filter(|inst| matches!(inst.class.as_str(), "Script" | "LocalScript" | "ModuleScript"))
+        .count();
+    Ok(Prepared::Model { dom, scripts })
 }
 
 /// Worker side: details (if missing), the file, the decoded model.
@@ -210,35 +230,19 @@ pub fn prepare(h: &dyn Http, job: u64, mut asset: Asset, target: Target, cancel:
             if asset.price.is_free() && h.signed_in() {
                 let _ = api::acquire_free(h, &asset);
             }
-            let bytes = match download(h, asset.id, cancel) {
-                Ok(b) => b,
+            let payload = match download(h, asset.id, cancel) {
+                Ok(raw) => raw,
                 Err(Failure::Forbidden(_)) if asset.price.is_free() => {
                     let _ = api::acquire_free(h, &asset);
                     download(h, asset.id, cancel)?
                 }
-                Err(e) => return Err(e),
+                Err(err) => return Err(err),
             };
             if cancel() {
                 return Err(Failure::Cancelled);
             }
             stage(2);
-            if image::guess_format(&bytes).is_ok() {
-                kind = Kind::Decal;
-                wrap_raw_decal(asset.id, &asset.name)
-            } else if bytes.starts_with(b"version ") {
-                kind = Kind::MeshPart;
-                wrap_raw_mesh(asset.id, &asset.name)
-            } else if is_raw_audio(&bytes) {
-                kind = Kind::Audio;
-                Prepared::Sound
-            } else {
-                let dom = rostudio_core::doc::Document::decode(&bytes).map_err(|e| Failure::Other(format!("The asset file can't be read: {e}")))?;
-                let scripts = dom
-                    .descendants()
-                    .filter(|i| matches!(i.class.as_str(), "Script" | "LocalScript" | "ModuleScript"))
-                    .count();
-                Prepared::Model { dom, scripts }
-            }
+            decode_or_wrap_payload(&payload, &asset, &mut kind)?
         }
     };
     Ok(Ready { job, asset, kind, target, prepared })
@@ -249,29 +253,35 @@ pub fn waypoint(id: u64, kind: Kind) -> String {
     if kind == Kind::Plugin { format!("After attempt to install plugin {id}") } else { format!("After insert asset {id}") }
 }
 
-/// Returns true if any top-level root instance is an Accessory / Hat / Accoutrement.
+/// Reports whether at least one root referent is an avatar accessory (`Accessory`, `Hat`, or `Accoutrement`).
 pub fn is_accessory_dom(dom: &WeakDom, roots: &[Ref]) -> bool {
-    roots.iter().any(|&r| {
-        dom.get_by_ref(r).is_some_and(|i| {
-            matches!(i.class.as_str(), "Accessory" | "Hat" | "Accoutrement")
-                || rostudio_core::doc::is_a(i.class.as_str(), "Accoutrement")
-        })
+    roots.iter().filter_map(|&r| dom.get_by_ref(r)).any(|inst| {
+        let cls = inst.class.as_str();
+        matches!(cls, "Accessory" | "Hat" | "Accoutrement")
+            || rostudio_core::doc::is_a(cls, "Accoutrement")
     })
 }
 
-/// Walks up from `selected` to find an enclosing `Model` that contains a `Humanoid` child.
+/// Ascends the parent chain from `selected` to locate the nearest enclosing `Model`
+/// that has a direct `Humanoid` child.
 pub fn selected_humanoid_model(dom: &WeakDom, selected: Option<Ref>) -> Option<Ref> {
-    let mut cur = selected?;
-    while cur.is_some() {
-        let inst = dom.get_by_ref(cur)?;
-        if inst.class.as_str() == "Model"
-            && inst.children().iter().any(|&c| {
-                dom.get_by_ref(c).is_some_and(|ci| ci.class.as_str() == "Humanoid")
-            })
-        {
-            return Some(cur);
+    let mut node = selected?;
+    while let Some(inst) = dom.get_by_ref(node) {
+        if inst.class.as_str() == "Model" {
+            let has_humanoid = inst
+                .children()
+                .iter()
+                .filter_map(|&child| dom.get_by_ref(child))
+                .any(|child| child.class.as_str() == "Humanoid");
+            if has_humanoid {
+                return Some(node);
+            }
         }
-        cur = inst.parent();
+        let parent = inst.parent();
+        if parent.is_none() {
+            break;
+        }
+        node = parent;
     }
     None
 }
@@ -471,85 +481,94 @@ pub enum Home {
     AskToolHome,
 }
 
-pub fn home_of(class: &str, sub_types: &[String]) -> Home {
-    if rostudio_core::doc::is_a(class, "Sky")
+fn is_lighting_service_item(class: &str) -> bool {
+    matches!(
+        class,
+        "Sky"
+            | "Atmosphere"
+            | "BloomEffect"
+            | "BlurEffect"
+            | "ColorCorrectionEffect"
+            | "DepthOfFieldEffect"
+            | "SunRaysEffect"
+            | "ColorGradingEffect"
+    ) || rostudio_core::doc::is_a(class, "Sky")
         || rostudio_core::doc::is_a(class, "Atmosphere")
         || rostudio_core::doc::is_a(class, "PostEffect")
-        || matches!(
-            class,
-            "Sky"
-                | "Atmosphere"
-                | "BloomEffect"
-                | "BlurEffect"
-                | "ColorCorrectionEffect"
-                | "DepthOfFieldEffect"
-                | "SunRaysEffect"
-                | "ColorGradingEffect"
-        )
-    {
+}
+
+pub fn home_of(class: &str, sub_types: &[String]) -> Home {
+    if is_lighting_service_item(class) {
         Home::Lighting
-    } else if rostudio_core::doc::is_a(class, "Clouds") || class == "Clouds" {
+    } else if class == "Clouds" || rostudio_core::doc::is_a(class, "Clouds") {
         Home::Terrain
-    } else if rostudio_core::doc::is_a(class, "MaterialVariant")
-        || class == "MaterialVariant"
-        || sub_types.iter().any(|s| s == "MaterialPack")
+    } else if class == "MaterialVariant"
+        || rostudio_core::doc::is_a(class, "MaterialVariant")
+        || sub_types.iter().any(|t| t == "MaterialPack")
     {
         Home::MaterialService
-    } else if class == "Tool" || class == "HopperBin" {
+    } else if matches!(class, "Tool" | "HopperBin") {
         Home::AskToolHome
     } else {
         Home::World
     }
 }
 
-/// Encodes `refs` of `dom` as binary model bytes, sanitizing properties first
-/// so `rbx_binary::to_writer` does not fail on reflection-mismatched types.
-pub fn encode(dom: &WeakDom, refs: &[Ref]) -> Result<Vec<u8>, String> {
-    fn copy_subtree(
-        src: &WeakDom,
-        src_ref: Ref,
-        dst: &mut WeakDom,
-        dst_parent: Ref,
-        ref_map: &mut std::collections::HashMap<Ref, Ref>,
-    ) -> Option<Ref> {
-        let inst = src.get_by_ref(src_ref)?;
+fn clone_subtree_into(
+    src: &WeakDom,
+    root: Ref,
+    dst: &mut WeakDom,
+    dst_parent: Ref,
+    remap: &mut std::collections::HashMap<Ref, Ref>,
+) -> Option<Ref> {
+    let mut queue = vec![(root, dst_parent)];
+    let mut top_new = None;
+    while let Some((src_ref, parent_ref)) = queue.pop() {
+        let Some(inst) = src.get_by_ref(src_ref) else { continue };
         let mut builder = InstanceBuilder::new(inst.class.as_str()).with_name(inst.name.as_str());
-        for (k, v) in &inst.properties {
-            builder = builder.with_property(k.as_str(), v.clone());
+        for (prop, val) in &inst.properties {
+            builder = builder.with_property(prop.as_str(), val.clone());
         }
-        let new_ref = dst.insert(dst_parent, builder);
-        ref_map.insert(src_ref, new_ref);
-        for &child in inst.children() {
-            copy_subtree(src, child, dst, new_ref, ref_map);
+        let cloned = dst.insert(parent_ref, builder);
+        if top_new.is_none() {
+            top_new = Some(cloned);
         }
-        Some(new_ref)
+        remap.insert(src_ref, cloned);
+        for &child in inst.children().iter().rev() {
+            queue.push((child, cloned));
+        }
     }
+    top_new
+}
 
-    let mut tmp = WeakDom::new(InstanceBuilder::new("DataModel"));
-    let tmp_root = tmp.root_ref();
-    let mut ref_map = std::collections::HashMap::new();
+/// Serializes `refs` from `dom` into binary RBXM bytes after cloning into an
+/// isolated DOM, remapping internal `Ref` properties, and sanitizing values.
+pub fn encode(dom: &WeakDom, refs: &[Ref]) -> Result<Vec<u8>, String> {
+    let mut scratch = WeakDom::new(InstanceBuilder::new("DataModel"));
+    let scratch_root = scratch.root_ref();
+    let mut remap = std::collections::HashMap::new();
     let mut cloned_roots = Vec::with_capacity(refs.len());
     for &r in refs {
-        if let Some(nr) = copy_subtree(dom, r, &mut tmp, tmp_root, &mut ref_map) {
-            cloned_roots.push(nr);
+        if let Some(cloned) = clone_subtree_into(dom, r, &mut scratch, scratch_root, &mut remap) {
+            cloned_roots.push(cloned);
         }
     }
-    let mut stack = cloned_roots.clone();
-    while let Some(r) = stack.pop() {
-        let Some(inst) = tmp.get_by_ref_mut(r) else { continue };
-        for v in inst.properties.values_mut() {
-            if let Variant::Ref(target) = v {
-                if let Some(&mapped) = ref_map.get(target) {
-                    *target = mapped;
+    let mut pending = cloned_roots.clone();
+    while let Some(node_ref) = pending.pop() {
+        let Some(inst) = scratch.get_by_ref_mut(node_ref) else { continue };
+        for val in inst.properties.values_mut() {
+            if let Variant::Ref(target) = val {
+                if let Some(&updated) = remap.get(target) {
+                    *target = updated;
                 }
             }
         }
-        stack.extend_from_slice(inst.children());
+        pending.extend_from_slice(inst.children());
     }
-    rostudio_core::doc::sanitize_dom_for_serialization(&mut tmp, &cloned_roots);
-    let mut out = Vec::new();
-    rbx_binary::to_writer(&mut out, &tmp, &cloned_roots).map_err(|e| e.to_string())?;
-    Ok(out)
+    rostudio_core::doc::sanitize_dom_for_serialization(&mut scratch, &cloned_roots);
+    let mut bytes = Vec::new();
+    rbx_binary::to_writer(&mut bytes, &scratch, &cloned_roots).map_err(|e| e.to_string())?;
+    Ok(bytes)
 }
 
 #[cfg(test)]
@@ -608,26 +627,48 @@ mod tests {
     }
 
     #[test]
-    fn accessory_rig_detection() {
+    fn raw_asset_sniffing_and_wrappers() {
+        assert!(is_raw_audio(b"OggS "));
+        assert!(is_raw_audio(b"ID3 "));
+        assert!(is_raw_audio(b"RIFF$ "));
+        assert!(is_raw_audio(b"fLaC "));
+        assert!(is_raw_audio(&[0xFF, 0xFB, 0x90]));
+        assert!(!is_raw_audio(b"<roblox!>"));
+
+        let Prepared::Model { dom: d_dom, scripts: d_s } = wrap_raw_decal(42, "") else { panic!("expected decal model") };
+        assert_eq!(d_s, 0);
+        let decal = d_dom.get_by_ref(d_dom.root().children()[0]).unwrap();
+        assert_eq!(decal.class.as_str(), "Decal");
+        assert_eq!(decal.name, "Asset 42");
+
+        let Prepared::Model { dom: m_dom, scripts: m_s } = wrap_raw_mesh(77, "Crate") else { panic!("expected mesh model") };
+        assert_eq!(m_s, 0);
+        let mesh = m_dom.get_by_ref(m_dom.root().children()[0]).unwrap();
+        assert_eq!(mesh.class.as_str(), "MeshPart");
+        assert_eq!(mesh.name, "Crate");
+    }
+
+    #[test]
+    fn accessory_and_humanoid_rig_helpers() {
         let mut dom = WeakDom::new(InstanceBuilder::new("DataModel"));
         let root = dom.root_ref();
         let ws = dom.insert(root, InstanceBuilder::new("Workspace"));
-        let rig = dom.insert(ws, InstanceBuilder::new("Model").with_name("Dummy"));
-        dom.insert(rig, InstanceBuilder::new("Humanoid"));
-        let head = dom.insert(rig, InstanceBuilder::new("Part").with_name("Head"));
-        let prop_model = dom.insert(ws, InstanceBuilder::new("Model").with_name("Chair"));
-        let seat = dom.insert(prop_model, InstanceBuilder::new("Part").with_name("Seat"));
+        let avatar = dom.insert(ws, InstanceBuilder::new("Model").with_name("Rig"));
+        dom.insert(avatar, InstanceBuilder::new("Humanoid"));
+        let torso = dom.insert(avatar, InstanceBuilder::new("Part").with_name("Torso"));
+        let prop = dom.insert(ws, InstanceBuilder::new("Model").with_name("Crate"));
+        let panel = dom.insert(prop, InstanceBuilder::new("Part").with_name("Side"));
 
-        assert_eq!(selected_humanoid_model(&dom, Some(rig)), Some(rig));
-        assert_eq!(selected_humanoid_model(&dom, Some(head)), Some(rig));
-        assert_eq!(selected_humanoid_model(&dom, Some(prop_model)), None);
-        assert_eq!(selected_humanoid_model(&dom, Some(seat)), None);
+        assert_eq!(selected_humanoid_model(&dom, Some(avatar)), Some(avatar));
+        assert_eq!(selected_humanoid_model(&dom, Some(torso)), Some(avatar));
+        assert_eq!(selected_humanoid_model(&dom, Some(prop)), None);
+        assert_eq!(selected_humanoid_model(&dom, Some(panel)), None);
         assert_eq!(selected_humanoid_model(&dom, None), None);
 
         let mut acc_dom = WeakDom::new(InstanceBuilder::new("DataModel"));
         let acc_root = acc_dom.root_ref();
-        let acc = acc_dom.insert(acc_root, InstanceBuilder::new("Accessory").with_name("Cape"));
-        assert!(is_accessory_dom(&acc_dom, &[acc]));
-        assert!(!is_accessory_dom(&dom, &[prop_model]));
+        let hat = acc_dom.insert(acc_root, InstanceBuilder::new("Accessory").with_name("Crown"));
+        assert!(is_accessory_dom(&acc_dom, &[hat]));
+        assert!(!is_accessory_dom(&dom, &[prop]));
     }
 }

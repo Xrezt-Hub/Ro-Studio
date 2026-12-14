@@ -525,168 +525,176 @@ impl Editor {
         None
     }
 
-    /// Returns the selected `LayerCollector`/`GuiObject` (or GUI ancestor of a selected
-    /// UI child), falling back to reusing or auto-creating a `ScreenGui` under `StarterGui`.
-    pub(crate) fn ensure_gui_target(&mut self) -> Ref {
-        if let Some(t) = self.gui_target() {
-            return t;
-        }
-        if let Some(&first) = self.game.doc.selection.first() {
-            let mut cur = self.game.doc.dom.get_by_ref(first).map(|i| i.parent());
-            while let Some(p) = cur {
-                if p.is_none() {
-                    break;
-                }
-                if self.game.doc.class_of(p).is_some_and(|c| {
-                    rostudio_core::doc::is_a(&c, "GuiObject")
-                        || rostudio_core::doc::is_a(&c, "LayerCollector")
-                }) {
-                    return p;
-                }
-                cur = self.game.doc.dom.get_by_ref(p).map(|i| i.parent());
-            }
-        }
-        let sg = self.service("StarterGui");
-        if let Some(existing) = self.game.doc.dom.get_by_ref(sg).and_then(|inst| {
-            inst.children()
-                .iter()
-                .copied()
-                .find(|&c| self.game.doc.class_of(c).as_deref() == Some("ScreenGui"))
-        }) {
-            return existing;
-        }
-        self.game.doc.insert(
-            sg,
-            rbx_dom_weak::InstanceBuilder::new("ScreenGui")
-                .with_name("ScreenGui")
-                .with_property("ZIndexBehavior", rbx_dom_weak::types::Enum::from_u32(1)),
-        )
+    fn is_gui_container(&self, node: Ref) -> bool {
+        self.game.doc.class_of(node).is_some_and(|cls| {
+            rostudio_core::doc::is_a(&cls, "GuiObject")
+                || rostudio_core::doc::is_a(&cls, "LayerCollector")
+        })
     }
 
-    /// All currently selected instances that inherit from `GuiObject`.
-    pub(crate) fn selected_gui_objects(&self) -> Vec<Ref> {
-        self.game
-            .doc
-            .selection
-            .iter()
-            .copied()
-            .filter(|&r| {
-                self.game
-                    .doc
-                    .class_of(r)
-                    .is_some_and(|c| rostudio_core::doc::is_a(&c, "GuiObject"))
-            })
-            .collect()
-    }
-
-    /// Anchors all selected `GuiObject`s to `(ax, ay)` of their parent: sets both
-    /// `AnchorPoint = (ax, ay)` and `Position = UDim2.fromScale(ax, ay)` so tapping
-    /// TL/TC/TR/ML/C/MR/BL/BC/BR immediately snaps the UI element into place.
-    pub(crate) fn set_gui_anchor_point(&mut self, ax: f32, ay: f32) {
-        let objs = self.selected_gui_objects();
-        if objs.is_empty() {
+    fn apply_gui_props_to_selection(&mut self, action_name: &str, props: &[(&str, Variant)]) {
+        let targets = self.selected_gui_objects();
+        if targets.is_empty() || props.is_empty() {
             return;
         }
-        let ap_val = Variant::Vector2(rbx_dom_weak::types::Vector2::new(ax, ay));
-        let pos_val = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
+        let mut batch = Vec::with_capacity(targets.len() * props.len());
+        for target in targets {
+            for (key, value) in props {
+                batch.push((target, rbx_dom_weak::ustr(key), value.clone()));
+            }
+        }
+        self.game.doc.set_props(action_name, batch, None);
+    }
+
+    /// Resolves a parent container for newly inserted 2D UI instances: prefers the
+    /// current selection's GUI target or nearest GUI ancestor, then reuses or creates
+    /// a `ScreenGui` in `StarterGui`.
+    pub(crate) fn ensure_gui_target(&mut self) -> Ref {
+        if let Some(existing) = self.gui_target() {
+            return existing;
+        }
+        if let Some(&lead) = self.game.doc.selection.first() {
+            let mut ancestor = self.game.doc.dom.get_by_ref(lead).map(|inst| inst.parent());
+            let mut hops = 0usize;
+            while let Some(parent_ref) = ancestor {
+                if parent_ref.is_none() || hops >= 64 {
+                    break;
+                }
+                if self.is_gui_container(parent_ref) {
+                    return parent_ref;
+                }
+                ancestor = self.game.doc.dom.get_by_ref(parent_ref).map(|inst| inst.parent());
+                hops += 1;
+            }
+        }
+        let starter_gui = self.service("StarterGui");
+        let existing_screen = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(starter_gui)
+            .and_then(|inst| {
+                inst.children()
+                    .iter()
+                    .copied()
+                    .find(|&child| self.game.doc.class_of(child).as_deref() == Some("ScreenGui"))
+            });
+        if let Some(screen) = existing_screen {
+            return screen;
+        }
+        let builder = rbx_dom_weak::InstanceBuilder::new("ScreenGui")
+            .with_name("ScreenGui")
+            .with_property("ZIndexBehavior", rbx_dom_weak::types::Enum::from_u32(1));
+        self.game.doc.insert(starter_gui, builder)
+    }
+
+    /// Returns every selected instance whose class derives from `GuiObject`.
+    pub(crate) fn selected_gui_objects(&self) -> Vec<Ref> {
+        let mut out = Vec::new();
+        for &node in &self.game.doc.selection {
+            if self
+                .game
+                .doc
+                .class_of(node)
+                .is_some_and(|cls| rostudio_core::doc::is_a(&cls, "GuiObject"))
+            {
+                out.push(node);
+            }
+        }
+        out
+    }
+
+    /// Snaps selected `GuiObject`s to normalized anchor coordinates `(ax, ay)` within their parent.
+    pub(crate) fn set_gui_anchor_point(&mut self, ax: f32, ay: f32) {
+        let anchor = Variant::Vector2(rbx_dom_weak::types::Vector2::new(ax, ay));
+        let position = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
             rbx_dom_weak::types::UDim::new(ax, 0),
             rbx_dom_weak::types::UDim::new(ay, 0),
         ));
-        let mut edits = Vec::with_capacity(objs.len() * 2);
-        for r in objs {
-            edits.push((r, rbx_dom_weak::ustr("AnchorPoint"), ap_val.clone()));
-            edits.push((r, rbx_dom_weak::ustr("Position"), pos_val.clone()));
-        }
-        self.game.doc.set_props("Anchor GuiObject", edits, None);
+        self.apply_gui_props_to_selection(
+            "Anchor GuiObject",
+            &[("AnchorPoint", anchor), ("Position", position)],
+        );
     }
 
-    /// Converts Position and Size of selected `GuiObject`s between Scale and Offset.
+    /// Converts `Position` and `Size` of selected `GuiObject`s between pure Scale and pure Offset.
     pub(crate) fn convert_gui_scale_offset(&mut self, to_scale: bool) {
-        let objs = self.selected_gui_objects();
-        if objs.is_empty() {
+        let targets = self.selected_gui_objects();
+        if targets.is_empty() {
             return;
         }
-        let mut edits = Vec::with_capacity(objs.len() * 2);
-        for r in objs {
-            let pr = self.game.gui.parent_rect_of(&self.game.doc, r, self.game.viewport_rect);
-            let ui_scale = self.game.gui.ancestor_ui_scale(&self.game.doc, r).max(1e-3);
-            let pw = pr.width().max(1.0);
-            let ph = pr.height().max(1.0);
-            let conv = |u: rbx_dom_weak::types::UDim, parent_px: f32| {
-                if to_scale {
-                    let s = u.scale + (u.offset as f32 * ui_scale) / parent_px;
-                    rbx_dom_weak::types::UDim::new((s * 10000.0).round() / 10000.0, 0)
-                } else {
-                    let px = (u.scale * parent_px) / ui_scale + u.offset as f32;
-                    rbx_dom_weak::types::UDim::new(0.0, px.round() as i32)
-                }
-            };
-            if let Some(Variant::UDim2(pos)) = self.game.doc.prop(r, "Position") {
-                edits.push((
-                    r,
-                    rbx_dom_weak::ustr("Position"),
-                    Variant::UDim2(rbx_dom_weak::types::UDim2::new(conv(pos.x, pw), conv(pos.y, ph))),
-                ));
+        let convert_axis = |dim: rbx_dom_weak::types::UDim, parent_span: f32, scale_factor: f32| {
+            if to_scale {
+                let raw_scale = dim.scale + (dim.offset as f32 * scale_factor) / parent_span;
+                let snapped = (raw_scale * 10_000.0).round() / 10_000.0;
+                rbx_dom_weak::types::UDim::new(snapped, 0)
+            } else {
+                let raw_px = (dim.scale * parent_span) / scale_factor + dim.offset as f32;
+                rbx_dom_weak::types::UDim::new(0.0, raw_px.round() as i32)
             }
-            if let Some(Variant::UDim2(sz)) = self.game.doc.prop(r, "Size") {
-                edits.push((
-                    r,
-                    rbx_dom_weak::ustr("Size"),
-                    Variant::UDim2(rbx_dom_weak::types::UDim2::new(conv(sz.x, pw), conv(sz.y, ph))),
-                ));
+        };
+        let mut batch = Vec::with_capacity(targets.len() * 2);
+        for node in targets {
+            let parent_bounds = self.game.gui.parent_rect_of(&self.game.doc, node, self.game.viewport_rect);
+            let scale_factor = self.game.gui.ancestor_ui_scale(&self.game.doc, node).max(1e-3);
+            let span_x = parent_bounds.width().max(1.0);
+            let span_y = parent_bounds.height().max(1.0);
+            for prop_name in ["Position", "Size"] {
+                if let Some(Variant::UDim2(val)) = self.game.doc.prop(node, prop_name) {
+                    let converted = rbx_dom_weak::types::UDim2::new(
+                        convert_axis(val.x, span_x, scale_factor),
+                        convert_axis(val.y, span_y, scale_factor),
+                    );
+                    batch.push((node, rbx_dom_weak::ustr(prop_name), Variant::UDim2(converted)));
+                }
             }
         }
-        if !edits.is_empty() {
-            let label = if to_scale { "Convert GUI to Scale" } else { "Convert GUI to Offset" };
-            self.game.doc.set_props(label, edits, None);
+        if !batch.is_empty() {
+            let action = if to_scale {
+                "Convert GUI to Scale"
+            } else {
+                "Convert GUI to Offset"
+            };
+            self.game.doc.set_props(action, batch, None);
         }
     }
 
-    /// Adjusts `ZIndex` on all selected `GuiObject`s by `delta`.
+    /// Shifts `ZIndex` on all selected `GuiObject`s by `delta`.
     pub(crate) fn bump_gui_zindex(&mut self, delta: i32) {
-        let objs = self.selected_gui_objects();
-        if objs.is_empty() {
+        let targets = self.selected_gui_objects();
+        if targets.is_empty() {
             return;
         }
-        let mut edits = Vec::with_capacity(objs.len());
-        for r in objs {
-            let cur = match self.game.doc.prop(r, "ZIndex") {
-                Some(Variant::Int32(n)) => n,
-                Some(Variant::Float32(f)) => f as i32,
+        let mut batch = Vec::with_capacity(targets.len());
+        for node in targets {
+            let current = match self.game.doc.prop(node, "ZIndex") {
+                Some(Variant::Int32(v)) => v,
+                Some(Variant::Float32(v)) => v as i32,
                 _ => 1,
             };
-            edits.push((r, rbx_dom_weak::ustr("ZIndex"), Variant::Int32(cur.saturating_add(delta))));
+            let next = current.saturating_add(delta);
+            batch.push((node, rbx_dom_weak::ustr("ZIndex"), Variant::Int32(next)));
         }
-        self.game.doc.set_props("Adjust ZIndex", edits, None);
+        self.game.doc.set_props("Adjust ZIndex", batch, None);
     }
 
-    /// Centers all selected `GuiObject`s inside their parent with undo history.
+    /// Centers selected `GuiObject`s inside their parent bounds.
     pub(crate) fn center_gui_in_parent(&mut self) {
-        let objs = self.selected_gui_objects();
-        if objs.is_empty() {
-            return;
-        }
         let anchor = Variant::Vector2(rbx_dom_weak::types::Vector2::new(0.5, 0.5));
-        let pos = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
+        let position = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
             rbx_dom_weak::types::UDim::new(0.5, 0),
             rbx_dom_weak::types::UDim::new(0.5, 0),
         ));
-        let mut edits = Vec::with_capacity(objs.len() * 2);
-        for r in objs {
-            edits.push((r, rbx_dom_weak::ustr("AnchorPoint"), anchor.clone()));
-            edits.push((r, rbx_dom_weak::ustr("Position"), pos.clone()));
-        }
-        self.game.doc.set_props("Center in Parent", edits, None);
+        self.apply_gui_props_to_selection(
+            "Center in Parent",
+            &[("AnchorPoint", anchor), ("Position", position)],
+        );
     }
 
-    /// Fills parent bounds on all selected `GuiObject`s with undo history.
+    /// Stretches selected `GuiObject`s to cover 100% of their parent bounds.
     pub(crate) fn fill_gui_parent(&mut self) {
-        let objs = self.selected_gui_objects();
-        if objs.is_empty() {
-            return;
-        }
         let anchor = Variant::Vector2(rbx_dom_weak::types::Vector2::new(0.0, 0.0));
-        let pos = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
+        let position = Variant::UDim2(rbx_dom_weak::types::UDim2::new(
             rbx_dom_weak::types::UDim::new(0.0, 0),
             rbx_dom_weak::types::UDim::new(0.0, 0),
         ));
@@ -694,13 +702,10 @@ impl Editor {
             rbx_dom_weak::types::UDim::new(1.0, 0),
             rbx_dom_weak::types::UDim::new(1.0, 0),
         ));
-        let mut edits = Vec::with_capacity(objs.len() * 3);
-        for r in objs {
-            edits.push((r, rbx_dom_weak::ustr("AnchorPoint"), anchor.clone()));
-            edits.push((r, rbx_dom_weak::ustr("Position"), pos.clone()));
-            edits.push((r, rbx_dom_weak::ustr("Size"), size.clone()));
-        }
-        self.game.doc.set_props("Fill Parent", edits, None);
+        self.apply_gui_props_to_selection(
+            "Fill Parent",
+            &[("AnchorPoint", anchor), ("Position", position), ("Size", size)],
+        );
     }
 
     /// Inserts go into the first selected object, else Workspace (Studio).
@@ -723,38 +728,35 @@ impl Editor {
     }
 
     fn reset_selected_pivots(&mut self) {
-        let identity = rostudio_core::math::Xform {
+        let identity_cf = rostudio_core::math::Xform {
             pos: glam::Vec3::ZERO,
             rot: glam::Mat3::IDENTITY,
         }
         .to_cframe();
-        let mut edits = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        for &r in &self.game.doc.selection {
-            let Some(cls) = self.game.doc.class_of(r) else {
+        let mut batch: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+        let mut touched = std::collections::HashSet::<(Ref, &'static str)>::new();
+        let mut push_once = |target: Ref, key: &'static str, val: Variant| {
+            if touched.insert((target, key)) {
+                batch.push((target, rbx_dom_weak::ustr(key), val));
+            }
+        };
+        for &node in &self.game.doc.selection {
+            let Some(class_name) = self.game.doc.class_of(node) else {
                 continue;
             };
-            if rostudio_core::doc::is_a(&cls, "BasePart") {
-                if seen.insert((r, "PivotOffset")) {
-                    edits.push((r, rbx_dom_weak::ustr("PivotOffset"), Variant::CFrame(identity)));
-                }
-            } else if cls == "Model" {
-                if seen.insert((r, "WorldPivotData")) {
-                    edits.push((
-                        r,
-                        rbx_dom_weak::ustr("WorldPivotData"),
-                        Variant::OptionalCFrame(None),
-                    ));
-                }
-                if let Some(Variant::Ref(pp)) = self.game.doc.prop(r, "PrimaryPart") {
-                    if self.game.doc.dom.get_by_ref(pp).is_some() && seen.insert((pp, "PivotOffset")) {
-                        edits.push((pp, rbx_dom_weak::ustr("PivotOffset"), Variant::CFrame(identity)));
+            if rostudio_core::doc::is_a(&class_name, "BasePart") {
+                push_once(node, "PivotOffset", Variant::CFrame(identity_cf));
+            } else if class_name == "Model" {
+                push_once(node, "WorldPivotData", Variant::OptionalCFrame(None));
+                if let Some(Variant::Ref(primary)) = self.game.doc.prop(node, "PrimaryPart") {
+                    if self.game.doc.dom.get_by_ref(primary).is_some() {
+                        push_once(primary, "PivotOffset", Variant::CFrame(identity_cf));
                     }
                 }
             }
         }
-        if !edits.is_empty() {
-            self.game.doc.set_props("Reset Pivot", edits, None);
+        if !batch.is_empty() {
+            self.game.doc.set_props("Reset Pivot", batch, None);
         }
     }
 
@@ -1424,30 +1426,34 @@ impl Editor {
         }
     }
 
-    /// Plugins > Import Plugin...: opens the Import Plugin dialog (From File, From GitHub Link,
-    /// or Built-in Procedural Plugins like Camera Shakify).
+    /// Shows the plugin import modal (local file, repository URL, or procedural plugins).
     pub fn import_local_plugin(&mut self) {
         self.plugin_store.ui.import_dialog_open = true;
     }
 
-    /// Opens the OS / in-app file picker for local `.rbxm`/`.rbxmx`/`.lua`/`.luau` plugins.
+    /// Launches a multi-file picker for local `.rbxm`, `.rbxmx`, `.lua`, or `.luau` plugins.
     pub fn open_local_plugin_file_picker(&mut self) {
         let _ = self.plugin_store.store.ensure_plugins_dir();
-        let req = crate::file_dialog::Request::new()
+        let request = crate::file_dialog::Request::new()
             .set_title("Import Plugin")
             .add_filter("Roblox Plugin", &["rbxm", "rbxmx", "lua", "luau"]);
-        self.dialogs.start_multi(crate::file_dialog::Purpose::ImportLocalPlugin, req);
+        self.dialogs
+            .start_multi(crate::file_dialog::Purpose::ImportLocalPlugin, request);
     }
 
-    /// Imports one or more local plugin files into the Plugins folder and loads them.
+    /// Copies each chosen plugin file into the local Plugins directory and activates it.
     pub fn import_local_plugins_from(&mut self, paths: Vec<std::path::PathBuf>) {
-        for p in paths {
-            match self.plugin_store.import_local_file(&p) {
-                Ok((plugin, updated)) => {
-                    let verb = if updated { "Updated" } else { "Imported" };
-                    self.info(format!("{verb} plugin {} ({})", plugin.name, plugin.path.display()));
+        for file_path in paths {
+            match self.plugin_store.import_local_file(&file_path) {
+                Ok((installed, replaced)) => {
+                    let status = if replaced { "Updated" } else { "Imported" };
+                    self.info(format!(
+                        "{status} plugin {} ({})",
+                        installed.name,
+                        installed.path.display()
+                    ));
                 }
-                Err(e) => self.error(format!("Import Plugin: {e}")),
+                Err(err) => self.error(format!("Import Plugin: {err}")),
             }
         }
     }
@@ -1697,20 +1703,40 @@ impl Editor {
 }
 
 
+fn extract_part_rgb(doc: &rostudio_core::doc::Document, node: Ref) -> [f32; 3] {
+    match doc.prop(node, "Color") {
+        Some(Variant::Color3uint8(rgb)) => [
+            rgb.r as f32 / 255.0,
+            rgb.g as f32 / 255.0,
+            rgb.b as f32 / 255.0,
+        ],
+        Some(Variant::Color3(rgb)) => [rgb.r, rgb.g, rgb.b],
+        Some(Variant::BrickColor(brick)) => {
+            let rgb = brick.to_color3uint8();
+            [
+                rgb.r as f32 / 255.0,
+                rgb.g as f32 / 255.0,
+                rgb.b as f32 / 255.0,
+            ]
+        }
+        _ => [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0],
+    }
+}
+
 impl Editor {
     fn selected_csg_parts(&self) -> Vec<Ref> {
-        self.game
-            .doc
-            .selection
-            .iter()
-            .copied()
-            .filter(|&r| {
-                self.game
-                    .doc
-                    .class_of(r)
-                    .is_some_and(|c| rostudio_core::doc::is_a(&c, "BasePart") && c != "Terrain")
-            })
-            .collect()
+        let mut eligible = Vec::new();
+        for &node in &self.game.doc.selection {
+            let ok = self
+                .game
+                .doc
+                .class_of(node)
+                .is_some_and(|cls| rostudio_core::doc::is_a(&cls, "BasePart") && cls != "Terrain");
+            if ok {
+                eligible.push(node);
+            }
+        }
+        eligible
     }
 
     pub(crate) fn can_csg_combine(&self) -> bool {
@@ -1718,80 +1744,81 @@ impl Editor {
     }
 
     pub(crate) fn can_csg_negate(&self) -> bool {
-        self.selected_csg_parts().iter().any(|&r| {
-            let is_neg = self.game.doc.class_of(r).as_deref() == Some("NegateOperation");
-            !is_neg || rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r).is_some()
+        self.selected_csg_parts().into_iter().any(|node| {
+            let already_neg = self.game.doc.class_of(node).as_deref() == Some("NegateOperation");
+            !already_neg || rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, node).is_some()
         })
     }
 
     pub(crate) fn can_csg_separate(&self) -> bool {
-        self.game.doc.selection.iter().any(|&r| {
-            self.game
+        self.game.doc.selection.iter().copied().any(|node| {
+            let is_part_op = self
+                .game
                 .doc
-                .class_of(r)
-                .is_some_and(|c| rostudio_core::doc::is_a(&c, "PartOperation"))
-                && rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r).is_some()
+                .class_of(node)
+                .is_some_and(|cls| rostudio_core::doc::is_a(&cls, "PartOperation"));
+            is_part_op && rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, node).is_some()
         })
     }
 
-    fn csg_part_polys(&self, r: Ref) -> Result<(Vec<rostudio_engine::runtime::domains::geometry::csg::Poly>, rostudio_core::math::Xform), String> {
+    fn csg_part_polys(
+        &self,
+        r: Ref,
+    ) -> Result<
+        (
+            Vec<rostudio_engine::runtime::domains::geometry::csg::Poly>,
+            rostudio_core::math::Xform,
+        ),
+        String,
+    > {
         use rostudio_engine::runtime::domains::geometry::csg;
         let doc = &self.game.doc;
-        let class = doc.class_of(r).ok_or_else(|| "Unknown part".to_string())?;
-        let class = class.as_str();
-        let xf = rostudio_core::doc::xform_of(doc, r).ok_or_else(|| "Missing CFrame".to_string())?;
-        let size = rostudio_core::doc::vec3_of(doc.prop(r, "Size")).unwrap_or(glam::Vec3::ONE);
-        let color = match doc.prop(r, "Color") {
-            Some(Variant::Color3uint8(c)) => [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0],
-            Some(Variant::Color3(c)) => [c.r, c.g, c.b],
-            Some(Variant::BrickColor(b)) => {
-                let c = b.to_color3uint8();
-                [c.r as f32 / 255.0, c.g as f32 / 255.0, c.b as f32 / 255.0]
+        let cls_owned = doc.class_of(r).ok_or_else(|| "Unknown part".to_string())?;
+        let cls = cls_owned.as_str();
+        let xform = rostudio_core::doc::xform_of(doc, r).ok_or_else(|| "Missing CFrame".to_string())?;
+        let extents = rostudio_core::doc::vec3_of(doc.prop(r, "Size")).unwrap_or(glam::Vec3::ONE);
+        let rgb = extract_part_rgb(doc, r);
+
+        let shape = match cls {
+            "WedgePart" => csg::Shape::Wedge,
+            "CornerWedgePart" => csg::Shape::CornerWedge,
+            "TrussPart" => csg::Shape::Block,
+            _ if rostudio_core::doc::is_a(cls, "Part") => {
+                match rostudio_core::doc::enum_u32(doc.prop(r, "Shape")) {
+                    Some(0) => csg::Shape::Ball,
+                    Some(2) => csg::Shape::Cylinder,
+                    Some(3) => csg::Shape::Wedge,
+                    Some(4) => csg::Shape::CornerWedge,
+                    _ => csg::Shape::Block,
+                }
             }
-            _ => [163.0 / 255.0, 162.0 / 255.0, 165.0 / 255.0],
-        };
-        let shape = if class == "WedgePart" {
-            csg::Shape::Wedge
-        } else if class == "CornerWedgePart" {
-            csg::Shape::CornerWedge
-        } else if rostudio_core::doc::is_a(class, "Part") {
-            match rostudio_core::doc::enum_u32(doc.prop(r, "Shape")) {
-                Some(0) => csg::Shape::Ball,
-                Some(2) => csg::Shape::Cylinder,
-                Some(3) => csg::Shape::Wedge,
-                Some(4) => csg::Shape::CornerWedge,
-                _ => csg::Shape::Block,
-            }
-        } else if class == "TrussPart" {
-            csg::Shape::Block
-        } else if class == "MeshPart" || rostudio_core::doc::is_a(class, "PartOperation") {
-            let mesh_id = if class == "MeshPart" {
-                rostudio_core::doc::content_string(doc.prop(r, "MeshId"))
-                    .or_else(|| rostudio_core::doc::content_string(doc.prop(r, "MeshContent")))
-            } else {
-                rostudio_core::mesh::union_mesh(doc, r).map(|m| m.id)
-            };
-            match mesh_id {
-                Some(id) => {
-                    let off = rostudio_core::mesh_bvh::union_offset(&id);
-                    if rostudio_core::doc::is_a(class, "PartOperation") {
-                        match rostudio_core::assets::mesh_colored_triangles(&id) {
-                            Some(t) => csg::Shape::ColoredMesh(t, off),
-                            None => return Err("CSG source mesh not loaded yet".into()),
-                        }
-                    } else {
-                        match rostudio_core::assets::mesh_triangles(&id) {
-                            Some(t) => csg::Shape::Mesh(t, off),
-                            None => return Err("CSG source mesh not loaded yet".into()),
+            _ if cls == "MeshPart" || rostudio_core::doc::is_a(cls, "PartOperation") => {
+                let is_part_op = rostudio_core::doc::is_a(cls, "PartOperation");
+                let asset_key = if is_part_op {
+                    rostudio_core::mesh::union_mesh(doc, r).map(|mesh| mesh.id)
+                } else {
+                    rostudio_core::doc::content_string(doc.prop(r, "MeshId"))
+                        .or_else(|| rostudio_core::doc::content_string(doc.prop(r, "MeshContent")))
+                };
+                match asset_key {
+                    Some(key) => {
+                        let offset = rostudio_core::mesh_bvh::union_offset(&key);
+                        if is_part_op {
+                            let colored = rostudio_core::assets::mesh_colored_triangles(&key)
+                                .ok_or_else(|| "CSG source mesh not loaded yet".to_string())?;
+                            csg::Shape::ColoredMesh(colored, offset)
+                        } else {
+                            let tris = rostudio_core::assets::mesh_triangles(&key)
+                                .ok_or_else(|| "CSG source mesh not loaded yet".to_string())?;
+                            csg::Shape::Mesh(tris, offset)
                         }
                     }
+                    None => csg::Shape::Block,
                 }
-                None => csg::Shape::Block,
             }
-        } else {
-            return Err(format!("Unsupported part type: {class}"));
+            _ => return Err(format!("Unsupported part type: {cls}")),
         };
-        Ok((csg::part_polys(&shape, &xf, size, color), xf))
+        Ok((csg::part_polys(&shape, &xform, extents, rgb), xform))
     }
 
     fn build_csg_instance(
@@ -1803,136 +1830,171 @@ impl Editor {
         child_data: Vec<u8>,
         negate_tint: bool,
     ) -> rbx_dom_weak::InstanceBuilder {
-        const COPIED: &[&str] = &[
-            "Anchored", "Archivable", "CanCollide", "CanQuery", "CanTouch", "CastShadow",
-            "CollisionGroup", "CollisionGroupId", "Color", "CustomPhysicalProperties",
-            "EnableFluidForces", "Locked", "Massless", "Material", "MaterialVariant",
-            "MaterialVariantSerialized", "Reflectance", "RootPriority", "Transparency",
-            "BackSurface", "BottomSurface", "FrontSurface", "LeftSurface", "RightSurface", "TopSurface",
+        const INHERITED_PROPS: &[&str] = &[
+            "Anchored",
+            "Archivable",
+            "CanCollide",
+            "CanQuery",
+            "CanTouch",
+            "CastShadow",
+            "CollisionGroup",
+            "CollisionGroupId",
+            "Color",
+            "CustomPhysicalProperties",
+            "EnableFluidForces",
+            "Locked",
+            "Massless",
+            "Material",
+            "MaterialVariant",
+            "MaterialVariantSerialized",
+            "Reflectance",
+            "RootPriority",
+            "Transparency",
+            "BackSurface",
+            "BottomSurface",
+            "FrontSurface",
+            "LeftSurface",
+            "RightSurface",
+            "TopSurface",
         ];
-        let mut b = rbx_dom_weak::InstanceBuilder::new(class).with_name(name);
-        if let Some(inst) = self.game.doc.dom.get_by_ref(main) {
-            for k in COPIED {
-                if let Some(v) = inst.properties.get(&rbx_dom_weak::ustr(k)) {
-                    b = b.with_property(*k, v.clone());
+        let mut builder = rbx_dom_weak::InstanceBuilder::new(class).with_name(name);
+        if let Some(template) = self.game.doc.dom.get_by_ref(main) {
+            for &prop_key in INHERITED_PROPS {
+                if let Some(val) = template.properties.get(&rbx_dom_weak::ustr(prop_key)) {
+                    builder = builder.with_property(prop_key, val.clone());
                 }
             }
         }
-        let s = piece.size;
-        let v3 = rbx_dom_weak::types::Vector3::new(s.x, s.y, s.z);
-        b = b
+        let dims = rbx_dom_weak::types::Vector3::new(piece.size.x, piece.size.y, piece.size.z);
+        builder = builder
             .with_property("CFrame", Variant::CFrame(piece.xf.to_cframe()))
-            .with_property("Size", Variant::Vector3(v3))
-            .with_property("InitialSize", Variant::Vector3(v3))
-            .with_property("MeshSize", Variant::Vector3(v3))
-            .with_property("MeshData2", Variant::SharedString(rbx_dom_weak::types::SharedString::new(piece.blob.clone())))
-            .with_property("ChildData2", Variant::SharedString(rbx_dom_weak::types::SharedString::new(child_data)))
+            .with_property("Size", Variant::Vector3(dims))
+            .with_property("InitialSize", Variant::Vector3(dims))
+            .with_property("MeshSize", Variant::Vector3(dims))
+            .with_property(
+                "MeshData2",
+                Variant::SharedString(rbx_dom_weak::types::SharedString::new(piece.blob.clone())),
+            )
+            .with_property(
+                "ChildData2",
+                Variant::SharedString(rbx_dom_weak::types::SharedString::new(child_data)),
+            )
             .with_property("UsePartColor", Variant::Bool(negate_tint))
             .with_property("TriangleCount", Variant::Int32(piece.tris as i32))
-            .with_property("CollisionFidelity", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)))
-            .with_property("RenderFidelity", Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)));
+            .with_property(
+                "CollisionFidelity",
+                Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)),
+            )
+            .with_property(
+                "RenderFidelity",
+                Variant::Enum(rbx_dom_weak::types::Enum::from_u32(0)),
+            );
         if negate_tint {
-            b = b
+            builder = builder
                 .with_property("Transparency", Variant::Float32(0.25))
-                .with_property("Color", Variant::Color3uint8(rbx_dom_weak::types::Color3uint8::new(218, 70, 70)));
+                .with_property(
+                    "Color",
+                    Variant::Color3uint8(rbx_dom_weak::types::Color3uint8::new(218, 70, 70)),
+                );
         }
-        b
+        builder
     }
 
-    /// Real BSP-tree Solid Modeling: Union (subtracting any NegateOperations) or Intersect.
-    pub(crate) fn csg_combine(&mut self, intersect: bool) {
-        use rostudio_engine::runtime::domains::geometry::{csg, ops};
-        let parts = self.selected_csg_parts();
-        if parts.len() < 2 {
-            self.warn("Select at least 2 parts to Union or Intersect");
-            return;
-        }
-        let mut positives = Vec::new();
-        let mut negatives = Vec::new();
-        for &r in &parts {
-            if self.game.doc.class_of(r).as_deref() == Some("NegateOperation") {
-                negatives.push(r);
-            } else {
-                positives.push(r);
-            }
-        }
-        if positives.is_empty() {
-            self.warn("Select at least 1 solid part along with NegateOperation(s)");
-            return;
-        }
-        if intersect && positives.len() < 2 {
-            self.warn("Select at least 2 solid parts to Intersect");
-            return;
-        }
-        let main = positives[0];
-        let parent = self
-            .game
-            .doc
-            .dom
-            .get_by_ref(main)
-            .map(|i| i.parent())
-            .unwrap_or_else(|| self.game.doc.default_parent());
-        let (mut acc, xf) = match self.csg_part_polys(main) {
-            Ok(v) => v,
-            Err(e) => return self.error(format!("CSG failed: {e}")),
-        };
-        for &r in &positives[1..] {
-            let (p, _) = match self.csg_part_polys(r) {
-                Ok(v) => v,
-                Err(e) => return self.error(format!("CSG failed: {e}")),
-            };
-            acc = if intersect {
-                csg::intersect(acc, p)
-            } else {
-                csg::union(acc, p)
-            };
-        }
-        for &r in &negatives {
-            let (p, _) = match self.csg_part_polys(r) {
-                Ok(v) => v,
-                Err(e) => return self.error(format!("CSG failed: {e}")),
-            };
-            acc = csg::subtract(acc, p);
-        }
-        let tris = csg::triangles(&acc);
-        if tris.is_empty() {
-            self.warn("CSG result is empty");
-            return;
-        }
-        let piece = match ops::piece(&tris, xf.rot) {
-            Ok(p) => p,
-            Err(e) => return self.error(format!("CSG failed: {e}")),
-        };
-        let child_data = self.game.doc.encode(&parts, false).unwrap_or_default();
-        let (class, name) = if intersect {
-            ("IntersectOperation", "Intersection")
-        } else {
-            ("UnionOperation", "Union")
-        };
-        let builder = self.build_csg_instance(main, class, name, &piece, child_data, false);
-        let new_ref = self.game.doc.insert(parent, builder);
-        let merged_set: std::collections::HashSet<Ref> = parts.iter().copied().collect();
-        let mut joint_rebinds: Vec<(Ref, rbx_dom_weak::Ustr, Variant)> = Vec::new();
+    fn rebind_joints_after_csg(&mut self, replaced: &[Ref], replacement: Ref) {
+        let old_set: std::collections::HashSet<Ref> = replaced.iter().copied().collect();
+        let mut updates = Vec::new();
         for inst in self.game.doc.dom.descendants() {
-            let ir = inst.referent();
-            if merged_set.contains(&ir) || ir == new_ref {
+            let inst_ref = inst.referent();
+            if inst_ref == replacement || old_set.contains(&inst_ref) {
                 continue;
             }
-            for key in ["Part0", "Part1", "Part0Internal", "Part1Internal"] {
-                let uk = rbx_dom_weak::ustr(key);
-                if let Some(Variant::Ref(target)) = inst.properties.get(&uk) {
-                    if merged_set.contains(target) {
-                        joint_rebinds.push((ir, uk, Variant::Ref(new_ref)));
+            for prop_name in ["Part0", "Part1", "Part0Internal", "Part1Internal"] {
+                let key = rbx_dom_weak::ustr(prop_name);
+                if let Some(Variant::Ref(bound)) = inst.properties.get(&key) {
+                    if old_set.contains(bound) {
+                        updates.push((inst_ref, key, Variant::Ref(replacement)));
                     }
                 }
             }
         }
-        if !joint_rebinds.is_empty() {
-            self.game.doc.set_props("Rebind CSG joints", joint_rebinds, None);
+        if !updates.is_empty() {
+            self.game.doc.set_props("Rebind CSG joints", updates, None);
         }
-        self.game.doc.remove(&parts);
-        self.select(vec![new_ref]);
-        self.info(format!("Created {name} ({} triangles)", piece.tris));
+    }
+
+    /// Combines selected solid parts via CSG Union or Intersect, subtracting any selected `NegateOperation`s.
+    pub(crate) fn csg_combine(&mut self, intersect: bool) {
+        use rostudio_engine::runtime::domains::geometry::{csg, ops};
+        let selected = self.selected_csg_parts();
+        if selected.len() < 2 {
+            self.warn("Select at least 2 parts to Union or Intersect");
+            return;
+        }
+        let (negatives, solids): (Vec<Ref>, Vec<Ref>) = selected
+            .iter()
+            .copied()
+            .partition(|&node| self.game.doc.class_of(node).as_deref() == Some("NegateOperation"));
+        if solids.is_empty() {
+            self.warn("Select at least 1 solid part along with NegateOperation(s)");
+            return;
+        }
+        if intersect && solids.len() < 2 {
+            self.warn("Select at least 2 solid parts to Intersect");
+            return;
+        }
+        let primary = solids[0];
+        let dest_parent = self
+            .game
+            .doc
+            .dom
+            .get_by_ref(primary)
+            .map(|inst| inst.parent())
+            .unwrap_or_else(|| self.game.doc.default_parent());
+
+        let (mut combined_polys, primary_xf) = match self.csg_part_polys(primary) {
+            Ok(res) => res,
+            Err(err) => return self.error(format!("CSG failed: {err}")),
+        };
+        for &solid in &solids[1..] {
+            let (polys, _) = match self.csg_part_polys(solid) {
+                Ok(res) => res,
+                Err(err) => return self.error(format!("CSG failed: {err}")),
+            };
+            combined_polys = if intersect {
+                csg::intersect(combined_polys, polys)
+            } else {
+                csg::union(combined_polys, polys)
+            };
+        }
+        for &neg in &negatives {
+            let (polys, _) = match self.csg_part_polys(neg) {
+                Ok(res) => res,
+                Err(err) => return self.error(format!("CSG failed: {err}")),
+            };
+            combined_polys = csg::subtract(combined_polys, polys);
+        }
+
+        let triangles = csg::triangles(&combined_polys);
+        if triangles.is_empty() {
+            self.warn("CSG result is empty");
+            return;
+        }
+        let piece = match ops::piece(&triangles, primary_xf.rot) {
+            Ok(p) => p,
+            Err(err) => return self.error(format!("CSG failed: {err}")),
+        };
+        let encoded_children = self.game.doc.encode(&selected, false).unwrap_or_default();
+        let (op_class, op_name) = if intersect {
+            ("IntersectOperation", "Intersection")
+        } else {
+            ("UnionOperation", "Union")
+        };
+        let builder = self.build_csg_instance(primary, op_class, op_name, &piece, encoded_children, false);
+        let created_ref = self.game.doc.insert(dest_parent, builder);
+        self.rebind_joints_after_csg(&selected, created_ref);
+        self.game.doc.remove(&selected);
+        self.select(vec![created_ref]);
+        self.info(format!("Created {op_name} ({} triangles)", piece.tris));
     }
 
     /// Transforms restored child parts to match a `PartOperation`'s current
@@ -2024,118 +2086,123 @@ impl Editor {
         }
     }
 
-    /// Real BSP-tree Solid Modeling: Negate selected part(s) into NegateOperation(s),
-    /// or un-negate selected NegateOperation(s) back into their source part(s).
+    fn restore_part_operation_children(&mut self, op_ref: Ref, parent: Ref, label: &str) -> Option<Vec<Ref>> {
+        let payload = rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, op_ref)?;
+        let cur_xf = rostudio_core::doc::xform_of(&self.game.doc, op_ref);
+        let cur_size = rostudio_core::doc::vec3_of(self.game.doc.prop(op_ref, "Size"));
+        let init_size = rostudio_core::doc::vec3_of(self.game.doc.prop(op_ref, "InitialSize"));
+        let pasted = self.game.doc.paste(&payload, parent, label);
+        if pasted.is_empty() {
+            return None;
+        }
+        if let (Some(xf), Some(sz)) = (cur_xf, cur_size) {
+            self.apply_separate_delta(&pasted, xf, sz, init_size);
+        }
+        Some(pasted)
+    }
+
+    /// Toggles CSG negation on selected parts: wraps solid parts into `NegateOperation`s
+    /// and restores existing `NegateOperation`s back to their original child parts.
     pub(crate) fn csg_negate(&mut self) {
         use rostudio_engine::runtime::domains::geometry::{csg, ops};
-        let parts = self.selected_csg_parts();
-        if parts.is_empty() {
+        let selected = self.selected_csg_parts();
+        if selected.is_empty() {
             self.warn("Select at least 1 part to Negate");
             return;
         }
-        let mut created = Vec::new();
-        let mut to_remove = Vec::new();
-        for r in parts {
+        let mut produced = Vec::new();
+        let mut retired = Vec::new();
+        for node in selected {
             let parent = self
                 .game
                 .doc
                 .dom
-                .get_by_ref(r)
-                .map(|i| i.parent())
+                .get_by_ref(node)
+                .map(|inst| inst.parent())
                 .unwrap_or_else(|| self.game.doc.default_parent());
-            if self.game.doc.class_of(r).as_deref() == Some("NegateOperation") {
-                if let Some(bytes) = rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r) {
-                    let cur_xf = rostudio_core::doc::xform_of(&self.game.doc, r);
-                    let cur_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "Size"));
-                    let init_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "InitialSize"));
-                    let inserted = self.game.doc.paste(&bytes, parent, "Un-Negate");
-                    if !inserted.is_empty() {
-                        if let (Some(xf), Some(sz)) = (cur_xf, cur_size) {
-                            self.apply_separate_delta(&inserted, xf, sz, init_size);
-                        }
-                        created.extend(inserted);
-                        to_remove.push(r);
-                    }
+            if self.game.doc.class_of(node).as_deref() == Some("NegateOperation") {
+                if let Some(restored) = self.restore_part_operation_children(node, parent, "Un-Negate") {
+                    produced.extend(restored);
+                    retired.push(node);
                 }
                 continue;
             }
-            let (polys, xf) = match self.csg_part_polys(r) {
-                Ok(v) => v,
-                Err(e) => {
-                    self.error(format!("Negate failed: {e}"));
+            let (polys, xform) = match self.csg_part_polys(node) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.error(format!("Negate failed: {err}"));
                     continue;
                 }
             };
-            let tris = csg::triangles(&polys);
-            let piece = match ops::piece(&tris, xf.rot) {
+            let triangles = csg::triangles(&polys);
+            let piece = match ops::piece(&triangles, xform.rot) {
                 Ok(p) => p,
-                Err(e) => {
-                    self.error(format!("Negate failed: {e}"));
+                Err(err) => {
+                    self.error(format!("Negate failed: {err}"));
                     continue;
                 }
             };
-            let child_data = self.game.doc.encode(&[r], false).unwrap_or_default();
-            let builder = self.build_csg_instance(r, "NegateOperation", "NegativePart", &piece, child_data, true);
-            let new_ref = self.game.doc.insert(parent, builder);
-            created.push(new_ref);
-            to_remove.push(r);
+            let encoded = self.game.doc.encode(&[node], false).unwrap_or_default();
+            let builder = self.build_csg_instance(
+                node,
+                "NegateOperation",
+                "NegativePart",
+                &piece,
+                encoded,
+                true,
+            );
+            let neg_ref = self.game.doc.insert(parent, builder);
+            produced.push(neg_ref);
+            retired.push(node);
         }
-        if !to_remove.is_empty() {
-            self.game.doc.remove(&to_remove);
-            self.select(created);
+        if !retired.is_empty() {
+            self.game.doc.remove(&retired);
+            self.select(produced);
         }
     }
 
-    /// Real Solid Modeling: Separate PartOperation(s) back into their original source parts
-    /// from ChildData2 or legacy ChildData, preserving any post-union movement/rotation/scaling.
+    /// Restores selected `PartOperation` instances into their archived source parts,
+    /// applying any transform or scale delta accrued after creation.
     pub(crate) fn csg_separate(&mut self) {
-        let targets: Vec<(Ref, Ref, Vec<u8>, Option<rostudio_core::math::Xform>, Option<glam::Vec3>, Option<glam::Vec3>)> = self
+        let candidates: Vec<(Ref, Ref)> = self
             .game
             .doc
             .selection
             .iter()
             .copied()
-            .filter_map(|r| {
-                let is_op = self
+            .filter_map(|node| {
+                let is_part_op = self
                     .game
                     .doc
-                    .class_of(r)
-                    .is_some_and(|c| rostudio_core::doc::is_a(&c, "PartOperation"));
-                if !is_op {
+                    .class_of(node)
+                    .is_some_and(|cls| rostudio_core::doc::is_a(&cls, "PartOperation"));
+                if !is_part_op || rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, node).is_none() {
                     return None;
                 }
-                let bytes = rostudio_core::mesh::csg_child_data_bytes(&self.game.doc, r)?;
                 let parent = self
                     .game
                     .doc
                     .dom
-                    .get_by_ref(r)
-                    .map(|i| i.parent())
+                    .get_by_ref(node)
+                    .map(|inst| inst.parent())
                     .unwrap_or_else(|| self.game.doc.default_parent());
-                let cur_xf = rostudio_core::doc::xform_of(&self.game.doc, r);
-                let cur_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "Size"));
-                let init_size = rostudio_core::doc::vec3_of(self.game.doc.prop(r, "InitialSize"));
-                Some((r, parent, bytes, cur_xf, cur_size, init_size))
+                Some((node, parent))
             })
             .collect();
-        if targets.is_empty() {
+        if candidates.is_empty() {
             self.warn("Selected operation has no child data to separate");
             return;
         }
         let mut restored = Vec::new();
-        let mut to_remove = Vec::new();
-        for (op_ref, parent, bytes, cur_xf, cur_size, init_size) in targets {
-            let inserted = self.game.doc.paste(&bytes, parent, "Separate");
-            if !inserted.is_empty() {
-                if let (Some(xf), Some(sz)) = (cur_xf, cur_size) {
-                    self.apply_separate_delta(&inserted, xf, sz, init_size);
-                }
-                restored.extend(inserted);
-                to_remove.push(op_ref);
+        let mut retired = Vec::new();
+        for (op_ref, parent) in candidates {
+            if let Some(children) = self.restore_part_operation_children(op_ref, parent, "Separate") {
+                restored.extend(children);
+                retired.push(op_ref);
             }
         }
-        if !to_remove.is_empty() {
-            self.game.doc.remove(&to_remove);
+        if !retired.is_empty() {
+            self.game.doc.remove(&retired);
             self.select(restored);
         }
     }
@@ -2197,121 +2264,153 @@ impl Editor {
         welds
     }
 
-    /// Native Constraint inserter (works when Roblox built-in ConstraintTool plugin is off).
+    /// Inserts a physics constraint directly onto the selected parts when the built-in
+    /// ConstraintTool plugin is unavailable.
     fn insert_native_constraint(&mut self, class: &str) {
         let parts = self.selected_parts();
         if class == "WeldConstraint" && parts.len() >= 2 {
             self.weld_selected_parts();
             return;
         }
-        let Some(&p0) = parts.first() else {
+        let Some(&first) = parts.first() else {
             self.warn("Select at least one part to insert a constraint");
             return;
         };
-        let is_part_pair = matches!(class, "WeldConstraint" | "NoCollisionConstraint");
-        if is_part_pair {
+        let second = parts.get(1).copied();
+        let builder = if matches!(class, "WeldConstraint" | "NoCollisionConstraint") {
             let mut b = rbx_dom_weak::InstanceBuilder::new(class)
                 .with_name(class)
-                .with_property("Part0", Variant::Ref(p0));
-            if let Some(&p1) = parts.get(1) {
-                b = b.with_property("Part1", Variant::Ref(p1));
+                .with_property("Part0", Variant::Ref(first));
+            if let Some(other) = second {
+                b = b.with_property("Part1", Variant::Ref(other));
             }
-            let c = self.game.doc.insert(p0, b);
-            self.select(vec![c]);
-            return;
-        }
-        let a0 = self.game.doc.insert(
-            p0,
-            rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Attachment0"),
-        );
-        let mut b = rbx_dom_weak::InstanceBuilder::new(class)
-            .with_name(class)
-            .with_property("Attachment0", Variant::Ref(a0));
-        if let Some(&p1) = parts.get(1) {
-            let a1 = self.game.doc.insert(
-                p1,
-                rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Attachment1"),
+            b
+        } else {
+            let att0 = self.game.doc.insert(
+                first,
+                rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Attachment0"),
             );
-            b = b.with_property("Attachment1", Variant::Ref(a1));
-        }
-        let c = self.game.doc.insert(p0, b);
-        self.select(vec![c]);
+            let mut b = rbx_dom_weak::InstanceBuilder::new(class)
+                .with_name(class)
+                .with_property("Attachment0", Variant::Ref(att0));
+            if let Some(other) = second {
+                let att1 = self.game.doc.insert(
+                    other,
+                    rbx_dom_weak::InstanceBuilder::new("Attachment").with_name("Attachment1"),
+                );
+                b = b.with_property("Attachment1", Variant::Ref(att1));
+            }
+            b
+        };
+        let constraint_ref = self.game.doc.insert(first, builder);
+        self.select(vec![constraint_ref]);
     }
 
-    /// Centers WorldPivotData of selected Models to their bounding-box center (or resets PivotOffset on BaseParts).
+    /// Sets `WorldPivotData` of selected `Model`s to their descendant bounding-box midpoint
+    /// and resets `PivotOffset` on selected `BasePart`s.
     fn center_selected_pivots(&mut self) {
-        let mut edits = Vec::new();
-        let identity = rostudio_core::math::Xform {
+        let identity_cf = rostudio_core::math::Xform {
             pos: glam::Vec3::ZERO,
             rot: glam::Mat3::IDENTITY,
         }
         .to_cframe();
-        for &r in &self.game.doc.selection {
-            let Some(cls) = self.game.doc.class_of(r) else { continue };
-            if rostudio_core::doc::is_a(&cls, "BasePart") {
-                edits.push((r, rbx_dom_weak::ustr("PivotOffset"), Variant::CFrame(identity)));
-            } else if cls == "Model" {
-                let mut lo = glam::Vec3::splat(f32::MAX);
-                let mut hi = glam::Vec3::splat(f32::MIN);
-                let mut any = false;
-                for desc in self.game.doc.dom.descendants_of(r) {
-                    if rostudio_core::doc::is_a(desc.class.as_str(), "BasePart") {
-                        if let Some(xf) = rostudio_core::doc::xform_of(&self.game.doc, desc.referent()) {
-                            let half = rostudio_core::doc::vec3_of(self.game.doc.prop(desc.referent(), "Size"))
-                                .unwrap_or(glam::Vec3::ONE)
-                                * 0.5;
-                            lo = lo.min(xf.pos - half);
-                            hi = hi.max(xf.pos + half);
-                            any = true;
-                        }
+        let mut batch = Vec::new();
+        for &node in &self.game.doc.selection {
+            let Some(class_name) = self.game.doc.class_of(node) else {
+                continue;
+            };
+            if rostudio_core::doc::is_a(&class_name, "BasePart") {
+                batch.push((node, rbx_dom_weak::ustr("PivotOffset"), Variant::CFrame(identity_cf)));
+            } else if class_name == "Model" {
+                let mut bounds: Option<(glam::Vec3, glam::Vec3)> = None;
+                for desc in self.game.doc.dom.descendants_of(node) {
+                    if !rostudio_core::doc::is_a(desc.class.as_str(), "BasePart") {
+                        continue;
                     }
+                    let Some(xf) = rostudio_core::doc::xform_of(&self.game.doc, desc.referent()) else {
+                        continue;
+                    };
+                    let half = rostudio_core::doc::vec3_of(self.game.doc.prop(desc.referent(), "Size"))
+                        .unwrap_or(glam::Vec3::ONE)
+                        * 0.5;
+                    let p_min = xf.pos - half;
+                    let p_max = xf.pos + half;
+                    bounds = Some(match bounds {
+                        Some((lo, hi)) => (lo.min(p_min), hi.max(p_max)),
+                        None => (p_min, p_max),
+                    });
                 }
-                if any {
-                    let center = (lo + hi) * 0.5;
-                    let cf = rostudio_core::math::Xform {
-                        pos: center,
+                if let Some((lo, hi)) = bounds {
+                    let pivot_cf = rostudio_core::math::Xform {
+                        pos: (lo + hi) * 0.5,
                         rot: glam::Mat3::IDENTITY,
                     }
                     .to_cframe();
-                    edits.push((r, rbx_dom_weak::ustr("WorldPivotData"), Variant::OptionalCFrame(Some(cf))));
+                    batch.push((
+                        node,
+                        rbx_dom_weak::ustr("WorldPivotData"),
+                        Variant::OptionalCFrame(Some(pivot_cf)),
+                    ));
                 }
             }
         }
-        if !edits.is_empty() {
-            self.game.doc.set_props("Center Pivot", edits, None);
+        if !batch.is_empty() {
+            self.game.doc.set_props("Center Pivot", batch, None);
             self.info("Centered pivot on selection");
         }
     }
 
-    /// Edit > Save as Default Instance: writes `<DefaultInstancesDir>/<ClassName>.rbxmx`.
+    /// Saves the first selected instance as an XML template at `<DefaultInstancesDir>/<ClassName>.rbxmx`.
     fn save_default_instance(&mut self) {
-        let Some(&r) = self.game.doc.selection.first() else { return };
-        let Some(class) = self.game.doc.class_of(r) else { return };
-        let dir = match crate::studio_settings::get("Studio", "DefaultInstancesDir") {
-            Some(crate::studio_settings::Val::Str(s)) if !s.is_empty() => std::path::PathBuf::from(s),
-            _ => rostudio_core::paths::data().join("rostudio").join("DefaultInstances"),
+        let Some(&node) = self.game.doc.selection.first() else {
+            return;
         };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            return self.error(format!("Save as Default Instance: {e}"));
+        let Some(class_name) = self.game.doc.class_of(node) else {
+            return;
+        };
+        let target_dir = match crate::studio_settings::get("Studio", "DefaultInstancesDir") {
+            Some(crate::studio_settings::Val::Str(custom)) if !custom.is_empty() => {
+                std::path::PathBuf::from(custom)
+            }
+            _ => rostudio_core::paths::data()
+                .join("rostudio")
+                .join("DefaultInstances"),
+        };
+        if let Err(err) = std::fs::create_dir_all(&target_dir) {
+            return self.error(format!("Save as Default Instance: {err}"));
         }
-        let bytes = match self.game.doc.encode(&[r], true) {
-            Ok(b) => b,
-            Err(e) => return self.error(format!("Save as Default Instance: {e}")),
+        let xml_bytes = match self.game.doc.encode(&[node], true) {
+            Ok(data) => data,
+            Err(err) => return self.error(format!("Save as Default Instance: {err}")),
         };
-        let path = dir.join(format!("{}.rbxmx", class.as_str()));
-        match std::fs::write(&path, bytes) {
-            Ok(()) => self.info(format!("Saved default {} to {}", class.as_str(), path.display())),
-            Err(e) => self.error(format!("Save as Default Instance: {e}")),
+        let dest_path = target_dir.join(format!("{}.rbxmx", class_name.as_str()));
+        match std::fs::write(&dest_path, xml_bytes) {
+            Ok(()) => self.info(format!(
+                "Saved default {} to {}",
+                class_name.as_str(),
+                dest_path.display()
+            )),
+            Err(err) => self.error(format!("Save as Default Instance: {err}")),
         }
     }
 
     fn script_indent_unit() -> String {
-        let spaces = crate::studio_settings::flag("Studio", "Indent Using Spaces", false);
-        let width = (crate::studio_settings::num("Studio", "Tab Width", 4.0).round() as usize).clamp(1, 16);
-        if spaces {
-            " ".repeat(width)
+        if crate::studio_settings::flag("Studio", "Indent Using Spaces", false) {
+            let cols = (crate::studio_settings::num("Studio", "Tab Width", 4.0).round() as usize)
+                .clamp(1, 16);
+            " ".repeat(cols)
         } else {
             "\t".to_string()
+        }
+    }
+
+    fn read_script_text(&self, node: Ref) -> String {
+        if let Some(buf) = self.scripts.bufs.get(&node) {
+            return buf.text.clone();
+        }
+        match self.game.doc.prop(node, "Source") {
+            Some(Variant::String(text)) => text,
+            _ => String::new(),
         }
     }
 
@@ -2330,277 +2429,253 @@ impl Editor {
     }
 
     fn format_active_script(&mut self) {
-        let Some(r) = self.active_script_tab() else { return };
-        let src = self
-            .scripts
-            .bufs
-            .get(&r)
-            .map(|b| b.text.clone())
-            .or_else(|| match self.game.doc.prop(r, "Source") {
-                Some(Variant::String(s)) => Some(s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let formatted = format_luau_source(&src, &Self::script_indent_unit());
-        self.apply_script_source(r, "Format Document", formatted);
+        let Some(node) = self.active_script_tab() else {
+            return;
+        };
+        let source = self.read_script_text(node);
+        let formatted = format_luau_source(&source, &Self::script_indent_unit());
+        self.apply_script_source(node, "Format Document", formatted);
     }
 
     fn indent_active_script(&mut self, unindent: bool) {
-        let Some(r) = self.active_script_tab() else { return };
-        let src = self
-            .scripts
-            .bufs
-            .get(&r)
-            .map(|b| b.text.clone())
-            .or_else(|| match self.game.doc.prop(r, "Source") {
-                Some(Variant::String(s)) => Some(s),
-                _ => None,
-            })
-            .unwrap_or_default();
-        let updated = indent_luau_source(&src, &Self::script_indent_unit(), unindent);
-        self.apply_script_source(r, if unindent { "Unindent" } else { "Indent" }, updated);
+        let Some(node) = self.active_script_tab() else {
+            return;
+        };
+        let source = self.read_script_text(node);
+        let shifted = indent_luau_source(&source, &Self::script_indent_unit(), unindent);
+        let action = if unindent { "Unindent" } else { "Indent" };
+        self.apply_script_source(node, action, shifted);
     }
 
     fn reload_active_script(&mut self) {
-        let Some(r) = self.active_script_tab() else { return };
-        let doc_src = match self.game.doc.prop(r, "Source") {
-            Some(Variant::String(s)) => s,
+        let Some(node) = self.active_script_tab() else {
+            return;
+        };
+        let dom_source = match self.game.doc.prop(node, "Source") {
+            Some(Variant::String(text)) => text,
             _ => String::new(),
         };
-        if let Some(buf) = self.scripts.bufs.get_mut(&r) {
-            buf.text = doc_src;
+        if let Some(buf) = self.scripts.bufs.get_mut(&node) {
+            buf.text = dom_source;
             buf.error = None;
         }
         self.info("Reloaded script buffer from DataModel");
     }
 
     fn cycle_script_tab(&mut self, forward: bool) {
-        let mut refs: Vec<Ref> = self
+        let mut live_tabs: Vec<Ref> = self
             .scripts
             .bufs
             .keys()
             .copied()
-            .filter(|&r| self.game.doc.dom.get_by_ref(r).is_some())
+            .filter(|&node| self.game.doc.dom.get_by_ref(node).is_some())
             .collect();
-        if refs.len() < 2 {
+        if live_tabs.len() < 2 {
             return;
         }
-        refs.sort_by(|a, b| self.script_title(*a).cmp(&self.script_title(*b)));
-        let cur = self.active_script_tab();
-        let idx = cur.and_then(|c| refs.iter().position(|&x| x == c)).unwrap_or(0);
-        let next = if forward {
-            (idx + 1) % refs.len()
+        live_tabs.sort_by(|lhs, rhs| self.script_title(*lhs).cmp(&self.script_title(*rhs)));
+        let active_idx = self
+            .active_script_tab()
+            .and_then(|cur| live_tabs.iter().position(|&item| item == cur))
+            .unwrap_or(0);
+        let count = live_tabs.len();
+        let target_idx = if forward {
+            (active_idx + 1) % count
         } else {
-            (idx + refs.len() - 1) % refs.len()
+            (active_idx + count - 1) % count
         };
-        self.open_script.push(refs[next]);
+        self.open_script.push(live_tabs[target_idx]);
     }
 }
 
-/// Strips single-line `--` comments and quoted string contents from a Luau line
-/// so indentation keyword scanning is not fooled by words inside strings/comments.
+/// Removes quoted string contents and `--` single-line comments from a Luau line
+/// so block-indentation analysis only sees executable tokens and delimiters.
 fn strip_luau_strings_and_comments(line: &str) -> String {
-    let bytes = line.as_bytes();
-    let mut out = String::with_capacity(line.len());
-    let mut i = 0;
-    let mut quote: Option<u8> = None;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if let Some(q) = quote {
-            if b == b'\\' && i + 1 < bytes.len() {
-                i += 2;
-                continue;
+    let mut cleaned = String::with_capacity(line.len());
+    let mut chars = line.chars().peekable();
+    let mut active_quote: Option<char> = None;
+    while let Some(ch) = chars.next() {
+        if let Some(delim) = active_quote {
+            if ch == '\\' {
+                let _ = chars.next();
+            } else if ch == delim {
+                active_quote = None;
             }
-            if b == q {
-                quote = None;
-            }
-            out.push(' ');
-            i += 1;
+            cleaned.push(' ');
             continue;
         }
-        if b == b'-' && i + 1 < bytes.len() && bytes[i + 1] == b'-' {
+        if ch == '-' && chars.peek() == Some(&'-') {
             break;
         }
-        if b == b'"' || b == b'\'' || b == b'`' {
-            quote = Some(b);
-            out.push(' ');
-            i += 1;
+        if matches!(ch, '"' | '\'' | '`') {
+            active_quote = Some(ch);
+            cleaned.push(' ');
             continue;
         }
-        out.push(b as char);
-        i += 1;
+        cleaned.push(ch);
     }
-    out
+    cleaned
 }
 
-/// Formats Luau source code with consistent block indentation and clean trailing whitespace.
+/// Re-indents Luau source code by tracking block keywords and bracket/parenthesis balance.
 pub fn format_luau_source(src: &str, indent_unit: &str) -> String {
-    let mut depth: usize = 0;
-    let mut out = Vec::new();
-    for raw_line in src.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() {
-            out.push(String::new());
+    let mut level: usize = 0;
+    let mut formatted_lines = Vec::new();
+    for raw in src.lines() {
+        let body = raw.trim();
+        if body.is_empty() {
+            formatted_lines.push(String::new());
             continue;
         }
-        let code = strip_luau_strings_and_comments(trimmed);
-        let tokens: Vec<&str> = code
+        let stripped = strip_luau_strings_and_comments(body);
+        let words: Vec<&str> = stripped
             .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|t| !t.is_empty())
+            .filter(|w| !w.is_empty())
             .collect();
-        let first_tok = tokens.first().copied().unwrap_or("");
-        let starts_close = matches!(first_tok, "end" | "until" | "else" | "elseif")
-            || trimmed.starts_with('}')
-            || trimmed.starts_with(')');
+        let lead_word = words.first().copied().unwrap_or("");
+        let lead_delim_close = body.starts_with('}') || body.starts_with(')');
+        let dedent_before =
+            matches!(lead_word, "end" | "until" | "else" | "elseif") || lead_delim_close;
 
-        if starts_close {
-            depth = depth.saturating_sub(1);
+        if dedent_before {
+            level = level.saturating_sub(1);
         }
-        let mut line_out = String::with_capacity(depth * indent_unit.len() + trimmed.len());
-        for _ in 0..depth {
-            line_out.push_str(indent_unit);
+        let mut line_buf = String::with_capacity(level * indent_unit.len() + body.len());
+        for _ in 0..level {
+            line_buf.push_str(indent_unit);
         }
-        line_out.push_str(trimmed);
-        out.push(line_out);
+        line_buf.push_str(body);
+        formatted_lines.push(line_buf);
 
-        // Count opens vs closes on this line (excluding the leading close already accounted for).
-        let mut opens: i32 = 0;
-        let mut closes: i32 = 0;
-        for (idx, &tok) in tokens.iter().enumerate() {
-            match tok {
-                "function" | "then" | "do" | "repeat" => opens += 1,
-                "else" => {
-                    if idx > 0 || starts_close {
-                        opens += 1;
-                    }
-                }
-                "end" | "until" => {
-                    if !(idx == 0 && starts_close) {
-                        closes += 1;
-                    }
-                }
+        let mut delta: isize = 0;
+        for (pos, &word) in words.iter().enumerate() {
+            match word {
+                "function" | "then" | "do" | "repeat" => delta += 1,
+                "else" if pos > 0 || dedent_before => delta += 1,
+                "end" | "until" if !(pos == 0 && dedent_before) => delta -= 1,
                 _ => {}
             }
         }
-        // Account for `{`/`}` and `(`/`)` net balance.
-        let mut brace_delta: i32 = 0;
-        let mut first_char_close_handled = trimmed.starts_with('}') || trimmed.starts_with(')');
-        for ch in code.chars() {
+        let mut skip_first_close = lead_delim_close;
+        for ch in stripped.chars() {
             match ch {
-                '{' | '(' => brace_delta += 1,
+                '{' | '(' => delta += 1,
                 '}' | ')' => {
-                    if first_char_close_handled {
-                        first_char_close_handled = false;
+                    if skip_first_close {
+                        skip_first_close = false;
                     } else {
-                        brace_delta -= 1;
+                        delta -= 1;
                     }
                 }
                 _ => {}
             }
         }
-        let net = opens - closes + brace_delta;
-        if net > 0 {
-            depth = depth.saturating_add(net as usize);
-        } else if net < 0 {
-            depth = depth.saturating_sub((-net) as usize);
+        if delta >= 0 {
+            level = level.saturating_add(delta as usize);
+        } else {
+            level = level.saturating_sub((-delta) as usize);
         }
     }
-    let mut joined = out.join("\n");
-    if src.ends_with('\n') && !joined.ends_with('\n') {
-        joined.push('\n');
+    let mut result = formatted_lines.join("\n");
+    if src.ends_with('\n') && !result.ends_with('\n') {
+        result.push('\n');
     }
-    joined
+    result
 }
 
-/// Indents or unindents every non-empty line in `src` by one `indent_unit`.
+/// Adds or removes one `indent_unit` of leading indentation on every non-blank line.
 pub fn indent_luau_source(src: &str, indent_unit: &str, unindent: bool) -> String {
-    let mut out = Vec::new();
+    let max_spaces = indent_unit.len().max(1);
+    let mut shifted = Vec::new();
     for line in src.lines() {
         if line.trim().is_empty() {
-            out.push(String::new());
+            shifted.push(String::new());
             continue;
         }
-        if unindent {
-            if let Some(rest) = line.strip_prefix(indent_unit) {
-                out.push(rest.to_string());
-            } else if let Some(rest) = line.strip_prefix('\t') {
-                out.push(rest.to_string());
-            } else {
-                let spaces = line.bytes().take_while(|&b| b == b' ').count().min(indent_unit.len().max(1));
-                out.push(line[spaces..].to_string());
-            }
+        if !unindent {
+            shifted.push(format!("{indent_unit}{line}"));
+        } else if let Some(tail) = line
+            .strip_prefix(indent_unit)
+            .or_else(|| line.strip_prefix('\t'))
+        {
+            shifted.push(tail.to_string());
         } else {
-            out.push(format!("{indent_unit}{line}"));
+            let leading_spaces = line
+                .bytes()
+                .take_while(|&b| b == b' ')
+                .count()
+                .min(max_spaces);
+            shifted.push(line[leading_spaces..].to_string());
         }
     }
-    let mut joined = out.join("\n");
-    if src.ends_with('\n') && !joined.ends_with('\n') {
-        joined.push('\n');
+    let mut result = shifted.join("\n");
+    if src.ends_with('\n') && !result.ends_with('\n') {
+        result.push('\n');
     }
-    joined
+    result
 }
 
-fn selection_export_stem(doc: &rostudio_core::doc::Document, sel: &[rbx_dom_weak::types::Ref]) -> String {
-    let raw = sel
+fn selection_export_stem(
+    doc: &rostudio_core::doc::Document,
+    sel: &[rbx_dom_weak::types::Ref],
+) -> String {
+    let base_name = sel
         .first()
-        .and_then(|&r| doc.dom.get_by_ref(r))
-        .map(|i| i.name.trim())
-        .filter(|n| !n.is_empty())
+        .and_then(|&node| doc.dom.get_by_ref(node))
+        .map(|inst| inst.name.trim())
+        .filter(|name| !name.is_empty())
         .unwrap_or("selection");
-    let cleaned: String = raw
+    let sanitized: String = base_name
         .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | ' ') {
-                c
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' || ch == ' ' {
+                ch
             } else {
                 '_'
             }
         })
-        .collect::<String>()
-        .trim()
-        .to_string();
-    if cleaned.is_empty() {
+        .collect();
+    let trimmed = sanitized.trim();
+    if trimmed.is_empty() {
         "selection".to_string()
     } else {
-        cleaned
+        trimmed.to_string()
     }
 }
 
 impl Editor {
-    /// Opens a Save dialog to export only the currently selected instance(s)
-    /// and their descendants as a Wavefront `.obj` (+ `.mtl` + textures).
-    pub fn export_selection_obj(&mut self) {
+    fn launch_selection_export(&mut self, is_glb: bool) {
         use crate::file_dialog::{Kind, Purpose, Request};
         let sel = self.game.doc.selection.clone();
         if sel.is_empty() {
-            self.warn("Select one or more objects to export as .obj.");
+            let ext = if is_glb { ".glb" } else { ".obj" };
+            self.warn(format!("Select one or more objects to export as {ext}."));
             return;
         }
         if !crate::export_3d::selection_has_parts(&self.game.doc, &self.game.scene, &sel) {
             self.warn("Nothing to export (no 3D parts in selection)");
             return;
         }
-        let file = format!("{}.obj", selection_export_stem(&self.game.doc, &sel));
-        let req = Request::export_obj("Export Selection as .obj", &file);
-        self.dialogs.start(Purpose::ExportObj(sel), req, Kind::SaveFile);
+        let stem = selection_export_stem(&self.game.doc, &sel);
+        if is_glb {
+            let default_name = format!("{stem}.glb");
+            let req = Request::export_glb("Export Selection as .glb", &default_name);
+            self.dialogs.start(Purpose::ExportGltf(sel), req, Kind::SaveFile);
+        } else {
+            let default_name = format!("{stem}.obj");
+            let req = Request::export_obj("Export Selection as .obj", &default_name);
+            self.dialogs.start(Purpose::ExportObj(sel), req, Kind::SaveFile);
+        }
     }
 
-    /// Opens a Save dialog to export only the currently selected instance(s)
-    /// and their descendants as a glTF 2.0 `.glb` (or `.gltf`).
+    /// Prompts for a save location to export the selected instances and descendants as Wavefront `.obj`.
+    pub fn export_selection_obj(&mut self) {
+        self.launch_selection_export(false);
+    }
+
+    /// Prompts for a save location to export the selected instances and descendants as glTF 2.0 `.glb`.
     pub fn export_selection_glb(&mut self) {
-        use crate::file_dialog::{Kind, Purpose, Request};
-        let sel = self.game.doc.selection.clone();
-        if sel.is_empty() {
-            self.warn("Select one or more objects to export as .glb.");
-            return;
-        }
-        if !crate::export_3d::selection_has_parts(&self.game.doc, &self.game.scene, &sel) {
-            self.warn("Nothing to export (no 3D parts in selection)");
-            return;
-        }
-        let file = format!("{}.glb", selection_export_stem(&self.game.doc, &sel));
-        let req = Request::export_glb("Export Selection as .glb", &file);
-        self.dialogs.start(Purpose::ExportGltf(sel), req, Kind::SaveFile);
+        self.launch_selection_export(true);
     }
 }
 

@@ -3,35 +3,32 @@
 //! SSE / RawStream); the services domain drains `poll` once a frame and fires
 //! the WebStreamClient's events (Opened, MessageReceived, Error, Closed).
 //!
-//! Where each behaviour comes from. Nothing below was measured in Studio for
-//! WebStreamClient itself: no capture of it exists (checks/parity/services.md:
-//! the Studio used for the parity probes was network-isolated;
-//! checks/plugins/ref/corpus/rojo.md records Rojo's panel, not a session).
-//! - Public API (api-dump.json, Studio 0.747): the types (SSE 0, RawStream 1,
-//!   WebSocket 2), the states (Connecting 0, Open 1, Error 2, Closed 3),
-//!   Opened(responseStatusCode, headers: string), MessageReceived(message:
-//!   string), Error(responseStatusCode, errorMessage), Closed(), Send(data:
-//!   string), Close(), the "HttpError: <name>" names (Enum.HttpError).
-//! - Public client code written for Studio (Rojo 7.7.1's
-//!   plugin/src/ApiContext.lua, the corpus plugin): it passes a ws:// URL;
-//!   it decodes MessageReceived's string as msgpack from the binary frames
-//!   `rojo serve` sends, so binary frames must arrive byte-exact as strings;
-//!   it handles Closed and Error as separate endings and calls Close() to
-//!   disconnect. checks/plugins/webstream/check.py runs that plugin
-//!   unmodified against the official `rojo serve` 7.7.1.
-//! - Measured for RequestAsync / GetAsync, reused here by analogy (not
-//!   measured for this API): the option and URL errors, the Roblox-domain
-//!   error, "HttpError: ConnectFail" / "DnsResolve", plugins skipping
-//!   HttpEnabled, the request headers Studio adds.
-//! - rostudio's own choices, each waiting on a Studio measurement (listed in
-//!   Studio tests): the headers string's format; Error codes and messages
-//!   for transport failures, a refused upgrade, a failed Send ("HttpError:
-//!   ConnectionClosed"), a handshake timeout; no Closed after Error; a TCP
-//!   drop without a close frame giving Closed; Send's text-vs-binary choice
-//!   and its error wording; Send after Close raising; SSE giving each
-//!   event's data only; ws:// and http:// both taken for the WebSocket
-//!   type; data not yet fired being dropped on Close; no client limit; the
-//!   timeouts below; a close frame on unload.
+//! Behavioral contract for `WebStreamClient`:
+//! - Public Roblox Studio API surface: stream types (`SSE` = 0,
+//!   `RawStream` = 1, `WebSocket` = 2), connection states (`Connecting` = 0,
+//!   `Open` = 1, `Error` = 2, `Closed` = 3), events
+//!   `Opened(responseStatusCode, headers: string)`,
+//!   `MessageReceived(message: string)`,
+//!   `Error(responseStatusCode, errorMessage)`, and `Closed()`, methods
+//!   `Send(data: string)` and `Close()`, and `Enum.HttpError` error strings
+//!   (`"HttpError: <name>"`).
+//! - WebSocket binary frame fidelity: Studio WebSocket plugins (such as Rojo)
+//!   connect over `ws://`, decode binary frames from `MessageReceived` as raw
+//!   byte strings (e.g. MessagePack), treat `Closed` and `Error` as distinct
+//!   terminal events, and call `Close()` to disconnect. Binary frames must
+//!   therefore be delivered byte-exact as Luau strings.
+//! - Request validation and HTTP conventions mirror `RequestAsync`/`GetAsync`:
+//!   option and URL validation errors, Roblox-domain blocking,
+//!   `"HttpError: ConnectFail"` / `"DnsResolve"`, plugins bypassing
+//!   `HttpEnabled`, and standard Studio request headers.
+//! - Implementation details: header formatting; transport, refused-upgrade,
+//!   handshake-timeout, and failed-`Send` (`"HttpError: ConnectionClosed"`)
+//!   error reporting; omitting `Closed` after `Error`; reporting a TCP drop
+//!   without a close frame as `Closed`; text-vs-binary `Send` handling and
+//!   raising on `Send` after `Close`; SSE emitting each event's data payload;
+//!   accepting both `ws://` and `http://` for WebSocket streams; dropping
+//!   undelivered queued messages on `Close`; no fixed client limit; the
+//!   connect/write timeouts below; and sending a close frame on unload.
 
 use std::collections::{HashMap, VecDeque};
 use std::io::Read;
