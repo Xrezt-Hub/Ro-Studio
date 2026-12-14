@@ -4095,7 +4095,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "android_logger",
  "ash",
@@ -4162,7 +4162,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-account"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "android-native-keyring-store",
  "base64 0.23.1",
@@ -4181,14 +4181,14 @@ dependencies = [
 
 [[package]]
 name = "rostudio-android"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "rostudio",
 ]
 
 [[package]]
 name = "rostudio-core"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -4218,7 +4218,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-engine"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "blake2",
  "blake3",
@@ -4255,7 +4255,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-net"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "base64 0.23.1",
  "blake2",
@@ -4276,7 +4276,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-physics"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "flate2",
  "glam 0.30.10",
@@ -4290,7 +4290,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-player"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "bytemuck",
  "chrono",
@@ -4318,7 +4318,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-profiler-ui"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "eframe",
  "egui",
@@ -4334,7 +4334,7 @@ dependencies = [
 
 [[package]]
 name = "rostudio-render"
-version = "0.0.1"
+version = "0.0.2"
 dependencies = [
  "blake3",
  "bytemuck",

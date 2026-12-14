@@ -6096,11 +6096,11 @@ mod tests {
             "Hello & <World>"
         );
         assert_eq!(
-            super::fmt_faces(rbx_dom_weak::types::Faces::TOP | rbx_dom_weak::types::Faces::FRONT),
+            super::fmt_faces(rbx_dom_weak::types::Faces::from_bits(rbx_dom_weak::types::Faces::TOP.bits() | rbx_dom_weak::types::Faces::FRONT.bits()).unwrap()),
             "Top, Front"
         );
         assert_eq!(
-            super::fmt_axes(rbx_dom_weak::types::Axes::X | rbx_dom_weak::types::Axes::Z),
+            super::fmt_axes(rbx_dom_weak::types::Axes::from_bits(rbx_dom_weak::types::Axes::X.bits() | rbx_dom_weak::types::Axes::Z.bits()).unwrap()),
             "X, Z"
         );
     }
@@ -6401,7 +6401,7 @@ mod tests {
     fn material_variant_choices_descendants_and_base_material_filtering() {
         use super::*;
         use rbx_dom_weak::InstanceBuilder;
-        let mut doc = doc::Document::new_place();
+        let mut doc = rostudio_core::doc::Document::new_place();
         let root = doc.dom.root_ref();
         let ws = doc.workspace().unwrap();
         let ms = doc.find_child(root, "MaterialService").unwrap_or_else(|| {
@@ -6540,7 +6540,8 @@ mod tests {
         use super::{apply_prop_edit_doc, Edit};
         use rbx_dom_weak::InstanceBuilder;
         use rbx_dom_weak::types::{BrickColor, Color3uint8, Variant};
-        let (mut doc, ws) = test_doc();
+        let mut doc = rostudio_core::doc::Document::new_place();
+        let ws = doc.find_child(doc.dom.root_ref(), "Workspace").unwrap();
         let tri = ([glam::Vec3::ZERO, glam::Vec3::X, glam::Vec3::Y], [1.0, 0.0, 0.0]);
         let blob = rostudio_engine::runtime::domains::geometry::csg::csgmdl(&[tri]).expect("csgmdl");
         let u = doc.insert(
