@@ -4653,7 +4653,7 @@ fn layout_props() -> &'static rustc_hash::FxHashSet<rbx_dom_weak::Ustr> {
             "PaddingTop", "PaddingBottom", "IgnoreGuiInset", "ScreenInsets", "CanvasSize", "CanvasPosition",
             "Text", "TextSize", "Font", "FontFace", "TextScaled", "TextWrapped", "RichText", "LineHeight",
             "MaxTextSize", "MinTextSize", "Padding", "FillDirection", "HorizontalAlignment", "VerticalAlignment",
-            "SortOrder", "CellSize", "CellPadding", "LayoutOrder", "Visible", "Enabled", "Name",
+            "SortOrder", "CellSize", "CellPadding", "LayoutOrder", "Visible", "Enabled",
             "FillDirectionMaxCells", "StartCorner", "HorizontalFlex", "VerticalFlex",
             "ItemLineAlignment", "Wraps", "FlexMode", "GrowRatio", "ShrinkRatio", "AutomaticCanvasSize",
             "ScrollBarThickness", "VerticalScrollBarInset", "HorizontalScrollBarInset",
@@ -4666,14 +4666,26 @@ fn layout_props() -> &'static rustc_hash::FxHashSet<rbx_dom_weak::Ustr> {
     })
 }
 
+fn parent_has_name_sorted_layout(d: &Document, parent: Ref) -> bool {
+    let Some(p) = d.dom.get_by_ref(parent) else { return false };
+    p.children().iter().any(|&c| {
+        matches!(
+            d.class_of(c).as_deref(),
+            Some("UIListLayout" | "UIGridLayout" | "UIPageLayout" | "UITableLayout")
+        ) && !matches!(d.prop(c, "Enabled"), Some(Variant::Bool(false)))
+            && rostudio_render::scene::enum_u32(d.prop(c, "SortOrder")) == Some(0)
+    })
+}
+
 /// Non-GUI properties with overlapping names (such as Part.Size and
 /// Attachment.Position) cannot change a screen layout.
 fn mark_layout_roots(d: &Document, marks: &[doc::Mark], roots: &mut rustc_hash::FxHashSet<Ref>) {
     let props = layout_props();
     for mark in marks {
-        let (r, tree) = match *mark {
-            doc::Mark::Prop(r, name) if props.contains(&name) => (r, false),
-            doc::Mark::Tree(r) => (r, true),
+        let (r, tree, is_name) = match *mark {
+            doc::Mark::Prop(r, name) if name.as_str() == "Name" => (r, false, true),
+            doc::Mark::Prop(r, name) if props.contains(&name) => (r, false, false),
+            doc::Mark::Tree(r) => (r, true, false),
             _ => continue,
         };
         if tree {
@@ -4682,6 +4694,15 @@ fn mark_layout_roots(d: &Document, marks: &[doc::Mark], roots: &mut rustc_hash::
             roots.insert(r);
         }
         let Some(instance) = d.dom.get_by_ref(r) else { continue };
+        if is_name {
+            if doc::is_a(&instance.class, "GuiBase2d") {
+                let parent = instance.parent();
+                if parent.is_some() && parent_has_name_sorted_layout(d, parent) {
+                    roots.insert(parent);
+                }
+            }
+            continue;
+        }
         if doc::is_a(&instance.class, "UIComponent") {
             if instance.parent().is_some() {
                 roots.insert(instance.parent());
@@ -4723,12 +4744,22 @@ fn abs_scan(w: &mut World) {
     if let Some(marks) = d.marks_since(*abs_scan) {
         mark_layout_roots(d, marks, abs_dirty);
         for mark in marks {
-            let r = match *mark {
-                doc::Mark::Prop(r, name) if layout_props().contains(&name) => r,
-                doc::Mark::Tree(r) => r,
+            let (r, is_name) = match *mark {
+                doc::Mark::Prop(r, name) if name.as_str() == "Name" => (r, true),
+                doc::Mark::Prop(r, name) if layout_props().contains(&name) => (r, false),
+                doc::Mark::Tree(r) => (r, false),
                 _ => continue,
             };
             if let Some(i) = d.dom.get_by_ref(r) {
+                if is_name {
+                    if doc::is_a(&i.class, "GuiBase2d") {
+                        let parent = i.parent();
+                        if parent.is_some() && parent_has_name_sorted_layout(d, parent) {
+                            invalidate_layout_ancestors(d, layout_dirty, read_layout, parent);
+                        }
+                    }
+                    continue;
+                }
                 if doc::is_a(&i.class, "GuiBase2d") || doc::is_a(&i.class, "UIComponent") {
                     // Changing a child's order invalidates its parent's placements.
                     let root = if matches!(*mark, doc::Mark::Prop(_, name) if name.as_str() == "LayoutOrder") {
@@ -8818,6 +8849,94 @@ end
             local p1 = Players:GetPlayerByUserId(-1)
             assert(p1 ~= nil and p1.Name == "Player1", "explicit -1 should still match Player1")
         "#).exec().unwrap();
+    }
+
+    #[test]
+    fn rename_invalidates_layout_only_when_sort_order_is_name() {
+        // Direct mark_layout_roots checks across all four layout controllers.
+        for layout_class in ["UIListLayout", "UIGridLayout", "UIPageLayout", "UITableLayout"] {
+            let mut d = Document::new_place();
+            let ws = d.workspace().unwrap();
+            let screen = d.dom.insert(ws, InstanceBuilder::new("ScreenGui"));
+            let name_holder = d.dom.insert(screen, InstanceBuilder::new("Frame"));
+            d.dom.insert(
+                name_holder,
+                InstanceBuilder::new(layout_class)
+                    .with_property("SortOrder", rbx_dom_weak::types::Enum::from_u32(0)),
+            );
+            let a = d.dom.insert(name_holder, InstanceBuilder::new("Frame").with_name("A"));
+            let b = d.dom.insert(name_holder, InstanceBuilder::new("Frame").with_name("B"));
+
+            let order_holder = d.dom.insert(screen, InstanceBuilder::new("Frame"));
+            d.dom.insert(
+                order_holder,
+                InstanceBuilder::new(layout_class)
+                    .with_property("SortOrder", rbx_dom_weak::types::Enum::from_u32(2)),
+            );
+            let c = d.dom.insert(order_holder, InstanceBuilder::new("Frame").with_name("C"));
+
+            let mut roots = rustc_hash::FxHashSet::default();
+            mark_layout_roots(&d, &[doc::Mark::Prop(a, rbx_dom_weak::ustr("Name"))], &mut roots);
+            assert!(
+                roots.contains(&name_holder),
+                "{layout_class} with SortOrder=Name must mark parent dirty on child rename"
+            );
+            assert!(
+                layout_ancestor_dirty(&d, &roots, b),
+                "{layout_class} sibling must see ancestor dirty on child rename"
+            );
+
+            roots.clear();
+            mark_layout_roots(&d, &[doc::Mark::Prop(c, rbx_dom_weak::ustr("Name"))], &mut roots);
+            assert!(
+                roots.is_empty(),
+                "{layout_class} with SortOrder=LayoutOrder must not invalidate layout on child rename"
+            );
+        }
+
+        // End-to-end Luau check: immediate sibling reorder on rename under SortOrder=Name,
+        // and no layout invalidation on rename under SortOrder=LayoutOrder.
+        let rt = Runtime::new().unwrap();
+        let mut w = World::new(Document::new_place(), RunMode::Play);
+        w.side = crate::runtime::Side::Client;
+        w.input.view_size = [800.0, 600.0];
+        rt.enter(w);
+        rt.bind_globals().unwrap();
+        let lua = &rt.lua;
+        lua.load(r#"
+            local screen = Instance.new("ScreenGui", workspace)
+            screen.IgnoreGuiInset = true
+            holder = Instance.new("Frame", screen)
+            holder.Size = UDim2.fromOffset(200, 200)
+            layout = Instance.new("UIListLayout", holder)
+            layout.SortOrder = Enum.SortOrder.Name
+            first = Instance.new("Frame", holder)
+            first.Name = "A"
+            first.Size = UDim2.fromOffset(100, 20)
+            second = Instance.new("Frame", holder)
+            second.Name = "B"
+            second.Size = UDim2.fromOffset(100, 20)
+            local base_y = first.AbsolutePosition.Y
+            assert(second.AbsolutePosition.Y == base_y + 20, string.format("initial %.1f / %.1f", first.AbsolutePosition.Y, second.AbsolutePosition.Y))
+            first.Name = "Z"
+            assert(first.AbsolutePosition.Y == base_y + 20 and second.AbsolutePosition.Y == base_y,
+                string.format("expected reorder on rename, got %.1f / %.1f (base %.1f)", first.AbsolutePosition.Y, second.AbsolutePosition.Y, base_y))
+        "#).exec().unwrap();
+
+        fire_layout_changes(lua).unwrap();
+        lua.load(r#"
+            layout.SortOrder = Enum.SortOrder.LayoutOrder
+        "#).exec().unwrap();
+        fire_layout_changes(lua).unwrap();
+        lua.load(r#"
+            first.Name = "M"
+        "#).exec().unwrap();
+        {
+            let mut w = world(lua).unwrap();
+            abs_scan(&mut w);
+            assert!(w.abs_dirty.is_empty(), "SortOrder=LayoutOrder rename must not mark abs_dirty");
+            assert!(w.layout_dirty.is_empty(), "SortOrder=LayoutOrder rename must not mark layout_dirty");
+        }
     }
 }
 
