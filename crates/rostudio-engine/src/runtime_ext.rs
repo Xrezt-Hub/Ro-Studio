@@ -4672,12 +4672,6 @@ fn mark_layout_roots(d: &Document, marks: &[doc::Mark], roots: &mut rustc_hash::
     let props = layout_props();
     for mark in marks {
         let (r, tree) = match *mark {
-            doc::Mark::Prop(r, name) if name.as_str() == "Name" => {
-                if let Some(p) = name_sorts_siblings(d, r) {
-                    roots.insert(p);
-                }
-                continue;
-            }
             doc::Mark::Prop(r, name) if props.contains(&name) => (r, false),
             doc::Mark::Tree(r) => (r, true),
             _ => continue,
@@ -4696,21 +4690,6 @@ fn mark_layout_roots(d: &Document, marks: &[doc::Mark], roots: &mut rustc_hash::
             roots.insert(r);
         }
     }
-}
-
-/// Parent whose children a renamed GUI object `r` reorders (only under a
-/// UIGridStyleLayout with SortOrder::Name; avoids ~20 ms undrawn scans on rename).
-fn name_sorts_siblings(d: &Document, r: Ref) -> Option<Ref> {
-    let i = d.dom.get_by_ref(r)?;
-    if !doc::is_a(&i.class, "GuiBase2d") {
-        return None;
-    }
-    let p = i.parent();
-    let sorted = d.dom.get_by_ref(p)?.children().iter().any(|&k| {
-        d.dom.get_by_ref(k).is_some_and(|k| doc::is_a(&k.class, "UIGridStyleLayout"))
-            && rostudio_render::scene::enum_u32(d.prop(k, "SortOrder")).unwrap_or(2) == 0
-    });
-    sorted.then_some(p)
 }
 
 fn layout_ancestor_dirty(d: &Document, roots: &rustc_hash::FxHashSet<Ref>, mut r: Ref) -> bool {

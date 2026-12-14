@@ -237,18 +237,6 @@ pub fn close_plugin_menus(lua: &Lua, plugin: crate::plugin_host::PluginId) {
     }
 }
 
-/// Drops stored menu entries for unloaded plugin menus.
-pub fn clear_menus(lua: &Lua, refs: &[Ref]) {
-    if refs.is_empty() {
-        return;
-    }
-    if let Some(mut m) = lua.app_data_mut::<Menus>() {
-        for r in refs {
-            m.0.remove(r);
-        }
-    }
-}
-
 fn poll(lua: &Lua, token: u64) -> (bool, Option<Ref>) {
     let Some(mut s) = state(lua) else { return (true, None) };
     if let Some(c) = s.done.remove(&token) {
@@ -375,7 +363,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         }
         Ok(())
     })?;
-    let maker: mlua::Function = lua.load(SHOW_ASYNC).set_name("=rostudio.plugin_showasync").into_function()?;
+    let maker: mlua::Function = lua.load(SHOW_ASYNC).set_name("=rustudio.plugin_showasync").into_function()?;
     let f: mlua::Function = maker.call((open, poll_f, trigger))?;
     if let Some(mut c) = lua.app_data_mut::<Cache>() {
         c.overrides.insert("ShowAsync", f);

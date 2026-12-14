@@ -2336,17 +2336,6 @@ fn fx_trace() -> bool {
     *ON.get_or_init(|| std::env::var_os("ROSTUDIO_FX_TRACE").is_some())
 }
 
-fn overdraw_budget_override() -> Option<f32> {
-    static VAL: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    *VAL.get_or_init(|| {
-        std::env::var("ROSTUDIO_FX_OVERDRAW_BUDGET")
-            .ok()?
-            .parse::<f32>()
-            .ok()
-            .filter(|v| v.is_finite() && *v > 0.0)
-    })
-}
-
 /// What a frame needs from the viewport.
 pub struct FrameIn<'a> {
     pub quality: Option<crate::quality::Profile>,
@@ -2895,12 +2884,10 @@ impl Effects {
         let overdraw_budget = if view.check {
             f32::INFINITY
         } else {
-            overdraw_budget_override().unwrap_or_else(|| {
-                f.quality.map_or_else(
-                    crate::quality::default_particle_overdraw_budget,
-                    |profile| profile.particle_overdraw_budget(),
-                )
-            })
+            f.quality.map_or_else(
+                crate::quality::default_particle_overdraw_budget,
+                |q| q.particle_overdraw_budget(),
+            )
         };
         enum EmitterSource {
             Standard(Ref),
