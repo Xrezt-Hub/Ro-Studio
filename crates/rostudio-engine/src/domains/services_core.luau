@@ -142,37 +142,39 @@ M["LocalStorageService.WhenLoaded"] = function(self, fn)
 end
 
 ------------------------------------------------------------ StarterGui SetCore/GetCore registry
--- name -> handler, and the identity of the CoreScript that registered it:
--- a handler function runs on a thread at that identity (Roblox runs it in
--- the CoreScript's context), whoever calls SetCore/GetCore. (A BindableEvent
--- or BindableFunction handler's connection already runs as its connector.)
+-- Lua callbacks are wrapped via rs.bind_identity at registration time so they
+-- execute under the registering CoreScript's security identity regardless of
+-- which script invokes SetCore/GetCore. BindableEvent/BindableFunction
+-- connections already preserve their connecting script's identity.
 local set_core_handlers = {}
 local get_core_handlers = {}
-local set_core_ident = {}
-local get_core_ident = {}
 
 M["StarterGui.RegisterSetCore"] = function(self, name, fn)
 	local k = str_arg(name, 1)
-	if type(fn) ~= "function" and typeof(fn) ~= "Instance" then
+	if type(fn) == "function" then
+		set_core_handlers[k] = rs.bind_identity(fn)
+	elseif typeof(fn) == "Instance" then
+		set_core_handlers[k] = fn
+	else
 		fail("RegisterSetCore: Argument 2 must be a function or BindableEvent")
 	end
-	set_core_handlers[k] = fn
-	set_core_ident[k] = rs.identity()
 end
 M["StarterGui.RegisterGetCore"] = function(self, name, fn)
 	local k = str_arg(name, 1)
-	if type(fn) ~= "function" and typeof(fn) ~= "Instance" then
+	if type(fn) == "function" then
+		get_core_handlers[k] = rs.bind_identity(fn)
+	elseif typeof(fn) == "Instance" then
+		get_core_handlers[k] = fn
+	else
 		fail("RegisterGetCore: Argument 2 must be a function or BindableFunction")
 	end
-	get_core_handlers[k] = fn
-	get_core_ident[k] = rs.identity()
 end
 
 function __rs_core_set_core(name, val)
 	local h = set_core_handlers[name]
 	if h == nil then return false end
 	if type(h) == "function" then
-		rs.call_as(set_core_ident[name] or rs.identity(), h, val)
+		h(val)
 	elseif typeof(h) == "Instance" and h:IsA("BindableEvent") then
 		h:Fire(val)
 	end
@@ -183,7 +185,7 @@ function __rs_core_get_core(name)
 	local h = get_core_handlers[name]
 	if h == nil then return false, nil end
 	if type(h) == "function" then
-		return true, rs.call_as(get_core_ident[name] or rs.identity(), h)
+		return true, h()
 	elseif typeof(h) == "Instance" and h:IsA("BindableFunction") then
 		return true, h:Invoke()
 	end
