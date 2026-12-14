@@ -1,374 +1,480 @@
-//! Legacy in-memory DataStores, isolated for explicit local testing.
+//! Local/persisted DataStore backend for offline and playtest sessions.
 pub const SOURCE: &str = r###"local local_mode, create, set_props, persist = ...
 local M = __rs_lua_methods
----------------------------------------------------------- DataStoreService
--- Explicit local test mode only; never used as a successful live backend.
-local stores = {}
-local states = setmetatable({}, { __mode = "k" }) -- DataStore Instance -> state
-local warned_store = false
-local function copy(v, depth)
-    if type(v) ~= "table" or (depth or 0) > 32 then return v end
-    local t = {}
-    for k, x in pairs(v) do t[k] = copy(x, (depth or 0) + 1) end
-    return t
-end
-local function persist_write(s, key, value)
-    if persist and persist.set and s.store_key then
-        persist.set(s.store_key, key, value)
+
+-- Weak-keyed side tables keep Lua-side state attached to real DataStore /
+-- OrderedDataStore / DataStoreKeyInfo Instances without leaking memory.
+local store_registry = {}
+local handle_state = setmetatable({}, { __mode = "k" })
+local handle_records = setmetatable({}, { __mode = "k" })
+local info_payloads = setmetatable({}, { __mode = "k" })
+
+local did_warn_local = false
+local version_seq = 0
+
+local function clone_value(val, depth)
+    if type(val) ~= "table" or (depth or 0) > 32 then
+        return val
     end
+    local dup = {}
+    for k, v in pairs(val) do
+        dup[k] = clone_value(v, (depth or 0) + 1)
+    end
+    return dup
 end
-local DataStore = {}
-DataStore.__index = DataStore
--- Standard stores keep Studio's per-key record (value, version, times, user
--- ids, metadata) and answer with a DataStoreKeyInfo, as the cloud backend
--- (data_store.rs) does: ProfileStore's session start needs `key_info` from
--- UpdateAsync, and without it a game never spawned the player
--- (2026-11-21). Ordered stores return values only, as in Studio.
-local entries = setmetatable({}, { __mode = "k" }) -- store -> key -> record
-local infos = setmetatable({}, { __mode = "k" }) -- DataStoreKeyInfo -> {metadata, ids}
-local version_n = 0
-local function now_ms() if DateTime then return DateTime.now().UnixTimestampMillis end return math.floor(os.time() * 1000) end
-local function state(self) return assert(states[self], "DataStore handle is unavailable") end
-local function make_obj(class, props)
+
+local function timestamp_ms()
+    if DateTime then
+        return DateTime.now().UnixTimestampMillis
+    end
+    return math.floor(os.time() * 1000)
+end
+
+local function next_version_id(ms)
+    version_seq += 1
+    return string.format("%016X.%010d.%016X.01", ms, version_seq, ms)
+end
+
+local function instantiate(class_name, props)
     if create then
-        local o = create(class)
-        if set_props and props then set_props(o, props) end
-        return o
+        local inst = create(class_name)
+        if set_props and props then
+            set_props(inst, props)
+        end
+        return inst
     end
     return props
 end
-local function record(self, key)
-    entries[self] = entries[self] or {}
-    return entries[self][tostring(key)]
-end
-local function key_info(rec)
-    if not rec or not create then return nil end
-    local o = create("DataStoreKeyInfo")
-    if set_props then set_props(o, { Version = rec.version, CreatedTime = rec.created, UpdatedTime = rec.updated }) end
-    infos[o] = { metadata = copy(rec.metadata or {}), ids = copy(rec.ids or {}) }
-    return o
-end
-local function write(self, key, value, ids, metadata)
-    local s = state(self)
-    key = tostring(key)
-    entries[self] = entries[self] or {}
-    local rec = entries[self][key]
-    local t = now_ms()
-    version_n += 1
-    local version = string.format("%016X.%010d.%016X.01", t, version_n, t)
-    if rec then
-        rec.version, rec.updated = version, t
-    else
-        rec = { version = version, created = t, updated = t }
-        entries[self][key] = rec
+
+local function require_state(handle)
+    local st = handle_state[handle]
+    if not st then
+        error("DataStore handle is unavailable", 0)
     end
-    rec.ids = copy(ids or {})
-    rec.metadata = copy(metadata or {})
-    s.data[key] = copy(value)
-    s.updated = t
-    persist_write(s, key, s.data[key])
-    return rec
+    return st
 end
-local function options_metadata(options)
-    if typeof(options) == "Instance" then
-        local ok, m = pcall(function() return options:GetMetadata() end)
-        if ok then return m end
+
+local function sync_persist(st, key, value)
+    if persist and persist.set and st.storage_id then
+        persist.set(st.storage_id, key, value)
     end
-    return nil
 end
-local priorMetadata, priorUserIds = M.GetMetadata, M.GetUserIds
-M.GetMetadata = function(self, ...)
-    if infos[self] then return copy(infos[self].metadata) end
-    if priorMetadata then return priorMetadata(self, ...) end
-    error("DataStoreKeyInfo has no metadata", 0)
-end
-M.GetUserIds = function(self, ...)
-    if infos[self] then return copy(infos[self].ids) end
-    if priorUserIds then return priorUserIds(self, ...) end
-    error("DataStoreKeyInfo has no user ids", 0)
-end
-function DataStore:GetAsync(key)
-    local s = state(self)
-    local value = copy(s.data[tostring(key)])
-    if s.ordered or value == nil then return value end
-    return value, key_info(record(self, key))
-end
-local function notify(self, key, value)
-    local s = state(self)
-    local event = s.events and s.events[tostring(key)]
-    if event then event:Fire(copy(value)) end
-end
-function DataStore:SetAsync(key, value, ids, options)
-    local s = state(self)
-    if s.ordered then
-        local k = tostring(key)
-        s.data[k] = copy(value)
-        s.updated = now_ms()
-        persist_write(s, k, s.data[k])
-        notify(self, key, value)
-        return
-    end
-    local rec = write(self, key, value, ids, options_metadata(options))
-    notify(self, key, value)
-    return rec.version
-end
-function DataStore:OnUpdate(key, callback)
-    local s = state(self)
-    s.events = s.events or {}
-    key = tostring(key)
-    if not s.events[key] then s.events[key] = Instance.new('BindableEvent') end
-    local connection = s.events[key].Event:Connect(function(v) callback(copy(v)) end)
-    if s.data[key] ~= nil then
-        local value = copy(s.data[key])
-        task.defer(function() if connection.Connected then callback(value) end end)
-    end
-    return connection
-end
-function DataStore:BatchGetAsync(keys)
-    local s = state(self)
-    if not s.ordered then error('{"errorType":"BatchGetUnsupportedOperation","errorMessage":"BatchGetAsync is not supported.","callbackMessage":"BatchGetAsync is not supported."}', 0) end
-    if #keys == 0 then error('OrderedDataStore BatchGetAsync keys array cannot be empty.', 0) end
-    if #keys > 100 then error('OrderedDataStore BatchGetAsync exceeded the 100 key limit.', 0) end
-    local out = {}
-    for _, key in ipairs(keys) do
-        if type(key) ~= 'string' then error('513: Attribute keys format is invalid', 0) end
-        if s.data[key] ~= nil then out[key] = { value = copy(s.data[key]) } end
-    end
-    return out
-end
-function DataStore:UpdateAsync(key, fn)
-    local s = state(self)
-    local current = copy(s.data[tostring(key)])
-    if s.ordered then
-        local new = fn(current)
-        if new ~= nil then
-            local k = tostring(key)
-            s.data[k] = copy(new)
-            s.updated = now_ms()
-            persist_write(s, k, s.data[k])
-            notify(self, key, new)
-        end
-        return new
-    end
-    local rec = record(self, key)
-    local new, ids, metadata = fn(current, current ~= nil and key_info(rec) or nil)
-    -- nil cancels the update: nothing is written, nothing comes back.
-    if new == nil then return nil end
-    ids = ids or (rec and rec.ids)
-    metadata = metadata or (rec and rec.metadata)
-    rec = write(self, key, new, ids, metadata)
-    notify(self, key, new)
-    return copy(new), key_info(rec)
-end
-function DataStore:IncrementAsync(key, delta, user_ids, options)
-    local s = state(self)
-    local k = tostring(key)
-    local v = (tonumber(s.data[k]) or 0) + (tonumber(delta) or 1)
-    if s.ordered then
-        s.data[k] = v
-        s.updated = now_ms()
-        persist_write(s, k, v)
-        notify(self, key, v)
-        return v
-    end
-    local rec = write(self, key, v, user_ids, options_metadata(options))
-    notify(self, key, v)
-    return v, key_info(rec)
-end
-function DataStore:RemoveAsync(key)
-    local s = state(self)
-    local k = tostring(key)
-    local old = s.data[k]
-    local rec = not s.ordered and record(self, key) or nil
-    s.data[k] = nil
-    s.updated = now_ms()
-    persist_write(s, k, nil)
-    notify(self, key, nil)
-    if rec then entries[self][k] = nil end
-    if s.ordered or old == nil then return old end
-    return old, key_info(rec)
-end
-function DataStore:GetSortedAsync(ascending, page_size, min_value, max_value)
-    local s = state(self)
-    local size = page_size == nil and 50 or tonumber(page_size)
-    if size == nil or size % 1 ~= 0 or size < 1 or size > 100 then
+
+local function validate_page_size(raw, allow_zero)
+    local n = raw == nil and 50 or tonumber(raw)
+    local min_allowed = allow_zero and 0 or 1
+    if n == nil or n % 1 ~= 0 or n < min_allowed or n > 100 then
         error("Invalid page size", 0)
     end
-    local min_v = tonumber(min_value)
-    local max_v = tonumber(max_value)
+    return n == 0 and 50 or n
+end
+
+local function build_cursor_pages(class_name, items, page_size, key_of, item_builder)
+    local pages, cursors = {}, {}
+    local total = #items
+    for start_idx = 1, total, page_size do
+        local end_idx = math.min(start_idx + page_size - 1, total)
+        local page = {}
+        for idx = start_idx, end_idx do
+            table.insert(page, item_builder(items[idx]))
+        end
+        table.insert(pages, page)
+        table.insert(cursors, end_idx < total and key_of(items[end_idx]) or "")
+    end
+    local cursor_props = { Cursor = cursors[1] or "" }
+    local pager = __rs_pages_list(class_name, pages, function(page_idx)
+        cursor_props.Cursor = cursors[page_idx] or ""
+    end)
+    if set_props then
+        set_props(pager, cursor_props)
+    end
+    return pager
+end
+
+local function extract_metadata(options)
+    if options == nil then
+        return {}
+    end
+    local ok, meta = pcall(function()
+        return options:GetMetadata()
+    end)
+    return (ok and type(meta) == "table") and meta or {}
+end
+
+local function get_record(handle, key)
+    local map = handle_records[handle]
+    return map and map[tostring(key)] or nil
+end
+
+local function make_key_info(rec)
+    if not rec then
+        return nil
+    end
+    local info = instantiate("DataStoreKeyInfo", {
+        Version = rec.version,
+        CreatedTime = rec.created,
+        UpdatedTime = rec.updated,
+    })
+    if create then
+        info_payloads[info] = { metadata = rec.metadata, ids = rec.ids }
+    end
+    return info
+end
+
+local function commit_record(handle, key, value, ids, metadata)
+    local st = require_state(handle)
+    local k = tostring(key)
+    local map = handle_records[handle]
+    if not map then
+        map = {}
+        handle_records[handle] = map
+    end
+    local ms = timestamp_ms()
+    local ver = next_version_id(ms)
+    local rec = map[k]
+    if rec then
+        rec.version = ver
+        rec.updated = ms
+    else
+        rec = { version = ver, created = ms, updated = ms }
+        map[k] = rec
+    end
+    rec.ids = clone_value(ids or {})
+    rec.metadata = clone_value(metadata or {})
+    st.data[k] = clone_value(value)
+    st.updated = ms
+    sync_persist(st, k, st.data[k])
+    return rec
+end
+
+local function emit_update(handle, key, value)
+    local st = require_state(handle)
+    local ev = st.listeners and st.listeners[tostring(key)]
+    if ev then
+        ev:Fire(clone_value(value))
+    end
+end
+
+function M.GetMetadata(self)
+    local payload = info_payloads[self]
+    if payload then
+        return clone_value(payload.metadata)
+    end
+    error("DataStoreKeyInfo has no metadata", 0)
+end
+
+function M.GetUserIds(self)
+    local payload = info_payloads[self]
+    if payload then
+        return clone_value(payload.ids)
+    end
+    error("DataStoreKeyInfo has no user ids", 0)
+end
+
+local StoreOps = {}
+StoreOps.__index = StoreOps
+
+function StoreOps:GetAsync(key)
+    local st = require_state(self)
+    local val = clone_value(st.data[tostring(key)])
+    if st.ordered or val == nil then
+        return val
+    end
+    return val, make_key_info(get_record(self, key))
+end
+
+function StoreOps:SetAsync(key, value, ids, options)
+    local st = require_state(self)
+    if st.ordered then
+        local k = tostring(key)
+        st.data[k] = clone_value(value)
+        st.updated = timestamp_ms()
+        sync_persist(st, k, st.data[k])
+        emit_update(self, key, value)
+        return
+    end
+    local rec = commit_record(self, key, value, ids, extract_metadata(options))
+    emit_update(self, key, value)
+    return rec.version
+end
+
+function StoreOps:OnUpdate(key, callback)
+    local st = require_state(self)
+    st.listeners = st.listeners or {}
+    local k = tostring(key)
+    if not st.listeners[k] then
+        st.listeners[k] = Instance.new("BindableEvent")
+    end
+    local conn = st.listeners[k].Event:Connect(function(v)
+        callback(clone_value(v))
+    end)
+    if st.data[k] ~= nil then
+        local snapshot = clone_value(st.data[k])
+        task.defer(function()
+            if conn.Connected then
+                callback(snapshot)
+            end
+        end)
+    end
+    return conn
+end
+
+function StoreOps:BatchGetAsync(keys)
+    local st = require_state(self)
+    if not st.ordered then
+        error('{"errorType":"BatchGetUnsupportedOperation","errorMessage":"BatchGetAsync is not supported.","callbackMessage":"BatchGetAsync is not supported."}', 0)
+    end
+    if #keys == 0 then
+        error("OrderedDataStore BatchGetAsync keys array cannot be empty.", 0)
+    end
+    if #keys > 100 then
+        error("OrderedDataStore BatchGetAsync exceeded the 100 key limit.", 0)
+    end
+    local result = {}
+    for _, key in ipairs(keys) do
+        if type(key) ~= "string" then
+            error("513: Attribute keys format is invalid", 0)
+        end
+        if st.data[key] ~= nil then
+            result[key] = { value = clone_value(st.data[key]) }
+        end
+    end
+    return result
+end
+
+function StoreOps:UpdateAsync(key, transform)
+    local st = require_state(self)
+    local k = tostring(key)
+    local prev = clone_value(st.data[k])
+    if st.ordered then
+        local next_val = transform(prev)
+        if next_val ~= nil then
+            st.data[k] = clone_value(next_val)
+            st.updated = timestamp_ms()
+            sync_persist(st, k, st.data[k])
+            emit_update(self, key, next_val)
+        end
+        return next_val
+    end
+    local rec = get_record(self, key)
+    local next_val, next_ids, next_meta = transform(prev, prev ~= nil and make_key_info(rec) or nil)
+    if next_val == nil then
+        return nil
+    end
+    next_ids = next_ids or (rec and rec.ids)
+    next_meta = next_meta or (rec and rec.metadata)
+    rec = commit_record(self, key, next_val, next_ids, next_meta)
+    emit_update(self, key, next_val)
+    return clone_value(next_val), make_key_info(rec)
+end
+
+function StoreOps:IncrementAsync(key, delta, user_ids, options)
+    local st = require_state(self)
+    local k = tostring(key)
+    local next_val = (tonumber(st.data[k]) or 0) + (tonumber(delta) or 1)
+    if st.ordered then
+        st.data[k] = next_val
+        st.updated = timestamp_ms()
+        sync_persist(st, k, next_val)
+        emit_update(self, key, next_val)
+        return next_val
+    end
+    local rec = commit_record(self, key, next_val, user_ids, extract_metadata(options))
+    emit_update(self, key, next_val)
+    return next_val, make_key_info(rec)
+end
+
+function StoreOps:RemoveAsync(key)
+    local st = require_state(self)
+    local k = tostring(key)
+    local prior = st.data[k]
+    local rec = not st.ordered and get_record(self, key) or nil
+    st.data[k] = nil
+    st.updated = timestamp_ms()
+    sync_persist(st, k, nil)
+    emit_update(self, key, nil)
+    if rec and handle_records[self] then
+        handle_records[self][k] = nil
+    end
+    if st.ordered or prior == nil then
+        return prior
+    end
+    return prior, make_key_info(rec)
+end
+
+function StoreOps:GetSortedAsync(ascending, page_size, min_value, max_value)
+    local st = require_state(self)
+    local size = validate_page_size(page_size, false)
+    local lo = tonumber(min_value)
+    local hi = tonumber(max_value)
     local rows = {}
-    for k, v in pairs(s.data) do
-        local nv = tonumber(v)
-        if (min_v == nil or (nv ~= nil and nv >= min_v))
-            and (max_v == nil or (nv ~= nil and nv <= max_v)) then
+    for k, v in pairs(st.data) do
+        local num = tonumber(v)
+        local in_lo = lo == nil or (num ~= nil and num >= lo)
+        local in_hi = hi == nil or (num ~= nil and num <= hi)
+        if in_lo and in_hi then
             table.insert(rows, { key = k, value = v })
         end
     end
     table.sort(rows, function(a, b)
-        local x, y = tonumber(a.value) or 0, tonumber(b.value) or 0
-        if ascending then return x < y end
-        return x > y
+        local lhs, rhs = tonumber(a.value) or 0, tonumber(b.value) or 0
+        if ascending then
+            return lhs < rhs
+        end
+        return lhs > rhs
     end)
-    -- A real DataStorePages through the shared Pages (src/domains/pages.rs).
     local pages = {}
     for i = 1, #rows, size do
-        local page = {}
-        for j = i, math.min(i + size - 1, #rows) do table.insert(page, rows[j]) end
-        table.insert(pages, page)
+        local chunk = {}
+        for j = i, math.min(i + size - 1, #rows) do
+            table.insert(chunk, rows[j])
+        end
+        table.insert(pages, chunk)
     end
     return __rs_pages_list("DataStorePages", pages)
 end
-function DataStore:ListKeysAsync(prefix, page_size, cursor, exclude_deleted)
-    local s = state(self)
-    prefix = prefix ~= nil and tostring(prefix) or ""
-    local size = page_size == nil and 50 or tonumber(page_size)
-    if size == nil or size % 1 ~= 0 or size < 0 or size > 100 then
-        error("Invalid page size", 0)
-    end
-    if size == 0 then size = 50 end
-    local start_after = (type(cursor) == "string" and cursor ~= "") and cursor or nil
-    local keys = {}
-    for k, _ in pairs(s.data) do
-        if (prefix == "" or string.sub(k, 1, #prefix) == prefix)
-            and (start_after == nil or k > start_after) then
-            table.insert(keys, k)
+
+function StoreOps:ListKeysAsync(prefix, page_size, cursor, _exclude_deleted)
+    local st = require_state(self)
+    local pfx = prefix ~= nil and tostring(prefix) or ""
+    local size = validate_page_size(page_size, true)
+    local after = (type(cursor) == "string" and cursor ~= "") and cursor or nil
+    local matched = {}
+    for k in pairs(st.data) do
+        if (pfx == "" or string.sub(k, 1, #pfx) == pfx) and (after == nil or k > after) then
+            table.insert(matched, k)
         end
     end
-    table.sort(keys)
-    local pages, cursors = {}, {}
-    for i = 1, #keys, size do
-        local page = {}
-        local last_idx = math.min(i + size - 1, #keys)
-        for j = i, last_idx do
-            table.insert(page, make_obj("DataStoreKey", { KeyName = keys[j] }))
-        end
-        table.insert(pages, page)
-        table.insert(cursors, last_idx < #keys and keys[last_idx] or "")
-    end
-    local page_props = { Cursor = cursors[1] or "" }
-    local o = __rs_pages_list("DataStoreKeyPages", pages, function(idx)
-        page_props.Cursor = cursors[idx] or ""
+    table.sort(matched)
+    return build_cursor_pages("DataStoreKeyPages", matched, size, function(k) return k end, function(k)
+        return instantiate("DataStoreKey", { KeyName = k })
     end)
-    if set_props then set_props(o, page_props) end
-    return o
 end
-local function wrap(name, fn)
-    local prior = M[name]
-    M[name] = function(self, ...)
-        if states[self] then return fn(self, ...) end
-        if prior then return prior(self, ...) end
-        error("Unsupported " .. name .. " receiver", 0)
+
+for method_name, fn in pairs(StoreOps) do
+    if method_name ~= "__index" and type(fn) == "function" then
+        local fallback = M[method_name]
+        M[method_name] = function(self, ...)
+            if handle_state[self] then
+                return fn(self, ...)
+            end
+            if fallback then
+                return fallback(self, ...)
+            end
+            error("Unsupported " .. method_name .. " receiver", 0)
+        end
     end
 end
-for name, fn in pairs(DataStore) do
-    if name ~= "__index" and type(fn) == "function" then
-        wrap(name, fn)
-    end
-end
-local function get_store(name, scope, is_ordered)
-    if not warned_store then
-        warned_store = true
+
+local function open_store(name, scope, is_ordered)
+    if not did_warn_local then
+        did_warn_local = true
         if persist then
             warn("DataStores in rostudio are persisted locally for this place")
         else
             warn("DataStores in rostudio keep data in memory for this play session only")
         end
     end
-    local raw_name = tostring(name)
-    local store_name = is_ordered and ("ordered:" .. raw_name) or raw_name
-    local store_scope = tostring(scope or "global")
-    local key = store_name .. "/" .. store_scope
-    if not stores[key] then
-        local obj = create and create(is_ordered and "OrderedDataStore" or "DataStore") or setmetatable({}, DataStore)
-        local t = now_ms()
-        local initial = (persist and persist.load_store and persist.load_store(key)) or {}
-        states[obj] = {
-            name = store_name,
-            store_key = key,
-            raw_name = raw_name,
-            scope = store_scope,
+    local display_name = tostring(name)
+    local qualified_name = is_ordered and ("ordered:" .. display_name) or display_name
+    local scope_name = tostring(scope or "global")
+    local storage_id = qualified_name .. "/" .. scope_name
+    local handle = store_registry[storage_id]
+    if not handle then
+        handle = create and create(is_ordered and "OrderedDataStore" or "DataStore") or setmetatable({}, StoreOps)
+        local ms = timestamp_ms()
+        local loaded = (persist and persist.load_store and persist.load_store(storage_id)) or {}
+        handle_state[handle] = {
+            name = qualified_name,
+            storage_id = storage_id,
+            raw_name = display_name,
+            scope = scope_name,
             ordered = is_ordered == true,
-            data = initial,
-            created = t,
-            updated = t,
+            data = loaded,
+            created = ms,
+            updated = ms,
         }
         if not is_ordered then
             local recs = {}
-            for k, _ in pairs(initial) do
-                version_n += 1
-                local version = string.format("%016X.%010d.%016X.01", t, version_n, t)
-                recs[k] = { version = version, created = t, updated = t, ids = {}, metadata = {} }
+            for k in pairs(loaded) do
+                recs[k] = {
+                    version = next_version_id(ms),
+                    created = ms,
+                    updated = ms,
+                    ids = {},
+                    metadata = {},
+                }
             end
-            entries[obj] = recs
+            handle_records[handle] = recs
         end
-        stores[key] = obj
+        store_registry[storage_id] = handle
     end
-    return stores[key]
+    return handle
 end
--- Like Studio: an unpublished place (PlaceId 0) can't use DataStores.
--- The message has no position, as an engine error (Studio: "DataStore
--- unavailable: You must publish …" from a pcall).
-local function published()
-    if local_mode then return end
+
+local function require_datastore_access()
+    if local_mode then
+        return
+    end
     if (tonumber(game.PlaceId) or 0) == 0 then
         error("You must publish this place to the web to access DataStore.", 0)
     end
     error("rostudio: session DataStore backend is not implemented", 0)
 end
-function M.GetDataStore(self, name, scope) published() return get_store(name, scope, false) end
-function M.GetGlobalDataStore(self) published() return get_store("__global", "global", false) end
-function M.GetOrderedDataStore(self, name, scope) published() return get_store(name, scope, true) end
-function M.ListDataStoresAsync(self, prefix, page_size, cursor)
-    published()
-    prefix = prefix ~= nil and tostring(prefix) or ""
-    local size = page_size == nil and 50 or tonumber(page_size)
-    if size == nil or size % 1 ~= 0 or size < 0 or size > 100 then
-        error("Invalid page size", 0)
-    end
-    if size == 0 then size = 50 end
-    local start_after = (type(cursor) == "string" and cursor ~= "") and cursor or nil
-    local by_name = {}
-    for _, obj in pairs(stores) do
-        local s = states[obj]
-        if s and not s.ordered and s.raw_name ~= "__global" then
-            local existing = by_name[s.raw_name]
-            if not existing then
-                by_name[s.raw_name] = { name = s.raw_name, created = s.created, updated = s.updated }
+
+function M.GetDataStore(_self, name, scope)
+    require_datastore_access()
+    return open_store(name, scope, false)
+end
+
+function M.GetGlobalDataStore(_self)
+    require_datastore_access()
+    return open_store("__global", "global", false)
+end
+
+function M.GetOrderedDataStore(_self, name, scope)
+    require_datastore_access()
+    return open_store(name, scope, true)
+end
+
+function M.ListDataStoresAsync(_self, prefix, page_size, cursor)
+    require_datastore_access()
+    local pfx = prefix ~= nil and tostring(prefix) or ""
+    local size = validate_page_size(page_size, true)
+    local after = (type(cursor) == "string" and cursor ~= "") and cursor or nil
+
+    local aggregated = {}
+    for _, handle in pairs(store_registry) do
+        local st = handle_state[handle]
+        if st and not st.ordered and st.raw_name ~= "__global" then
+            local slot = aggregated[st.raw_name]
+            if not slot then
+                aggregated[st.raw_name] = {
+                    name = st.raw_name,
+                    created = st.created,
+                    updated = st.updated,
+                }
             else
-                if s.created < existing.created then existing.created = s.created end
-                if s.updated > existing.updated then existing.updated = s.updated end
+                if st.created < slot.created then slot.created = st.created end
+                if st.updated > slot.updated then slot.updated = st.updated end
             end
         end
     end
-    local names_list = {}
-    for name, _ in pairs(by_name) do
-        if (prefix == "" or string.sub(name, 1, #prefix) == prefix)
-            and (start_after == nil or name > start_after) then
-            table.insert(names_list, name)
-        end
-    end
-    table.sort(names_list)
-    local pages, cursors = {}, {}
-    for i = 1, #names_list, size do
-        local page = {}
-        local last_idx = math.min(i + size - 1, #names_list)
-        for j = i, last_idx do
-            local info = by_name[names_list[j]]
-            table.insert(page, make_obj("DataStoreInfo", {
-                DataStoreName = info.name,
-                CreatedTime = info.created,
-                UpdatedTime = info.updated,
-            }))
-        end
-        table.insert(pages, page)
-        table.insert(cursors, last_idx < #names_list and names_list[last_idx] or "")
-    end
-    local page_props = { Cursor = cursors[1] or "" }
-    local o = __rs_pages_list("DataStoreListingPages", pages, function(idx)
-        page_props.Cursor = cursors[idx] or ""
-    end)
-    if set_props then set_props(o, page_props) end
-    return o
-end
 
+    local entries = {}
+    for name, info in pairs(aggregated) do
+        if (pfx == "" or string.sub(name, 1, #pfx) == pfx) and (after == nil or name > after) then
+            table.insert(entries, info)
+        end
+    end
+    table.sort(entries, function(a, b) return a.name < b.name end)
+
+    return build_cursor_pages("DataStoreListingPages", entries, size, function(e) return e.name end, function(e)
+        return instantiate("DataStoreInfo", {
+            DataStoreName = e.name,
+            CreatedTime = e.created,
+            UpdatedTime = e.updated,
+        })
+    end)
+end
 "###;

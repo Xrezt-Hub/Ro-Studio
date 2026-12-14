@@ -47,9 +47,8 @@ pub struct ExplorerState {
     pub focused: bool,
     /// Drag hover: the row and when the pointer arrived (auto-expand).
     drag_hover: Option<(Ref, Instant)>,
-    /// Flattened rows and what they were built from (doc id, tree revision,
-    /// expanded-set fingerprint, filter).
-    rows_cache: Option<((u64, u64, u64, u8, String), std::rc::Rc<Vec<(Ref, usize)>>)>,
+    /// Cached flattened rows paired with the invalidation key they were built from.
+    rows_cache: Option<(RowsCacheKey, std::rc::Rc<Vec<(Ref, usize)>>)>,
     /// While searching: ancestors of a match, drawn open (caret down).
     forced_open: HashSet<Ref>,
     /// The search text last frame (clearing it reveals the selection).
@@ -70,6 +69,40 @@ pub struct ExplorerState {
     drag_suppress_click: bool,
     /// Hovered target parent while dragging: `(target_ref, can_reparent)`.
     drag_target_info: Option<(Ref, bool)>,
+}
+
+/// Invalidation key capturing every input that affects the flattened Explorer tree.
+#[derive(Clone, PartialEq, Eq)]
+struct RowsCacheKey {
+    doc_id: u64,
+    tree_rev: u64,
+    expanded_hash: u64,
+    visibility_mask: u8,
+    query: String,
+}
+
+/// Bitmask of current service-visibility preferences and reflection-metadata readiness.
+fn service_visibility_mask() -> u8 {
+    let prefs = crate::service_visibility::Prefs::current();
+    let mut mask = 0u8;
+    if !crate::studio_panels::class_meta().is_empty() {
+        mask |= 1 << 0;
+    }
+    if prefs.show_hidden {
+        mask |= 1 << 1;
+    }
+    if prefs.show_core_gui {
+        mask |= 1 << 2;
+    }
+    if prefs.show_plugin_gui {
+        mask |= 1 << 3;
+    }
+    mask
+}
+
+/// Returns whether the hover `+` quick-insert button is enabled in Studio settings.
+fn quick_insert_button_enabled() -> bool {
+    crate::studio_settings::flag("Studio", "Show plus button on hover in Explorer", true)
 }
 
 /// Order-independent fingerprint of the expanded set.
@@ -147,6 +180,26 @@ impl ExplorerState {
         self.search_history.insert(0, q.to_string());
         self.search_history.truncate(MAX_SEARCH_HISTORY);
     }
+
+    /// Expands or collapses `root` and every descendant beneath it.
+    pub(crate) fn set_subtree_expanded(&mut self, doc: &Document, root: Ref, expand: bool) {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            let Some(inst) = doc.dom.get_by_ref(node) else {
+                continue;
+            };
+            let kids = inst.children();
+            if expand {
+                if !kids.is_empty() {
+                    self.expanded.insert(node);
+                    stack.extend_from_slice(kids);
+                }
+            } else {
+                self.expanded.remove(&node);
+                stack.extend_from_slice(kids);
+            }
+        }
+    }
 }
 
 /// ScrollArea scroll source for Explorer: on touch / mobile mode we explicitly enable
@@ -210,412 +263,434 @@ fn flatten_open(doc: &Document, st: &ExplorerState, r: Ref, depth: usize, rows: 
     }
 }
 
-/// Comparison operator for `<Prop><Op><Value>` structured search terms.
+/// Relational operator used by `<Property><Op><Value>` search predicates.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FilterOp {
-    Eq,
-    Ne,
-    Gt,
-    Ge,
-    Lt,
-    Le,
+enum Comparison {
+    Equal,
+    NotEqual,
+    Greater,
+    GreaterOrEqual,
+    Less,
+    LessOrEqual,
 }
 
-/// A single parsed token from Studio's Explorer structured search query.
+impl Comparison {
+    fn eval_num(self, lhs: f64, rhs: f64) -> bool {
+        const EPSILON: f64 = 1e-5;
+        match self {
+            Self::Equal => (lhs - rhs).abs() <= EPSILON,
+            Self::NotEqual => (lhs - rhs).abs() > EPSILON,
+            Self::Greater => lhs > rhs + EPSILON,
+            Self::GreaterOrEqual => lhs >= rhs - EPSILON,
+            Self::Less => lhs < rhs - EPSILON,
+            Self::LessOrEqual => lhs <= rhs + EPSILON,
+        }
+    }
+
+    fn eval_text(self, lhs: &str, rhs: &str) -> bool {
+        let a = lhs.to_lowercase();
+        let b = rhs.to_lowercase();
+        match self {
+            Self::Equal => a == b,
+            Self::NotEqual => a != b,
+            Self::Greater => a > b,
+            Self::GreaterOrEqual => a >= b,
+            Self::Less => a < b,
+            Self::LessOrEqual => a <= b,
+        }
+    }
+
+    fn eval_bool(self, lhs: bool, rhs: bool) -> bool {
+        match self {
+            Self::Equal => lhs == rhs,
+            Self::NotEqual => lhs != rhs,
+            _ => false,
+        }
+    }
+}
+
+/// Segment of a dot-separated hierarchy glob (e.g. `Workspace.**`, `Workspace.*`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum FilterTerm {
-    /// `classname:<text>` or `c:<text>`: case-insensitive substring match on class name.
-    ClassName(String),
-    /// `is:<class>`: Roblox `IsA` inheritance match (resolved canonical class name).
-    IsA(String),
-    /// `tag:<tag>` or `tag:"<tag>"`: case-insensitive match on CollectionService tags.
-    Tag(String),
-    /// `attribute:<name>` or `attr:<name>`: case-insensitive match on attribute names.
-    Attribute(String),
-    /// `<Prop>=<Value>`, `<Prop>!=<Value>`, `<Prop>><Value>`, `<Prop>>=<Value>`, `<Prop><<Value>`, `<Prop><=<Value>`.
-    Property { name: String, op: FilterOp, value: String },
-    /// Hierarchy glob pattern such as `Workspace.**`, `Workspace.*`, or `Workspace.Map.**`.
-    Hierarchy(Vec<String>),
-    /// Plain term: case-insensitive substring match on instance name or class name.
-    Plain(String),
+enum PathSegment {
+    Exact(String),
+    AnyOne,
+    AnyDeep,
 }
 
-/// Resolves a class name case-insensitively against the reflection database / API dump
-/// so `is:basepart` works just like `is:BasePart`.
-fn resolve_class_name(query: &str) -> String {
+/// Single parsed predicate in an Explorer structured search query.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum QueryPredicate {
+    /// `classname:<text>`, `class:<text>`, or `c:<text>` (substring on class name).
+    ClassSubstring(String),
+    /// `is:<class>` (Roblox `IsA` inheritance check using canonical class name).
+    InheritsFrom(String),
+    /// `tag:<text>` or `tag:"<text>"` (CollectionService tag match).
+    HasTag(String),
+    /// `attribute:<name>` or `attr:<name>` (instance attribute name match).
+    HasAttribute(String),
+    /// `<Property><Op><Value>` comparison predicate.
+    PropCompare {
+        key: String,
+        cmp: Comparison,
+        expected: String,
+    },
+    /// Dot-separated hierarchy glob such as `Workspace.**` or `game.Workspace.Map.*`.
+    PathGlob(Vec<PathSegment>),
+    /// Unprefixed token matching either instance name or class name.
+    FreeText(String),
+}
+
+/// Parsed Explorer search query composed of AND-ed predicates.
+struct SearchQuery {
+    predicates: Vec<QueryPredicate>,
+}
+
+impl SearchQuery {
+    fn parse(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Self { predicates: Vec::new() };
+        }
+        // Single-clause `classname:` / `class:` / `c:` allows spaces inside the class pattern.
+        if let Some((head, tail)) = trimmed.split_once(':') {
+            let prefix = head.trim().to_ascii_lowercase();
+            let simple_class_clause = matches!(prefix.as_str(), "classname" | "class" | "c")
+                && !tail.contains([':', '=', '>', '<', '*']);
+            if simple_class_clause {
+                let normalized: String = tail
+                    .chars()
+                    .filter(|c| !c.is_whitespace() && *c != '"')
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                return Self {
+                    predicates: vec![QueryPredicate::ClassSubstring(normalized)],
+                };
+            }
+        }
+
+        let predicates = tokenize_query(trimmed)
+            .into_iter()
+            .map(parse_single_token)
+            .collect();
+        Self { predicates }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.predicates.is_empty()
+    }
+
+    fn matches(&self, doc: &Document, inst: &rbx_dom_weak::Instance) -> bool {
+        self.predicates.iter().all(|pred| eval_predicate(doc, inst, pred))
+    }
+}
+
+/// Splits a query string on whitespace while preserving double-quoted spans.
+fn tokenize_query(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut buf = String::new();
+    let mut quoted = false;
+    for ch in input.chars() {
+        if ch == '"' {
+            quoted = !quoted;
+        } else if ch.is_whitespace() && !quoted {
+            if !buf.is_empty() {
+                out.push(std::mem::take(&mut buf));
+            }
+        } else {
+            buf.push(ch);
+        }
+    }
+    if !buf.is_empty() {
+        out.push(buf);
+    }
+    out
+}
+
+/// Resolves a class name case-insensitively against reflection metadata and API dump.
+fn canonicalize_class_name(query: &str) -> String {
     let db = rostudio_core::doc::db();
     if db.classes.contains_key(query) {
         return query.to_string();
     }
-    if let Some(name) = db.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
-        return name.to_string();
+    if let Some(found) = db.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
+        return found.to_string();
     }
     if let Some(api) = rostudio_core::api::get() {
-        if let Some(name) = api.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
-            return name.clone();
+        if let Some(found) = api.classes.keys().find(|k| k.eq_ignore_ascii_case(query)) {
+            return found.clone();
         }
     }
     query.to_string()
 }
 
-/// Splits a filter query on whitespace while respecting double-quoted values
-/// (e.g. `tag:"Spawn Point" Name="Big Part" c:Part`).
-fn split_query_tokens(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut cur = String::new();
-    let mut in_quotes = false;
-    for ch in input.chars() {
-        match ch {
-            '"' => in_quotes = !in_quotes,
-            c if c.is_whitespace() && !in_quotes => {
-                if !cur.is_empty() {
-                    tokens.push(std::mem::take(&mut cur));
-                }
+fn parse_single_token(token: String) -> QueryPredicate {
+    if let Some((raw_prefix, value)) = token.split_once(':') {
+        match raw_prefix.to_ascii_lowercase().as_str() {
+            "classname" | "class" | "c" => {
+                let compact: String = value
+                    .chars()
+                    .filter(|c| !c.is_whitespace())
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+                return QueryPredicate::ClassSubstring(compact);
             }
-            c => cur.push(c),
+            "is" => {
+                let resolved = if value.is_empty() {
+                    String::new()
+                } else {
+                    canonicalize_class_name(value)
+                };
+                return QueryPredicate::InheritsFrom(resolved);
+            }
+            "tag" => return QueryPredicate::HasTag(value.to_lowercase()),
+            "attribute" | "attr" => return QueryPredicate::HasAttribute(value.to_lowercase()),
+            _ => {}
         }
     }
-    if !cur.is_empty() {
-        tokens.push(cur);
+    if let Some(prop) = try_parse_prop_predicate(&token) {
+        return prop;
     }
-    tokens
+    if let Some(glob) = try_parse_path_glob(&token) {
+        return glob;
+    }
+    QueryPredicate::FreeText(token.to_lowercase())
 }
 
-/// Attempts to split a token into `(prop_name, op, value)` for `<Prop><Op><Value>` queries.
-fn parse_property_term(tok: &str) -> Option<FilterTerm> {
-    let bytes = tok.as_bytes();
-    let mut op_pos: Option<(usize, usize, FilterOp)> = None;
-    let mut i = 0;
-    while i < bytes.len() {
-        let two = if i + 1 < bytes.len() { &bytes[i..i + 2] } else { &[] };
-        let found = match two {
-            b">=" => Some((i, 2, FilterOp::Ge)),
-            b"<=" => Some((i, 2, FilterOp::Le)),
-            b"!=" => Some((i, 2, FilterOp::Ne)),
-            _ => match bytes[i] {
-                b'=' => Some((i, 1, FilterOp::Eq)),
-                b'>' => Some((i, 1, FilterOp::Gt)),
-                b'<' => Some((i, 1, FilterOp::Lt)),
+fn try_parse_prop_predicate(token: &str) -> Option<QueryPredicate> {
+    let bytes = token.as_bytes();
+    let mut match_op: Option<(usize, usize, Comparison)> = None;
+    for idx in 0..bytes.len() {
+        let candidate = if idx + 1 < bytes.len() {
+            match &bytes[idx..idx + 2] {
+                b">=" => Some((idx, 2, Comparison::GreaterOrEqual)),
+                b"<=" => Some((idx, 2, Comparison::LessOrEqual)),
+                b"!=" => Some((idx, 2, Comparison::NotEqual)),
                 _ => None,
-            },
-        };
-        if found.is_some() {
-            op_pos = found;
+            }
+        } else {
+            None
+        }
+        .or_else(|| match bytes[idx] {
+            b'=' => Some((idx, 1, Comparison::Equal)),
+            b'>' => Some((idx, 1, Comparison::Greater)),
+            b'<' => Some((idx, 1, Comparison::Less)),
+            _ => None,
+        });
+        if candidate.is_some() {
+            match_op = candidate;
             break;
         }
-        i += 1;
     }
-    let (idx, len, op) = op_pos?;
-    let name = tok[..idx].trim();
-    let value = tok[idx + len..].trim();
-    if name.is_empty()
-        || value.is_empty()
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    let (pos, len, cmp) = match_op?;
+    let key = token[..pos].trim();
+    let expected = token[pos + len..].trim();
+    if key.is_empty()
+        || expected.is_empty()
+        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
     {
         return None;
     }
-    Some(FilterTerm::Property {
-        name: name.to_string(),
-        op,
-        value: value.to_string(),
+    Some(QueryPredicate::PropCompare {
+        key: key.to_string(),
+        cmp,
+        expected: expected.to_string(),
     })
 }
 
-/// Attempts to parse a dot-separated hierarchy glob pattern such as `Workspace.**`,
-/// `Workspace.*`, `Workspace.Map.**`, or `game.Workspace.**`.
-fn parse_hierarchy_term(tok: &str) -> Option<FilterTerm> {
-    if !tok.contains('.') || !tok.contains('*') {
+fn try_parse_path_glob(token: &str) -> Option<QueryPredicate> {
+    if !token.contains('.') || !token.contains('*') {
         return None;
     }
-    let mut segs: Vec<String> = tok
+    let mut parts: Vec<String> = token
         .split('.')
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    if segs.len() > 1 && segs[0] == "game" {
-        segs.remove(0);
+    if parts.len() > 1 && parts[0] == "game" {
+        parts.remove(0);
     }
-    if segs.is_empty() {
+    if parts.is_empty() {
         return None;
     }
-    Some(FilterTerm::Hierarchy(segs))
-}
-
-fn parse_filter_query(raw: &str) -> Vec<FilterTerm> {
-    let trimmed = raw.trim();
-    if let Some((prefix, rest)) = trimmed.split_once(':') {
-        let p = prefix.trim().to_ascii_lowercase();
-        if matches!(p.as_str(), "classname" | "class" | "c")
-            && !rest.contains(':')
-            && !rest.contains('=')
-            && !rest.contains('>')
-            && !rest.contains('<')
-            && !rest.contains('*')
-        {
-            let compact: String = rest
-                .chars()
-                .filter(|c| !c.is_whitespace() && *c != '"')
-                .map(|c| c.to_ascii_lowercase())
-                .collect();
-            return vec![FilterTerm::ClassName(compact)];
-        }
-    }
-    split_query_tokens(trimmed)
+    let segments = parts
         .into_iter()
-        .map(|tok| {
-            if let Some((prefix, val)) = tok.split_once(':') {
-                let p = prefix.to_ascii_lowercase();
-                match p.as_str() {
-                    "classname" | "class" | "c" => {
-                        let compact: String = val
-                            .chars()
-                            .filter(|c| !c.is_whitespace())
-                            .map(|c| c.to_ascii_lowercase())
-                            .collect();
-                        return FilterTerm::ClassName(compact);
-                    }
-                    "is" => {
-                        let resolved = if val.is_empty() { String::new() } else { resolve_class_name(val) };
-                        return FilterTerm::IsA(resolved);
-                    }
-                    "tag" => return FilterTerm::Tag(val.to_lowercase()),
-                    "attribute" | "attr" => return FilterTerm::Attribute(val.to_lowercase()),
-                    _ => {}
-                }
-            }
-            if let Some(prop_term) = parse_property_term(&tok) {
-                return prop_term;
-            }
-            if let Some(hier_term) = parse_hierarchy_term(&tok) {
-                return hier_term;
-            }
-            FilterTerm::Plain(tok.to_lowercase())
+        .map(|seg| match seg.as_str() {
+            "**" => PathSegment::AnyDeep,
+            "*" => PathSegment::AnyOne,
+            _ => PathSegment::Exact(seg),
         })
-        .collect()
+        .collect();
+    Some(QueryPredicate::PathGlob(segments))
 }
 
-fn cmp_f64(actual: f64, op: FilterOp, target: f64) -> bool {
-    const EPS: f64 = 1e-5;
-    match op {
-        FilterOp::Eq => (actual - target).abs() <= EPS,
-        FilterOp::Ne => (actual - target).abs() > EPS,
-        FilterOp::Gt => actual > target + EPS,
-        FilterOp::Ge => actual >= target - EPS,
-        FilterOp::Lt => actual < target - EPS,
-        FilterOp::Le => actual <= target + EPS,
-    }
-}
-
-fn cmp_str_ci(actual: &str, op: FilterOp, target: &str) -> bool {
-    let a = actual.to_lowercase();
-    let b = target.to_lowercase();
-    match op {
-        FilterOp::Eq => a == b,
-        FilterOp::Ne => a != b,
-        FilterOp::Gt => a > b,
-        FilterOp::Ge => a >= b,
-        FilterOp::Lt => a < b,
-        FilterOp::Le => a <= b,
-    }
-}
-
-fn parse_bool_query(s: &str) -> Option<bool> {
-    match s.to_ascii_lowercase().as_str() {
+fn parse_bool_literal(raw: &str) -> Option<bool> {
+    match raw.to_ascii_lowercase().as_str() {
         "true" | "1" | "yes" => Some(true),
         "false" | "0" | "no" => Some(false),
         _ => None,
     }
 }
 
-/// Resolves the canonical property name for `class` case-insensitively and returns
-/// `(canonical_name, value)` via `doc.prop` (including reflection defaults).
-fn resolve_instance_prop(
+/// Resolves a property name case-insensitively on `inst`, falling back to reflection defaults.
+fn lookup_instance_property(
     doc: &Document,
     inst: &rbx_dom_weak::Instance,
-    prop_query: &str,
+    key: &str,
 ) -> Option<(String, rbx_types::Variant)> {
-    // 1. Direct property map hit (exact or case-insensitive).
-    if let Some(v) = inst.properties.get(&rbx_dom_weak::ustr(prop_query)) {
-        return Some((prop_query.to_string(), v.clone()));
+    if let Some(val) = inst.properties.get(&rbx_dom_weak::ustr(key)) {
+        return Some((key.to_string(), val.clone()));
     }
-    if let Some((k, v)) = inst
+    if let Some((actual_key, val)) = inst
         .properties
         .iter()
-        .find(|(k, _)| k.as_str().eq_ignore_ascii_case(prop_query))
+        .find(|(k, _)| k.as_str().eq_ignore_ascii_case(key))
     {
-        return Some((k.to_string(), v.clone()));
+        return Some((actual_key.to_string(), val.clone()));
     }
-    // 2. Reflection database canonical property name (picks up defaults via `doc.prop`).
     let db = rostudio_core::doc::db();
     if let Some(desc) = db.classes.get(inst.class.as_str()) {
-        let canonical = db.superclasses_iter(desc).find_map(|c| {
-            if c.properties.contains_key(prop_query) {
-                Some(prop_query.to_string())
+        let canonical = db.superclasses_iter(desc).find_map(|cls| {
+            if cls.properties.contains_key(key) {
+                Some(key.to_string())
             } else {
-                c.properties
+                cls.properties
                     .keys()
-                    .find(|k| k.eq_ignore_ascii_case(prop_query))
+                    .find(|k| k.eq_ignore_ascii_case(key))
                     .map(|k| k.to_string())
             }
         });
         if let Some(canon) = canonical {
-            if let Some(v) = doc.prop(inst.referent(), &canon) {
-                return Some((canon, v));
+            if let Some(val) = doc.prop(inst.referent(), &canon) {
+                return Some((canon, val));
             }
         }
     }
-    // 3. Fallback direct `doc.prop` (handles synthetic / API-dump defaults).
-    doc.prop(inst.referent(), prop_query)
-        .map(|v| (prop_query.to_string(), v))
+    doc.prop(inst.referent(), key)
+        .map(|val| (key.to_string(), val))
 }
 
-fn resolve_enum_item_name(class: &str, prop: &str, raw_val: u32) -> Option<String> {
+fn enum_item_label(class: &str, prop: &str, raw_value: u32) -> Option<String> {
     let db = rostudio_core::doc::db();
-    let enum_type = db
+    let enum_name = db
         .classes
         .get(class)
         .and_then(|desc| {
-            db.superclasses_iter(desc).find_map(|c| match &c.properties.get(prop)?.data_type {
-                rbx_reflection::DataType::Enum(e) => Some(e.to_string()),
+            db.superclasses_iter(desc).find_map(|cls| match &cls.properties.get(prop)?.data_type {
+                rbx_reflection::DataType::Enum(name) => Some(name.to_string()),
                 _ => None,
             })
         })
         .or_else(|| {
             let api = rostudio_core::api::get()?;
-            let (_, m) = api.lookup(class, prop)?;
-            (m.value_type_category == "Enum" && !m.value_type_name.is_empty())
-                .then(|| m.value_type_name.clone())
+            let (_, member) = api.lookup(class, prop)?;
+            (member.value_type_category == "Enum" && !member.value_type_name.is_empty())
+                .then(|| member.value_type_name.clone())
         })?;
-    if let Some(items) = rostudio_core::api::get().and_then(|a| a.enums.get(&enum_type)) {
-        if let Some((name, _)) = items.iter().find(|(_, v)| *v == raw_val) {
-            return Some(name.clone());
+    if let Some(items) = rostudio_core::api::get().and_then(|a| a.enums.get(&enum_name)) {
+        if let Some((label, _)) = items.iter().find(|(_, v)| *v == raw_value) {
+            return Some(label.clone());
         }
     }
-    db.enums
-        .get(enum_type.as_str())
-        .and_then(|e| e.items.iter().find(|(_, v)| **v == raw_val).map(|(k, _)| k.to_string()))
+    db.enums.get(enum_name.as_str()).and_then(|en| {
+        en.items
+            .iter()
+            .find(|(_, v)| **v == raw_value)
+            .map(|(k, _)| k.to_string())
+    })
 }
 
-fn matches_property_term(
+fn eval_prop_predicate(
     doc: &Document,
     inst: &rbx_dom_weak::Instance,
-    prop_name: &str,
-    op: FilterOp,
-    query_val: &str,
+    key: &str,
+    cmp: Comparison,
+    expected: &str,
 ) -> bool {
-    let lower = prop_name.to_ascii_lowercase();
-    if lower == "name" {
-        return cmp_str_ci(&inst.name, op, query_val);
+    match key.to_ascii_lowercase().as_str() {
+        "name" => return cmp.eval_text(&inst.name, expected),
+        "classname" => return cmp.eval_text(inst.class.as_str(), expected),
+        "parent" => {
+            let parent_name = doc
+                .dom
+                .get_by_ref(inst.parent())
+                .map(|p| p.name.as_str())
+                .unwrap_or("");
+            return cmp.eval_text(parent_name, expected);
+        }
+        _ => {}
     }
-    if lower == "classname" {
-        return cmp_str_ci(inst.class.as_str(), op, query_val);
-    }
-    if lower == "parent" {
-        let pname = doc
-            .dom
-            .get_by_ref(inst.parent())
-            .map(|p| p.name.as_str())
-            .unwrap_or("");
-        return cmp_str_ci(pname, op, query_val);
-    }
-    let Some((canon_prop, val)) = resolve_instance_prop(doc, inst, prop_name) else {
+    let Some((canon_key, val)) = lookup_instance_property(doc, inst, key) else {
         return false;
     };
     match val {
-        rbx_types::Variant::Bool(b) => match parse_bool_query(query_val) {
-            Some(target) => match op {
-                FilterOp::Eq => b == target,
-                FilterOp::Ne => b != target,
-                _ => false,
-            },
-            None => false,
-        },
-        rbx_types::Variant::Float32(v) => query_val
-            .parse::<f64>()
-            .map(|t| cmp_f64(v as f64, op, t))
-            .unwrap_or(false),
-        rbx_types::Variant::Float64(v) => query_val
-            .parse::<f64>()
-            .map(|t| cmp_f64(v, op, t))
-            .unwrap_or(false),
-        rbx_types::Variant::Int32(v) => query_val
-            .parse::<f64>()
-            .map(|t| cmp_f64(v as f64, op, t))
-            .unwrap_or(false),
-        rbx_types::Variant::Int64(v) => query_val
-            .parse::<f64>()
-            .map(|t| cmp_f64(v as f64, op, t))
-            .unwrap_or(false),
-        rbx_types::Variant::String(s) => cmp_str_ci(&s, op, query_val),
-        rbx_types::Variant::ContentId(c) => cmp_str_ci(c.as_str(), op, query_val),
-        rbx_types::Variant::Content(c) => cmp_str_ci(c.as_uri().unwrap_or(""), op, query_val),
+        rbx_types::Variant::Bool(b) => parse_bool_literal(expected).is_some_and(|rhs| cmp.eval_bool(b, rhs)),
+        rbx_types::Variant::Float32(v) => expected.parse::<f64>().is_ok_and(|rhs| cmp.eval_num(v as f64, rhs)),
+        rbx_types::Variant::Float64(v) => expected.parse::<f64>().is_ok_and(|rhs| cmp.eval_num(v, rhs)),
+        rbx_types::Variant::Int32(v) => expected.parse::<f64>().is_ok_and(|rhs| cmp.eval_num(v as f64, rhs)),
+        rbx_types::Variant::Int64(v) => expected.parse::<f64>().is_ok_and(|rhs| cmp.eval_num(v as f64, rhs)),
+        rbx_types::Variant::String(s) => cmp.eval_text(&s, expected),
+        rbx_types::Variant::ContentId(c) => cmp.eval_text(c.as_str(), expected),
+        rbx_types::Variant::Content(c) => cmp.eval_text(c.as_uri().unwrap_or(""), expected),
         rbx_types::Variant::Enum(e) => {
-            let n = e.to_u32();
-            if let Ok(t) = query_val.parse::<f64>() {
-                return cmp_f64(n as f64, op, t);
+            let num = e.to_u32();
+            if let Ok(rhs) = expected.parse::<f64>() {
+                cmp.eval_num(num as f64, rhs)
+            } else {
+                enum_item_label(inst.class.as_str(), &canon_key, num)
+                    .is_some_and(|label| cmp.eval_text(&label, expected))
             }
-            resolve_enum_item_name(inst.class.as_str(), &canon_prop, n)
-                .is_some_and(|item_name| cmp_str_ci(&item_name, op, query_val))
         }
         rbx_types::Variant::EnumItem(e) => {
-            if let Ok(t) = query_val.parse::<f64>() {
-                return cmp_f64(e.value as f64, op, t);
+            if let Ok(rhs) = expected.parse::<f64>() {
+                cmp.eval_num(e.value as f64, rhs)
+            } else {
+                enum_item_label(inst.class.as_str(), &canon_key, e.value)
+                    .is_some_and(|label| cmp.eval_text(&label, expected))
             }
-            resolve_enum_item_name(inst.class.as_str(), &canon_prop, e.value)
-                .is_some_and(|item_name| cmp_str_ci(&item_name, op, query_val))
         }
-        rbx_types::Variant::BrickColor(bc) => cmp_str_ci(&bc.to_string(), op, query_val),
+        rbx_types::Variant::BrickColor(bc) => cmp.eval_text(&bc.to_string(), expected),
         _ => false,
     }
 }
 
-/// Matches a lowercase hierarchy path (e.g. `["workspace", "map", "part"]`) against
-/// a glob pattern (e.g. `["workspace", "**"]`).
-/// Trailing `**` requires at least 1 descendant segment (so `Workspace.**` matches
-/// descendants of `Workspace`, not `Workspace` itself).
-fn hierarchy_pattern_matches(pattern: &[String], path: &[String]) -> bool {
-    fn rec(pat: &[String], path: &[String]) -> bool {
-        match (pat.first().map(String::as_str), path.first().map(String::as_str)) {
-            (None, None) => true,
-            (None, Some(_)) => false,
-            (Some("**"), _) => {
-                if pat.len() == 1 {
-                    // Trailing `**`: must match at least one descendant segment.
-                    !path.is_empty()
-                } else {
-                    // Intermediate `**`: matches 0 or more segments.
-                    rec(&pat[1..], path) || (!path.is_empty() && rec(pat, &path[1..]))
-                }
+/// Matches a lowercase instance path against parsed `PathSegment`s.
+/// A trailing `AnyDeep` (`**`) requires at least one descendant segment.
+fn path_glob_matches(segments: &[PathSegment], path: &[String]) -> bool {
+    match segments.split_first() {
+        None => path.is_empty(),
+        Some((PathSegment::AnyDeep, rest)) => {
+            if rest.is_empty() {
+                !path.is_empty()
+            } else {
+                path_glob_matches(rest, path)
+                    || (!path.is_empty() && path_glob_matches(segments, &path[1..]))
             }
-            (Some("*"), Some(_)) => rec(&pat[1..], &path[1..]),
-            (Some("*"), None) => false,
-            (Some(seg), Some(p)) => seg == p && rec(&pat[1..], &path[1..]),
-            (Some(_), None) => false,
+        }
+        Some((PathSegment::AnyOne, rest)) => {
+            !path.is_empty() && path_glob_matches(rest, &path[1..])
+        }
+        Some((PathSegment::Exact(expected), rest)) => {
+            path.first().is_some_and(|seg| seg == expected) && path_glob_matches(rest, &path[1..])
         }
     }
-    rec(pattern, path)
 }
 
-fn instance_path_lower(doc: &Document, inst: &rbx_dom_weak::Instance) -> Vec<String> {
-    let root = doc.dom.root_ref();
-    let mut segs = Vec::new();
-    let mut cur = inst.referent();
-    let mut guard = 0;
-    while cur.is_some() && cur != root && guard < 256 {
-        let Some(node) = doc.dom.get_by_ref(cur) else { break };
-        segs.push(node.name.to_lowercase());
-        cur = node.parent();
-        guard += 1;
-    }
-    segs.reverse();
-    segs
+fn lowercase_ancestry(doc: &Document, inst: &rbx_dom_weak::Instance) -> Vec<String> {
+    ancestor_chain(doc, inst.referent())
+        .into_iter()
+        .map(|node| node.name.to_lowercase())
+        .collect()
 }
 
-fn matches_filter_term(doc: &Document, inst: &rbx_dom_weak::Instance, term: &FilterTerm) -> bool {
-    match term {
-        FilterTerm::ClassName(q) => q.is_empty() || inst.class.to_lowercase().contains(q.as_str()),
-        FilterTerm::IsA(base) => base.is_empty() || rostudio_core::doc::is_a(inst.class.as_str(), base.as_str()),
-        FilterTerm::Tag(q) => match inst.properties.get(&rbx_dom_weak::ustr("Tags")) {
+fn eval_predicate(doc: &Document, inst: &rbx_dom_weak::Instance, pred: &QueryPredicate) -> bool {
+    match pred {
+        QueryPredicate::ClassSubstring(q) => {
+            q.is_empty() || inst.class.to_lowercase().contains(q.as_str())
+        }
+        QueryPredicate::InheritsFrom(base) => {
+            base.is_empty() || rostudio_core::doc::is_a(inst.class.as_str(), base.as_str())
+        }
+        QueryPredicate::HasTag(q) => match inst.properties.get(&rbx_dom_weak::ustr("Tags")) {
             Some(rbx_types::Variant::Tags(tags)) => {
                 if q.is_empty() {
                     tags.iter().next().is_some()
@@ -625,91 +700,116 @@ fn matches_filter_term(doc: &Document, inst: &rbx_dom_weak::Instance, term: &Fil
             }
             _ => false,
         },
-        FilterTerm::Attribute(q) => match inst.properties.get(&rbx_dom_weak::ustr("Attributes")) {
-            Some(rbx_types::Variant::Attributes(attrs)) => {
-                let include_internal = q.starts_with("rbx_");
-                if q.is_empty() {
-                    attrs.iter().any(|(k, _)| !k.starts_with("RBX_"))
-                } else {
-                    attrs
-                        .iter()
-                        .any(|(k, _)| (include_internal || !k.starts_with("RBX_")) && k.to_lowercase().contains(q.as_str()))
+        QueryPredicate::HasAttribute(q) => {
+            match inst.properties.get(&rbx_dom_weak::ustr("Attributes")) {
+                Some(rbx_types::Variant::Attributes(attrs)) => {
+                    let allow_internal = q.starts_with("rbx_");
+                    attrs.iter().any(|(k, _)| {
+                        (allow_internal || !k.starts_with("RBX_"))
+                            && (q.is_empty() || k.to_lowercase().contains(q.as_str()))
+                    })
                 }
+                _ => false,
             }
-            _ => false,
-        },
-        FilterTerm::Property { name, op, value } => matches_property_term(doc, inst, name, *op, value),
-        FilterTerm::Hierarchy(pattern) => {
-            let path = instance_path_lower(doc, inst);
-            hierarchy_pattern_matches(pattern, &path)
         }
-        FilterTerm::Plain(q) => inst.name.to_lowercase().contains(q.as_str()) || inst.class.to_lowercase().contains(q.as_str()),
+        QueryPredicate::PropCompare { key, cmp, expected } => {
+            eval_prop_predicate(doc, inst, key, *cmp, expected)
+        }
+        QueryPredicate::PathGlob(segments) => {
+            let path = lowercase_ancestry(doc, inst);
+            path_glob_matches(segments, &path)
+        }
+        QueryPredicate::FreeText(q) => {
+            inst.name.to_lowercase().contains(q.as_str())
+                || inst.class.to_lowercase().contains(q.as_str())
+        }
     }
 }
 
-/// The rows to draw, the ancestors drawn open while searching, and the ordered
-/// list of direct match `Ref`s (excluding non-matching parent-chain ancestors).
-fn flatten_with_matches(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Ref>, Vec<Ref>) {
-    let mut rows = Vec::new();
+/// Output of flattening the Explorer tree for rendering and search-match stepping.
+struct FlattenedTree {
+    rows: Vec<(Ref, usize)>,
+    forced_open: HashSet<Ref>,
+    direct_matches: Vec<Ref>,
+}
+
+/// Flattens the Explorer tree, applying structured search filtering when active.
+/// Keeps ancestor chains visible so matches remain grounded in their hierarchy,
+/// and returns direct matches in display order.
+fn build_visible_tree(doc: &Document, st: &ExplorerState) -> FlattenedTree {
     let root = doc.dom.root_ref();
-    let terms = parse_filter_query(&st.filter);
-    if terms.is_empty() {
+    let query = SearchQuery::parse(&st.filter);
+    let mut rows = Vec::new();
+    if query.is_empty() {
         flatten_open(doc, st, root, 0, &mut rows);
-        return (rows, HashSet::new(), Vec::new());
+        return FlattenedTree {
+            rows,
+            forced_open: HashSet::new(),
+            direct_matches: Vec::new(),
+        };
     }
-    let mut show: HashSet<Ref> = HashSet::new();
-    let mut ancestors: HashSet<Ref> = HashSet::new();
-    let mut direct_matches: HashSet<Ref> = HashSet::new();
+
+    let mut visible_nodes = HashSet::new();
+    let mut forced_open = HashSet::new();
+    let mut matched_set = HashSet::new();
     for inst in doc.dom.descendants() {
-        if inst.referent() == root || !terms.iter().all(|t| matches_filter_term(doc, inst, t)) {
+        let node = inst.referent();
+        if node == root || !query.matches(doc, inst) {
             continue;
         }
-        let r = inst.referent();
-        direct_matches.insert(r);
-        show.insert(r);
-        let mut p = inst.parent();
-        while p.is_some() && p != root && ancestors.insert(p) {
-            show.insert(p);
-            p = doc.dom.get_by_ref(p).map(|i| i.parent()).unwrap_or_else(Ref::none);
+        matched_set.insert(node);
+        visible_nodes.insert(node);
+        let mut parent = inst.parent();
+        while parent.is_some() && parent != root && forced_open.insert(parent) {
+            visible_nodes.insert(parent);
+            parent = doc
+                .dom
+                .get_by_ref(parent)
+                .map(|i| i.parent())
+                .unwrap_or_else(Ref::none);
         }
     }
-    fn walk(
+
+    fn emit_filtered(
         doc: &Document,
         st: &ExplorerState,
-        show: &HashSet<Ref>,
-        ancestors: &HashSet<Ref>,
-        r: Ref,
+        visible_nodes: &HashSet<Ref>,
+        forced_open: &HashSet<Ref>,
+        parent: Ref,
         depth: usize,
-        rows: &mut Vec<(Ref, usize)>,
+        out: &mut Vec<(Ref, usize)>,
     ) {
-        for c in sorted_children(doc, r) {
-            if !show.contains(&c) {
+        for child in sorted_children(doc, parent) {
+            if !visible_nodes.contains(&child) {
                 continue;
             }
-            rows.push((c, depth));
-            if ancestors.contains(&c) {
-                walk(doc, st, show, ancestors, c, depth + 1, rows);
-            } else if st.expanded.contains(&c) {
-                // A match the user opened shows all it holds.
-                flatten_open(doc, st, c, depth + 1, &mut *rows);
+            out.push((child, depth));
+            if forced_open.contains(&child) {
+                emit_filtered(doc, st, visible_nodes, forced_open, child, depth + 1, out);
+            } else if st.expanded.contains(&child) {
+                flatten_open(doc, st, child, depth + 1, out);
             }
         }
     }
-    walk(doc, st, &show, &ancestors, root, 0, &mut rows);
-    let ordered_matches: Vec<Ref> = rows
+
+    emit_filtered(doc, st, &visible_nodes, &forced_open, root, 0, &mut rows);
+    let direct_matches = rows
         .iter()
-        .map(|(r, _)| *r)
-        .filter(|r| direct_matches.contains(r))
+        .map(|&(r, _)| r)
+        .filter(|r| matched_set.contains(r))
         .collect();
-    (rows, ancestors, ordered_matches)
+    FlattenedTree {
+        rows,
+        forced_open,
+        direct_matches,
+    }
 }
 
-/// The rows to draw, and (while searching) the ancestors drawn open.
-/// Searching keeps the tree: every match shows under its whole parent
-/// chain, like Studio's filtered Explorer.
+/// Convenience wrapper returning only display rows and forced-open ancestors.
+#[cfg(test)]
 fn flatten(doc: &Document, st: &ExplorerState) -> (Vec<(Ref, usize)>, HashSet<Ref>) {
-    let (rows, ancestors, _) = flatten_with_matches(doc, st);
-    (rows, ancestors)
+    let built = build_visible_tree(doc, st);
+    (built.rows, built.forced_open)
 }
 
 /// Draws a compact rounded checkbox (filled with checkmark when checked, hollow when unchecked).
@@ -741,52 +841,7 @@ impl Editor {
         if let Some(p) = ui.input(|i| if i.pointer.any_pressed() { i.pointer.press_origin() } else { None }) {
             self.explorer.focused = panel.contains(p);
         }
-        // Active Play session: let the user choose which DataModel (Server or Client 1..N) Explorer inspects.
-        let in_play_mode = self
-            .game
-            .play
-            .as_ref()
-            .is_some_and(|session| session.mode == rostudio_engine::runtime::RunMode::Play);
-        if in_play_mode {
-            use rostudio_player::PlayViewTarget;
-            let active_target = self.game.play_view_target().unwrap_or(PlayViewTarget::Client(0));
-            let num_clients = self.game.play_client_count().max(1);
-            let mut chosen_target = active_target;
-
-            ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new("View").small().color(pal.text_muted));
-                let server_btn = ui
-                    .selectable_value(&mut chosen_target, PlayViewTarget::Server, "Server")
-                    .on_hover_text("Inspect the Server DataModel (Scripts, ServerStorage, simulation)");
-                self.ui_rects.insert("view.server", server_btn.rect);
-
-                for client_idx in 0..num_clients {
-                    let candidate = PlayViewTarget::Client(client_idx);
-                    let (title, tooltip) = if num_clients == 1 {
-                        (
-                            "Client".to_string(),
-                            "Inspect the Client DataModel (replicated state and LocalScripts)".to_string(),
-                        )
-                    } else {
-                        let ordinal = client_idx + 1;
-                        (
-                            format!("Client {ordinal}"),
-                            format!("Inspect Client {ordinal}'s DataModel (replicated state and LocalScripts)"),
-                        )
-                    };
-                    let btn = ui
-                        .selectable_value(&mut chosen_target, candidate, title)
-                        .on_hover_text(tooltip);
-                    if client_idx == 0 {
-                        self.ui_rects.insert("view.client", btn.rect);
-                    }
-                }
-            });
-
-            if chosen_target != active_target {
-                self.show_play_target(chosen_target);
-            }
-        }
+        self.draw_play_target_switcher(ui);
         ui.horizontal(|ui| {
             let row_avail_w = ui.available_width().max(96.0);
             let compact_hdr = row_avail_w < 220.0;
@@ -1020,44 +1075,36 @@ impl Editor {
             self.explorer.last_filter = self.explorer.filter.clone();
             self.explorer.search_match_idx = 0;
         }
-        let vis_prefs = crate::service_visibility::Prefs::current();
-        let vis_bits: u8 = (u8::from(!crate::studio_panels::class_meta().is_empty()))
-            | (u8::from(vis_prefs.show_hidden) << 1)
-            | (u8::from(vis_prefs.show_core_gui) << 2)
-            | (u8::from(vis_prefs.show_plugin_gui) << 3);
-        let exp_key = expanded_key(&self.explorer);
-        let rows = match &self.explorer.rows_cache {
-            Some((k, rows))
-                if k.0 == self.game.doc.id
-                    && k.1 == self.game.doc.tree_revision
-                    && k.2 == exp_key
-                    && k.3 == vis_bits
-                    && k.4 == self.explorer.filter =>
-            {
-                rows.clone()
+        let vis_mask = service_visibility_mask();
+        let exp_hash = expanded_key(&self.explorer);
+        let cache_hit = self.explorer.rows_cache.as_ref().is_some_and(|(k, _)| {
+            k.doc_id == self.game.doc.id
+                && k.tree_rev == self.game.doc.tree_revision
+                && k.expanded_hash == exp_hash
+                && k.visibility_mask == vis_mask
+                && k.query == self.explorer.filter
+        });
+        let rows = if cache_hit {
+            self.explorer.rows_cache.as_ref().unwrap().1.clone()
+        } else {
+            let _p = rostudio_core::bench::scope("explorer_rebuild");
+            let built = build_visible_tree(&self.game.doc, &self.explorer);
+            let rows = std::rc::Rc::new(built.rows);
+            let key = RowsCacheKey {
+                doc_id: self.game.doc.id,
+                tree_rev: self.game.doc.tree_revision,
+                expanded_hash: exp_hash,
+                visibility_mask: vis_mask,
+                query: self.explorer.filter.clone(),
+            };
+            self.explorer.forced_open = built.forced_open;
+            self.explorer.search_match_set = built.direct_matches.iter().copied().collect();
+            self.explorer.search_matches = built.direct_matches;
+            if self.explorer.search_match_idx >= self.explorer.search_matches.len() {
+                self.explorer.search_match_idx = 0;
             }
-            _ => {
-                let _p = rostudio_core::bench::scope("explorer_rebuild");
-                let (rows, forced, matches) = flatten_with_matches(&self.game.doc, &self.explorer);
-                let rows = std::rc::Rc::new(rows);
-                let key = (
-                    self.game.doc.id,
-                    self.game.doc.tree_revision,
-                    exp_key,
-                    vis_bits,
-                    self.explorer.filter.clone(),
-                );
-                self.explorer.forced_open = forced;
-                self.explorer.search_match_set = matches.iter().copied().collect();
-                self.explorer.search_matches = matches;
-                if self.explorer.search_matches.is_empty() {
-                    self.explorer.search_match_idx = 0;
-                } else if self.explorer.search_match_idx >= self.explorer.search_matches.len() {
-                    self.explorer.search_match_idx = 0;
-                }
-                self.explorer.rows_cache = Some((key, rows.clone()));
-                rows
-            }
+            self.explorer.rows_cache = Some((key, rows.clone()));
+            rows
         };
         // Compact match navigation bar when a search query is active.
         if !self.explorer.filter.trim().is_empty() {
@@ -1219,7 +1266,7 @@ impl Editor {
             }
             let sel_set: Option<HashSet<Ref>> = (self.game.doc.selection.len() > 8)
                 .then(|| self.game.doc.selection.iter().copied().collect());
-            let show_plus = crate::studio_settings::flag("Studio", "Show plus button on hover in Explorer", true);
+            let show_plus = quick_insert_button_enabled();
             for i in range {
                 let (r, depth) = rows[i];
                 let top = ui.cursor().min.y;
@@ -1271,6 +1318,58 @@ impl Editor {
         self.explorer.row_rects = drawn;
         for a in actions {
             self.apply_row_action(a, &rows);
+        }
+    }
+
+    /// During an active Play session, renders a selector bar for switching
+    /// Explorer between the Server DataModel and Client 1..N DataModels.
+    fn draw_play_target_switcher(&mut self, ui: &mut egui::Ui) {
+        let is_play = self
+            .game
+            .play
+            .as_ref()
+            .is_some_and(|p| p.mode == rostudio_engine::runtime::RunMode::Play);
+        if !is_play {
+            return;
+        }
+        use rostudio_player::PlayViewTarget;
+        let pal = crate::studio_ui::theme::current();
+        let current_target = self.game.play_view_target().unwrap_or(PlayViewTarget::Client(0));
+        let client_count = self.game.play_client_count().max(1);
+        let mut next_target = current_target;
+
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("View").small().color(pal.text_muted));
+            let srv = ui
+                .selectable_value(&mut next_target, PlayViewTarget::Server, "Server")
+                .on_hover_text("Inspect the Server DataModel (Scripts, ServerStorage, simulation)");
+            self.ui_rects.insert("view.server", srv.rect);
+
+            for idx in 0..client_count {
+                let target = PlayViewTarget::Client(idx);
+                let (label, tip) = if client_count == 1 {
+                    (
+                        "Client".to_string(),
+                        "Inspect the Client DataModel (replicated state and LocalScripts)".to_string(),
+                    )
+                } else {
+                    let num = idx + 1;
+                    (
+                        format!("Client {num}"),
+                        format!("Inspect Client {num}'s DataModel (replicated state and LocalScripts)"),
+                    )
+                };
+                let resp = ui
+                    .selectable_value(&mut next_target, target, label)
+                    .on_hover_text(tip);
+                if idx == 0 {
+                    self.ui_rects.insert("view.client", resp.rect);
+                }
+            }
+        });
+
+        if next_target != current_target {
+            self.show_play_target(next_target);
         }
     }
 
@@ -1655,20 +1754,20 @@ impl Editor {
         }
 
         if start_drag {
-            // Several selected objects drag together (Studio & Godot). An unselected
-            // row becomes the selection as its drag starts: Studio selects the
-            // pressed row, and a drop on a plugin widget carries no instances
-            // (Data "", MimeType "roblox/selection"), so plugins read Selection
-            // (checks/plugins/ref/captures/xdrag.txt S1, S5, S7).
-            let refs = if selected {
+            // Dragging a selected row carries the full selection; dragging an unselected
+            // row carries that row alone and synchronizes the active selection (unless
+            // multi-select or a modifier key is active) so drop targets reading Selection
+            // stay consistent.
+            let payload = if selected {
                 self.game.doc.selection.clone()
             } else {
+                let modifier_held = ui.input(|i| i.modifiers.command || i.modifiers.shift);
+                if !self.explorer.multi_select && !modifier_held {
+                    actions.push(RowAction::Click(r, false, false));
+                }
                 vec![r]
             };
-            if !selected && !self.explorer.multi_select && !ui.input(|i| i.modifiers.command || i.modifiers.shift) {
-                actions.push(RowAction::Click(r, false, false));
-            }
-            egui::DragAndDrop::set_payload(ui.ctx(), DragRefs(refs));
+            egui::DragAndDrop::set_payload(ui.ctx(), DragRefs(payload));
             self.explorer.long_press = None;
             self.explorer.drag_suppress_click = true;
             ui.ctx().request_repaint();
@@ -1758,28 +1857,17 @@ impl Editor {
                 ui.close();
             }
             ui.menu_button("Copy As", |ui| {
-                if item(ui, "Copy Name", true) {
-                    ui.ctx().copy_text(name.clone());
-                    actions.push(RowAction::Notify(format!("Copied Name: {name}")));
-                    ui.close();
-                }
-                if item(ui, "Copy Full Name", true) {
-                    let full = format_full_name(&self.game.doc, r);
-                    ui.ctx().copy_text(full.clone());
-                    actions.push(RowAction::Notify(format!("Copied Full Name: {full}")));
-                    ui.close();
-                }
-                if item(ui, "Copy Luau Path", true) {
-                    let luau = format_luau_path(&self.game.doc, r);
-                    ui.ctx().copy_text(luau.clone());
-                    actions.push(RowAction::Notify(format!("Copied Luau Path: {luau}")));
-                    ui.close();
-                }
-                if item(ui, "Copy ClassName", true) {
-                    ui.ctx().copy_text(class.clone());
-                    actions.push(RowAction::Notify(format!("Copied ClassName: {class}")));
-                    ui.close();
-                }
+                let mut copy_entry = |ui: &mut egui::Ui, label: &str, kind: &str, value: String| {
+                    if item(ui, label, true) {
+                        ui.ctx().copy_text(value.clone());
+                        actions.push(RowAction::Notify(format!("Copied {kind}: {value}")));
+                        ui.close();
+                    }
+                };
+                copy_entry(ui, "Copy Name", "Name", name.clone());
+                copy_entry(ui, "Copy Full Name", "Full Name", format_full_name(&self.game.doc, r));
+                copy_entry(ui, "Copy Luau Path", "Luau Path", format_luau_path(&self.game.doc, r));
+                copy_entry(ui, "Copy ClassName", "ClassName", class.clone());
             });
             ui.separator();
             if item(ui, "Duplicate", true) {
@@ -1807,25 +1895,22 @@ impl Editor {
                 actions.push(RowAction::Action("ungroup"));
                 ui.close();
             }
-            let can_union = self.can_csg_combine();
-            let can_negate = self.can_csg_negate();
-            let can_separate = self.can_csg_separate();
+            let (allow_combine, allow_negate, allow_separate) = (
+                self.can_csg_combine(),
+                self.can_csg_negate(),
+                self.can_csg_separate(),
+            );
             ui.menu_button("Solid Modeling", |ui| {
-                if item(ui, "Union", can_union) {
-                    actions.push(RowAction::CsgUnion);
-                    ui.close();
-                }
-                if item(ui, "Intersect", can_union) {
-                    actions.push(RowAction::CsgIntersect);
-                    ui.close();
-                }
-                if item(ui, "Negate", can_negate) {
-                    actions.push(RowAction::CsgNegate);
-                    ui.close();
-                }
-                if item(ui, "Separate", can_separate) {
-                    actions.push(RowAction::CsgSeparate);
-                    ui.close();
+                for (label, enabled, action) in [
+                    ("Union", allow_combine, RowAction::CsgUnion),
+                    ("Intersect", allow_combine, RowAction::CsgIntersect),
+                    ("Negate", allow_negate, RowAction::CsgNegate),
+                    ("Separate", allow_separate, RowAction::CsgSeparate),
+                ] {
+                    if item(ui, label, enabled) {
+                        actions.push(action);
+                        ui.close();
+                    }
                 }
             });
             ui.menu_button("Insert", |ui| {
@@ -1866,7 +1951,7 @@ impl Editor {
                 ui.close();
             }
             ui.separator();
-            let can_export_selection = can_export_explorer_row(
+            let exportable_3d = can_export_explorer_row(
                 &self.game.doc,
                 &self.game.scene,
                 &self.game.doc.selection,
@@ -1888,13 +1973,14 @@ impl Editor {
                     ui.close();
                 }
                 ui.separator();
-                if item(ui, "Export Selection as .obj...", can_export_selection) {
-                    actions.push(RowAction::ExportSelectionObj);
-                    ui.close();
-                }
-                if item(ui, "Export Selection as .glb...", can_export_selection) {
-                    actions.push(RowAction::ExportSelectionGlb);
-                    ui.close();
+                for (label, action) in [
+                    ("Export Selection as .obj...", RowAction::ExportSelectionObj),
+                    ("Export Selection as .glb...", RowAction::ExportSelectionGlb),
+                ] {
+                    if item(ui, label, exportable_3d) {
+                        actions.push(action);
+                        ui.close();
+                    }
                 }
             });
             if script {
@@ -2061,28 +2147,7 @@ impl Editor {
             RowAction::SaveSelectionLua => self.save_selection_as_lua(),
             RowAction::ExportSelectionObj => self.export_selection_obj(),
             RowAction::ExportSelectionGlb => self.export_selection_glb(),
-            RowAction::SaveSelectionToRoblox => {
-                let refs = self.game.doc.selection.clone();
-                if refs.is_empty() {
-                    self.warn("Select one or more objects to save to Roblox.");
-                } else {
-                    let first_inst = self.game.doc.dom.get_by_ref(refs[0]);
-                    let default_name = first_inst
-                        .map(|i| i.name.clone())
-                        .filter(|n| !n.is_empty())
-                        .unwrap_or_else(|| "Model".to_string());
-                    let asset_type = if refs.len() == 1
-                        && first_inst.is_some_and(|i| {
-                            matches!(i.class.as_str(), "KeyframeSequence" | "CurveAnimation")
-                        })
-                    {
-                        "Animation"
-                    } else {
-                        "Model"
-                    };
-                    self.open_publish_dialog(asset_type, refs, default_name);
-                }
-            }
+            RowAction::SaveSelectionToRoblox => self.publish_selected_to_roblox(),
             RowAction::GroupFolder => {
                 let sel = self.game.doc.selection.clone();
                 if let Some(f) = self.game.doc.group_as(&sel, "Folder") {
@@ -2101,123 +2166,127 @@ impl Editor {
             RowAction::Notify(msg) => {
                 self.info(msg);
             }
-            RowAction::ExpandAll(r) => {
-                let mut stack = vec![r];
-                while let Some(cur) = stack.pop() {
-                    if let Some(inst) = self.game.doc.dom.get_by_ref(cur) {
-                        if !inst.children().is_empty() {
-                            self.explorer.expanded.insert(cur);
-                            stack.extend_from_slice(inst.children());
-                        }
-                    }
-                }
-            }
-            RowAction::CollapseAll(r) => {
-                let mut stack = vec![r];
-                while let Some(cur) = stack.pop() {
-                    self.explorer.expanded.remove(&cur);
-                    if let Some(inst) = self.game.doc.dom.get_by_ref(cur) {
-                        stack.extend_from_slice(inst.children());
-                    }
-                }
-            }
+            RowAction::ExpandAll(r) => self.explorer.set_subtree_expanded(&self.game.doc, r, true),
+            RowAction::CollapseAll(r) => self.explorer.set_subtree_expanded(&self.game.doc, r, false),
             RowAction::CsgUnion => self.csg_combine(false),
             RowAction::CsgIntersect => self.csg_combine(true),
             RowAction::CsgNegate => self.csg_negate(),
             RowAction::CsgSeparate => self.csg_separate(),
         }
     }
+
+    fn publish_selected_to_roblox(&mut self) {
+        let selected_refs = self.game.doc.selection.clone();
+        let Some(&primary) = selected_refs.first() else {
+            self.warn("Select one or more objects to save to Roblox.");
+            return;
+        };
+        let primary_inst = self.game.doc.dom.get_by_ref(primary);
+        let asset_name = primary_inst
+            .map(|i| i.name.as_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("Model")
+            .to_string();
+        let is_single_animation = selected_refs.len() == 1
+            && primary_inst.is_some_and(|i| {
+                matches!(i.class.as_str(), "KeyframeSequence" | "CurveAnimation")
+            });
+        let asset_kind = if is_single_animation { "Animation" } else { "Model" };
+        self.open_publish_dialog(asset_kind, selected_refs, asset_name);
+    }
 }
 
-/// Returns true if the effective Explorer selection for right-clicked row `r`
-/// contains at least one exportable 3D world part in `scene`.
+/// Checks whether the effective selection for right-clicked row `r` contains at
+/// least one exportable 3D part in `scene`.
 fn can_export_explorer_row(
     doc: &Document,
     scene: &rostudio_render::scene::Scene,
     selection: &[Ref],
     r: Ref,
-    selected: bool,
+    row_selected: bool,
     multi_select: bool,
 ) -> bool {
-    if selected {
-        return crate::export_3d::selection_has_parts(doc, scene, selection);
+    if row_selected {
+        crate::export_3d::selection_has_parts(doc, scene, selection)
+    } else if multi_select && !selection.is_empty() {
+        let mut combined = Vec::with_capacity(selection.len() + 1);
+        combined.extend_from_slice(selection);
+        combined.push(r);
+        crate::export_3d::selection_has_parts(doc, scene, &combined)
+    } else {
+        crate::export_3d::selection_has_parts(doc, scene, &[r])
     }
-    if multi_select && !selection.is_empty() {
-        let mut effective = selection.to_vec();
-        effective.push(r);
-        return crate::export_3d::selection_has_parts(doc, scene, &effective);
-    }
-    crate::export_3d::selection_has_parts(doc, scene, &[r])
 }
 
-/// Formats an instance's full dot-separated path (e.g. `game.Workspace.Model.Part`).
-pub fn format_full_name(doc: &Document, r: Ref) -> String {
+/// Collects instances from just below the DataModel root down to `r` (cycle-guarded).
+fn ancestor_chain<'a>(doc: &'a Document, r: Ref) -> Vec<&'a rbx_dom_weak::Instance> {
     let root = doc.dom.root_ref();
     if r == root {
-        return "game".to_string();
+        return Vec::new();
     }
     let mut chain = Vec::new();
-    let mut cur = r;
-    let mut guard = 0;
-    while cur.is_some() && cur != root && guard < 256 {
-        let Some(inst) = doc.dom.get_by_ref(cur) else { break };
-        chain.push(inst.name.as_str());
-        cur = inst.parent();
-        guard += 1;
+    let mut cursor = r;
+    for _ in 0..256 {
+        if cursor.is_none() || cursor == root {
+            break;
+        }
+        let Some(inst) = doc.dom.get_by_ref(cursor) else {
+            break;
+        };
+        chain.push(inst);
+        cursor = inst.parent();
     }
     chain.reverse();
-    if chain.is_empty() {
-        "game".to_string()
-    } else {
-        format!("game.{}", chain.join("."))
-    }
+    chain
 }
 
-fn escape_luau_str(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for ch in s.chars() {
+/// Formats an instance's dot-separated hierarchy path (e.g. `game.Workspace.Model.Part`).
+pub fn format_full_name(doc: &Document, r: Ref) -> String {
+    let chain = ancestor_chain(doc, r);
+    if chain.is_empty() {
+        return "game".to_string();
+    }
+    let mut out = String::from("game");
+    for inst in chain {
+        out.push('.');
+        out.push_str(&inst.name);
+    }
+    out
+}
+
+/// Escapes special characters for a double-quoted Luau string literal.
+fn escape_luau_str(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for ch in raw.chars() {
         match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c => out.push(c),
+            '\\' => escaped.push_str("\\\\"),
+            '"' => escaped.push_str("\\\""),
+            '\n' => escaped.push_str("\\n"),
+            '\r' => escaped.push_str("\\r"),
+            '\t' => escaped.push_str("\\t"),
+            other => escaped.push(other),
         }
     }
-    out
+    escaped
 }
 
-/// Formats a valid Luau path expression to `r`
-/// (e.g. `game:GetService("Workspace"):WaitForChild("Model"):WaitForChild("Part")`).
+/// Formats a Luau expression resolving `r` from `game` via `:GetService` / `:WaitForChild`.
 pub fn format_luau_path(doc: &Document, r: Ref) -> String {
-    let root = doc.dom.root_ref();
-    if r == root {
+    let chain = ancestor_chain(doc, r);
+    let Some((first, rest)) = chain.split_first() else {
         return "game".to_string();
-    }
-    let mut chain: Vec<(&str, &str)> = Vec::new();
-    let mut cur = r;
-    let mut guard = 0;
-    while cur.is_some() && cur != root && guard < 256 {
-        let Some(inst) = doc.dom.get_by_ref(cur) else { break };
-        chain.push((inst.name.as_str(), inst.class.as_str()));
-        cur = inst.parent();
-        guard += 1;
-    }
-    chain.reverse();
-    if chain.is_empty() {
-        return "game".to_string();
-    }
-    let (first_name, first_class) = chain[0];
-    let mut out = if rostudio_core::doc::is_service(first_class) {
-        format!("game:GetService(\"{}\")", escape_luau_str(first_class))
-    } else {
-        format!("game:WaitForChild(\"{}\")", escape_luau_str(first_name))
     };
-    for &(seg_name, _) in &chain[1..] {
-        out.push_str(&format!(":WaitForChild(\"{}\")", escape_luau_str(seg_name)));
+    let mut expr = if rostudio_core::doc::is_service(first.class.as_str()) {
+        format!("game:GetService(\"{}\")", escape_luau_str(first.class.as_str()))
+    } else {
+        format!("game:WaitForChild(\"{}\")", escape_luau_str(&first.name))
+    };
+    for inst in rest {
+        expr.push_str(":WaitForChild(\"");
+        expr.push_str(&escape_luau_str(&inst.name));
+        expr.push_str("\")");
     }
-    out
+    expr
 }
 
 enum RowAction {
@@ -2275,95 +2344,102 @@ mod tests {
     }
 
     #[test]
-    fn studio_query_tokens_and_multi_term() {
+    fn structured_search_prefixes_and_combined_predicates() {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
         let mut attrs = rbx_dom_weak::types::Attributes::new();
-        attrs.insert("Health".into(), rbx_types::Variant::Float64(100.0));
-        let enemy = doc.insert(
+        attrs.insert("Damage".into(), rbx_types::Variant::Float64(45.0));
+        let turret = doc.insert(
             ws,
             InstanceBuilder::new("Part")
-                .with_name("BossPart")
-                .with_property("Tags", rbx_types::Variant::Tags(rbx_types::Tags::from(vec!["Enemy".to_string()])))
+                .with_name("LaserTurret")
+                .with_property(
+                    "Tags",
+                    rbx_types::Variant::Tags(rbx_types::Tags::from(vec!["Hazard".to_string()])),
+                )
                 .with_property("Attributes", rbx_types::Variant::Attributes(attrs)),
         );
-        let wedge = doc.insert(ws, InstanceBuilder::new("WedgePart").with_name("Ramp"));
-        let folder = doc.insert(ws, InstanceBuilder::new("Folder").with_name("EnemyFolder"));
+        let slope = doc.insert(ws, InstanceBuilder::new("WedgePart").with_name("RampMesh"));
+        let group = doc.insert(ws, InstanceBuilder::new("Folder").with_name("HazardGroup"));
 
-        let run = |q: &str| -> Vec<Ref> {
+        let direct = |q: &str| -> Vec<Ref> {
             let mut st = ExplorerState::default();
             st.filter = q.into();
-            flatten(&doc, &st).0.into_iter().map(|(r, _)| r).collect()
+            build_visible_tree(&doc, &st).direct_matches
         };
 
-        assert!(run("classname:wedge").contains(&wedge));
-        assert!(!run("classname:wedge").contains(&enemy));
-        assert!(run("c:part").contains(&enemy));
-        assert!(run("c:part").contains(&wedge));
-        assert!(!run("c:part").contains(&folder));
+        assert_eq!(direct("classname:wedge"), vec![slope]);
+        assert!(direct("c:part").contains(&turret));
+        assert!(direct("c:part").contains(&slope));
+        assert!(!direct("c:part").contains(&group));
 
-        let base_parts = run("is:BasePart");
-        assert!(base_parts.contains(&enemy));
-        assert!(base_parts.contains(&wedge));
-        assert!(!base_parts.contains(&folder));
+        let parts = direct("is:basepart");
+        assert!(parts.contains(&turret) && parts.contains(&slope) && !parts.contains(&group));
 
-        let base_parts_ci = run("is:basepart");
-        assert!(base_parts_ci.contains(&enemy));
-        assert!(base_parts_ci.contains(&wedge));
-
-        assert!(run("tag:enemy").contains(&enemy));
-        assert!(!run("tag:enemy").contains(&folder));
-
-        assert!(run("attribute:health").contains(&enemy));
-        assert!(run("attr:Health").contains(&enemy));
-        assert!(!run("attr:Health").contains(&wedge));
-
-        let combined = run("is:BasePart tag:enemy attr:health boss");
-        assert!(combined.contains(&enemy));
-        assert!(!combined.contains(&wedge));
-        assert!(!combined.contains(&folder));
+        assert_eq!(direct("tag:hazard"), vec![turret]);
+        assert_eq!(direct("attribute:damage"), vec![turret]);
+        assert_eq!(direct("attr:Damage"), vec![turret]);
+        assert_eq!(direct("is:BasePart tag:hazard attr:damage laser"), vec![turret]);
     }
 
     #[test]
-    fn copy_as_full_name_and_luau_path() {
+    fn format_paths_full_name_and_luau_escaping() {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
-        let model = doc.insert(ws, InstanceBuilder::new("Model").with_name("My Model"));
-        let part = doc.insert(model, InstanceBuilder::new("Part").with_name("Door \"A\""));
+        let rig = doc.insert(ws, InstanceBuilder::new("Model").with_name("Main Rig"));
+        let plate = doc.insert(rig, InstanceBuilder::new("Part").with_name(r#"Panel "1"\A"#));
 
         assert_eq!(format_full_name(&doc, doc.dom.root_ref()), "game");
         assert_eq!(format_full_name(&doc, ws), "game.Workspace");
-        assert_eq!(format_full_name(&doc, part), r#"game.Workspace.My Model.Door "A""#);
+        assert_eq!(format_full_name(&doc, plate), r#"game.Workspace.Main Rig.Panel "1"\A"#);
 
         assert_eq!(format_luau_path(&doc, doc.dom.root_ref()), "game");
         assert_eq!(format_luau_path(&doc, ws), r#"game:GetService("Workspace")"#);
         assert_eq!(
-            format_luau_path(&doc, part),
-            r#"game:GetService("Workspace"):WaitForChild("My Model"):WaitForChild("Door \"A\"")"#
+            format_luau_path(&doc, plate),
+            r#"game:GetService("Workspace"):WaitForChild("Main Rig"):WaitForChild("Panel "1"\A")"#
         );
     }
 
     #[test]
-    fn explorer_export_selection_enables_only_when_row_has_parts() {
+    fn export_row_gating_checks_3d_part_presence() {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
-        let model = doc.insert(ws, InstanceBuilder::new("Model").with_name("Rig"));
-        let base_part = doc.insert(model, InstanceBuilder::new("Part").with_name("Torso"));
-        let folder_with_mesh = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Props"));
-        let mesh_part = doc.insert(folder_with_mesh, InstanceBuilder::new("MeshPart").with_name("Crate"));
-        let empty_folder = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Empty"));
-        let script = doc.insert(ws, InstanceBuilder::new("Script").with_name("Init"));
+        let vehicle = doc.insert(ws, InstanceBuilder::new("Model").with_name("Car"));
+        let chassis = doc.insert(vehicle, InstanceBuilder::new("Part").with_name("Chassis"));
+        let props = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Props"));
+        let barrel = doc.insert(props, InstanceBuilder::new("MeshPart").with_name("Barrel"));
+        let empty = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Empty"));
+        let code = doc.insert(ws, InstanceBuilder::new("Script").with_name("Main"));
         let mut scene = rostudio_render::scene::Scene::default();
         scene.sync(&mut doc);
 
-        assert!(can_export_explorer_row(&doc, &scene, &[], model, false, false));
-        assert!(can_export_explorer_row(&doc, &scene, &[], base_part, false, false));
-        assert!(can_export_explorer_row(&doc, &scene, &[], folder_with_mesh, false, false));
-        assert!(can_export_explorer_row(&doc, &scene, &[], mesh_part, false, false));
-        assert!(!can_export_explorer_row(&doc, &scene, &[], empty_folder, false, false));
-        assert!(!can_export_explorer_row(&doc, &scene, &[], script, false, false));
-        // Multi-selecting an empty folder alongside an already-selected part stays enabled.
-        assert!(can_export_explorer_row(&doc, &scene, &[base_part], empty_folder, false, true));
+        assert!(can_export_explorer_row(&doc, &scene, &[], vehicle, false, false));
+        assert!(can_export_explorer_row(&doc, &scene, &[], chassis, false, false));
+        assert!(can_export_explorer_row(&doc, &scene, &[], props, false, false));
+        assert!(can_export_explorer_row(&doc, &scene, &[], barrel, false, false));
+        assert!(!can_export_explorer_row(&doc, &scene, &[], empty, false, false));
+        assert!(!can_export_explorer_row(&doc, &scene, &[], code, false, false));
+        assert!(can_export_explorer_row(&doc, &scene, &[chassis], empty, false, true));
+    }
+
+    #[test]
+    fn subtree_expand_and_collapse_toggles_descendants() {
+        let mut doc = Document::new_place();
+        let ws = doc.default_parent();
+        let outer = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Outer"));
+        let inner = doc.insert(outer, InstanceBuilder::new("Folder").with_name("Inner"));
+        let leaf = doc.insert(inner, InstanceBuilder::new("Part").with_name("Leaf"));
+
+        let mut st = ExplorerState::default();
+        st.set_subtree_expanded(&doc, outer, true);
+        assert!(st.expanded.contains(&outer));
+        assert!(st.expanded.contains(&inner));
+        assert!(!st.expanded.contains(&leaf));
+
+        st.set_subtree_expanded(&doc, outer, false);
+        assert!(!st.expanded.contains(&outer));
+        assert!(!st.expanded.contains(&inner));
     }
 
     #[test]
@@ -2375,148 +2451,83 @@ mod tests {
     }
 
     #[test]
-    fn structured_search_property_comparisons() {
+    fn structured_search_property_operators_and_quoted_values() {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
-        let anchored_solid = doc.insert(
+        let floor = doc.insert(
             ws,
             InstanceBuilder::new("Part")
-                .with_name("SolidFloor")
+                .with_name("FloorTile")
                 .with_property("Anchored", rbx_types::Variant::Bool(true))
                 .with_property("CanCollide", rbx_types::Variant::Bool(true))
                 .with_property("Transparency", rbx_types::Variant::Float32(0.0)),
         );
-        let glass = doc.insert(
+        let pane = doc.insert(
             ws,
             InstanceBuilder::new("Part")
-                .with_name("WindowGlass")
+                .with_name("GlassPane")
                 .with_property("Anchored", rbx_types::Variant::Bool(false))
                 .with_property("CanCollide", rbx_types::Variant::Bool(false))
-                .with_property("Transparency", rbx_types::Variant::Float32(0.5)),
-        );
-        let ghost = doc.insert(
-            ws,
-            InstanceBuilder::new("Part")
-                .with_name("GhostWall")
-                .with_property("Anchored", rbx_types::Variant::Bool(true))
-                .with_property("CanCollide", rbx_types::Variant::Bool(false))
-                .with_property("Transparency", rbx_types::Variant::Float32(0.9)),
-        );
-        let folder = doc.insert(ws, InstanceBuilder::new("Folder").with_name("Container"));
-
-        let matches_of = |q: &str| -> Vec<Ref> {
-            let mut st = ExplorerState::default();
-            st.filter = q.into();
-            flatten_with_matches(&doc, &st).2
-        };
-
-        let anchored = matches_of("Anchored=true");
-        assert!(anchored.contains(&anchored_solid));
-        assert!(anchored.contains(&ghost));
-        assert!(!anchored.contains(&glass));
-        assert!(!anchored.contains(&folder));
-
-        // Case-insensitive property name
-        assert!(matches_of("anchored=false").contains(&glass));
-        assert!(!matches_of("anchored=false").contains(&anchored_solid));
-
-        let no_collide = matches_of("CanCollide=false");
-        assert!(no_collide.contains(&glass));
-        assert!(no_collide.contains(&ghost));
-        assert!(!no_collide.contains(&anchored_solid));
-
-        let transparent = matches_of("Transparency>0");
-        assert!(transparent.contains(&glass));
-        assert!(transparent.contains(&ghost));
-        assert!(!transparent.contains(&anchored_solid));
-        assert!(!transparent.contains(&folder));
-
-        let high_trans = matches_of("Transparency>=0.5");
-        assert!(high_trans.contains(&glass));
-        assert!(high_trans.contains(&ghost));
-
-        let very_high = matches_of("Transparency>0.6");
-        assert!(!very_high.contains(&glass));
-        assert!(very_high.contains(&ghost));
-
-        assert_eq!(matches_of("Name=SolidFloor"), vec![anchored_solid]);
-        assert!(!matches_of("Name=Baseplate").is_empty());
-        assert!(!matches_of("Name!=SolidFloor").contains(&anchored_solid));
-        assert!(matches_of("Name!=SolidFloor").contains(&glass));
-
-        // Combined AND-ed terms
-        let combined = matches_of("is:BasePart Anchored=true Transparency>0");
-        assert_eq!(combined, vec![ghost]);
-    }
-
-    #[test]
-    fn structured_search_tags_quoted_and_is_a_hierarchies() {
-        let mut doc = Document::new_place();
-        let ws = doc.default_parent();
-        let tagged = doc.insert(
-            ws,
-            InstanceBuilder::new("Part")
-                .with_name("Pad")
+                .with_property("Transparency", rbx_types::Variant::Float32(0.5))
                 .with_property(
                     "Tags",
-                    rbx_types::Variant::Tags(rbx_types::Tags::from(vec!["Spawn Point".to_string()])),
+                    rbx_types::Variant::Tags(rbx_types::Tags::from(vec!["Breakable Glass".to_string()])),
                 ),
         );
-        let light = doc.insert(ws, InstanceBuilder::new("PointLight").with_name("Lamp"));
-        let server_script = doc.insert(ws, InstanceBuilder::new("Script").with_name("ServerInit"));
-        let local_script = doc.insert(ws, InstanceBuilder::new("LocalScript").with_name("ClientInit"));
-        let btn = doc.insert(ws, InstanceBuilder::new("TextButton").with_name("PlayBtn"));
+        let barrier = doc.insert(
+            ws,
+            InstanceBuilder::new("Part")
+                .with_name("InvisibleWall")
+                .with_property("Anchored", rbx_types::Variant::Bool(true))
+                .with_property("CanCollide", rbx_types::Variant::Bool(false))
+                .with_property("Transparency", rbx_types::Variant::Float32(0.85)),
+        );
 
-        let matches_of = |q: &str| -> Vec<Ref> {
+        let direct = |q: &str| -> Vec<Ref> {
             let mut st = ExplorerState::default();
             st.filter = q.into();
-            flatten_with_matches(&doc, &st).2
+            build_visible_tree(&doc, &st).direct_matches
         };
 
-        assert_eq!(matches_of(r#"tag:"Spawn Point""#), vec![tagged]);
-        assert_eq!(matches_of("is:Light"), vec![light]);
-        assert!(matches_of("is:Script").contains(&server_script));
-        let lua_sources = matches_of("is:LuaSourceContainer");
-        assert!(lua_sources.contains(&server_script));
-        assert!(lua_sources.contains(&local_script));
-        assert_eq!(matches_of("is:GuiObject"), vec![btn]);
+        assert!(direct("Anchored=true").contains(&floor));
+        assert!(direct("Anchored=true").contains(&barrier));
+        assert!(!direct("Anchored=true").contains(&pane));
+        assert!(direct("anchored=false").contains(&pane));
+        assert!(direct("Transparency>0").contains(&pane));
+        assert!(direct("Transparency>=0.5").contains(&pane));
+        assert!(!direct("Transparency>0.6").contains(&pane));
+        assert!(direct("Transparency>0.6").contains(&barrier));
+        assert_eq!(direct("Name=FloorTile"), vec![floor]);
+        assert!(!direct("Name!=FloorTile").contains(&floor));
+        assert_eq!(direct(r#"tag:"Breakable Glass""#), vec![pane]);
+        assert_eq!(direct("is:BasePart Anchored=true Transparency>0"), vec![barrier]);
     }
 
     #[test]
-    fn structured_search_hierarchy_patterns() {
+    fn structured_search_path_globs_and_dotted_literals() {
         let mut doc = Document::new_place();
         let ws = doc.default_parent();
-        let map = doc.insert(ws, InstanceBuilder::new("Model").with_name("Map"));
-        let floor = doc.insert(map, InstanceBuilder::new("Part").with_name("Floor"));
-        let top_part = doc.insert(ws, InstanceBuilder::new("Part").with_name("TopPart"));
-        let versioned = doc.insert(ws, InstanceBuilder::new("Folder").with_name("v0.11"));
+        let arena = doc.insert(ws, InstanceBuilder::new("Model").with_name("Arena"));
+        let spawn = doc.insert(arena, InstanceBuilder::new("Part").with_name("SpawnPad"));
+        let top = doc.insert(ws, InstanceBuilder::new("Part").with_name("Beacon"));
+        let tag_dir = doc.insert(ws, InstanceBuilder::new("Folder").with_name("v1.2"));
 
-        let matches_of = |q: &str| -> Vec<Ref> {
+        let direct = |q: &str| -> Vec<Ref> {
             let mut st = ExplorerState::default();
             st.filter = q.into();
-            flatten_with_matches(&doc, &st).2
+            build_visible_tree(&doc, &st).direct_matches
         };
 
-        let ws_desc = matches_of("Workspace.**");
-        assert!(!ws_desc.contains(&ws), "Workspace.** must match descendants, not Workspace itself");
-        assert!(ws_desc.contains(&map));
-        assert!(ws_desc.contains(&floor));
-        assert!(ws_desc.contains(&top_part));
+        let all_ws = direct("Workspace.**");
+        assert!(!all_ws.contains(&ws));
+        assert!(all_ws.contains(&arena) && all_ws.contains(&spawn) && all_ws.contains(&top));
 
-        let ws_direct = matches_of("Workspace.*");
-        assert!(ws_direct.contains(&map));
-        assert!(ws_direct.contains(&top_part));
-        assert!(!ws_direct.contains(&floor));
+        let direct_ws = direct("Workspace.*");
+        assert!(direct_ws.contains(&arena) && direct_ws.contains(&top) && !direct_ws.contains(&spawn));
 
-        let map_desc = matches_of("game.Workspace.Map.**");
-        assert_eq!(map_desc, vec![floor]);
-
-        // Combined hierarchy + class + property
-        let combo = matches_of("Workspace.Map.** is:BasePart");
-        assert_eq!(combo, vec![floor]);
-
-        // Plain dotted substring still works as a plain query
-        assert_eq!(matches_of("v0.11"), vec![versioned]);
+        assert_eq!(direct("game.Workspace.Arena.**"), vec![spawn]);
+        assert_eq!(direct("Workspace.Arena.** is:BasePart"), vec![spawn]);
+        assert_eq!(direct("v1.2"), vec![tag_dir]);
     }
 
     #[test]

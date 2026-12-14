@@ -791,54 +791,95 @@ pub fn meshpart_accessory(id: u64) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-/// The head package for the avatar's rig. A head asset as served plainly is
-/// its legacy R6 form (a SpecialMesh, "NoFace" on a dynamic head); R15
-/// characters wear its MeshPart head, which asset delivery hands out for
-/// `assetFormat: avatar_meshpart_head` (as Studio's avatar loader asks):
-/// a MeshPart "Head" with its mesh, texture, FaceControls and cage. Falls
-/// back to the legacy bytes when that form isn't available.
+fn fetch_r15_meshpart_head(client: &SharedClient, asset_id: u64) -> Option<Vec<u8>> {
+    let cache_path = rostudio_core::assets::cache_dir()
+        .join(format!("assets/{asset_id}_avatar_meshpart_head.bin"));
+    if let Ok(cached) = std::fs::read(&cache_path) {
+        if !cached.is_empty() {
+            return Some(cached);
+        }
+    }
+    let guard = client.lock().ok()?;
+    let session = &guard.as_ref()?.session;
+    let payload = serde_json::json!([{
+        "assetId": asset_id,
+        "requestId": "0",
+        "assetFormat": "avatar_meshpart_head",
+    }])
+    .to_string();
+    let (code, body) = session
+        .post_csrf(
+            "https://assetdelivery.roblox.com/v1/assets/batch",
+            "application/json",
+            payload.as_bytes(),
+        )
+        .ok()?;
+    if code != 200 {
+        return None;
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let url = parsed.pointer("/0/location")?.as_str()?;
+    let (dl_code, data) = session.fetch_bytes(url, false).ok()?;
+    if dl_code != 200 || decode_model(&data).is_err() {
+        return None;
+    }
+    if let Some(parent) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(&cache_path, &data);
+    Some(data)
+}
+
+/// Picks the appropriate head package bytes for the rig type: R6 keeps the
+/// legacy SpecialMesh asset, whereas R15 prefers the `avatar_meshpart_head`
+/// variant when available.
 fn head_for_rig(client: &SharedClient, id: u64, r15: bool, legacy: Vec<u8>) -> Vec<u8> {
     if !r15 {
         return legacy;
     }
-    let cache = rostudio_core::assets::cache_dir().join(format!("assets/{id}_avatar_meshpart_head.bin"));
-    if let Ok(b) = std::fs::read(&cache) {
-        if !b.is_empty() {
-            return b;
-        }
+    fetch_r15_meshpart_head(client, id).unwrap_or(legacy)
+}
+
+fn dom_has_child(dom: &WeakDom, parent: Ref, pred: impl Fn(&rbx_dom_weak::Instance) -> bool) -> bool {
+    dom.get_by_ref(parent).is_some_and(|p| {
+        p.children()
+            .iter()
+            .any(|&c| dom.get_by_ref(c).is_some_and(&pred))
+    })
+}
+
+fn destroy_children_if(
+    dom: &mut WeakDom,
+    parent: Ref,
+    pred: impl Fn(&rbx_dom_weak::Instance) -> bool,
+) {
+    let to_remove: Vec<Ref> = dom
+        .get_by_ref(parent)
+        .map(|p| {
+            p.children()
+                .iter()
+                .copied()
+                .filter(|&c| dom.get_by_ref(c).is_some_and(&pred))
+                .collect()
+        })
+        .unwrap_or_default();
+    for r in to_remove {
+        dom.destroy(r);
     }
-    let fetched = (|| {
-        let guard = client.lock().ok()?;
-        let s = &guard.as_ref()?.session;
-        let body = serde_json::json!([{
-            "assetId": id, "requestId": "0", "assetFormat": "avatar_meshpart_head"
-        }])
-        .to_string();
-        let (status, text) = s
-            .post_csrf(
-                "https://assetdelivery.roblox.com/v1/assets/batch",
-                "application/json",
-                body.as_bytes(),
-            )
-            .ok()?;
-        if status != 200 {
-            return None;
+}
+
+fn part_has_texture_prop(dom: &WeakDom, part: Ref) -> bool {
+    let Some(inst) = dom.get_by_ref(part) else {
+        return false;
+    };
+    ["TextureID", "TextureContent"].iter().any(|prop| {
+        match inst.properties.get(&ustr(prop)) {
+            Some(Variant::ContentId(cid)) => !cid.as_str().is_empty(),
+            Some(Variant::Content(cnt)) => cnt.as_uri().is_some_and(|u| !u.is_empty()),
+            Some(Variant::String(s)) => !s.is_empty(),
+            _ => false,
         }
-        let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-        let loc = v.pointer("/0/location")?.as_str()?.to_string();
-        let (status, bytes) = s.fetch_bytes(&loc, false).ok()?;
-        (status == 200 && decode_model(&bytes).is_ok()).then_some(bytes)
-    })();
-    match fetched {
-        Some(b) => {
-            if let Some(dir) = cache.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            let _ = std::fs::write(&cache, &b);
-            b
-        }
-        None => legacy,
-    }
+    })
 }
 
 /// A MeshPart head package (the `avatar_meshpart_head` form) onto an R15
@@ -852,53 +893,26 @@ fn put_on_r15_head(
     head: Ref,
     look: &AvatarLook,
 ) -> bool {
-    let src_has_face_decal = pkg.get_by_ref(src).is_some_and(|i| {
-        i.children()
-            .iter()
-            .any(|c| pkg.get_by_ref(*c).is_some_and(|ch| ch.class == "Decal" && ch.name == "face"))
-    });
+    let pkg_supplies_face = dom_has_child(pkg, src, |inst| inst.class == "Decal" && inst.name == "face");
     put_on_r15_part(doc, pkg, src, head, look);
-    let face_controls: Option<Ref> = pkg.get_by_ref(src).and_then(|i| {
-        i.children()
+    let face_controls = pkg.get_by_ref(src).and_then(|inst| {
+        inst.children()
             .iter()
             .copied()
-            .find(|c| pkg.get_by_ref(*c).is_some_and(|i| i.class == "FaceControls"))
+            .find(|&c| pkg.get_by_ref(c).is_some_and(|ch| ch.class == "FaceControls"))
     });
-    let has_surface_appearance = doc.dom.get_by_ref(head).is_some_and(|h| {
-        h.children()
-            .iter()
-            .any(|c| doc.dom.get_by_ref(*c).is_some_and(|i| i.class == "SurfaceAppearance"))
+    let head_textured = dom_has_child(&doc.dom, head, |inst| inst.class == "SurfaceAppearance")
+        || part_has_texture_prop(&doc.dom, head);
+    let skip_classic_face =
+        face_controls.is_some() && (head_textured || pkg_supplies_face || look.face.is_none());
+    destroy_children_if(&mut doc.dom, head, |inst| {
+        inst.class == "FaceControls"
+            || (skip_classic_face && !pkg_supplies_face && inst.class == "Decal" && inst.name == "face")
     });
-    let has_head_texture = doc.dom.get_by_ref(head).is_some_and(|h| {
-        ["TextureID", "TextureContent"].iter().any(|k| match h.properties.get(&ustr(k)) {
-            Some(Variant::ContentId(c)) => !c.as_str().is_empty(),
-            Some(Variant::Content(c)) => c.as_uri().is_some_and(|u| !u.is_empty()),
-            Some(Variant::String(s)) => !s.is_empty(),
-            _ => false,
-        })
-    });
-    let suppress_classic_face = face_controls.is_some()
-        && (has_surface_appearance || has_head_texture || src_has_face_decal || look.face.is_none());
-    let old: Vec<Ref> = doc
-        .dom
-        .get_by_ref(head)
-        .map(|h| h.children().to_vec())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|c| {
-            doc.dom.get_by_ref(*c).is_some_and(|i| {
-                i.class == "FaceControls"
-                    || (suppress_classic_face && !src_has_face_decal && i.class == "Decal" && i.name == "face")
-            })
-        })
-        .collect();
-    for o in old {
-        doc.dom.destroy(o);
-    }
     if let Some(fc) = face_controls {
         pkg.transfer(fc, &mut doc.dom, head);
     }
-    suppress_classic_face
+    skip_classic_face
 }
 
 /// Swaps the character's body parts for the avatar's body part packages
@@ -1160,52 +1174,19 @@ fn put_on_r15_part(
                     }
                 }
             }
-            // The cage layered clothing fits to.
             "WrapTarget" => {
-                let old: Vec<Ref> = doc
-                    .dom
-                    .get_by_ref(dst)
-                    .map(|i| i.children().to_vec())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|c| doc.dom.get_by_ref(*c).is_some_and(|i| i.class == "WrapTarget"))
-                    .collect();
-                for o in old {
-                    doc.dom.destroy(o);
-                }
+                destroy_children_if(&mut doc.dom, dst, |inst| inst.class == "WrapTarget");
                 pkg.transfer(k, &mut doc.dom, dst);
             }
             "SurfaceAppearance" => {
-                let old: Vec<Ref> = doc
-                    .dom
-                    .get_by_ref(dst)
-                    .map(|i| i.children().to_vec())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|c| doc.dom.get_by_ref(*c).is_some_and(|i| i.class == "SurfaceAppearance"))
-                    .collect();
-                for o in old {
-                    doc.dom.destroy(o);
-                }
+                destroy_children_if(&mut doc.dom, dst, |inst| inst.class == "SurfaceAppearance");
                 pkg.transfer(k, &mut doc.dom, dst);
             }
             "Decal" => {
-                let decal_name = ki.name.clone();
-                let old: Vec<Ref> = doc
-                    .dom
-                    .get_by_ref(dst)
-                    .map(|i| i.children().to_vec())
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|c| {
-                        doc.dom
-                            .get_by_ref(*c)
-                            .is_some_and(|i| i.class == "Decal" && i.name == decal_name)
-                    })
-                    .collect();
-                for o in old {
-                    doc.dom.destroy(o);
-                }
+                let target_name = ki.name.clone();
+                destroy_children_if(&mut doc.dom, dst, |inst| {
+                    inst.class == "Decal" && inst.name == target_name
+                });
                 pkg.transfer(k, &mut doc.dom, dst);
             }
             _ => {}

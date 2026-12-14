@@ -111,7 +111,7 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
     Ok(())
 }
 
-/// Lightweight, thread-safe snapshot of a `Path2DControlPoint` for the GUI renderer.
+/// Thread-safe control-point snapshot mirrored for the 2D GUI renderer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Path2DPointData {
     pub pos_x_scale: f32,
@@ -128,73 +128,71 @@ pub struct Path2DPointData {
     pub right_y_offset: i32,
 }
 
-impl From<&LPath2DControlPoint> for Path2DPointData {
-    fn from(c: &LPath2DControlPoint) -> Self {
+impl Path2DPointData {
+    fn from_control(cp: &LPath2DControlPoint) -> Self {
         Self {
-            pos_x_scale: c.pos.x.scale,
-            pos_x_offset: c.pos.x.offset,
-            pos_y_scale: c.pos.y.scale,
-            pos_y_offset: c.pos.y.offset,
-            left_x_scale: c.left.x.scale,
-            left_x_offset: c.left.x.offset,
-            left_y_scale: c.left.y.scale,
-            left_y_offset: c.left.y.offset,
-            right_x_scale: c.right.x.scale,
-            right_x_offset: c.right.x.offset,
-            right_y_scale: c.right.y.scale,
-            right_y_offset: c.right.y.offset,
+            pos_x_scale: cp.pos.x.scale,
+            pos_x_offset: cp.pos.x.offset,
+            pos_y_scale: cp.pos.y.scale,
+            pos_y_offset: cp.pos.y.offset,
+            left_x_scale: cp.left.x.scale,
+            left_x_offset: cp.left.x.offset,
+            left_y_scale: cp.left.y.scale,
+            left_y_offset: cp.left.y.offset,
+            right_x_scale: cp.right.x.scale,
+            right_x_offset: cp.right.x.offset,
+            right_y_scale: cp.right.y.scale,
+            right_y_offset: cp.right.y.offset,
         }
+    }
+
+    fn to_packed_f32(self) -> [f32; 12] {
+        [
+            self.pos_x_scale,
+            self.pos_x_offset as f32,
+            self.pos_y_scale,
+            self.pos_y_offset as f32,
+            self.left_x_scale,
+            self.left_x_offset as f32,
+            self.left_y_scale,
+            self.left_y_offset as f32,
+            self.right_x_scale,
+            self.right_x_offset as f32,
+            self.right_y_scale,
+            self.right_y_offset as f32,
+        ]
     }
 }
 
-static PATH2D_CACHE: std::sync::OnceLock<std::sync::RwLock<HashMap<Ref, Vec<Path2DPointData>>>> =
-    std::sync::OnceLock::new();
-
-fn path2d_cache() -> &'static std::sync::RwLock<HashMap<Ref, Vec<Path2DPointData>>> {
-    PATH2D_CACHE.get_or_init(|| std::sync::RwLock::new(HashMap::new()))
+impl From<&LPath2DControlPoint> for Path2DPointData {
+    fn from(cp: &LPath2DControlPoint) -> Self {
+        Self::from_control(cp)
+    }
 }
 
-/// Returns a snapshot of the control points for a `Path2D` instance, if any.
+static SNAPSHOT_STORE: std::sync::LazyLock<std::sync::RwLock<HashMap<Ref, Vec<Path2DPointData>>>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new(HashMap::new()));
+
+/// Reads the mirrored control points for `Path2D` instance `r`, if cached.
 pub fn path2d_points(r: Ref) -> Option<Vec<Path2DPointData>> {
-    path2d_cache().read().ok()?.get(&r).cloned()
+    SNAPSHOT_STORE.read().ok()?.get(&r).cloned()
 }
 
-/// Crate-internal symbol bridge allowing `runtime::clear_engine_caches()` to clear
-/// `PATH2D_CACHE` without altering `gui_input.rs`'s module visibility.
+/// Clears all mirrored `Path2D` control-point snapshots (called on cache reset).
 #[no_mangle]
 pub extern "Rust" fn __rostudio_path2d_clear_cache() {
-    if let Some(lock) = PATH2D_CACHE.get() {
-        if let Ok(mut g) = lock.write() {
-            g.clear();
-            g.shrink_to_fit();
-        }
+    if let Ok(mut store) = SNAPSHOT_STORE.write() {
+        store.clear();
+        store.shrink_to_fit();
     }
 }
 
-/// Crate-internal symbol bridge allowing `gui_walk.rs` to read the `Path2D`
-/// control-point snapshot without altering `gui_input.rs`'s module visibility.
+/// Returns a packed `[f32; 12]` control-point list for `gui_walk` rendering.
 #[no_mangle]
 pub extern "Rust" fn __rostudio_path2d_points_snapshot(r: Ref) -> Option<Vec<[f32; 12]>> {
-    path2d_points(r).map(|pts| {
-        pts.into_iter()
-            .map(|p| {
-                [
-                    p.pos_x_scale,
-                    p.pos_x_offset as f32,
-                    p.pos_y_scale,
-                    p.pos_y_offset as f32,
-                    p.left_x_scale,
-                    p.left_x_offset as f32,
-                    p.left_y_scale,
-                    p.left_y_offset as f32,
-                    p.right_x_scale,
-                    p.right_x_offset as f32,
-                    p.right_y_scale,
-                    p.right_y_offset as f32,
-                ]
-            })
-            .collect()
-    })
+    let guard = SNAPSHOT_STORE.read().ok()?;
+    let points = guard.get(&r)?;
+    Some(points.iter().copied().map(Path2DPointData::to_packed_f32).collect())
 }
 
 #[derive(Default)]
@@ -207,38 +205,39 @@ fn points(lua: &Lua, r: Ref) -> Vec<LPath2DControlPoint> {
 }
 
 fn set_points(lua: &Lua, r: Ref, v: Vec<LPath2DControlPoint>) -> mlua::Result<()> {
-    let snap: Vec<Path2DPointData> = v.iter().map(Path2DPointData::from).collect();
-    let stale: Vec<Ref> = {
+    let mirrored: Vec<Path2DPointData> = v.iter().map(Path2DPointData::from_control).collect();
+    let dead_refs: Vec<Ref> = {
         let w = world(lua)?;
-        let d = w.d();
-        let mut stale = Vec::new();
-        if let Ok(cache) = path2d_cache().read() {
-            for &k in cache.keys() {
-                if k != r && !d.exists(k) {
-                    stale.push(k);
-                }
-            }
-        }
-        stale
+        let doc = w.d();
+        SNAPSHOT_STORE
+            .read()
+            .map(|guard| {
+                guard
+                    .keys()
+                    .copied()
+                    .filter(|&key| key != r && !doc.exists(key))
+                    .collect()
+            })
+            .unwrap_or_default()
     };
-    if let Ok(mut cache) = path2d_cache().write() {
-        for k in &stale {
-            cache.remove(k);
+    if let Ok(mut store) = SNAPSHOT_STORE.write() {
+        for dead in &dead_refs {
+            store.remove(dead);
         }
-        if snap.is_empty() {
-            cache.remove(&r);
+        if mirrored.is_empty() {
+            store.remove(&r);
         } else {
-            cache.insert(r, snap);
+            store.insert(r, mirrored);
         }
     }
-    if let Some(mut p) = lua.app_data_mut::<Paths>() {
-        for k in &stale {
-            p.0.remove(k);
+    if let Some(mut paths) = lua.app_data_mut::<Paths>() {
+        for dead in &dead_refs {
+            paths.0.remove(dead);
         }
         if v.is_empty() {
-            p.0.remove(&r);
+            paths.0.remove(&r);
         } else {
-            p.0.insert(r, v);
+            paths.0.insert(r, v);
         }
     }
     world(lua)?.fire(r, "ControlPointChanged", vec![]);

@@ -1870,7 +1870,7 @@ pub fn prop_get(lua: &Lua, r: Ref, class: &str, key: &str) -> mlua::Result<Optio
             let full = world(lua)?.full_name(r);
             return Err(rt_err(format!("{key} is not a valid member of {class} \"{full}\"")));
         }
-        // File-backed Studio sessions have no deployed server region.
+        // Local playtest and Studio sessions report the local server region.
         "ServerRegion" if class == "DataModel" => s(lua, "Local")?,
         "GearGenreSetting" if class == "DataModel" => enum_val(lua, "GearGenreSetting", 0)?,
         "ClientGitHash" if class == "RunService" => s(lua, "000000")?,
@@ -2117,37 +2117,24 @@ pub mod perf {
         match x {
             X::Nil => 1,
             X::Bool(_) => 2,
-            X::Num(_) => 9,
-            X::Str(s) => s.len() as u64 + 3,
-            X::Buffer(b) => b.len() as u64 + 5,
-            X::Table(t) => 3 + t.iter().map(|(k, v)| xfer_bytes(k) + xfer_bytes(v)).sum::<u64>(),
-            X::Inst(_) => 5,
-            X::V3(_) => 13,
-            X::V2(_) => 9,
-            X::CF(_) => 14,
-            X::C3(_) => 13,
-            X::Brick(_) | X::EnumItem(_) => 5,
-            X::UDim(_) => 9,
-            X::UDim2(_) => 17,
-            X::Rect(_) => 17,
-            X::Ray(_) => 25,
-            X::Region3(_) => 25,
-            X::NumberRange(_) => 9,
-            X::NumberSequence(ns) => 3 + ns.keypoints.len() as u64 * 12,
-            X::ColorSequence(cs) => 3 + cs.keypoints.len() as u64 * 16,
-            X::PhysicalProperties(_) => 21,
-            X::DateTime(_) => 9,
-            X::Font(f) => f.0.family.len() as u64 + 6,
-            X::TweenInfo(_) => 25,
-            X::Vector2int16(_) => 5,
+            X::Inst(_) | X::Brick(_) | X::EnumItem(_) | X::Vector2int16(_) | X::Axes(_) | X::Faces(_) => 5,
             X::Vector3int16(_) => 7,
-            X::Axes(_) | X::Faces(_) => 5,
-            X::Content(c) => c.0.as_uri().map_or(0, str::len) as u64 + 4,
-            X::Region3int16(_) => 13,
-            X::NumberSequenceKeypoint(_) => 13,
-            X::ColorSequenceKeypoint(_) => 17,
-            X::FloatCurveKey(_) => 21,
+            X::Num(_) | X::V2(_) | X::UDim(_) | X::NumberRange(_) | X::DateTime(_) => 9,
+            X::V3(_) | X::C3(_) | X::Region3int16(_) | X::NumberSequenceKeypoint(_) => 13,
+            X::CF(_) => 14,
+            X::UDim2(_) | X::Rect(_) | X::ColorSequenceKeypoint(_) => 17,
+            X::PhysicalProperties(_) | X::FloatCurveKey(_) => 21,
+            X::Ray(_) | X::Region3(_) | X::TweenInfo(_) => 25,
+            X::Str(s) => s.len() as u64 + 3,
             X::Enum(e) => e.0.len() as u64 + 4,
+            X::Content(c) => c.0.as_uri().map_or(0, str::len) as u64 + 4,
+            X::Buffer(b) => b.len() as u64 + 5,
+            X::Font(f) => f.0.family.len() as u64 + 6,
+            X::NumberSequence(ns) => 3 + (ns.keypoints.len() as u64) * 12,
+            X::ColorSequence(cs) => 3 + (cs.keypoints.len() as u64) * 16,
+            X::Table(entries) => {
+                3 + entries.iter().map(|(k, v)| xfer_bytes(k) + xfer_bytes(v)).sum::<u64>()
+            }
         }
     }
 
@@ -2320,10 +2307,11 @@ pub fn newindex(lua: &Lua, r: Ref, class: &str, key: &str, value: &Value) -> mlu
 }
 
 pub fn write_acts(class: &str, key: &str) -> bool {
-    matches!((class, key), ("CustomEventReceiver", "Source")) || class == "UserGameSettings"
-        || (class == "Lighting" && !matches!(key, "Name" | "Parent" | "Archivable"))
-        || crate::runtime::domains::settings_host::is_item_class(class)
-        || key == "Sandboxed"
+    match (class, key) {
+        (_, "Sandboxed") | ("CustomEventReceiver", "Source") | ("UserGameSettings", _) => true,
+        ("Lighting", prop) => !matches!(prop, "Name" | "Parent" | "Archivable"),
+        _ => crate::runtime::domains::settings_host::is_item_class(class),
+    }
 }
 
 // ------------------------------------------------------------------ install / step
@@ -2902,22 +2890,27 @@ fn serialize(lua: &Lua, list: Table) -> mlua::Result<Value> {
     Ok(Value::Buffer(lua.create_buffer(out)?))
 }
 
-/// `__svc_deserialize(buffer)` → {instances}, parentless copies.
+/// `__svc_deserialize(buffer)` -> {instances}, parentless copies.
 fn deserialize(lua: &Lua, v: Value) -> mlua::Result<Table> {
-    let Value::Buffer(b) = v else { return Err(rt_err("Argument 1 missing or nil")) };
-    let bytes = b.to_vec();
-    let dom = rostudio_core::doc::Document::decode(&bytes).map_err(rt_err)?;
-    let roots = dom.root().children().to_vec();
-    let made: Vec<Ref> = {
-        let mut w = world(lua)?;
-        let dest = &mut w.dm().dom;
-        roots.iter().map(|r| dom.clone_into_external(*r, dest)).collect()
+    let payload = match v {
+        Value::Buffer(buf) => buf.to_vec(),
+        _ => return Err(rt_err("Argument 1 missing or nil")),
     };
-    let t = lua.create_table()?;
-    for (i, r) in made.into_iter().enumerate() {
-        t.set(i + 1, inst_value(lua, r)?)?;
+    let decoded = rostudio_core::doc::Document::decode(&payload).map_err(rt_err)?;
+    let top_level = decoded.root().children().to_vec();
+    let cloned_refs: Vec<Ref> = {
+        let mut w = world(lua)?;
+        let target_dom = &mut w.dm().dom;
+        top_level
+            .iter()
+            .map(|&root_ref| decoded.clone_into_external(root_ref, target_dom))
+            .collect()
+    };
+    let result = lua.create_table()?;
+    for (idx, inst_ref) in cloned_refs.into_iter().enumerate() {
+        result.set(idx + 1, inst_value(lua, inst_ref)?)?;
     }
-    Ok(t)
+    Ok(result)
 }
 
 const SER_LUA: &str = r#"
@@ -3020,154 +3013,132 @@ mod offline_data_model_tests {
     }
 
     #[test]
-    fn http_service_enabled_and_routing_rules() {
+    fn http_enabled_toggle_and_open_cloud_allowlist() {
         let mut doc = Document::new_place();
         let root = doc.dom.root_ref();
-        let hs = doc
+        let hs_ref = doc
             .find_child(root, "HttpService")
             .unwrap_or_else(|| doc.insert(root, rbx_dom_weak::InstanceBuilder::new("HttpService").with_name("HttpService")));
 
-        // 1. Default HttpEnabled = false blocks GetAsync.
-        let runtime = Runtime::new().unwrap();
-        runtime.enter(World::new(doc.clone_for_play("Play Off".into()), RunMode::Play));
-        runtime.bind_globals().unwrap();
-        runtime
+        let rt_disabled = Runtime::new().unwrap();
+        rt_disabled.enter(World::new(doc.clone_for_play("HttpDisabled".into()), RunMode::Play));
+        rt_disabled.bind_globals().unwrap();
+        rt_disabled
             .lua
             .load(
                 r#"
-                local hs = game:GetService("HttpService")
-                assert(hs.HttpEnabled == false, "HttpEnabled should default to false")
-                local ok, err = pcall(function()
-                    return hs:GetAsync("https://example.com/")
-                end)
-                assert(not ok and string.find(tostring(err), "HTTP requests are not enabled", 1, true),
-                    "expected disabled error, got: " .. tostring(err))
+                local HttpService = game:GetService("HttpService")
+                assert(HttpService.HttpEnabled == false)
+                local ok, err = pcall(function() return HttpService:GetAsync("https://example.org/") end)
+                assert(not ok and string.find(tostring(err), "HTTP requests are not enabled", 1, true))
                 "#,
             )
             .exec()
             .unwrap();
-        runtime.leave();
+        rt_disabled.leave();
 
-        // 2. Enabling HttpService.HttpEnabled on the Document persists across clone_for_play
-        //    and routes Open Cloud URLs past the Roblox domain block while still blocking
-        //    non-Open-Cloud *.roblox.com URLs and path traversal.
         doc.set_props(
-            "HttpService.HttpEnabled",
-            vec![(hs, rbx_dom_weak::ustr("HttpEnabled"), rbx_dom_weak::types::Variant::Bool(true))],
+            "Enable HttpService",
+            vec![(hs_ref, rbx_dom_weak::ustr("HttpEnabled"), rbx_dom_weak::types::Variant::Bool(true))],
             None,
         );
-        let runtime = Runtime::new().unwrap();
-        runtime.enter(World::new(doc.clone_for_play("Play On".into()), RunMode::Play));
-        runtime.bind_globals().unwrap();
-        runtime
+        let rt_enabled = Runtime::new().unwrap();
+        rt_enabled.enter(World::new(doc.clone_for_play("HttpEnabled".into()), RunMode::Play));
+        rt_enabled.bind_globals().unwrap();
+        rt_enabled
             .lua
             .load(
                 r#"
-                local hs = game:GetService("HttpService")
-                assert(hs.HttpEnabled == true, "HttpEnabled=true must survive clone_for_play")
+                local HttpService = game:GetService("HttpService")
+                assert(HttpService.HttpEnabled == true)
 
-                local ok_rbx, err_rbx = pcall(function()
-                    return hs:RequestAsync({ Url = "https://users.roblox.com/v1/users/1", Method = "BADMETHOD" })
+                local ok1, err1 = pcall(function()
+                    return HttpService:RequestAsync({ Url = "https://games.roblox.com/v1/games", Method = "BOGUS" })
                 end)
-                assert(not ok_rbx and string.find(tostring(err_rbx), "not allowed to access that Roblox resource", 1, true),
-                    "expected Roblox resource block, got: " .. tostring(err_rbx))
+                assert(not ok1 and string.find(tostring(err1), "not allowed to access that Roblox resource", 1, true))
 
-                local ok_trav, err_trav = pcall(function()
-                    return hs:RequestAsync({ Url = "https://apis.roblox.com/cloud/v2/../secret", Method = "BADMETHOD" })
+                local ok2, err2 = pcall(function()
+                    return HttpService:RequestAsync({ Url = "https://apis.roblox.com/cloud/v2/../internal", Method = "BOGUS" })
                 end)
-                assert(not ok_trav and string.find(tostring(err_trav), "not allowed to access that Roblox resource", 1, true),
-                    "expected traversal block, got: " .. tostring(err_trav))
+                assert(not ok2 and string.find(tostring(err2), "not allowed to access that Roblox resource", 1, true))
 
-                local ok_oc, err_oc = pcall(function()
-                    return hs:RequestAsync({ Url = "https://apis.roblox.com/cloud/v2/users/1", Method = "BADMETHOD" })
+                local ok3, err3 = pcall(function()
+                    return HttpService:RequestAsync({ Url = "https://apis.roblox.com/cloud/v2/universes/1", Method = "BOGUS" })
                 end)
-                assert(not ok_oc and string.find(tostring(err_oc), "HttpError: Aborted", 1, true),
-                    "Open Cloud URL should pass domain check and reach method validation, got: " .. tostring(err_oc))
+                assert(not ok3 and string.find(tostring(err3), "HttpError: Aborted", 1, true))
                 "#,
             )
             .exec()
             .unwrap();
-        runtime.leave();
+        rt_enabled.leave();
     }
 
     #[test]
-    fn run_service_named_bind_and_unbind_simulation() {
+    fn simulation_bind_supports_named_replace_and_unbind() {
         let doc = Document::new_place();
-        let runtime = Runtime::new().unwrap();
-        runtime.enter(World::new(doc.clone_for_play("SimBind".into()), RunMode::Play));
-        runtime.bind_globals().unwrap();
-        runtime
-            .lua
+        let rt = Runtime::new().unwrap();
+        rt.enter(World::new(doc.clone_for_play("SimNamed".into()), RunMode::Play));
+        rt.bind_globals().unwrap();
+        rt.lua
             .load(
                 r#"
-                local RunService = game:GetService("RunService")
-                _G.log = {}
+                local rs = game:GetService("RunService")
+                _G.hits = {}
 
-                -- Legacy signature: BindToSimulation(fn, freq?, priority?)
-                local legacy_conn = RunService:BindToSimulation(function(dt)
-                    table.insert(_G.log, "legacy")
-                end, Enum.StepFrequency.Hz60, 300)
-                assert(legacy_conn and legacy_conn.Connected)
+                local anon = rs:BindToSimulation(function()
+                    table.insert(_G.hits, "anon")
+                end, Enum.StepFrequency.Hz60, 250)
+                assert(anon and anon.Connected)
 
-                -- Named signature: BindToSimulation(name, priority, fn)
-                local first_conn = RunService:BindToSimulation("HeroSim", 200, function(dt)
-                    table.insert(_G.log, "first")
+                local oldNamed = rs:BindToSimulation("PhysicsPass", 150, function()
+                    table.insert(_G.hits, "old")
                 end)
-                assert(first_conn and first_conn.Connected)
-
-                -- Replacing a prior bind with the same name disconnects the old connection
-                local second_conn = RunService:BindToSimulation("HeroSim", 100, function(dt)
-                    table.insert(_G.log, "second")
+                local newNamed = rs:BindToSimulation("PhysicsPass", 50, function()
+                    table.insert(_G.hits, "new")
                 end)
-                assert(not first_conn.Connected, "re-binding same name should disconnect prior bind")
-                assert(second_conn and second_conn.Connected)
-                _G.second_conn = second_conn
-                _G.legacy_conn = legacy_conn
+                assert(not oldNamed.Connected)
+                assert(newNamed and newNamed.Connected)
+                _G.anon = anon
+                _G.named = newNamed
                 "#,
             )
             .exec()
             .unwrap();
 
-        let rs = {
-            let w = runtime.world_mut().unwrap();
+        let rs_ref = {
+            let w = rt.world_mut().unwrap();
             let d = w.d();
             d.find_child(d.dom.root_ref(), "RunService").unwrap()
         };
-        runtime.fire(rs, "PostSimulation", vec![mlua::Value::Number(1.0 / 30.0)]);
-        runtime.step(1.0 / 30.0);
+        rt.fire(rs_ref, "PostSimulation", vec![mlua::Value::Number(1.0 / 30.0)]);
+        rt.step(1.0 / 30.0);
 
-        runtime
-            .lua
+        rt.lua
             .load(
                 r#"
-                assert(#_G.log == 2 and _G.log[1] == "second" and _G.log[2] == "legacy",
-                    "expected priority-ordered [second, legacy], got: " .. table.concat(_G.log, ","))
-                _G.log = {}
-
-                local RunService = game:GetService("RunService")
-                RunService:UnbindFromSimulation("HeroSim")
-                assert(not _G.second_conn.Connected, "UnbindFromSimulation must disconnect matching bind")
-                -- Unbinding a missing name is a safe no-op
-                RunService:UnbindFromSimulation("DoesNotExist")
+                assert(table.concat(_G.hits, ",") == "new,anon")
+                _G.hits = {}
+                local rs = game:GetService("RunService")
+                rs:UnbindFromSimulation("PhysicsPass")
+                assert(not _G.named.Connected)
+                rs:UnbindFromSimulation("UnknownPass")
                 "#,
             )
             .exec()
             .unwrap();
 
-        runtime.fire(rs, "PostSimulation", vec![mlua::Value::Number(1.0 / 30.0)]);
-        runtime.step(1.0 / 30.0);
+        rt.fire(rs_ref, "PostSimulation", vec![mlua::Value::Number(1.0 / 30.0)]);
+        rt.step(1.0 / 30.0);
 
-        runtime
-            .lua
+        rt.lua
             .load(
                 r#"
-                assert(#_G.log == 1 and _G.log[1] == "legacy",
-                    "only legacy bind should run after UnbindFromSimulation, got: " .. table.concat(_G.log, ","))
-                _G.legacy_conn:Disconnect()
+                assert(table.concat(_G.hits, ",") == "anon")
+                _G.anon:Disconnect()
                 "#,
             )
             .exec()
             .unwrap();
-        runtime.leave();
+        rt.leave();
     }
 }

@@ -181,6 +181,23 @@ pub(super) struct Route {
     pub plain_parent_write: bool,
 }
 
+fn is_attachment_derived_prop(key: &str, writable: bool) -> bool {
+    match key {
+        "WorldCFrame"
+        | "WorldPosition"
+        | "WorldOrientation"
+        | "Position"
+        | "Orientation"
+        | "Rotation"
+        | "Axis"
+        | "SecondaryAxis"
+        | "WorldAxis"
+        | "WorldSecondaryAxis" => true,
+        "WorldRotation" => !writable,
+        _ => false,
+    }
+}
+
 fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
     let c = class.as_str();
     let special = match key {
@@ -191,13 +208,7 @@ fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
         _ => Special::None,
     };
     let core_special = (c == "Bone" && matches!(key, "TransformedCFrame" | "TransformedWorldCFrame"))
-        || (doc::is_a(c, "Attachment")
-            && matches!(
-                key,
-                "WorldCFrame" | "WorldPosition" | "WorldOrientation" | "WorldRotation"
-                    | "Position" | "Orientation" | "Rotation"
-                    | "Axis" | "SecondaryAxis" | "WorldAxis" | "WorldSecondaryAxis"
-            ))
+        || (doc::is_a(c, "Attachment") && is_attachment_derived_prop(key, false))
         || (doc::is_a(c, "BasePart")
             && matches!(
                 key,
@@ -257,13 +268,7 @@ fn compute(class: rbx_dom_weak::Ustr, key: &str) -> Route {
         prop,
         ni_domains,
         ni_ext,
-        set_attachment: doc::is_a(c, "Attachment")
-            && matches!(
-                key,
-                "WorldCFrame" | "WorldPosition" | "WorldOrientation"
-                    | "Position" | "Orientation" | "Rotation"
-                    | "Axis" | "SecondaryAxis" | "WorldAxis" | "WorldSecondaryAxis"
-            ),
+        set_attachment: doc::is_a(c, "Attachment") && is_attachment_derived_prop(key, true),
         set_part: doc::is_a(c, "BasePart")
             && matches!(key, "Position" | "Orientation" | "Rotation" | "BrickColor" | "AssemblyLinearVelocity" | "Velocity"),
         set,
@@ -480,20 +485,19 @@ pub(super) fn fast_index_fn(lua: &Lua) -> Option<(crate::cmeta::Fast, [Value; 4]
         return None;
     }
     let [a, b] = probe_layout(lua)?;
-    // A registry slot mlua owns (its registry accessors take no protected
-    // call), for moving values between mlua and the calling thread's
-    // stack. Stored in Lua app data (stable heap address via Box) so it is
-    // freed when the Lua VM drops instead of leaking permanently.
-    struct FastIndexSlot(Box<mlua::RegistryKey>);
-    let key_ptr: *mut mlua::RegistryKey = if let Some(mut existing) = lua.app_data_mut::<FastIndexSlot>() {
-        existing.0.as_mut() as *mut mlua::RegistryKey
-    } else {
-        let mut boxed = Box::new(lua.create_registry_value(true).ok()?);
-        let ptr = boxed.as_mut() as *mut mlua::RegistryKey;
-        lua.set_app_data(FastIndexSlot(boxed));
-        ptr
+    // Keep the reusable registry slot owned by Lua app_data behind a Box so
+    // its pointer remains stable for the VM lifetime and drops cleanly with it.
+    struct FastSlotBox(Box<mlua::RegistryKey>);
+    let raw_key = match lua.app_data_mut::<FastSlotBox>() {
+        Some(mut holder) => std::ptr::from_mut(holder.0.as_mut()),
+        None => {
+            let mut entry = Box::new(lua.create_registry_value(true).ok()?);
+            let addr = std::ptr::from_mut(entry.as_mut());
+            lua.set_app_data(FastSlotBox(entry));
+            addr
+        }
     };
-    let slot = Value::LightUserData(mlua::LightUserData(key_ptr as *mut std::ffi::c_void));
+    let slot = Value::LightUserData(mlua::LightUserData(raw_key.cast()));
     // The instance cache's weak table: cached Instance userdata pushed
     // straight from it.
     let weak = lua.app_data_ref::<Cache>().and_then(|c| c.weak.clone()).map(Value::Table).unwrap_or(Value::Nil);
@@ -696,10 +700,7 @@ unsafe fn fast_index(l: *mut mlua::ffi::lua_State, atom: std::ffi::c_int) -> std
         let key: &str = if atom >= 0 {
             let Some(&key) = ATOMS.names.get(atom as usize) else { return -1 };
             key
-        } else {
-            if ffi::lua_type(l, 2) != ffi::LUA_TSTRING {
-                return -1;
-            }
+        } else if ffi::lua_type(l, 2) == ffi::LUA_TSTRING {
             let mut len = 0usize;
             let p = ffi::lua_tolstring(l, 2, &mut len);
             if p.is_null() {
@@ -709,6 +710,8 @@ unsafe fn fast_index(l: *mut mlua::ffi::lua_State, atom: std::ffi::c_int) -> std
                 Ok(k) => k,
                 Err(_) => return -1,
             }
+        } else {
+            return -1;
         };
         let slot = slot_key(l, 9);
         let lua = Lua::get_or_init_from_ptr(l);

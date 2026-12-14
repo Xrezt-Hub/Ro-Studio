@@ -398,100 +398,106 @@ fn media(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, Media>> {
 
 // ------------------------------------------------------------ decoded audio
 
-const PCM_CACHE_BUDGET: usize = if cfg!(target_os = "android") {
+const MAX_DECODED_AUDIO_BYTES: usize = if cfg!(target_os = "android") {
     24 * 1024 * 1024
 } else {
     128 * 1024 * 1024
 };
 
-fn pcm_bytes(p: &Pcm) -> usize {
-    p.chans
+fn decoded_byte_size(pcm: &Pcm) -> usize {
+    pcm.chans
         .iter()
-        .map(Vec::len)
-        .sum::<usize>()
+        .fold(0usize, |acc, ch| acc.saturating_add(ch.len()))
         .saturating_mul(std::mem::size_of::<f32>())
 }
 
-struct PcmEntry {
-    pcm: Arc<Pcm>,
-    bytes: usize,
-    tick: u64,
+struct CachedClip {
+    audio: Arc<Pcm>,
+    size_bytes: usize,
+    last_used: u64,
 }
 
 #[derive(Default)]
-struct PcmCache {
-    map: HashMap<String, PcmEntry>,
-    bytes: usize,
-    clock: u64,
+struct DecodedAudioLru {
+    entries: HashMap<String, CachedClip>,
+    used_bytes: usize,
+    access_seq: u64,
 }
 
-impl PcmCache {
-    fn get(&mut self, id: &str) -> Option<Arc<Pcm>> {
-        let entry = self.map.get_mut(id)?;
-        self.clock = self.clock.wrapping_add(1);
-        entry.tick = self.clock;
-        Some(entry.pcm.clone())
+impl DecodedAudioLru {
+    fn next_seq(&mut self) -> u64 {
+        self.access_seq = self.access_seq.wrapping_add(1);
+        self.access_seq
     }
 
-    fn insert(&mut self, id: String, pcm: Arc<Pcm>) {
-        let bytes = pcm_bytes(&pcm);
-        if let Some(old) = self.map.remove(&id) {
-            self.bytes = self.bytes.saturating_sub(old.bytes);
-        }
-        if bytes > PCM_CACHE_BUDGET {
-            return;
-        }
-        while self.bytes.saturating_add(bytes) > PCM_CACHE_BUDGET {
-            let Some(oldest_key) = self
-                .map
+    fn fetch(&mut self, key: &str) -> Option<Arc<Pcm>> {
+        let seq = self.next_seq();
+        let slot = self.entries.get_mut(key)?;
+        slot.last_used = seq;
+        Some(slot.audio.clone())
+    }
+
+    fn evict_for(&mut self, incoming: usize) {
+        while self.used_bytes.saturating_add(incoming) > MAX_DECODED_AUDIO_BYTES {
+            let victim = self
+                .entries
                 .iter()
-                .min_by_key(|(_, e)| e.tick)
-                .map(|(k, _)| k.clone())
-            else {
-                break;
-            };
-            if let Some(evicted) = self.map.remove(&oldest_key) {
-                self.bytes = self.bytes.saturating_sub(evicted.bytes);
+                .min_by_key(|(_, clip)| clip.last_used)
+                .map(|(k, _)| k.clone());
+            let Some(key) = victim else { break };
+            if let Some(removed) = self.entries.remove(&key) {
+                self.used_bytes = self.used_bytes.saturating_sub(removed.size_bytes);
             }
         }
-        self.clock = self.clock.wrapping_add(1);
-        self.bytes = self.bytes.saturating_add(bytes);
-        self.map.insert(id, PcmEntry { pcm, bytes, tick: self.clock });
+    }
+
+    fn put(&mut self, key: String, audio: Arc<Pcm>) {
+        let size_bytes = decoded_byte_size(&audio);
+        if let Some(prev) = self.entries.remove(&key) {
+            self.used_bytes = self.used_bytes.saturating_sub(prev.size_bytes);
+        }
+        if size_bytes > MAX_DECODED_AUDIO_BYTES {
+            return;
+        }
+        self.evict_for(size_bytes);
+        let seq = self.next_seq();
+        self.used_bytes = self.used_bytes.saturating_add(size_bytes);
+        self.entries.insert(key, CachedClip { audio, size_bytes, last_used: seq });
     }
 
     #[cfg(test)]
-    fn remove(&mut self, id: &str) {
-        if let Some(old) = self.map.remove(id) {
-            self.bytes = self.bytes.saturating_sub(old.bytes);
+    fn remove(&mut self, key: &str) {
+        if let Some(prev) = self.entries.remove(key) {
+            self.used_bytes = self.used_bytes.saturating_sub(prev.size_bytes);
         }
     }
 
-    fn clear(&mut self) {
-        self.map.clear();
-        self.bytes = 0;
+    fn reset(&mut self) {
+        self.entries.clear();
+        self.used_bytes = 0;
     }
 }
 
-static PCM: Mutex<Option<PcmCache>> = Mutex::new(None);
+static PCM: Mutex<Option<DecodedAudioLru>> = Mutex::new(None);
 
 fn pcm_cached(id: &str) -> Option<Arc<Pcm>> {
     if !audio_allowed(id) {
         return None;
     }
-    PCM.lock().ok()?.as_mut()?.get(id)
+    PCM.lock().ok()?.as_mut()?.fetch(id)
 }
 
 fn pcm_store(id: &str, p: Arc<Pcm>) {
-    if let Ok(mut g) = PCM.lock() {
-        g.get_or_insert_with(PcmCache::default).insert(id.to_string(), p);
+    if let Ok(mut guard) = PCM.lock() {
+        guard.get_or_insert_with(DecodedAudioLru::default).put(id.to_string(), p);
     }
 }
 
-/// Drops all cached decoded PCM audio buffers (e.g. on place switch or low-memory trim).
+/// Releases all cached decoded PCM buffers (used on place teardown or memory trim).
 pub fn clear_pcm_cache() {
-    if let Ok(mut g) = PCM.lock() {
-        if let Some(cache) = g.as_mut() {
-            cache.clear();
+    if let Ok(mut guard) = PCM.lock() {
+        if let Some(cache) = guard.as_mut() {
+            cache.reset();
         }
     }
 }
@@ -536,38 +542,33 @@ fn decode_jobs() -> &'static std::sync::mpsc::Sender<DecodeJob> {
 }
 
 thread_local! {
-    /// Cumulative compressed bytes synchronously decoded on the game thread
-    /// during the current frame.
-    static FRAME_SYNC_DECODE_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Tracks compressed audio bytes decoded inline on the simulation thread this frame.
+    static INLINE_DECODE_USED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn begin_frame_decodes() {
-    FRAME_SYNC_DECODE_BYTES.with(|used| used.set(0));
+fn reset_inline_decode_quota() {
+    INLINE_DECODE_USED.with(|cell| cell.set(0));
 }
 
-fn reserve_sync_decode_budget(byte_len: usize) -> bool {
-    let budget = rostudio_core::mech::AUDIO_SYNC_DECODE_BYTES;
-    FRAME_SYNC_DECODE_BYTES.with(|used| {
-        let next = used.get().saturating_add(byte_len);
-        if next <= budget {
-            used.set(next);
-            true
-        } else {
-            false
+fn claim_inline_decode_quota(encoded_len: usize) -> bool {
+    let cap = rostudio_core::mech::AUDIO_SYNC_DECODE_BYTES;
+    INLINE_DECODE_USED.with(|cell| {
+        let projected = cell.get().saturating_add(encoded_len);
+        if projected > cap {
+            return false;
         }
+        cell.set(projected);
+        true
     })
 }
 
 fn decode(id: &str, bytes: Arc<Vec<u8>>, eager: bool) -> Got {
-    // Allow small eager clips to decode inline within the per-frame byte budget;
-    // offload larger or over-budget clips to the background worker pool.
-    let run_inline = if rostudio_core::sim_clock::on() {
+    let decode_on_thread = if rostudio_core::sim_clock::on() {
         bytes.len() < (1 << 21)
     } else {
-        eager && reserve_sync_decode_budget(bytes.len())
+        eager && claim_inline_decode_quota(bytes.len())
     };
-    let sync = run_inline;
-    if sync {
+    if decode_on_thread {
         return match crate::audio::decode_pcm(&bytes) {
             Ok(p) => {
                 let p = Arc::new(p);
@@ -1334,11 +1335,8 @@ fn asset_changed(lua: &Lua, r: Ref) -> mlua::Result<()> {
     // Studio loads an AudioPlayer's asset once it's in the DataModel: a
     // Clone() not yet parented reads IsReady false, TimeLength 0 (Laser
     // Tag's playSoundFromSource clones, measured 2026-11-12).
-    let auto_load = world(lua)?.d().prop(r, "AutoLoad").and_then(|v| match v {
-        Variant::Bool(b) => Some(b),
-        _ => None,
-    }).unwrap_or(true);
-    if !auto_load || id.trim().is_empty() || !in_dm(world(lua)?.d(), r) {
+    let should_autoload = !matches!(world(lua)?.d().prop(r, "AutoLoad"), Some(Variant::Bool(false)));
+    if !should_autoload || id.trim().is_empty() || !in_dm(world(lua)?.d(), r) {
         return Ok(());
     }
     let got = start_load(&id, true);
@@ -1850,7 +1848,7 @@ pub fn step(lua: &Lua, dt: f64) -> mlua::Result<()> {
     if lua.app_data_ref::<Media>().is_none() {
         return Ok(());
     }
-    begin_frame_decodes();
+    reset_inline_decode_quota();
     let edit = world(lua)?.mode == RunMode::Edit;
     if edit {
         // Edit mode does not play place audio or eagerly decode every Sound

@@ -231,16 +231,26 @@ impl Camera {
         self.view_transition = Some((start, end, 0.0, self.pos.distance(self.focus)));
     }
 
+    #[inline]
+    fn framing_distance(&self, radius: f32) -> f32 {
+        let clamped_r = if radius.is_finite() { radius.max(1.0) } else { 1.0 };
+        let half_fov_tan = (self.fov_deg.to_radians() * 0.5).tan();
+        (clamped_r * mech::FOCUS_DISTANCE_FACTOR) / half_fov_tan
+    }
+
+    #[inline]
+    fn cubic_ease(u: f32) -> f32 {
+        u * u * (3.0 - 2.0 * u)
+    }
+
+    /// Starts a smooth eased transition to frame a sphere at `center` with
+    /// `radius`, leaving the current camera orientation intact.
     pub fn animate_focus(&mut self, center: Vec3, radius: f32) {
         if self.locked || !center.is_finite() {
             return;
         }
-        let r = if radius.is_finite() { radius.max(1.0) } else { 1.0 };
-        let dist = (r * mech::FOCUS_DISTANCE_FACTOR)
-            / (self.fov_deg.to_radians() * 0.5).tan();
-        let end_focus = center;
-        let end_pos = center - self.forward() * dist;
-        self.focus_transition = Some((self.pos, end_pos, self.focus, end_focus, 0.0));
+        let goal_pos = center - self.forward() * self.framing_distance(radius);
+        self.focus_transition = Some((self.pos, goal_pos, self.focus, center, 0.0));
     }
 
     /// Updates the locked orbit pivot to `center`, preserving current viewing
@@ -260,43 +270,63 @@ impl Camera {
         self.pos = center - self.forward() * dist;
     }
 
+    /// Steps all active camera animations (orientation, focus framing, and NDC
+    /// viewport shift) forward by `dt` seconds.
     pub fn tick(&mut self, dt: f32) -> bool {
         self.advance_view(dt)
     }
 
-    pub fn advance_view(&mut self, dt: f32) -> bool {
-        let mut moved = false;
-        if let Some((start, end, time, distance)) = self.view_transition {
-            let time = (time + dt / 0.2).min(1.0);
-            let t = time * time * (3.0 - 2.0 * time);
-            let rot = Mat3::from_quat(start.slerp(end, t));
-            self.set_rotation(rot);
-            self.pos = self.focus + rot.z_axis * distance;
-            self.view_transition = (time < 1.0).then_some((start, end, time, distance));
-            moved = true;
-        }
+    fn step_view_rotation(&mut self, dt: f32) -> bool {
+        let Some((from_q, to_q, progress, dist)) = self.view_transition else {
+            return false;
+        };
+        let next = (progress + dt / 0.2).min(1.0);
+        let rot = Mat3::from_quat(from_q.slerp(to_q, Self::cubic_ease(next)));
+        self.set_rotation(rot);
+        self.pos = self.focus + rot.z_axis * dist;
+        self.view_transition = (next < 1.0).then_some((from_q, to_q, next, dist));
+        true
+    }
+
+    fn step_focus_lerp(&mut self, dt: f32) -> bool {
         if self.locked {
             self.focus_transition = None;
-        } else if let Some((start_pos, end_pos, start_focus, end_focus, time)) = self.focus_transition {
-            let time = (time + dt / 0.24).min(1.0);
-            let t = time * time * (3.0 - 2.0 * time);
-            self.pos = start_pos.lerp(end_pos, t);
-            self.focus = start_focus.lerp(end_focus, t);
-            self.focus_transition = (time < 1.0).then_some((start_pos, end_pos, start_focus, end_focus, time));
-            moved = true;
+            return false;
         }
-        let delta_offset = self.target_ndc_offset - self.ndc_offset;
-        if delta_offset.length_squared() > 1e-6 {
-            let step = (1.0 - (-dt.max(0.0) * 14.0).exp()).clamp(0.0, 1.0);
-            let next_offset = self.ndc_offset + delta_offset * step;
-            self.ndc_offset = if (self.target_ndc_offset - next_offset).length_squared() <= 1e-6 {
-                self.target_ndc_offset
-            } else {
-                next_offset
-            };
-            moved = true;
+        let Some((p0, p1, f0, f1, progress)) = self.focus_transition else {
+            return false;
+        };
+        const FOCUS_DURATION_SECS: f32 = 0.24;
+        let next = (progress + dt / FOCUS_DURATION_SECS).min(1.0);
+        let weight = Self::cubic_ease(next);
+        self.pos = p0.lerp(p1, weight);
+        self.focus = f0.lerp(f1, weight);
+        self.focus_transition = (next < 1.0).then_some((p0, p1, f0, f1, next));
+        true
+    }
+
+    fn step_ndc_shift(&mut self, dt: f32) -> bool {
+        const SNAP_EPS_SQ: f32 = 1e-6;
+        const DAMPING_RATE: f32 = 14.0;
+        let remaining = self.target_ndc_offset - self.ndc_offset;
+        if remaining.length_squared() <= SNAP_EPS_SQ {
+            return false;
         }
-        moved
+        let blend = (1.0 - (-dt.max(0.0) * DAMPING_RATE).exp()).clamp(0.0, 1.0);
+        let candidate = self.ndc_offset.lerp(self.target_ndc_offset, blend);
+        self.ndc_offset = if (self.target_ndc_offset - candidate).length_squared() <= SNAP_EPS_SQ {
+            self.target_ndc_offset
+        } else {
+            candidate
+        };
+        true
+    }
+
+    pub fn advance_view(&mut self, dt: f32) -> bool {
+        let rotated = self.step_view_rotation(dt);
+        let focused = self.step_focus_lerp(dt);
+        let shifted = self.step_ndc_shift(dt);
+        rotated || focused || shifted
     }
 
     fn forward_yp(&self) -> Vec3 {
@@ -379,17 +409,13 @@ impl Camera {
         Some((h * a * self.stretch.max(1e-3), h))
     }
 
-    /// Shifts clip-space X/Y proportional to W so post-divide NDC coordinates
-    /// are offset by `self.ndc_offset` without distorting depth.
-    fn with_ndc_shift(&self, mut proj: Mat4) -> Mat4 {
-        let shift = self.ndc_offset;
-        if shift.x != 0.0 || shift.y != 0.0 {
-            for col in [&mut proj.x_axis, &mut proj.y_axis, &mut proj.z_axis, &mut proj.w_axis] {
-                col.x += shift.x * col.w;
-                col.y += shift.y * col.w;
-            }
+    /// Applies a post-projection XY translation in NDC space by pre-multiplying
+    /// `proj` with a clip-space offset matrix, leaving Z/W depth untouched.
+    fn with_ndc_shift(&self, proj: Mat4) -> Mat4 {
+        if self.ndc_offset == glam::Vec2::ZERO {
+            return proj;
         }
-        proj
+        Mat4::from_translation(self.ndc_offset.extend(0.0)) * proj
     }
 
     pub fn proj(&self, aspect: f32) -> Mat4 {
@@ -465,53 +491,45 @@ impl Camera {
         if d.is_finite() { d.max(0.5) } else { 10.0 }
     }
 
-    fn apply_look_delta(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs, mode: CameraMode) {
-        const MAX_PITCH_RAD: f32 = 1.55;
+    fn turn_camera(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs, orbit_around_focus: bool) {
+        const PITCH_LIMIT: f32 = 1.55;
         self.focus_transition = None;
-        let sensitivity = prefs.look_sensitivity.max(0.0);
-        let rad_per_px = mech::LOOK_DEG_PER_PX.to_radians() * sensitivity;
-        let pitch_step = if prefs.invert_y { dy } else { -dy } * rad_per_px;
-        let pivot_dist = self.focus_distance();
-
-        // forward = (-sin(yaw), _, -cos(yaw)); positive dx rotates clockwise (+right).
-        self.yaw -= dx * rad_per_px;
-        self.pitch = (self.pitch + pitch_step).clamp(-MAX_PITCH_RAD, MAX_PITCH_RAD);
-
-        match mode {
-            CameraMode::Fly => self.focus = self.pos + self.forward() * pivot_dist,
-            CameraMode::Orbit => self.pos = self.focus - self.forward() * pivot_dist,
+        let gain = mech::LOOK_DEG_PER_PX.to_radians() * prefs.look_sensitivity.max(0.0);
+        let dist = self.focus_distance();
+        self.yaw -= dx * gain;
+        let pitch_delta = if prefs.invert_y { dy * gain } else { -dy * gain };
+        self.pitch = (self.pitch + pitch_delta).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+        let dir = self.forward();
+        if orbit_around_focus {
+            self.pos = self.focus - dir * dist;
+        } else {
+            self.focus = self.pos + dir * dist;
         }
     }
 
-    /// Mouse look (fly) or orbit around the focus point, honoring look
-    /// sensitivity and optional Y-axis inversion from `prefs`.
+    /// Turns the camera in fly mode or orbits around `self.focus` in orbit /
+    /// locked mode, applying `prefs` sensitivity and Y-axis inversion.
     pub fn rotate(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs) {
-        let mode = if self.locked { CameraMode::Orbit } else { self.mode };
-        self.apply_look_delta(dx, dy, prefs, mode);
+        let orbit_mode = self.locked || self.mode == CameraMode::Orbit;
+        self.turn_camera(dx, dy, prefs, orbit_mode);
     }
 
-    /// Orbits around `self.focus` regardless of the active `CameraMode`.
+    /// Orbits around `self.focus` regardless of the current camera mode.
     pub fn orbit(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs) {
-        self.apply_look_delta(dx, dy, prefs, CameraMode::Orbit);
+        self.turn_camera(dx, dy, prefs, true);
     }
 
-    /// Scales the orbit distance from `self.focus` by `1 / zoom_factor`,
-    /// keeping the focus pivot stationary and clamping distance to safe bounds.
+    /// Multiplies the distance to `self.focus` by `1 / zoom_factor` (clamped),
+    /// leaving the focus point fixed in world space.
     pub fn orbit_zoom(&mut self, zoom_factor: f32) {
-        const MIN_FACTOR: f32 = 0.25;
-        const MAX_FACTOR: f32 = 4.0;
-        const MIN_ORBIT_DIST: f32 = 0.6;
-        const MAX_ORBIT_DIST: f32 = 300.0;
-
         if !zoom_factor.is_finite() || zoom_factor <= 0.0 {
             return;
         }
         self.focus_transition = None;
-        let clamped_factor = zoom_factor.clamp(MIN_FACTOR, MAX_FACTOR);
-        let max_dist = if self.locked { 5000.0 } else { MAX_ORBIT_DIST };
-        let min_dist = if self.locked { 0.5 } else { MIN_ORBIT_DIST };
-        let target_dist = (self.focus_distance() / clamped_factor).clamp(min_dist, max_dist);
-        self.pos = self.focus - self.forward() * target_dist;
+        let factor = zoom_factor.clamp(0.25, 4.0);
+        let (min_d, max_d) = if self.locked { (0.5, 5000.0) } else { (0.6, 300.0) };
+        let next_dist = (self.focus_distance() / factor).clamp(min_d, max_d);
+        self.pos = self.focus - self.forward() * next_dist;
     }
 
     pub fn pan(&mut self, dx: f32, dy: f32, prefs: &CameraPrefs) {

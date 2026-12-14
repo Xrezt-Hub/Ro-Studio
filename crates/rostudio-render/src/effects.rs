@@ -849,64 +849,41 @@ fn sparkles_cfgs(d: &Document, r: Ref) -> [EmitterCfg; 2] {
     [e1, e2]
 }
 
-fn color3(d: &Document, r: Ref, k: &str, dflt: Vec3) -> Vec3 {
-    match d.prop(r, k) {
+fn read_rgb_prop(doc: &Document, instance: Ref, prop: &str, fallback: Vec3) -> Vec3 {
+    match doc.prop(instance, prop) {
         Some(Variant::Color3(c)) => Vec3::new(c.r, c.g, c.b),
-        Some(Variant::Color3uint8(c)) => Vec3::new(c.r as f32, c.g as f32, c.b as f32) / 255.0,
-        _ => dflt,
+        Some(Variant::Color3uint8(c)) => Vec3::new(f32::from(c.r), f32::from(c.g), f32::from(c.b)) / 255.0,
+        _ => fallback,
     }
 }
 
-/// Legacy Fire emitter: soft additive rising flame particles that shrink and
-/// blend from SecondaryColor (inner core) to Color (outer flame).
-fn fire_cfg(d: &Document, r: Ref) -> EmitterCfg {
-    let enabled = flag(d, r, "Enabled", true);
-    let heat = num(d, r, "Heat", 9.0).clamp(-25.0, 25.0);
-    let size = num(d, r, "Size", 5.0).clamp(2.0, 30.0);
-    let outer = color3(d, r, "Color", Vec3::new(236.0 / 255.0, 139.0 / 255.0, 70.0 / 255.0));
-    let inner = color3(d, r, "SecondaryColor", Vec3::new(220.0 / 255.0, 70.0 / 255.0, 20.0 / 255.0));
-    let time_scale = num(d, r, "TimeScale", 1.0).clamp(0.0, 1.0);
-    let alpha = 1.0 - num(d, r, "LocalTransparencyModifier", 0.0).clamp(0.0, 1.0);
-    let life = (0.5 + size * 0.04).clamp(0.5, 1.8);
-    let rise = heat.abs();
+/// Shared defaults for legacy built-in particle emitters (`Fire` and `Smoke`).
+fn legacy_particle_base(doc: &Document, instance: Ref, texture_uri: &str, look: Look) -> EmitterCfg {
     EmitterCfg {
-        host: host_of(d, r),
-        enabled,
-        rate: (25.0 + size * 1.5).min(80.0),
-        life: (life * 0.7, life),
-        speed: if rise > 0.01 { (rise * 0.4, rise * 0.8) } else { (0.0, 0.5) },
-        spread: Vec2::new(25.0, 25.0),
-        dir: if heat >= 0.0 { 1 } else { 4 },
+        host: host_of(doc, instance),
+        enabled: flag(doc, instance, "Enabled", true),
+        rate: 0.0,
+        life: (1.0, 1.0),
+        speed: (0.0, 0.0),
+        spread: Vec2::ZERO,
+        dir: 1,
         shape: 0,
         style: 0,
         inout: 0,
         partial: 1.0,
-        accel: Vec3::new(0.0, heat * 1.2, 0.0),
-        drag: 0.5,
+        accel: Vec3::ZERO,
+        drag: 0.0,
         inherit: 0.0,
         locked: false,
         wind: false,
-        time_scale,
-        size: Seq(vec![
-            (0.0, size * 0.45, size * 0.08),
-            (0.3, size * 0.40, size * 0.06),
-            (1.0, 0.0, 0.0),
-        ]),
-        transparency: Seq(vec![
-            (0.0, 0.85, 0.0),
-            (0.15, 0.1, 0.0),
-            (0.7, 0.35, 0.0),
-            (1.0, 1.0, 0.0),
-        ]),
-        color: CSeq(vec![
-            (0.0, inner),
-            (0.4, inner.lerp(outer, 0.5)),
-            (1.0, outer),
-        ]),
+        time_scale: num(doc, instance, "TimeScale", 1.0).clamp(0.0, 1.0),
+        size: Seq(Vec::new()),
+        transparency: Seq(Vec::new()),
+        color: CSeq(Vec::new()),
         squash: Seq(vec![(0.0, 0.0, 0.0)]),
         rotation: (-180.0, 180.0),
-        rot_speed: (-90.0, 90.0),
-        texture: Some("rbxasset://textures/particles/fire_main.dds".into()),
+        rot_speed: (0.0, 0.0),
+        texture: Some(texture_uri.to_owned()),
         grid: (1, 1),
         flip_mode: 0,
         flip_fps: (1.0, 1.0),
@@ -914,68 +891,94 @@ fn fire_cfg(d: &Document, r: Ref) -> EmitterCfg {
         flip_blend: false,
         orientation: 0,
         zoffset: 0.0,
-        look: Look { influence: 0.0, brightness: 1.5, emission: 1.0, alpha },
+        look,
         sparkles: false,
         modulate: Vec3::ONE,
     }
 }
 
-/// Legacy Smoke emitter: soft alpha-blended expanding smoke puffs that rise
-/// and fade out over their lifetime.
-fn smoke_cfg(d: &Document, r: Ref) -> EmitterCfg {
-    let enabled = flag(d, r, "Enabled", true);
-    let col = color3(d, r, "Color", Vec3::splat(0.5));
-    let opacity = num(d, r, "Opacity", 0.5).clamp(0.0, 1.0);
-    let rise_vel = num(d, r, "RiseVelocity", 1.0).clamp(-25.0, 25.0);
-    let size = num(d, r, "Size", 1.0).clamp(0.1, 100.0);
-    let time_scale = num(d, r, "TimeScale", 1.0).clamp(0.0, 1.0);
-    let alpha = 1.0 - num(d, r, "LocalTransparencyModifier", 0.0).clamp(0.0, 1.0);
-    let peak_t = 1.0 - opacity;
-    let rise = rise_vel.abs();
-    EmitterCfg {
-        host: host_of(d, r),
-        enabled,
-        rate: 10.0,
-        life: (3.5, 5.5),
-        speed: if rise > 0.01 { (rise * 0.7, rise * 1.1) } else { (0.0, 0.3) },
-        spread: Vec2::new(20.0, 20.0),
-        dir: if rise_vel >= 0.0 { 1 } else { 4 },
-        shape: 0,
-        style: 0,
-        inout: 0,
-        partial: 1.0,
-        accel: Vec3::new(0.0, rise_vel * 0.25, 0.0),
-        drag: 0.3,
-        inherit: 0.0,
-        locked: false,
-        wind: false,
-        time_scale,
-        size: Seq(vec![
-            (0.0, size * 0.6, size * 0.1),
-            (1.0, size * 2.2, size * 0.25),
-        ]),
-        transparency: Seq(vec![
-            (0.0, 1.0, 0.0),
-            (0.15, peak_t, 0.0),
-            (0.65, peak_t + (1.0 - peak_t) * 0.4, 0.0),
-            (1.0, 1.0, 0.0),
-        ]),
-        color: CSeq(vec![(0.0, col)]),
-        squash: Seq(vec![(0.0, 0.0, 0.0)]),
-        rotation: (-180.0, 180.0),
-        rot_speed: (-30.0, 30.0),
-        texture: Some("rbxasset://textures/particles/smoke_main.dds".into()),
-        grid: (1, 1),
-        flip_mode: 0,
-        flip_fps: (1.0, 1.0),
-        flip_random_start: false,
-        flip_blend: false,
-        orientation: 0,
-        zoffset: 0.0,
-        look: Look { influence: 1.0, brightness: 1.0, emission: 0.0, alpha },
-        sparkles: false,
-        modulate: Vec3::ONE,
-    }
+/// Builds an `EmitterCfg` for a Roblox `Fire` instance: additive rising flames
+/// transitioning from `SecondaryColor` (core) to `Color` (outer edge).
+fn build_fire_emitter(doc: &Document, instance: Ref) -> EmitterCfg {
+    let heat = num(doc, instance, "Heat", 9.0).clamp(-25.0, 25.0);
+    let flame_size = num(doc, instance, "Size", 5.0).clamp(2.0, 30.0);
+    let outer_rgb = read_rgb_prop(doc, instance, "Color", Vec3::new(236.0, 139.0, 70.0) / 255.0);
+    let core_rgb = read_rgb_prop(doc, instance, "SecondaryColor", Vec3::new(220.0, 70.0, 20.0) / 255.0);
+    let alpha = 1.0 - num(doc, instance, "LocalTransparencyModifier", 0.0).clamp(0.0, 1.0);
+
+    let max_life = (0.5 + flame_size * 0.04).clamp(0.5, 1.8);
+    let heat_mag = heat.abs();
+    let mut cfg = legacy_particle_base(
+        doc,
+        instance,
+        "rbxasset://textures/particles/fire_main.dds",
+        Look { influence: 0.0, brightness: 1.5, emission: 1.0, alpha },
+    );
+    cfg.rate = (25.0 + flame_size * 1.5).min(80.0);
+    cfg.life = (max_life * 0.7, max_life);
+    cfg.speed = if heat_mag > 0.01 { (heat_mag * 0.4, heat_mag * 0.8) } else { (0.0, 0.5) };
+    cfg.spread = Vec2::splat(25.0);
+    cfg.dir = if heat >= 0.0 { 1 } else { 4 };
+    cfg.accel = Vec3::Y * (heat * 1.2);
+    cfg.drag = 0.5;
+    cfg.rot_speed = (-90.0, 90.0);
+    cfg.size = Seq(vec![
+        (0.0, flame_size * 0.45, flame_size * 0.08),
+        (0.3, flame_size * 0.40, flame_size * 0.06),
+        (1.0, 0.0, 0.0),
+    ]);
+    cfg.transparency = Seq(vec![
+        (0.0, 0.85, 0.0),
+        (0.15, 0.1, 0.0),
+        (0.7, 0.35, 0.0),
+        (1.0, 1.0, 0.0),
+    ]);
+    cfg.color = CSeq(vec![
+        (0.0, core_rgb),
+        (0.4, core_rgb.lerp(outer_rgb, 0.5)),
+        (1.0, outer_rgb),
+    ]);
+    cfg
+}
+
+/// Builds an `EmitterCfg` for a Roblox `Smoke` instance: lit alpha-blended
+/// expanding puffs drifting along `RiseVelocity`.
+fn build_smoke_emitter(doc: &Document, instance: Ref) -> EmitterCfg {
+    let tint = read_rgb_prop(doc, instance, "Color", Vec3::splat(0.5));
+    let opacity = num(doc, instance, "Opacity", 0.5).clamp(0.0, 1.0);
+    let rise_vel = num(doc, instance, "RiseVelocity", 1.0).clamp(-25.0, 25.0);
+    let puff_size = num(doc, instance, "Size", 1.0).clamp(0.1, 100.0);
+    let alpha = 1.0 - num(doc, instance, "LocalTransparencyModifier", 0.0).clamp(0.0, 1.0);
+
+    let min_trans = 1.0 - opacity;
+    let mid_trans = min_trans + (1.0 - min_trans) * 0.4;
+    let rise_mag = rise_vel.abs();
+    let mut cfg = legacy_particle_base(
+        doc,
+        instance,
+        "rbxasset://textures/particles/smoke_main.dds",
+        Look { influence: 1.0, brightness: 1.0, emission: 0.0, alpha },
+    );
+    cfg.rate = 10.0;
+    cfg.life = (3.5, 5.5);
+    cfg.speed = if rise_mag > 0.01 { (rise_mag * 0.7, rise_mag * 1.1) } else { (0.0, 0.3) };
+    cfg.spread = Vec2::splat(20.0);
+    cfg.dir = if rise_vel >= 0.0 { 1 } else { 4 };
+    cfg.accel = Vec3::Y * (rise_vel * 0.25);
+    cfg.drag = 0.3;
+    cfg.rot_speed = (-30.0, 30.0);
+    cfg.size = Seq(vec![
+        (0.0, puff_size * 0.6, puff_size * 0.1),
+        (1.0, puff_size * 2.2, puff_size * 0.25),
+    ]);
+    cfg.transparency = Seq(vec![
+        (0.0, 1.0, 0.0),
+        (0.15, min_trans, 0.0),
+        (0.65, mid_trans, 0.0),
+        (1.0, 1.0, 0.0),
+    ]);
+    cfg.color = CSeq(vec![(0.0, tint)]);
+    cfg
 }
 
 #[derive(Clone)]
@@ -1514,15 +1517,15 @@ enum Geom {
     Kept(Ref),
 }
 
-/// One visible particle collected across all emitters for global far-to-near
-/// sorting and consecutive-run batching into `FxDraw`s.
-struct SortedParticle {
-    sort_depth: f32,
-    emitter_seq: u32,
-    seed: u32,
+/// A single visible particle queued for global back-to-front depth sorting
+/// and run-length batching into GPU `FxDraw` submissions.
+struct DepthOrderedSprite {
+    depth_key: f32,
+    stream_id: u32,
+    particle_seed: u32,
     kind: FxKind,
-    texture: TextureId,
-    particle: FxParticle,
+    tex: TextureId,
+    gpu: FxParticle,
 }
 
 /// A beam's strip kept from frame to frame: with the light and the glass on
@@ -1584,27 +1587,26 @@ fn texture_id(
     }
 }
 
-/// Particle texture lookup with built-in procedural fallbacks for Studio's
-/// `fire_main.dds`, `smoke_main.dds`, and `sparkles_main.dds` when Studio
-/// content is not yet installed.
-fn particle_texture_id(
-    tex: &Option<String>,
-    sparkles: bool,
-    load: &mut dyn FnMut(&str) -> Option<TextureId>,
+/// Resolves a particle texture URI, falling back to procedural puff/sparkle
+/// textures for built-in Studio particle assets when offline.
+fn resolve_particle_texture(
+    uri: Option<&str>,
+    is_sparkles: bool,
+    loader: &mut dyn FnMut(&str) -> Option<TextureId>,
 ) -> Option<(TextureId, bool)> {
-    let id = tex.as_deref()?;
-    if let Some(t) = load(id) {
-        return Some((t, true));
+    let path = uri?;
+    if let Some(id) = loader(path) {
+        return Some((id, true));
     }
-    if sparkles || id.eq_ignore_ascii_case("rbxasset://textures/particles/sparkles_main.dds") {
-        Some((FX_FALLBACK_SPARKLES, true))
-    } else if id.eq_ignore_ascii_case("rbxasset://textures/particles/fire_main.dds")
-        || id.eq_ignore_ascii_case("rbxasset://textures/particles/smoke_main.dds")
+    if is_sparkles || path.eq_ignore_ascii_case("rbxasset://textures/particles/sparkles_main.dds") {
+        return Some((FX_FALLBACK_SPARKLES, true));
+    }
+    if path.eq_ignore_ascii_case("rbxasset://textures/particles/fire_main.dds")
+        || path.eq_ignore_ascii_case("rbxasset://textures/particles/smoke_main.dds")
     {
-        Some((FX_FALLBACK_PUFF, true))
-    } else {
-        None
+        return Some((FX_FALLBACK_PUFF, true));
     }
+    None
 }
 
 #[derive(Clone, Copy)]
@@ -1921,7 +1923,7 @@ fn emit_budgeted_particles(
     lo: Vec3,
     hi: Vec3,
     budget: &mut usize,
-    out: &mut Vec<SortedParticle>,
+    out: &mut Vec<DepthOrderedSprite>,
 ) {
     if sprites.is_empty() || *budget == 0 || !sprites.iter().any(|s| s.keep) {
         return;
@@ -2048,13 +2050,13 @@ fn emit_budgeted_particles(
         // ParticleCurveVS + ParticleCurveCrazySparklesFS with no soft fade).
         let soft = if c.orientation == 0 && !c.sparkles { 1.0 / half.max(1e-3) } else { 0.0 };
         // The quad's corners: centre ± e1 ± e2 (ParticleCustomVS).
-        out.push(SortedParticle {
-            sort_depth: depth - c.zoffset,
-            emitter_seq,
-            seed: p.seed,
+        out.push(DepthOrderedSprite {
+            depth_key: depth - c.zoffset,
+            stream_id: emitter_seq,
+            particle_seed: p.seed,
             kind,
-            texture: tex.0,
-            particle: FxParticle {
+            tex: tex.0,
+            gpu: FxParticle {
                 centre: center.to_array(),
                 zoffset: c.zoffset,
                 e1: (ax * m[0] + ay * m[2]).to_array(),
@@ -2360,8 +2362,8 @@ pub struct Effects {
     /// it (dropped when the journal marks it).
     poses: FxHashMap<Ref, Pose>,
     pose_deps: FxHashMap<Ref, FxHashSet<Ref>>,
-    /// Reverse index of `pose_deps`: effect → instances that reference it.
-    pose_deps_rev: FxHashMap<Ref, Vec<Ref>>,
+    /// Reverse mapping from each effect `Ref` to the dependency instances tracked in `pose_deps`.
+    rev_pose_deps: FxHashMap<Ref, Vec<Ref>>,
     kept: FxHashMap<Ref, Kept>,
     fill_sprites: Vec<FillRateSprite>,
 }
@@ -2443,14 +2445,11 @@ impl Effects {
         std::mem::take(&mut self.fresh).then_some(&self.out)
     }
 
-    /// Whether Workspace currently has any effects (after refreshing incremental
-    /// journal marks) or the previous frame produced effect draws. Unlike
-    /// [`Self::drawn`], this does not consume `self.fresh`, so callers can query
-    /// it before the main 3D render pass to preserve the depth buffer and defer
-    /// post-processing until after effects are composited.
+    /// Synchronizes Workspace effect membership and reports whether any effects
+    /// exist or remain queued from the last frame, without clearing `self.fresh`.
     pub fn may_draw(&mut self, d: &mut Document) -> bool {
         self.refresh(d);
-        !self.list.is_empty() || !self.out.draws.is_empty()
+        !(self.list.is_empty() && self.out.draws.is_empty())
     }
 
     /// No effects under Workspace (as of the last frame).
@@ -2471,15 +2470,24 @@ impl Effects {
         }
     }
 
-    fn remove_pose_deps(&mut self, e: Ref) {
-        if let Some(deps) = self.pose_deps_rev.remove(&e) {
-            for dep in deps {
-                if let Some(set) = self.pose_deps.get_mut(&dep) {
-                    set.remove(&e);
-                    if set.is_empty() {
-                        self.pose_deps.remove(&dep);
-                    }
+    fn unlink_pose_deps(
+        forward: &mut FxHashMap<Ref, FxHashSet<Ref>>,
+        reverse: &mut FxHashMap<Ref, Vec<Ref>>,
+        effect: Ref,
+    ) {
+        let Some(watched) = reverse.remove(&effect) else {
+            return;
+        };
+        for target in watched {
+            let empty = match forward.get_mut(&target) {
+                Some(dependents) => {
+                    dependents.remove(&effect);
+                    dependents.is_empty()
                 }
+                None => false,
+            };
+            if empty {
+                forward.remove(&target);
             }
         }
     }
@@ -2488,7 +2496,7 @@ impl Effects {
     fn pose(
         poses: &mut FxHashMap<Ref, Pose>,
         pose_deps: &mut FxHashMap<Ref, FxHashSet<Ref>>,
-        pose_deps_rev: &mut FxHashMap<Ref, Vec<Ref>>,
+        rev_pose_deps: &mut FxHashMap<Ref, Vec<Ref>>,
         d: &Document,
         r: Ref,
         cfg: &Cfg,
@@ -2498,7 +2506,7 @@ impl Effects {
                 // (ROSTUDIO_FX_POSE_CHECK: the kept pose against a fresh read)
                 let kept = *p;
                 poses.remove(&r);
-                let fresh = Self::pose(poses, pose_deps, pose_deps_rev, d, r, cfg);
+                let fresh = Self::pose(poses, pose_deps, rev_pose_deps, d, r, cfg);
                 if !kept.same(&fresh) {
                     let name = d.dom.get_by_ref(r).map(|i| i.name.clone()).unwrap_or_default();
                     eprintln!("[fx pose check] {name} {r:?} kept a stale pose");
@@ -2569,26 +2577,15 @@ impl Effects {
             }
             Cfg::Constraint(_) => Pose::Ends(None, None),
         };
-        if let Some(old_deps) = pose_deps_rev.remove(&r) {
-            for dep in old_deps {
-                if let Some(set) = pose_deps.get_mut(&dep) {
-                    set.remove(&r);
-                    if set.is_empty() {
-                        pose_deps.remove(&dep);
-                    }
-                }
-            }
-        }
-        let mut rev = Vec::with_capacity(deps.len());
+        Self::unlink_pose_deps(pose_deps, rev_pose_deps, r);
+        let mut unique_deps = Vec::with_capacity(deps.len());
         for dep in deps {
-            // (a set: thousands of Beams' Attachments can share one part,
-            // and a list scanned per pose was quadratic in them)
             if pose_deps.entry(dep).or_default().insert(r) {
-                rev.push(dep);
+                unique_deps.push(dep);
             }
         }
-        if !rev.is_empty() {
-            pose_deps_rev.insert(r, rev);
+        if !unique_deps.is_empty() {
+            rev_pose_deps.insert(r, unique_deps);
         }
         poses.insert(r, pose);
         pose
@@ -2634,7 +2631,7 @@ impl Effects {
                         self.trails.remove(&r);
                         self.poses.remove(&r);
                         self.beam_phase.remove(&r);
-                        self.remove_pose_deps(r);
+                        Self::unlink_pose_deps(&mut self.pose_deps, &mut self.rev_pose_deps, r);
                     }
                     let set = &self.set;
                     self.list.retain(|r| set.contains(r));
@@ -2657,7 +2654,7 @@ impl Effects {
         self.cfg.clear();
         self.poses.clear();
         self.pose_deps.clear();
-        self.pose_deps_rev.clear();
+        self.rev_pose_deps.clear();
         self.kept.clear();
         self.emitters.clear();
         self.sparkles_extra.clear();
@@ -2766,8 +2763,8 @@ impl Effects {
                 match d.class_of(r).as_deref() {
                     Some("ParticleEmitter") => Cfg::Emitter(Box::new(emitter_cfg(d, r))),
                     Some("Sparkles") => Cfg::Sparkles(Box::new(sparkles_cfgs(d, r))),
-                    Some("Fire") => Cfg::Emitter(Box::new(fire_cfg(d, r))),
-                    Some("Smoke") => Cfg::Emitter(Box::new(smoke_cfg(d, r))),
+                    Some("Fire") => Cfg::Emitter(Box::new(build_fire_emitter(d, r))),
+                    Some("Smoke") => Cfg::Emitter(Box::new(build_smoke_emitter(d, r))),
                     Some("Beam") => Cfg::Beam(Box::new(beam_cfg(d, r))),
                     Some("RopeConstraint" | "RodConstraint" | "SpringConstraint") => Cfg::Constraint(r),
                     _ => Cfg::Trail(Box::new(trail_cfg(d, r))),
@@ -2775,7 +2772,7 @@ impl Effects {
             });
             let t1 = rostudio_core::bench::now();
             t_cfg += t1 - t0;
-            let pose = Self::pose(&mut self.poses, &mut self.pose_deps, &mut self.pose_deps_rev, d, r, cfg);
+            let pose = Self::pose(&mut self.poses, &mut self.pose_deps, &mut self.rev_pose_deps, d, r, cfg);
             t_pose += rostudio_core::bench::now() - t1;
             match cfg {
                 Cfg::Constraint(r) => {
@@ -2952,7 +2949,7 @@ impl Effects {
                     if cfg.texture.is_none() {
                         continue;
                     }
-                    let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
+                    let Some(tex) = resolve_particle_texture(cfg.texture.as_deref(), cfg.sparkles, &mut texture) else {
                         continue;
                     };
                     if let Some(staged) = stage_emitter_sprites(cfg, state, &xf, &view, &mut self.fill_sprites) {
@@ -2973,7 +2970,7 @@ impl Effects {
                             continue;
                         }
                         n_particles += state.particles.len();
-                        let Some(tex) = particle_texture_id(&cfg.texture, cfg.sparkles, &mut texture) else {
+                        let Some(tex) = resolve_particle_texture(cfg.texture.as_deref(), cfg.sparkles, &mut texture) else {
                             continue;
                         };
                         if let Some(staged) = stage_emitter_sprites(cfg, state, &xf, &view, &mut self.fill_sprites) {
@@ -2993,7 +2990,7 @@ impl Effects {
 
         let _ = apply_fill_rate_budget(&mut self.fill_sprites, fill_rate_budget);
         let mut budget = particle_budget;
-        let mut sorted_particles: Vec<SortedParticle> = Vec::new();
+        let mut depth_sprites: Vec<DepthOrderedSprite> = Vec::new();
         for batch in staged_batches {
             let (cfg, state) = match batch.source {
                 EmitterSource::Standard(r) => {
@@ -3024,22 +3021,14 @@ impl Effects {
                 batch.staged.bounds_min,
                 batch.staged.bounds_max,
                 &mut budget,
-                &mut sorted_particles,
+                &mut depth_sprites,
             );
         }
         rostudio_core::bench::add("fx_particles", 0.0, n_particles as u64);
 
         drop(_pd);
         let _push = rostudio_core::bench::scope("fx_push");
-        // Far to near across all strips and particles, with deterministic tie-breakers
-        // so overlapping Fire / Smoke / ParticleEmitter / Sparkles never swap order.
         draws.sort_by(|a, b| b.dist.total_cmp(&a.dist));
-        sorted_particles.sort_unstable_by(|a, b| {
-            b.sort_depth
-                .total_cmp(&a.sort_depth)
-                .then_with(|| a.emitter_seq.cmp(&b.emitter_seq))
-                .then_with(|| a.seed.cmp(&b.seed))
-        });
         let out = &mut self.out;
         out.clear();
         out.glass_idx = view.glass_idx.take();
@@ -3058,52 +3047,70 @@ impl Effects {
         out.cam_back = [-view.forward.x, -view.forward.y, -view.forward.z, 0.0];
         let l = f.light;
         out.light = [l.ambient, l.outdoor, l.sun, l.env].map(|v| [v.x, v.y, v.z, 0.0]);
-        let mut di = 0usize;
-        let mut pi = 0usize;
-        let mut run: Vec<FxParticle> = Vec::new();
-        while di < draws.len() || pi < sorted_particles.len() {
-            let take_strip = match (draws.get(di), sorted_particles.get(pi)) {
-                (Some(d), Some(p)) => d.dist.total_cmp(&p.sort_depth).is_ge(),
-                (Some(_), None) => true,
-                (None, Some(_)) => false,
-                (None, None) => break,
-            };
-            if take_strip {
-                let dr = &draws[di];
-                match &dr.geom {
-                    Geom::Strip(v, i) => out.push_strip(dr.texture, dr.wrap, v, i),
-                    Geom::Kept(r) => {
-                        if let Some(k) = self.kept.get(r) {
-                            out.push_strip(dr.texture, dr.wrap, &k.vertices, &k.indices);
-                        }
-                    }
-                }
-                di += 1;
-            } else {
-                let next_strip_dist = draws.get(di).map(|d| d.dist);
-                let first = &sorted_particles[pi];
-                let kind = first.kind;
-                let texture = first.texture;
-                run.clear();
-                while pi < sorted_particles.len() {
-                    let p = &sorted_particles[pi];
-                    if next_strip_dist.is_some_and(|sd| sd.total_cmp(&p.sort_depth).is_ge())
-                        || p.kind != kind
-                        || p.texture != texture
-                    {
-                        break;
-                    }
-                    run.push(p.particle);
-                    pi += 1;
-                }
-                match kind {
-                    FxKind::Sparkles => out.push_sparkles(texture, &run),
-                    FxKind::Particles | FxKind::Strip => out.push_particles(texture, &run),
-                }
-            }
-        }
+        flush_sorted_fx_draws(&draws, &mut depth_sprites, &self.kept, out);
         self.fresh = true;
         live
+    }
+}
+
+/// Sorts collected particles back-to-front with deterministic tie-breaking and
+/// interleaves them with depth-sorted strip draws, batching contiguous sprites
+/// that share the same shader kind and texture.
+fn flush_sorted_fx_draws(
+    strips: &[Draw],
+    sprites: &mut [DepthOrderedSprite],
+    kept: &FxHashMap<Ref, Kept>,
+    out: &mut FxFrame,
+) {
+    sprites.sort_unstable_by(|a, b| {
+        b.depth_key
+            .total_cmp(&a.depth_key)
+            .then_with(|| a.stream_id.cmp(&b.stream_id))
+            .then_with(|| a.particle_seed.cmp(&b.particle_seed))
+    });
+
+    let mut s_idx = 0usize;
+    let mut p_idx = 0usize;
+    let mut batch: Vec<FxParticle> = Vec::new();
+    while s_idx < strips.len() || p_idx < sprites.len() {
+        let strip_is_farther = match (strips.get(s_idx), sprites.get(p_idx)) {
+            (Some(st), Some(sp)) => st.dist.total_cmp(&sp.depth_key).is_ge(),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => break,
+        };
+        if strip_is_farther {
+            let st = &strips[s_idx];
+            match &st.geom {
+                Geom::Strip(verts, indices) => out.push_strip(st.texture, st.wrap, verts, indices),
+                Geom::Kept(r) => {
+                    if let Some(cached) = kept.get(r) {
+                        out.push_strip(st.texture, st.wrap, &cached.vertices, &cached.indices);
+                    }
+                }
+            }
+            s_idx += 1;
+            continue;
+        }
+
+        let cutoff = strips.get(s_idx).map(|st| st.dist);
+        let run_kind = sprites[p_idx].kind;
+        let run_tex = sprites[p_idx].tex;
+        batch.clear();
+        while let Some(sp) = sprites.get(p_idx) {
+            if sp.kind != run_kind || sp.tex != run_tex {
+                break;
+            }
+            if cutoff.is_some_and(|sd| sd.total_cmp(&sp.depth_key).is_ge()) {
+                break;
+            }
+            batch.push(sp.gpu);
+            p_idx += 1;
+        }
+        match run_kind {
+            FxKind::Sparkles => out.push_sparkles(run_tex, &batch),
+            FxKind::Particles | FxKind::Strip => out.push_particles(run_tex, &batch),
+        }
     }
 }
 
@@ -3118,15 +3125,14 @@ mod tests {
         let mut fx = Effects::default();
         assert!(!fx.may_draw(&mut doc));
 
-        let part = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Part"));
-        let _emitter = doc.insert(part, rbx_dom_weak::InstanceBuilder::new("ParticleEmitter"));
+        let host = doc.insert(ws, rbx_dom_weak::InstanceBuilder::new("Part"));
+        let _fire = doc.insert(host, rbx_dom_weak::InstanceBuilder::new("Fire"));
         assert!(fx.may_draw(&mut doc));
 
         fx.fresh = true;
         assert!(fx.may_draw(&mut doc));
-        assert!(fx.drawn().is_some(), "may_draw must not consume self.fresh");
+        assert!(fx.drawn().is_some(), "may_draw should leave fresh flag intact");
         assert!(fx.drawn().is_none());
-        // Still true on subsequent frames even after drawn() consumed self.fresh.
         assert!(fx.may_draw(&mut doc));
     }
 
@@ -3637,48 +3643,48 @@ mod texture_tests {
 
     #[test]
     fn fire_and_smoke_emit_and_simulate() {
-        let mut d = Document::new_place();
-        let ws = d.workspace().unwrap();
-        let part = d.dom.insert(ws, InstanceBuilder::new("Part"));
-        let fire = d.dom.insert(
-            part,
+        let mut doc = Document::new_place();
+        let ws = doc.workspace().unwrap();
+        let host = doc.dom.insert(ws, InstanceBuilder::new("Part"));
+        let fire_ref = doc.dom.insert(
+            host,
             InstanceBuilder::new("Fire")
                 .with_property("Enabled", true)
-                .with_property("Heat", 9.0f32)
-                .with_property("Size", 5.0f32)
-                .with_property("Color", rbx_dom_weak::types::Color3::new(1.0, 0.5, 0.1))
-                .with_property("SecondaryColor", rbx_dom_weak::types::Color3::new(1.0, 0.2, 0.0)),
+                .with_property("Heat", 12.0f32)
+                .with_property("Size", 6.0f32)
+                .with_property("Color", rbx_dom_weak::types::Color3::new(0.95, 0.55, 0.15))
+                .with_property("SecondaryColor", rbx_dom_weak::types::Color3::new(0.9, 0.15, 0.05)),
         );
-        let fc = fire_cfg(&d, fire);
-        assert!(fc.enabled);
-        assert_eq!(fc.look.emission, 1.0);
-        assert!(fc.size.at(0.0, 0.0) > fc.size.at(1.0, 0.0));
-        assert!((fc.color.at(0.0) - Vec3::new(1.0, 0.2, 0.0)).length() < 1e-5);
-        assert!((fc.color.at(1.0) - Vec3::new(1.0, 0.5, 0.1)).length() < 1e-5);
+        let fire = build_fire_emitter(&doc, fire_ref);
+        assert!(fire.enabled);
+        assert_eq!(fire.look.emission, 1.0);
+        assert!(fire.size.at(0.0, 0.0) > fire.size.at(1.0, 0.0));
+        assert!((fire.color.at(0.0) - Vec3::new(0.9, 0.15, 0.05)).length() < 1e-5);
+        assert!((fire.color.at(1.0) - Vec3::new(0.95, 0.55, 0.15)).length() < 1e-5);
 
-        let smoke = d.dom.insert(
-            part,
+        let smoke_ref = doc.dom.insert(
+            host,
             InstanceBuilder::new("Smoke")
                 .with_property("Enabled", true)
-                .with_property("Opacity", 0.6f32)
-                .with_property("RiseVelocity", 2.0f32)
-                .with_property("Size", 2.0f32),
+                .with_property("Opacity", 0.7f32)
+                .with_property("RiseVelocity", 3.0f32)
+                .with_property("Size", 3.0f32),
         );
-        let sc = smoke_cfg(&d, smoke);
-        assert!(sc.enabled);
-        assert_eq!(sc.look.emission, 0.0);
-        assert!(sc.size.at(1.0, 0.0) > sc.size.at(0.0, 0.0));
-        assert!((sc.transparency.at(0.15, 0.0) - 0.4).abs() < 1e-5);
+        let smoke = build_smoke_emitter(&doc, smoke_ref);
+        assert!(smoke.enabled);
+        assert_eq!(smoke.look.emission, 0.0);
+        assert!(smoke.size.at(1.0, 0.0) > smoke.size.at(0.0, 0.0));
+        assert!((smoke.transparency.at(0.15, 0.0) - 0.3).abs() < 1e-5);
 
-        let xf = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-        let mut fst = EmitterState::default();
-        let mut sst = EmitterState::default();
-        for _ in 0..60 {
-            fst.step(&fc, fire, &xf, Vec3::ONE, 1.0 / 60.0, 0, None, Vec3::ZERO);
-            sst.step(&sc, smoke, &xf, Vec3::ONE, 1.0 / 60.0, 0, None, Vec3::ZERO);
+        let origin = Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
+        let mut fire_state = EmitterState::default();
+        let mut smoke_state = EmitterState::default();
+        for _ in 0..45 {
+            fire_state.step(&fire, fire_ref, &origin, Vec3::ONE, 1.0 / 60.0, 0, None, Vec3::ZERO);
+            smoke_state.step(&smoke, smoke_ref, &origin, Vec3::ONE, 1.0 / 60.0, 0, None, Vec3::ZERO);
         }
-        assert!(!fst.particles.is_empty());
-        assert!(!sst.particles.is_empty());
+        assert!(!fire_state.particles.is_empty());
+        assert!(!smoke_state.particles.is_empty());
     }
 
     fn make_test_sprite(

@@ -4,18 +4,14 @@ use rodio::{ChannelCount, SampleRate, Source};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const RATE: u32 = 48000;
-/// Cap EchoSoundEffect delay buffer to 2.0 s (96,000 stereo frames ≈ 768 KB) so creating
-/// an echo effect on the audio callback thread never triggers a multi-MB allocation spike.
-const MAX_ECHO_SECS: f32 = 2.0;
-const MAX_ECHO_FRAMES: usize = RATE as usize * 2;
+/// Upper bound on echo delay duration to keep real-time buffer allocations bounded.
+const ECHO_LIMIT_SECS: f32 = 2.0;
+const ECHO_RING_FRAMES: usize = (RATE as usize) * 2;
 
-fn audio_rms_path() -> Option<&'static std::ffi::OsString> {
-    static ENABLED: OnceLock<bool> = OnceLock::new();
-    static PATH: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-    if !*ENABLED.get_or_init(|| std::env::var_os("ROSTUDIO_AUDIO_RMS").is_some()) {
-        return None;
-    }
-    PATH.get_or_init(|| std::env::var_os("ROSTUDIO_AUDIO_RMS")).as_ref()
+fn rms_log_destination() -> Option<&'static std::ffi::OsStr> {
+    static DEST: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
+    DEST.get_or_init(|| std::env::var_os("ROSTUDIO_AUDIO_RMS"))
+        .as_deref()
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct Effect {
@@ -73,7 +69,7 @@ struct State {
 impl State {
     fn new(spec: Effect) -> Self {
         let n = match spec.kind.as_str() {
-            "EchoSoundEffect" => MAX_ECHO_FRAMES,
+            "EchoSoundEffect" => ECHO_RING_FRAMES,
             "ReverbSoundEffect" => RATE as usize / 5 * 4,
             "ChorusSoundEffect" | "FlangeSoundEffect" | "PitchShiftSoundEffect" => {
                 RATE as usize / 10
@@ -92,10 +88,15 @@ impl State {
     }
     fn process(&mut self, mut x: [f32; 2]) -> [f32; 2] {
         let p = &self.spec.p;
-        let v = |i: usize, d: f32| p.get(i).copied().filter(|x| x.is_finite()).unwrap_or(d);
+        let v = |idx: usize, fallback: f32| -> f32 {
+            match p.get(idx).copied() {
+                Some(val) if val.is_finite() => val,
+                _ => fallback,
+            }
+        };
         match self.spec.kind.as_str() {
             "EchoSoundEffect" => {
-                let n = (v(0, 1.).clamp(0.001, MAX_ECHO_SECS) * RATE as f32) as usize;
+                let n = (v(0, 1.).clamp(0.001, ECHO_LIMIT_SECS) * RATE as f32) as usize;
                 let j = (self.cursor + self.delay.len() - n.min(self.delay.len() - 1))
                     % self.delay.len();
                 let old = self.delay[j];
@@ -110,7 +111,8 @@ impl State {
                 let wet = db(v(3, -6.));
                 let mut sum = [0.; 2];
                 for (i, t) in [0.0297, 0.0371, 0.0411, 0.0437].iter().enumerate() {
-                    let n = ((*t * RATE as f32 * (0.7 + 0.3 * v(1, 1.).clamp(0., 1.))) as usize).max(1);
+                    let raw_len = (*t * RATE as f32 * (0.7 + 0.3 * v(1, 1.).clamp(0., 1.))) as usize;
+                    let n = usize::max(raw_len, 1);
                     let j = i * (RATE as usize / 5) + self.cursor % n;
                     let g = 10f32.powf(-3. * *t / v(0, 1.).max(0.1));
                     for c in 0..2 {
@@ -165,7 +167,8 @@ impl State {
                     let delay = base * (1. + depth * phase.sin()) * RATE as f32;
                     let at = (self.cursor as f32 + self.delay.len() as f32 - delay)
                         .rem_euclid(self.delay.len() as f32);
-                    let a = (at as usize) % self.delay.len();
+                    let len = self.delay.len();
+                    let a = (at as usize).rem_euclid(len);
                     let b = (a + 1) % self.delay.len();
                     let wet = self.delay[a][c] * (1. - at.fract()) + self.delay[b][c] * at.fract();
                     self.delay[self.cursor][c] = x[c] + if flange { wet * 0.5 } else { 0. };
@@ -184,7 +187,8 @@ impl State {
                         let at =
                             (self.cursor as f32 + self.delay.len() as f32 - 1. - phase * window)
                                 .rem_euclid(self.delay.len() as f32);
-                        let i = (at as usize) % self.delay.len();
+                        let len = self.delay.len();
+                        let i = (at as usize).rem_euclid(len);
                         let y = self.delay[i][c] * (1. - at.fract())
                             + self.delay[(i + 1) % self.delay.len()][c] * at.fract();
                         wet += y * (1. - (2. * phase - 1.).abs());
@@ -198,17 +202,18 @@ impl State {
                 x = x.map(|s| (s * k).tanh() / k.tanh());
             }
             "TremoloSoundEffect" => {
-                self.phase = (self.phase + v(0, 5.).max(0.) / RATE as f32).fract();
-                let depth = v(1, 1.).clamp(0., 1.);
+                let rate_hz = v(0, 5.0).max(0.0);
+                let depth = v(1, 1.0).clamp(0.0, 1.0);
                 let duty = v(2, 0.5).clamp(0.05, 0.95);
-                let warped = if self.phase < duty {
-                    0.5 * (self.phase / duty)
+                self.phase = (self.phase + rate_hz / RATE as f32).fract();
+                let cycle_pos = if self.phase < duty {
+                    0.5 * self.phase / duty
                 } else {
-                    0.5 + 0.5 * ((self.phase - duty) / (1. - duty))
+                    0.5 + 0.5 * (self.phase - duty) / (1.0 - duty)
                 };
-                let lfo = 0.5 - 0.5 * (warped * std::f32::consts::TAU).sin();
-                let g = 1. - depth * lfo;
-                x = x.map(|s| s * g);
+                let wave = (cycle_pos * std::f32::consts::TAU).sin();
+                let gain = 1.0 - depth * 0.5 * (1.0 - wave);
+                x = x.map(|s| s * gain);
             }
             _ => {}
         }
@@ -254,31 +259,32 @@ impl<S: Source> Iterator for Process<S> {
         if let Some(r) = self.right.take() {
             return Some(r);
         }
-        if self.continuous && Arc::strong_count(&self.control) <= 1 {
+        if self.continuous && Arc::strong_count(&self.control) == 1 {
             return None;
         }
         if self.frames % 128 == 0 {
-            if let Some(settings) = self.control.try_lock().ok().map(|g| g.clone()) {
-                if settings.effects != self.settings.effects {
-                    let mut old = std::mem::take(&mut self.states);
-                    self.states = settings
+            let latest = self.control.try_lock().ok().map(|guard| guard.clone());
+            if let Some(next_cfg) = latest {
+                if next_cfg.effects != self.settings.effects {
+                    let mut prev = std::mem::take(&mut self.states);
+                    self.states = next_cfg
                         .effects
                         .iter()
-                        .map(|e| {
-                            if let Some(i) = old
+                        .map(|spec| {
+                            if let Some(pos) = prev
                                 .iter()
-                                .position(|s| s.spec.id == e.id && s.spec.kind == e.kind)
+                                .position(|st| st.spec.id == spec.id && st.spec.kind == spec.kind)
                             {
-                                let mut state = old.remove(i);
-                                state.spec = e.clone();
-                                state
+                                let mut reused = prev.remove(pos);
+                                reused.spec = spec.clone();
+                                reused
                             } else {
-                                State::new(e.clone())
+                                State::new(spec.clone())
                             }
                         })
                         .collect();
                 }
-                self.settings = settings;
+                self.settings = next_cfg;
             }
         }
         let left = match self.inner.next() {
@@ -299,7 +305,7 @@ impl<S: Source> Iterator for Process<S> {
         self.energy += x.iter().map(|s| (*s as f64).powi(2)).sum::<f64>();
         self.peak = self.peak.max(x[0].abs()).max(x[1].abs());
         if self.frames % RATE == RATE - 1 {
-            if let (Some(key), Some(path)) = (self.key, audio_rms_path()) {
+            if let (Some(key), Some(path)) = (self.key, rms_log_destination()) {
                 use std::io::Write;
                 if let Ok(mut f) = std::fs::OpenOptions::new()
                     .create(true)
@@ -405,22 +411,26 @@ mod tests {
         assert!(energy > 0.01);
     }
     #[test]
-    fn audio_tremolo_duty_shapes_lfo() {
-        let mut low_duty = State::new(Effect {
-            id: 1,
+    fn tremolo_duty_cycle_modulates_average_gain() {
+        let mut narrow = State::new(Effect {
+            id: 10,
             kind: "TremoloSoundEffect".into(),
-            p: vec![5., 1., 0.1],
+            p: vec![5.0, 1.0, 0.1],
         });
-        let mut high_duty = State::new(Effect {
-            id: 2,
+        let mut wide = State::new(Effect {
+            id: 11,
             kind: "TremoloSoundEffect".into(),
-            p: vec![5., 1., 0.9],
+            p: vec![5.0, 1.0, 0.9],
         });
-        let (mut sum_low, mut sum_high) = (0.0f64, 0.0f64);
+        let mut accum_narrow = 0.0f64;
+        let mut accum_wide = 0.0f64;
         for _ in 0..RATE {
-            sum_low += low_duty.process([1.; 2])[0] as f64;
-            sum_high += high_duty.process([1.; 2])[0] as f64;
+            accum_narrow += narrow.process([1.0, 1.0])[0] as f64;
+            accum_wide += wide.process([1.0, 1.0])[0] as f64;
         }
-        assert!(sum_high > sum_low * 1.4, "high duty ({sum_high}) should exceed low duty ({sum_low})");
+        assert!(
+            accum_wide > accum_narrow * 1.4,
+            "wide duty ({accum_wide}) should stay louder than narrow duty ({accum_narrow})"
+        );
     }
 }

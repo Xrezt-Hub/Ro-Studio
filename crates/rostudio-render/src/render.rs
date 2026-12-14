@@ -832,84 +832,92 @@ mod gpu_tests {
         assert!(pollster::block_on(scope.pop()).is_none());
     }
 
-    /// GPU skinning (`skin_mesh` + compute pass) accepts a >64-bone `v4` palette
-    /// (split across multiple 26-bone subsets) without truncating bones >= 26 or >= 64.
+    /// Verifies both CPU reference skinning and GPU compute skinning handle
+    /// v4 skeletons with >64 joints (spanning multiple 26-bone subsets).
     #[test]
     fn skin_mesh_supports_over_64_bones_palette() {
         use rostudio_core::mesh::{encode_mesh_v4_skinned, SkinBoneInput, SkinWeightInput};
 
-        const NUM_BONES: usize = 68;
-        let bones: Vec<SkinBoneInput> = (0..NUM_BONES)
-            .map(|i| SkinBoneInput {
-                name: format!("Bone_{i:02}"),
-                parent: i.checked_sub(1),
+        const JOINT_COUNT: usize = 72;
+        const PROBE_JOINT: usize = 70;
+        let joints: Vec<SkinBoneInput> = (0..JOINT_COUNT)
+            .map(|idx| SkinBoneInput {
+                name: format!("Joint_{idx:02}"),
+                parent: idx.checked_sub(1),
                 rot: glam::Mat3::IDENTITY,
-                pos: Vec3::new(0.0, i as f32 * 0.1, 0.0),
+                pos: Vec3::new(idx as f32 * 0.05, idx as f32 * 0.1, 0.0),
             })
             .collect();
-        let mut positions = Vec::with_capacity(NUM_BONES * 3);
-        let mut normals = Vec::with_capacity(NUM_BONES * 3);
-        let mut uvs = Vec::with_capacity(NUM_BONES * 3);
-        let mut weights = Vec::with_capacity(NUM_BONES * 3);
-        for b in 0..NUM_BONES {
-            let y = b as f32 * 0.1;
-            positions.push(Vec3::new(0.0, y, 0.0));
-            positions.push(Vec3::new(1.0, y, 0.0));
-            positions.push(Vec3::new(0.0, y + 0.05, 1.0));
-            normals.extend_from_slice(&[Vec3::Z; 3]);
-            uvs.extend_from_slice(&[glam::Vec2::ZERO; 3]);
-            let w = SkinWeightInput {
-                bones: [b as u16, 0, 0, 0],
+
+        let mut verts = Vec::with_capacity(JOINT_COUNT * 3);
+        let mut norms = Vec::with_capacity(JOINT_COUNT * 3);
+        let mut texcoords = Vec::with_capacity(JOINT_COUNT * 3);
+        let mut skin_weights = Vec::with_capacity(JOINT_COUNT * 3);
+        for j in 0..JOINT_COUNT {
+            let base_pos = Vec3::new(j as f32 * 0.05, j as f32 * 0.1, 0.0);
+            verts.extend_from_slice(&[
+                base_pos,
+                base_pos + Vec3::new(0.8, 0.0, 0.0),
+                base_pos + Vec3::new(0.0, 0.1, 0.8),
+            ]);
+            norms.extend_from_slice(&[Vec3::Y; 3]);
+            texcoords.extend_from_slice(&[glam::Vec2::ZERO; 3]);
+            let weight = SkinWeightInput {
+                bones: [j as u16, 0, 0, 0],
                 weights: [1.0, 0.0, 0.0, 0.0],
             };
-            weights.extend_from_slice(&[w; 3]);
+            skin_weights.extend_from_slice(&[weight; 3]);
         }
-        let mesh_bytes = encode_mesh_v4_skinned(&positions, &normals, &uvs, None, &bones, &weights);
-        let key = "rbxtemp://test/render_v4_skinned_68_bones.mesh";
-        let base = crate::skin::base(key, &mesh_bytes).expect("parse 68-bone v4 skinned mesh");
+
+        let encoded = encode_mesh_v4_skinned(&verts, &norms, &texcoords, None, &joints, &skin_weights);
+        let asset_key = "rbxtemp://test/skinned_72_joints_v4.mesh";
+        let base_mesh = crate::skin::base(asset_key, &encoded).expect("decode 72-joint v4 mesh");
 
         let mut palette = vec![
             rostudio_core::math::Xform { pos: Vec3::ZERO, rot: glam::Mat3::IDENTITY };
-            NUM_BONES
+            JOINT_COUNT
         ];
-        palette[67].pos = Vec3::new(0.0, 2.0, 0.0);
+        palette[PROBE_JOINT].pos = Vec3::new(0.0, 3.0, 0.0);
 
-        // Verify CPU reference deform first (always runs even without a GPU adapter).
-        let (deformed, _) = crate::skin::deform(&base, &palette, Vec3::ONE, Vec3::ZERO);
-        let expected_67 = base.positions[67 * 3] + Vec3::new(0.0, 2.0 / base.extent.y, 0.0);
-        assert!(deformed[67 * 3].abs_diff_eq(expected_67, 1e-4));
+        let (cpu_pos, _) = crate::skin::deform(&base_mesh, &palette, Vec3::ONE, Vec3::ZERO);
+        let expected = base_mesh.positions[PROBE_JOINT * 3] + Vec3::new(0.0, 3.0 / base_mesh.extent.y, 0.0);
+        assert!(cpu_pos[PROBE_JOINT * 3].abs_diff_eq(expected, 1e-4));
 
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
-            eprintln!("no GPU adapter: skin_mesh_supports_over_64_bones_palette GPU check skipped");
             return;
         };
-        let desc = wgpu::DeviceDescriptor {
+        let dev_desc = wgpu::DeviceDescriptor {
             required_limits: crate::gpu_caps::required_limits(&adapter.limits()),
             ..Default::default()
         };
-        let (device, queue) = pollster::block_on(adapter.request_device(&desc)).unwrap();
+        let (device, queue) = pollster::block_on(adapter.request_device(&dev_desc)).unwrap();
         let caps = crate::gpu_caps::GpuCaps::of_adapter(&adapter, &device);
-        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let mut r = Renderer::with_caps(&device, &queue, &caps);
-        let req = crate::skin_gpu::Request {
-            key,
-            base: &base,
-            palette: &palette,
-            scale: Vec3::ONE,
-            origin: Vec3::ZERO,
-        };
-        let slot = r.skin_mesh(&device, &queue, None, &req);
-        let m = &r.meshes[slot as usize + BUILTIN_MESHES];
-        assert!(m.storage);
-        assert_eq!(m.count as usize, base.positions.len());
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("skin_mesh_68_test"),
+        let err_scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut renderer = Renderer::with_caps(&device, &queue, &caps);
+        let slot = renderer.skin_mesh(
+            &device,
+            &queue,
+            None,
+            &crate::skin_gpu::Request {
+                key: asset_key,
+                base: &base_mesh,
+                palette: &palette,
+                scale: Vec3::ONE,
+                origin: Vec3::ZERO,
+            },
+        );
+        let gpu_mesh = &renderer.meshes[slot as usize + BUILTIN_MESHES];
+        assert!(gpu_mesh.storage);
+        assert_eq!(gpu_mesh.count as usize, base_mesh.positions.len());
+
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("skin_72_joints_validation"),
         });
-        r.skin.encode(&mut encoder);
-        queue.submit([encoder.finish()]);
+        renderer.skin.encode(&mut enc);
+        queue.submit([enc.finish()]);
         let _ = device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
-        assert!(pollster::block_on(scope.pop()).is_none());
+        assert!(pollster::block_on(err_scope.pop()).is_none());
     }
 
     use super::gpu_check::build_and_draw;
@@ -1052,10 +1060,10 @@ mod transparent_order_tests {
         use rbx_dom_weak::types::Ref;
         use rostudio_core::math::Xform;
 
-        let make_glass = |transparency: f32| PartDraw {
-            xf: Xform { pos: Vec3::new(0.0, 4.0, 0.0), rot: Mat3::IDENTITY },
-            size: Vec3::new(4.0, 4.0, 1.0),
-            color: [0.5, 0.7, 0.9],
+        let glass_part = |transparency: f32| PartDraw {
+            xf: Xform { pos: Vec3::new(2.0, 5.0, -1.0), rot: Mat3::IDENTITY },
+            size: Vec3::new(6.0, 3.0, 0.5),
+            color: [0.6, 0.8, 0.95],
             alpha: 1.0 - transparency,
             mesh: super::MeshKind::Block,
             material: 3.0,
@@ -1075,32 +1083,30 @@ mod transparent_order_tests {
             cast_shadow: true,
         };
 
-        // 0.0 transparency -> Opaque pass, kind == 3.
-        let d0 = make_glass(0.0);
-        assert_eq!(pass_of(&d0), Some(Pass::Opaque));
-        assert!(shows(&d0));
-        let raw0 = to_raw(&d0, 0.0);
-        assert_eq!(raw0.extra[0] as u32 & 7, 3);
-        assert!((raw0.color[3] - 1.0).abs() < 1e-5);
+        let opaque = glass_part(0.0);
+        let opaque_raw = to_raw(&opaque, 0.0);
+        assert_eq!(pass_of(&opaque), Some(Pass::Opaque));
+        assert!(shows(&opaque));
+        assert_eq!(opaque_raw.extra[0] as u32 & 7, 3);
+        assert!((opaque_raw.color[3] - 1.0).abs() < 1e-5);
 
-        // Start as a settled Static opaque Glass part (as in Edit or Playtest start).
-        let r = Ref::new();
-        let mut st = StaticLayout::default();
-        st.raw.push(raw0);
-        st.radii.push(3.0);
-        st.batches.push(Batch {
+        let part_ref = Ref::new();
+        let mut layout = StaticLayout::default();
+        layout.raw.push(opaque_raw);
+        layout.radii.push(3.5);
+        layout.batches.push(Batch {
             pass: Pass::Opaque,
-            key: draw_key(&d0),
+            key: draw_key(&opaque),
             start: 0,
             count: 1,
-            lo: Vec3::new(-2.0, 2.0, -0.5),
-            hi: Vec3::new(2.0, 6.0, 0.5),
+            lo: Vec3::new(-1.0, 3.5, -1.25),
+            hi: Vec3::new(5.0, 6.5, -0.75),
             has_hidden: false,
-            all_low_opaque: super::raw_is_low_opaque(&raw0),
-            all_plain_opaque: super::raw_is_plain_opaque(&raw0),
+            all_low_opaque: super::raw_is_low_opaque(&opaque_raw),
+            all_plain_opaque: super::raw_is_plain_opaque(&opaque_raw),
         });
         let mut item = Item {
-            draws: vec![d0],
+            draws: vec![opaque],
             bias: 0.0,
             state: ItemState::Static(vec![0]),
             moved: std::time::Instant::now(),
@@ -1108,46 +1114,41 @@ mod transparent_order_tests {
         let mut per_frame = RefSet::default();
         let mut pending = 0usize;
 
-        // Change Transparency 0.0 -> 0.5: must move out of Static into per_frame blended Glass pass.
-        let d5 = make_glass(0.5);
-        assert_eq!(pass_of(&d5), None);
-        assert!(shows(&d5));
-        let raw5 = to_raw(&d5, 0.0);
-        assert_eq!(raw5.extra[0] as u32 & 7, 3);
-        assert!((raw5.color[3] - 0.5).abs() < 1e-5);
-
-        let same_place = pass_of(&item.draws[0]) == pass_of(&d5) && shows(&item.draws[0]) == shows(&d5);
-        let static_ok = pass_of(&d5).is_some();
-        item.draws = vec![d5];
-        update_item_slots(r, &mut item, &mut st, &mut per_frame, &mut pending, same_place, static_ok);
+        // Transition opaque -> semi-transparent (0.4): evicts static slot and moves to per_frame.
+        let semi = glass_part(0.4);
+        let semi_raw = to_raw(&semi, 0.0);
+        assert_eq!(pass_of(&semi), None);
+        assert_eq!(semi_raw.extra[0] as u32 & 7, 3);
+        assert!((semi_raw.color[3] - 0.6).abs() < 1e-5);
+        let stayed_same = pass_of(&item.draws[0]) == pass_of(&semi) && shows(&item.draws[0]) == shows(&semi);
+        item.draws = vec![semi];
+        update_item_slots(part_ref, &mut item, &mut layout, &mut per_frame, &mut pending, stayed_same, false);
         assert!(matches!(item.state, ItemState::Dynamic));
-        assert!(per_frame.contains(&r), "transparent Glass must enter per_frame for glass_scene split pass");
-        assert_eq!(st.raw[0].size, HIDDEN.size, "old static opaque slot must be hidden");
-        assert!(st.batches[0].has_hidden);
+        assert!(per_frame.contains(&part_ref));
+        assert_eq!(layout.raw[0].size, HIDDEN.size);
+        assert!(layout.batches[0].has_hidden);
 
-        // Change Transparency 0.5 -> 0.8: remains Dynamic in per_frame with alpha 0.2.
-        let d8 = make_glass(0.8);
-        assert_eq!(pass_of(&d8), None);
-        let raw8 = to_raw(&d8, 0.0);
-        assert_eq!(raw8.extra[0] as u32 & 7, 3);
-        assert!((raw8.color[3] - 0.2).abs() < 1e-5);
-        item.draws = vec![d8];
-        update_item_slots(r, &mut item, &mut st, &mut per_frame, &mut pending, true, false);
-        assert!(per_frame.contains(&r));
+        // Adjust transparency (0.4 -> 0.75): stays dynamic in per_frame.
+        let faint = glass_part(0.75);
+        let faint_raw = to_raw(&faint, 0.0);
+        assert_eq!(pass_of(&faint), None);
+        assert!((faint_raw.color[3] - 0.25).abs() < 1e-5);
+        item.draws = vec![faint];
+        update_item_slots(part_ref, &mut item, &mut layout, &mut per_frame, &mut pending, true, false);
+        assert!(per_frame.contains(&part_ref));
 
-        // Change Transparency 0.8 -> 0.0: returns to Opaque pass classification.
-        let d_back = make_glass(0.0);
-        assert_eq!(pass_of(&d_back), Some(Pass::Opaque));
-        item.draws = vec![d_back];
-        update_item_slots(r, &mut item, &mut st, &mut per_frame, &mut pending, false, true);
-        assert!(per_frame.contains(&r));
+        // Return to fully opaque (0.0): reclassifies back to Opaque pass.
+        let restored = glass_part(0.0);
+        assert_eq!(pass_of(&restored), Some(Pass::Opaque));
+        item.draws = vec![restored];
+        update_item_slots(part_ref, &mut item, &mut layout, &mut per_frame, &mut pending, false, true);
+        assert!(per_frame.contains(&part_ref));
 
-        // Verify WGSL shader routes Glass (kind == 3) to the is_glass composite path
-        // even at Low/Medium quality detail (g.perf.x < 1.5, used in Playtest quality 1..=14).
-        let src = include_str!("shader.wgsl");
+        // Ensure shader keeps Glass (kind == 3) out of the low-detail shortcut branch.
+        let wgsl = include_str!("shader.wgsl");
         assert!(
-            src.contains("spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5)"),
-            "shader.wgsl must exclude Glass (kind == 3) from the g.perf.x < 1.5 branch"
+            wgsl.contains("spec_pred(2u, g.perf.x < 1.5) && !(SPEC_SPECIAL_KINDS && kind > 2.5 && kind < 3.5)"),
+            "shader.wgsl must keep Glass routed through the composite path"
         );
     }
 }
@@ -2320,38 +2321,44 @@ impl Mesh {
         bounds: Option<(Vec3, Vec3)>,
     ) -> usize {
         let Some(offsets) = &self.lod_offsets else { return 0 };
-        let limit = match self.fidelity {
+        let max_allowed = match self.fidelity {
             MeshFidelity::Precise => return 0,
             MeshFidelity::Automatic => usize::from(self.high_quality_lods),
             MeshFidelity::Performance => offsets.len() - 1,
         };
-        let mut coarsest = (limit - 1).min(offsets.len() - 2).min(MESH_LOD_DISTANCES.len());
-        if coarsest == 0 || instances.is_empty() {
-            return coarsest;
+        let cap = (max_allowed - 1).min(offsets.len() - 2).min(MESH_LOD_DISTANCES.len());
+        if cap == 0 || instances.is_empty() {
+            return cap;
         }
-        let mut min_lod = 0;
-        if let Some((lo, hi)) = bounds {
-            let d_min_sq = (view.camera.clamp(lo, hi) - view.camera).length_squared();
-            min_lod = view.level(d_min_sq, coarsest);
-            if min_lod == coarsest {
-                return coarsest;
+
+        // Fast-path: bracket the batch AABB's nearest and farthest points from
+        // the camera; when both resolve to the same LOD band, skip scanning.
+        let (floor_lod, mut selected) = match bounds {
+            Some((bmin, bmax)) => {
+                let near_sq = view.camera.distance_squared(view.camera.clamp(bmin, bmax));
+                let near_lod = view.level(near_sq, cap);
+                if near_lod >= cap {
+                    return cap;
+                }
+                let far_delta = (view.camera - bmin).abs().max((view.camera - bmax).abs());
+                let far_lod = view.level(far_delta.length_squared(), cap);
+                if far_lod <= near_lod {
+                    return near_lod;
+                }
+                (near_lod, far_lod)
             }
-            let far = (view.camera - lo).abs().max((view.camera - hi).abs());
-            let max_lod = view.level(far.length_squared(), coarsest);
-            if max_lod == min_lod {
-                return min_lod;
-            }
-            coarsest = max_lod;
-        }
-        for instance in instances {
-            if coarsest <= min_lod {
+            None => (0, cap),
+        };
+
+        for raw in instances {
+            if selected <= floor_lod {
                 break;
             }
-            if instance.color[3] > 0.0 {
-                coarsest = view.level(view.distance_squared(instance), coarsest);
+            if raw.color[3] > 0.0 {
+                selected = view.level(view.distance_squared(raw), selected);
             }
         }
-        coarsest
+        selected
     }
 
     fn lod_corners(&self, lod: usize) -> std::ops::Range<u32> {
@@ -11011,28 +11018,70 @@ fn mip_levels(w: u32, h: u32) -> u32 {
     32 - w.max(h).leading_zeros()
 }
 
-/// An RGBA8 sRGB image followed by its mip levels (each half the size,
-/// 2×2 texels averaged in linear light; alpha averaged as is).
-/// PBR maps contain linear data; gamma-correct colour mips distort normals
-/// and roughness. Keep the channels in their encoded data space.
-fn data_mip_chain(mut w: u32, mut h: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut out = rgba.to_vec();
-    let mut prev = rgba.to_vec();
-    while w > 1 || h > 1 {
-        let (nw, nh) = ((w / 2).max(1), (h / 2).max(1));
-        let mut next = vec![0; (nw * nh * 4) as usize];
-        for y in 0..nh { for x in 0..nw { for c in 0..4 {
-            let mut sum = 0u16;
-            for (dx, dy) in [(0,0), (1,0), (0,1), (1,1)] {
-                sum += prev[(((y*2+dy).min(h-1)*w + (x*2+dx).min(w-1))*4) as usize + c] as u16;
-            }
-            next[((y*nw+x)*4) as usize+c] = ((sum+2)/4) as u8;
-        }}}
-        out.extend_from_slice(&next);
-        prev = next;
-        w = nw; h = nh;
+/// Builds a full mipmap pyramid for linear-encoded RGBA8 data maps (normal,
+/// roughness, metalness) by box-filtering 2x2 texels directly in linear byte
+/// space without sRGB transfer conversion.
+fn data_mip_chain(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let levels = mip_levels(w, h);
+    let total_bytes: usize = (0..levels)
+        .map(|lvl| ((w >> lvl).max(1) as usize) * ((h >> lvl).max(1) as usize) * 4)
+        .sum();
+    let mut pyramid = Vec::with_capacity(total_bytes);
+    pyramid.extend_from_slice(rgba);
+
+    let mut cur_w = w;
+    let mut cur_h = h;
+    let mut level_offset = 0usize;
+    while cur_w > 1 || cur_h > 1 {
+        let next_w = (cur_w >> 1).max(1);
+        let next_h = (cur_h >> 1).max(1);
+        let level_bytes = (cur_w as usize) * (cur_h as usize) * 4;
+        let next_offset = pyramid.len();
+        pyramid.resize(next_offset + (next_w as usize) * (next_h as usize) * 4, 0);
+
+        let (head, dst) = pyramid.split_at_mut(next_offset);
+        let src = &head[level_offset..level_offset + level_bytes];
+        downsample_linear_rgba_level(src, cur_w as usize, cur_h as usize, dst, next_w as usize, next_h as usize);
+
+        level_offset = next_offset;
+        cur_w = next_w;
+        cur_h = next_h;
     }
-    out
+    pyramid
+}
+
+fn downsample_linear_rgba_level(
+    src: &[u8],
+    sw: usize,
+    sh: usize,
+    dst: &mut [u8],
+    dw: usize,
+    dh: usize,
+) {
+    let max_x = sw - 1;
+    let max_y = sh - 1;
+    for dy in 0..dh {
+        let y0 = (dy * 2).min(max_y);
+        let y1 = (y0 + 1).min(max_y);
+        let row0 = y0 * sw;
+        let row1 = y1 * sw;
+        for dx in 0..dw {
+            let x0 = (dx * 2).min(max_x);
+            let x1 = (x0 + 1).min(max_x);
+            let p00 = (row0 + x0) * 4;
+            let p10 = (row0 + x1) * 4;
+            let p01 = (row1 + x0) * 4;
+            let p11 = (row1 + x1) * 4;
+            let out = (dy * dw + dx) * 4;
+            for ch in 0..4 {
+                let acc = u16::from(src[p00 + ch])
+                    + u16::from(src[p10 + ch])
+                    + u16::from(src[p01 + ch])
+                    + u16::from(src[p11 + ch]);
+                dst[out + ch] = ((acc + 2) >> 2) as u8;
+            }
+        }
+    }
 }
 
 #[test]

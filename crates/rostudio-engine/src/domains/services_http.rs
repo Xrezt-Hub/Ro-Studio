@@ -54,30 +54,36 @@ pub fn is_roblox_domain(url: &str) -> bool {
     host == "roblox.com" || host.ends_with(".roblox.com")
 }
 
-/// Roblox allows `HttpService` to call Open Cloud endpoints under
-/// `https://apis.roblox.com/cloud/...` (HTTPS only, without `..` traversal).
+fn parse_https_host_and_path(url: &str) -> Option<(String, &str)> {
+    let after_scheme = url.strip_prefix("https://")?;
+    let (authority, tail) = match after_scheme.find(['/', '?', '#']) {
+        Some(pos) => after_scheme.split_at(pos),
+        None => (after_scheme, ""),
+    };
+    let host_port = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let host = host_port.split(':').next().unwrap_or("").to_ascii_lowercase();
+    let path = tail.split(['?', '#']).next().unwrap_or("");
+    Some((host, path))
+}
+
+/// Returns true for HTTPS Open Cloud endpoints under `https://apis.roblox.com/cloud/...`
+/// without parent-directory (`..`) path segments.
 pub fn is_open_cloud_url(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("https://") else {
+    let Some((host, path)) = parse_https_host_and_path(url) else {
         return false;
     };
-    let (authority, path_and_more) = match rest.find(['/', '?', '#']) {
-        Some(idx) => (&rest[..idx], &rest[idx..]),
-        None => (rest, ""),
-    };
-    let host = authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority);
-    let host = host.split(':').next().unwrap_or("").to_ascii_lowercase();
     if host != "apis.roblox.com" {
         return false;
     }
-    let path = path_and_more.split(['?', '#']).next().unwrap_or("");
-    if !(path == "/cloud" || path.starts_with("/cloud/")) {
+    let Some(trimmed) = path.strip_prefix('/') else {
         return false;
-    }
-    !path.split('/').any(|seg| seg == "..")
+    };
+    let mut segments = trimmed.split('/');
+    segments.next() == Some("cloud") && !segments.any(|part| part == "..")
 }
 
-/// Roblox's own web services are off limits to `HttpService`, except for
-/// supported Open Cloud endpoints (`https://apis.roblox.com/cloud/...`).
+/// Blocks Roblox-owned hosts for script `HttpService` calls unless the target
+/// is an allowlisted HTTPS Open Cloud URL.
 pub fn is_blocked_roblox_url(url: &str) -> bool {
     is_roblox_domain(url) && !is_open_cloud_url(url)
 }
@@ -208,49 +214,52 @@ fn http_agent() -> &'static ureq::Agent {
     })
 }
 
-/// Deduplicates `Content-Type` case-insensitively (keeping the first / script-provided
-/// value) so lowercase `content-type` headers passed to `PostAsync` never emit two
-/// `Content-Type` headers on the wire.
-fn normalize_request_headers(headers: &[(String, String)]) -> Vec<(&str, &str)> {
-    let mut out = Vec::with_capacity(headers.len());
-    let mut seen_content_type = false;
-    for (k, v) in headers {
-        if k.eq_ignore_ascii_case("content-type") {
-            if seen_content_type {
-                continue;
+/// Keeps only the first `Content-Type` header (case-insensitive) so caller-supplied
+/// headers are not duplicated alongside defaults.
+fn dedup_content_type(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    let mut seen_ct = false;
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            if name.eq_ignore_ascii_case("content-type") {
+                if seen_ct {
+                    return None;
+                }
+                seen_ct = true;
             }
-            seen_content_type = true;
-        }
-        out.push((k.as_str(), v.as_str()));
-    }
-    out
+            Some((name.as_str(), value.as_str()))
+        })
+        .collect()
 }
 
-/// Joins duplicate response headers (such as multiple `set-cookie` headers during
-/// login) with `", "` so the Lua `Headers` dictionary does not overwrite earlier values.
-fn collect_response_headers(map: &ureq::http::HeaderMap) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut index: HashMap<String, usize> = HashMap::new();
-    for (k, v) in map.iter() {
-        let key = k.as_str().to_string();
-        let val = String::from_utf8_lossy(v.as_bytes()).into_owned();
-        if let Some(&i) = index.get(&key) {
-            if !out[i].1.is_empty() && !val.is_empty() {
-                out[i].1.push_str(", ");
+/// Combines repeated response header keys with `", "` so multi-valued headers
+/// (such as `set-cookie`) remain intact in Lua's flat header dictionary.
+fn merge_response_headers(headers: &ureq::http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .keys()
+        .map(|name| {
+            let mut combined = String::new();
+            for val in headers.get_all(name) {
+                let piece = String::from_utf8_lossy(val.as_bytes());
+                if piece.is_empty() {
+                    continue;
+                }
+                if !combined.is_empty() {
+                    combined.push_str(", ");
+                }
+                combined.push_str(&piece);
             }
-            out[i].1.push_str(&val);
-        } else {
-            index.insert(key.clone(), out.len());
-            out.push((key, val));
-        }
-    }
-    out
+            (name.as_str().to_string(), combined)
+        })
+        .collect()
 }
 
-/// Body-bearing HTTP methods that should send `Content-Length: 0` when no body
-/// was supplied, preventing `411 Length Required` from strict reverse proxies.
-fn needs_empty_body(method: &str) -> bool {
+fn method_expects_content_length(method: &str) -> bool {
     matches!(method, "POST" | "PUT" | "PATCH")
+}
+
+fn invalid_request_err(err: ureq::http::Error) -> ureq::Error {
+    ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, err.to_string()))
 }
 
 fn run(req: Request) -> Result<Response, String> {
@@ -258,40 +267,28 @@ fn run(req: Request) -> Result<Response, String> {
     // has no reason phrase (StatusMessage "", "HTTP 404"); plain http is
     // HTTP/1.1 ("Not Found"). This client is HTTP/1.1 only, so https
     // answers are given HTTP/2's empty message.
-    let req_https = req.url.starts_with("https://");
+    let https = req.url.starts_with("https://");
     let agent = http_agent();
-    let normalized_headers = normalize_request_headers(&req.headers);
-    let send_empty_body = req.body.is_none() && needs_empty_body(&req.method);
+    let req_headers = dedup_content_type(&req.headers);
+    let zero_length_body = req.body.is_none() && method_expects_content_length(&req.method);
     let mut resp = rostudio_account::http::retry_stale_socket(None, |_| {
-        let mut b = ureq::http::Request::builder().method(req.method.as_str()).uri(&req.url);
-        for (k, v) in &normalized_headers {
-            b = b.header(*k, *v);
+        let mut builder = ureq::http::Request::builder()
+            .method(req.method.as_str())
+            .uri(&req.url);
+        for &(k, v) in &req_headers {
+            builder = builder.header(k, v);
         }
-        match &req.body {
-            Some(body) => {
-                let r = b
-                    .body(body.clone())
-                    .map_err(|e| ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())))?;
-                agent.run(r)
-            }
-            None if send_empty_body => {
-                let r = b
-                    .body(Vec::<u8>::new())
-                    .map_err(|e| ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())))?;
-                agent.run(r)
-            }
-            None => {
-                let r = b
-                    .body(())
-                    .map_err(|e| ureq::Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())))?;
-                agent.run(r)
-            }
+        if let Some(payload) = &req.body {
+            agent.run(builder.body(payload.clone()).map_err(invalid_request_err)?)
+        } else if zero_length_body {
+            agent.run(builder.body(Vec::<u8>::new()).map_err(invalid_request_err)?)
+        } else {
+            agent.run(builder.body(()).map_err(invalid_request_err)?)
         }
     })
     .map_err(describe)?;
-    let https = req_https;
     let status = resp.status();
-    let headers = collect_response_headers(resp.headers());
+    let headers = merge_response_headers(resp.headers());
     let body = resp
         .body_mut()
         .with_config()
@@ -346,17 +343,17 @@ mod tests {
         assert!(restricted_header("roblox-place-id") && restricted_header("Host") && !restricted_header("Cookie"));
         assert!(!is_roblox_domain("https://roproxy.com/x"));
         assert!(!is_roblox_domain("https://example.com/roblox.com"));
-        // Open Cloud under https://apis.roblox.com/cloud/... is allowed for HttpService;
-        // other roblox.com hosts, plain http, and `..` path traversal remain blocked.
-        assert!(is_open_cloud_url("https://apis.roblox.com/cloud/v2/users/1"));
-        assert!(!is_blocked_roblox_url("https://apis.roblox.com/cloud/v2/users/1"));
-        assert!(!is_open_cloud_url("http://apis.roblox.com/cloud/v2/users/1"));
-        assert!(is_blocked_roblox_url("http://apis.roblox.com/cloud/v2/users/1"));
-        assert!(!is_open_cloud_url("https://apis.roblox.com/cloud/v2/../secret"));
-        assert!(is_blocked_roblox_url("https://apis.roblox.com/cloud/v2/../secret"));
-        assert!(is_blocked_roblox_url("https://users.roblox.com/v1/users/1"));
+        assert!(is_open_cloud_url("https://apis.roblox.com/cloud/v2/universes/9"));
+        assert!(is_open_cloud_url("https://apis.roblox.com/cloud"));
+        assert!(!is_open_cloud_url("https://apis.roblox.com/cloud2/v1"));
+        assert!(!is_blocked_roblox_url("https://apis.roblox.com/cloud/v2/universes/9"));
+        assert!(!is_open_cloud_url("http://apis.roblox.com/cloud/v2/universes/9"));
+        assert!(is_blocked_roblox_url("http://apis.roblox.com/cloud/v2/universes/9"));
+        assert!(!is_open_cloud_url("https://apis.roblox.com/cloud/v2/../hidden"));
+        assert!(is_blocked_roblox_url("https://apis.roblox.com/cloud/v2/../hidden"));
+        assert!(is_blocked_roblox_url("https://games.roblox.com/v1/games"));
         assert!(is_blocked_roblox_url("https://www.ROBLOX.com"));
-        assert!(!is_blocked_roblox_url("https://example.com/api"));
+        assert!(!is_blocked_roblox_url("https://example.org/status"));
     }
     #[test]
     fn studio_adds_its_headers() {
@@ -371,87 +368,89 @@ mod tests {
     }
 
     #[test]
-    fn dedups_content_type_and_joins_duplicate_response_headers() {
-        let req_h = vec![
+    fn request_dedup_and_response_header_merging() {
+        let raw = vec![
             ("content-type".into(), "application/json".into()),
-            ("Authorization".into(), "Bearer tok".into()),
+            ("X-Custom".into(), "1".into()),
             ("Content-Type".into(), "text/plain".into()),
         ];
-        let norm = normalize_request_headers(&req_h);
-        assert_eq!(norm, vec![("content-type", "application/json"), ("Authorization", "Bearer tok")]);
+        assert_eq!(
+            dedup_content_type(&raw),
+            vec![("content-type", "application/json"), ("X-Custom", "1")]
+        );
 
-        let mut map = ureq::http::HeaderMap::new();
-        map.append("set-cookie", "sid=abc; Path=/".parse().unwrap());
-        map.append("set-cookie", "csrf=xyz; Path=/".parse().unwrap());
-        map.append("content-type", "application/json".parse().unwrap());
-        let collected = collect_response_headers(&map);
-        let cookies = collected.iter().find(|(k, _)| k == "set-cookie").map(|(_, v)| v.as_str());
-        assert_eq!(cookies, Some("sid=abc; Path=/, csrf=xyz; Path=/"));
+        let mut hdrs = ureq::http::HeaderMap::new();
+        hdrs.append("set-cookie", "k1=v1; Path=/".parse().unwrap());
+        hdrs.append("set-cookie", "k2=v2; Path=/".parse().unwrap());
+        hdrs.append("content-type", "application/json".parse().unwrap());
+        let merged = merge_response_headers(&hdrs);
+        let joined = merged.iter().find(|(k, _)| k == "set-cookie").map(|(_, v)| v.as_str());
+        assert_eq!(joined, Some("k1=v1; Path=/, k2=v2; Path=/"));
     }
 
     #[test]
-    fn bodyless_post_sends_content_length_zero_and_non_2xx_returns_ok() {
+    fn empty_post_includes_zero_content_length_and_preserves_4xx() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = std::thread::spawn(move || {
-            for idx in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
+        let worker = std::thread::spawn(move || {
+            for round in 0..2 {
+                let (mut sock, _) = listener.accept().unwrap();
                 let mut buf = [0u8; 4096];
-                let n = stream.read(&mut buf).unwrap();
-                let raw = String::from_utf8_lossy(&buf[..n]).to_string();
-                if idx == 0 {
-                    assert!(raw.starts_with("POST /login-empty HTTP/1.1"), "got: {raw}");
+                let count = sock.read(&mut buf).unwrap();
+                let text = String::from_utf8_lossy(&buf[..count]).into_owned();
+                if round == 0 {
+                    assert!(text.starts_with("POST /empty HTTP/1.1"), "unexpected request: {text}");
                     assert!(
-                        raw.to_ascii_lowercase().contains("content-length: 0"),
-                        "bodyless POST must send Content-Length: 0, got: {raw}"
+                        text.to_ascii_lowercase().contains("content-length: 0"),
+                        "missing Content-Length: 0 header in: {text}"
                     );
-                    let resp = concat!(
+                    let reply = concat!(
                         "HTTP/1.1 200 OK\r\n",
                         "Content-Type: application/json\r\n",
-                        "Set-Cookie: a=1\r\n",
-                        "Set-Cookie: b=2\r\n",
+                        "Set-Cookie: c1=one\r\n",
+                        "Set-Cookie: c2=two\r\n",
                         "Content-Length: 11\r\n",
                         "Connection: close\r\n\r\n",
                         "{\"ok\":true}"
                     );
-                    stream.write_all(resp.as_bytes()).unwrap();
+                    sock.write_all(reply.as_bytes()).unwrap();
                 } else {
-                    let body = "{\"error\":\"unauthorized\"}";
-                    let resp = format!(
-                        "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
+                    let payload = "{\"error\":\"denied\"}";
+                    let reply = format!(
+                        "HTTP/1.1 403 Forbidden\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        payload.len(),
+                        payload
                     );
-                    stream.write_all(resp.as_bytes()).unwrap();
+                    sock.write_all(reply.as_bytes()).unwrap();
                 }
             }
         });
 
-        let r1 = run(Request {
+        let post_res = run(Request {
             method: "POST".into(),
-            url: format!("http://{addr}/login-empty"),
-            headers: studio_headers(vec![("Authorization".into(), "Bearer revix".into())], 0),
+            url: format!("http://{addr}/empty"),
+            headers: studio_headers(vec![("Authorization".into(), "Bearer test".into())], 0),
             body: None,
         })
         .unwrap();
-        assert_eq!(r1.status, 200);
-        assert_eq!(r1.body, b"{\"ok\":true}");
-        let sc = r1.headers.iter().find(|(k, _)| k == "set-cookie").map(|(_, v)| v.as_str());
-        assert_eq!(sc, Some("a=1, b=2"));
+        assert_eq!(post_res.status, 200);
+        assert_eq!(post_res.body, b"{\"ok\":true}");
+        let cookies = post_res.headers.iter().find(|(k, _)| k == "set-cookie").map(|(_, v)| v.as_str());
+        assert_eq!(cookies, Some("c1=one, c2=two"));
 
-        let r2 = run(Request {
+        let get_res = run(Request {
             method: "GET".into(),
-            url: format!("http://{addr}/me"),
+            url: format!("http://{addr}/check"),
             headers: studio_headers(vec![], 0),
             body: None,
         })
         .unwrap();
-        assert_eq!(r2.status, 401);
-        assert_eq!(r2.body, b"{\"error\":\"unauthorized\"}");
+        assert_eq!(get_res.status, 403);
+        assert_eq!(get_res.body, b"{\"error\":\"denied\"}");
 
-        server.join().unwrap();
+        worker.join().unwrap();
     }
 }

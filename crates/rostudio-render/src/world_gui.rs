@@ -1197,6 +1197,56 @@ fn mip_dirty_rect(rect: [u32; 4], source: [u32; 2], target: [u32; 2]) -> [u32; 4
     [lower(0), lower(1), upper(0), upper(1)]
 }
 
+const FX_FALLBACK_DIM: u32 = 64;
+
+fn sample_normalized_grid(dim: u32, mut pixel_fn: impl FnMut(f32, f32) -> [u8; 4]) -> Vec<u8> {
+    let mut out = Vec::with_capacity((dim * dim * 4) as usize);
+    let inv = 2.0 / dim as f32;
+    for y in 0..dim {
+        let v = (y as f32 + 0.5) * inv - 1.0;
+        for x in 0..dim {
+            let u = (x as f32 + 0.5) * inv - 1.0;
+            out.extend_from_slice(&pixel_fn(u, v));
+        }
+    }
+    out
+}
+
+/// Synthesizes a soft radial cloud/smoke puff sprite in RGBA8.
+fn synthesize_puff_rgba(dim: u32) -> Vec<u8> {
+    sample_normalized_grid(dim, |u, v| {
+        let r2 = u * u + v * v;
+        if r2 >= 1.0 {
+            return [255, 255, 255, 0];
+        }
+        let fade = 1.0 - r2;
+        let alpha = (fade * fade * (0.5 + 0.5 * (-2.2 * r2).exp())).clamp(0.0, 1.0);
+        [255, 255, 255, (alpha * 255.0).round() as u8]
+    })
+}
+
+/// Synthesizes an 8-point starburst sparkle sprite with radial glow in RGB and
+/// crisp star mask in alpha.
+fn synthesize_sparkle_rgba(dim: u32) -> Vec<u8> {
+    let spike = |along: f32, across: f32, span: f32, half_w: f32| -> f32 {
+        let t = (1.0 - along.abs() / span).clamp(0.0, 1.0);
+        let w = (half_w * (0.2 + 0.8 * t)).max(1e-3);
+        (1.0 - across.abs() / w).clamp(0.0, 1.0) * t
+    };
+    sample_normalized_grid(dim, |u, v| {
+        let r = (u * u + v * v).sqrt();
+        let cardinal = spike(u, v, 1.0, 0.14).max(spike(v, u, 1.0, 0.14));
+        let du = (u + v) * std::f32::consts::FRAC_1_SQRT_2;
+        let dv = (u - v) * std::f32::consts::FRAC_1_SQRT_2;
+        let diagonal = 0.8 * spike(du, dv, 0.72, 0.10).max(spike(dv, du, 0.72, 0.10));
+        let core = (1.0 - r / 0.34).clamp(0.0, 1.0);
+        let alpha = cardinal.max(diagonal).max(core).clamp(0.0, 1.0);
+        let glow = (1.0 - r).clamp(0.0, 1.0).powf(1.5);
+        let lum = (glow * 255.0).round() as u8;
+        [lum, lum, lum, (alpha * 255.0).round() as u8]
+    })
+}
+
 impl WorldGuiPass {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat, hdr_format: wgpu::TextureFormat, samples: u32, has_vertex_ssbo: bool) -> Self {
         let mut source = if samples == 1 { SHADER.replace("texture_depth_multisampled_2d", "texture_depth_2d") } else { SHADER.to_owned() };
@@ -1531,10 +1581,11 @@ impl WorldGuiPass {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
-        let make_rgba_bg = |label: &str, size: u32, pixels: &[u8]| {
+        let upload_static_rgba_bg = |label: &str, dim: u32, rgba: &[u8]| {
+            let extent = wgpu::Extent3d { width: dim, height: dim, depth_or_array_layers: 1 };
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                size: extent,
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -1544,9 +1595,9 @@ impl WorldGuiPass {
             });
             queue.write_texture(
                 tex.as_image_copy(),
-                pixels,
-                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(size * 4), rows_per_image: None },
-                wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+                rgba,
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(dim * 4), rows_per_image: None },
+                extent,
             );
             let view = tex.create_view(&Default::default());
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1558,58 +1609,17 @@ impl WorldGuiPass {
                 ],
             })
         };
-        let white = make_rgba_bg("effects white", 1, &[255u8; 4]);
-        let fallback_puff = {
-            const N: u32 = 64;
-            let mut pixels = vec![0u8; (N * N * 4) as usize];
-            for y in 0..N {
-                let ny = ((y as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-                for x in 0..N {
-                    let nx = ((x as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-                    let r = (nx * nx + ny * ny).sqrt();
-                    let edge = (1.0 - r).clamp(0.0, 1.0);
-                    let smooth = edge * edge * (3.0 - 2.0 * edge);
-                    let a = (smooth * smooth * 0.65 + smooth * 0.35).clamp(0.0, 1.0);
-                    let idx = ((y * N + x) * 4) as usize;
-                    pixels[idx] = 255;
-                    pixels[idx + 1] = 255;
-                    pixels[idx + 2] = 255;
-                    pixels[idx + 3] = (a * 255.0).round() as u8;
-                }
-            }
-            make_rgba_bg("effects fallback puff", N, &pixels)
-        };
-        let fallback_sparkles = {
-            const N: u32 = 64;
-            let mut pixels = vec![0u8; (N * N * 4) as usize];
-            for y in 0..N {
-                let ny = ((y as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-                for x in 0..N {
-                    let nx = ((x as f32 + 0.5) / N as f32) * 2.0 - 1.0;
-                    let r = (nx * nx + ny * ny).sqrt();
-                    let glow = (1.0 - r).clamp(0.0, 1.0).powf(1.5);
-                    let ax = (1.0 - ny.abs() / (0.14 * (1.0 - nx.abs() * 0.85).max(0.05))).clamp(0.0, 1.0)
-                        * (1.0 - nx.abs()).clamp(0.0, 1.0);
-                    let ay = (1.0 - nx.abs() / (0.14 * (1.0 - ny.abs() * 0.85).max(0.05))).clamp(0.0, 1.0)
-                        * (1.0 - ny.abs()).clamp(0.0, 1.0);
-                    let d1 = (nx + ny) * std::f32::consts::FRAC_1_SQRT_2;
-                    let d2 = (nx - ny) * std::f32::consts::FRAC_1_SQRT_2;
-                    let ad1 = (1.0 - d2.abs() / (0.10 * (1.0 - d1.abs() * 1.1).max(0.05))).clamp(0.0, 1.0)
-                        * (1.0 - d1.abs() / 0.7).clamp(0.0, 1.0);
-                    let ad2 = (1.0 - d1.abs() / (0.10 * (1.0 - d2.abs() * 1.1).max(0.05))).clamp(0.0, 1.0)
-                        * (1.0 - d2.abs() / 0.7).clamp(0.0, 1.0);
-                    let core = (1.0 - r / 0.35).clamp(0.0, 1.0);
-                    let star = ax.max(ay).max(ad1 * 0.8).max(ad2 * 0.8).max(core).clamp(0.0, 1.0);
-                    let g = (glow * 255.0).round() as u8;
-                    let idx = ((y * N + x) * 4) as usize;
-                    pixels[idx] = g;
-                    pixels[idx + 1] = g;
-                    pixels[idx + 2] = g;
-                    pixels[idx + 3] = (star * 255.0).round() as u8;
-                }
-            }
-            make_rgba_bg("effects fallback sparkles", N, &pixels)
-        };
+        let white = upload_static_rgba_bg("effects white", 1, &[255u8; 4]);
+        let fallback_puff = upload_static_rgba_bg(
+            "effects fallback puff",
+            FX_FALLBACK_DIM,
+            &synthesize_puff_rgba(FX_FALLBACK_DIM),
+        );
+        let fallback_sparkles = upload_static_rgba_bg(
+            "effects fallback sparkles",
+            FX_FALLBACK_DIM,
+            &synthesize_sparkle_rgba(FX_FALLBACK_DIM),
+        );
         WorldGuiPass {
             white,
             fallback_puff,
@@ -2006,14 +2016,11 @@ impl WorldGuiPass {
         // reads egui's white texel: a 1×1 white texture, not the font
         // atlas, whose mips would be refilled every frame for it.)
         for d in &f.draws {
-            let bg = if d.texture == egui::TextureId::default() {
-                Some(self.white.clone())
-            } else if d.texture == FX_FALLBACK_PUFF {
-                Some(self.fallback_puff.clone())
-            } else if d.texture == FX_FALLBACK_SPARKLES {
-                Some(self.fallback_sparkles.clone())
-            } else {
-                group(self, d.texture, d.wrap)
+            let bg = match d.texture {
+                id if id == egui::TextureId::default() => Some(self.white.clone()),
+                FX_FALLBACK_PUFF => Some(self.fallback_puff.clone()),
+                FX_FALLBACK_SPARKLES => Some(self.fallback_sparkles.clone()),
+                id => group(self, id, d.wrap),
             };
             let Some(bg) = bg else { continue };
             let kind = match d.kind {

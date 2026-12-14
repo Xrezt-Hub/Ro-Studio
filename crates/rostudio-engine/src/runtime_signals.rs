@@ -223,31 +223,49 @@ pub fn deliver_deferred(lua: &Lua, r: Ref, name: String, args: Vec<Value>, seq: 
     }
 }
 
+struct QueuedHandler {
+    conn_id: u64,
+    callback: Function,
+    identity: u8,
+    is_once: bool,
+}
+
+fn destroyed_snapshot<'a>(
+    s: &'a super::Signals,
+    key: &(Ref, String),
+) -> Option<&'a (u64, Vec<super::Conn>)> {
+    match key.1.as_str() {
+        "AncestryChanged" => s.destroyed_ancestry.get(&key.0),
+        "Destroying" => s.destroyed_destroying.get(&key.0),
+        _ => None,
+    }
+}
+
 /// Whether anything is connected to (or waiting on) the event.
 fn has_handlers(lua: &Lua, key: &(Ref, String), seq: u64) -> bool {
     signals(lua).is_ok_and(|s| {
-        s.conns.get(key).is_some_and(|v| !v.is_empty())
+        if s.conns.get(key).is_some_and(|v| !v.is_empty())
             || s.waiters.get(key).is_some_and(|v| !v.is_empty())
-            || key.1 == "AncestryChanged" && s.destroyed_ancestry.get(&key.0)
-                .is_some_and(|(cutoff, v)| seq <= *cutoff && !v.is_empty())
-            || key.1 == "Destroying" && s.destroyed_destroying.get(&key.0)
-                .is_some_and(|(cutoff, v)| seq <= *cutoff && !v.is_empty())
+        {
+            return true;
+        }
+        destroyed_snapshot(&s, key)
+            .is_some_and(|(cutoff, list)| seq <= *cutoff && !list.is_empty())
     })
 }
 
-/// Whether a non-`Once` connection is still live (not disconnected by an earlier
-/// sibling handler during the same event delivery).
-fn conn_is_live(lua: &Lua, key: &(Ref, String), id: u64) -> bool {
+/// Returns true if a persistent connection has not been disconnected by a
+/// preceding handler fired during the same dispatch pass.
+fn connection_active(lua: &Lua, key: &(Ref, String), conn_id: u64) -> bool {
     signals(lua).is_ok_and(|s| {
-        s.conns.get(key).is_some_and(|v| v.iter().any(|c| c.id == id))
-            || (key.1 == "AncestryChanged"
-                && s.destroyed_ancestry
-                    .get(&key.0)
-                    .is_some_and(|(_, v)| v.iter().any(|c| c.id == id)))
-            || (key.1 == "Destroying"
-                && s.destroyed_destroying
-                    .get(&key.0)
-                    .is_some_and(|(_, v)| v.iter().any(|c| c.id == id)))
+        if s.conns
+            .get(key)
+            .is_some_and(|list| list.iter().any(|c| c.id == conn_id))
+        {
+            return true;
+        }
+        destroyed_snapshot(&s, key)
+            .is_some_and(|(_, list)| list.iter().any(|c| c.id == conn_id))
     })
 }
 
@@ -261,13 +279,18 @@ pub(crate) fn deliver_filtered(lua: &Lua, r: Ref, name: &str, args: &[Value], co
     let key = (r, name.to_string());
     let (funcs, waiters, removed) = {
         let Ok(mut s) = signals(lua) else { return };
-        let funcs: Vec<(u64, Function, u8, bool)> = s
+        let funcs: Vec<QueuedHandler> = s
             .conns
             .get(&key)
             .map(|v| {
                 v.iter()
                     .filter(|c| c.id <= seq && ((c.ident >= super::security::CORE) == core_only))
-                    .map(|c| (c.id, c.func.clone(), c.ident, c.once))
+                    .map(|c| QueuedHandler {
+                        conn_id: c.id,
+                        callback: c.func.clone(),
+                        identity: c.ident,
+                        is_once: c.once,
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -292,12 +315,12 @@ pub(crate) fn deliver_filtered(lua: &Lua, r: Ref, name: &str, args: &[Value], co
     if removed {
         super::prune_layout_listener(lua, key.0);
     }
-    for (id, f, ident, once) in funcs {
-        if !once && !conn_is_live(lua, &key, id) {
+    for h in funcs {
+        if !h.is_once && !connection_active(lua, &key, h.conn_id) {
             continue;
         }
-        let th = domains::assets_cloud::scene::create_thread(lua, f.clone())
-            .inspect(|th| super::security::set(th, ident));
+        let th = domains::assets_cloud::scene::create_thread(lua, h.callback.clone())
+            .inspect(|th| super::security::set(th, h.identity));
         match th {
             Ok(th) => resume(lua, &th, args.to_vec()),
             Err(e) => report(lua, &e),
@@ -312,39 +335,38 @@ pub(crate) fn deliver_filtered(lua: &Lua, r: Ref, name: &str, args: &[Value], co
 fn deliver(lua: &Lua, key: &(Ref, String), args: &[Value], seq: u64) {
     let (funcs, waiters, removed) = {
         let Ok(mut s) = signals(lua) else { return };
-        let mut funcs: Vec<(u64, Function, u8, bool)> = s
+        let mut funcs: Vec<QueuedHandler> = s
             .conns
             .get(key)
             .map(|v| {
                 v.iter()
                     .filter(|c| c.id <= seq)
-                    .map(|c| (c.id, c.func.clone(), c.ident, c.once))
+                    .map(|c| QueuedHandler {
+                        conn_id: c.id,
+                        callback: c.func.clone(),
+                        identity: c.ident,
+                        is_once: c.once,
+                    })
                     .collect()
             })
             .unwrap_or_default();
         let mut removed = s.remove_connections(key, false, |c| c.once && c.id <= seq);
-        if key.1 == "AncestryChanged" {
-            if let Some((cutoff, v)) = s.destroyed_ancestry.get(&key.0) {
-                if seq <= *cutoff {
-                    funcs.extend(
-                        v.iter()
-                            .filter(|c| c.id <= seq)
-                            .map(|c| (c.id, c.func.clone(), c.ident, c.once)),
-                    );
-                    s.remove_connections(key, true, |c| c.once && c.id <= seq);
-                }
-            }
-        } else if key.1 == "Destroying" {
-            if let Some((cutoff, v)) = s.destroyed_destroying.get(&key.0) {
-                if seq <= *cutoff {
-                    funcs.extend(
-                        v.iter()
-                            .filter(|c| c.id <= seq)
-                            .map(|c| (c.id, c.func.clone(), c.ident, c.once)),
-                    );
-                    s.remove_connections(key, true, |c| c.once && c.id <= seq);
-                }
-            }
+        let extra: Option<Vec<QueuedHandler>> = destroyed_snapshot(&s, key).and_then(|(cutoff, v)| {
+            (seq <= *cutoff).then(|| {
+                v.iter()
+                    .filter(|c| c.id <= seq)
+                    .map(|c| QueuedHandler {
+                        conn_id: c.id,
+                        callback: c.func.clone(),
+                        identity: c.ident,
+                        is_once: c.once,
+                    })
+                    .collect()
+            })
+        });
+        if let Some(items) = extra {
+            funcs.extend(items);
+            s.remove_connections(key, true, |c| c.once && c.id <= seq);
         }
         let all = s.waiters.remove(key).unwrap_or_default();
         let (now, later): (Vec<(u64, Thread)>, Vec<(u64, Thread)>) =
@@ -366,22 +388,22 @@ fn deliver(lua: &Lua, key: &(Ref, String), args: &[Value], seq: u64) {
     if world(lua).is_ok_and(|w| w.mode == RunMode::Edit) {
         funcs.reverse();
     }
-    for (id, f, ident, once) in funcs {
-        if !once && !conn_is_live(lua, key, id) {
+    for h in funcs {
+        if !h.is_once && !connection_active(lua, key, h.conn_id) {
             continue;
         }
         // A handler runs at its connector's identity, not the firer's.
-        let th = domains::assets_cloud::scene::create_thread(lua, f.clone())
-            .inspect(|th| super::security::set(th, ident));
+        let th = domains::assets_cloud::scene::create_thread(lua, h.callback.clone())
+            .inspect(|th| super::security::set(th, h.identity));
         match th {
             Ok(th) if rostudio_core::bench::lua_prof_on() => rostudio_core::bench::lua_timed(
-                f.to_pointer() as usize ^ name_key(&key.1),
-                || format!("{} {}", function_label(&f), key.1),
+                h.callback.to_pointer() as usize ^ name_key(&key.1),
+                || format!("{} {}", function_label(&h.callback), key.1),
                 || resume(lua, &th, args.to_vec()),
             ),
             Ok(th) => crate::script_profiler::with_entry(
                 crate::script_profiler::EntryKind::Event,
-                || (Some(function_label(&f)), Some(key.1.to_string())),
+                || (Some(function_label(&h.callback)), Some(key.1.to_string())),
                 || resume(lua, &th, args.to_vec()),
             ),
             Err(e) => report(lua, &e),

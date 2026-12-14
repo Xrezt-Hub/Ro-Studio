@@ -200,12 +200,13 @@ pub fn bump_generation() {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// Clears cached layered-clothing fitting states (e.g. on place switch).
+/// Evicts all fitted garment entries and advances the cache generation so
+/// subsequent frames re-evaluate layered clothing from scratch.
 pub fn clear_caches() {
-    if let Ok(mut s) = states().lock() {
-        s.clear();
-    }
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    let mut table = states().lock().unwrap_or_else(|poison| poison.into_inner());
+    table.clear();
+    drop(table);
+    bump_generation();
 }
 
 pub enum Lookup {
@@ -354,19 +355,7 @@ pub fn fitted(doc: &Document, model: Ref) -> Lookup {
             .join(","),
         layers
             .iter()
-            .map(|l| format!(
-                "{:?}:{}:{}:{}:{}:{}:{:?}:{:.3},{:.3},{:.3}",
-                l.handle,
-                l.mesh,
-                l.inner,
-                l.outer,
-                l.order,
-                l.puffiness,
-                l.auto_skin,
-                l.outer_origin.pos.x,
-                l.outer_origin.pos.y,
-                l.outer_origin.pos.z
-            ))
+            .map(layer_cache_entry)
             .collect::<Vec<_>>()
             .join(",")
     );
@@ -395,6 +384,25 @@ pub fn fitted(doc: &Document, model: Ref) -> Lookup {
         })
         .ok();
     Lookup::Pending
+}
+
+fn layer_cache_entry(layer: &Layer) -> String {
+    let [ox, oy, oz] = layer.outer_origin.pos.to_array();
+    // Quantize origin translation to millistud granularity so tiny float noise
+    // does not churn the cache while real CageOrigin shifts invalidate it.
+    let qx = (ox * 1000.0).round() as i64;
+    let qy = (oy * 1000.0).round() as i64;
+    let qz = (oz * 1000.0).round() as i64;
+    format!(
+        "{:?}|{}|{}|{}|{}|{}|{:?}|@{qx},{qy},{qz}",
+        layer.handle,
+        layer.mesh,
+        layer.inner,
+        layer.outer,
+        layer.order,
+        layer.puffiness,
+        layer.auto_skin,
+    )
 }
 
 fn mesh(id: &str) -> Result<rostudio_core::mesh::MeshData, String> {

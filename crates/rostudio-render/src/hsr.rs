@@ -119,24 +119,24 @@ fn uv_key(uv: Vec2) -> (i64, i64) {
     ((uv.x * 1e4).round() as i64, (uv.y * 1e4).round() as i64)
 }
 
-static CACHE: OnceLock<Mutex<HashMap<u64, Arc<Hsr>>>> = OnceLock::new();
+static ASSET_BLOBS: OnceLock<Mutex<HashMap<u64, Arc<Hsr>>>> = OnceLock::new();
 
-/// Clears all cached HSR blobs and computed body-mesh states (e.g. on place switch).
+fn asset_blobs() -> &'static Mutex<HashMap<u64, Arc<Hsr>>> {
+    ASSET_BLOBS.get_or_init(Default::default)
+}
+
+/// Flushes decoded HSR asset blobs and per-body-part visibility cache entries.
 pub fn clear_caches() {
-    if let Some(c) = CACHE.get() {
-        if let Ok(mut g) = c.lock() {
-            g.clear();
-        }
+    if let Some(blobs) = ASSET_BLOBS.get() {
+        blobs.lock().unwrap_or_else(|poison| poison.into_inner()).clear();
     }
-    if let Ok(mut s) = states().lock() {
-        s.clear();
-    }
+    states().lock().unwrap_or_else(|poison| poison.into_inner()).clear();
 }
 
 /// An HSR asset by id: downloaded (public), its HiddenSurfaceRemovalAsset's
 /// blob parsed.
 fn load(id: u64) -> Result<Arc<Hsr>, String> {
-    if let Some(h) = CACHE.get_or_init(Default::default).lock().ok().and_then(|c| c.get(&id).cloned()) {
+    if let Some(h) = asset_blobs().lock().ok().and_then(|c| c.get(&id).cloned()) {
         return Ok(h);
     }
     let bytes = rostudio_core::assets::public_cached(id)?;
@@ -153,7 +153,7 @@ fn load(id: u64) -> Result<Arc<Hsr>, String> {
         }
     };
     let h = Arc::new(parse(&blob("HSRData"), &blob("HSRMeshIdData")).ok_or_else(|| format!("HSR {id}: unreadable data"))?);
-    if let Ok(mut c) = CACHE.get_or_init(Default::default).lock() {
+    if let Ok(mut c) = asset_blobs().lock() {
         c.insert(id, h.clone());
     }
     Ok(h)

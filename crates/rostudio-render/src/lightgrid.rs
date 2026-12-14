@@ -1032,69 +1032,153 @@ fn prim_key((p, boxes): &GridPrim) -> Box<[u32]> {
 
 type PrimTable = std::collections::HashMap<Box<[u32]>, (u32, Option<([usize; 3], [usize; 3])>)>;
 
-/// Compact scratch occupancy covering only dirty chunks during an incremental
-/// lightgrid update (48 KB per dirty chunk instead of allocating a full 12.6 MB
-/// whole-grid `Occupancy::new`).
-struct DirtyChunkScratch {
+/// Sparse per-chunk occupancy buffer storing only dirty chunks in interleaved
+/// `[u8; 3]` voxel layout (one allocation, 48 KiB per dirty chunk).
+struct SparseChunkBuffer {
     origin: [i32; 3],
-    chunk_slot: Vec<u16>,
-    planes: [Vec<u8>; 3],
+    slot_for_chunk: Vec<Option<u16>>,
+    voxels: Vec<[u8; 3]>,
 }
 
-impl DirtyChunkScratch {
-    const CHUNK_VOXELS: usize = CHUNK[0] * CHUNK[1] * CHUNK[2];
+impl SparseChunkBuffer {
+    const VOXELS_PER_CHUNK: usize = CHUNK[0] * CHUNK[1] * CHUNK[2];
 
-    fn new(origin: [i32; 3], dirty: &[bool]) -> Self {
-        let mut chunk_slot = vec![u16::MAX; dirty.len()];
-        let mut count = 0usize;
-        for (ci, &d) in dirty.iter().enumerate() {
-            if d {
-                chunk_slot[ci] = count as u16;
-                count += 1;
-            }
-        }
-        let n = count * Self::CHUNK_VOXELS;
+    fn allocate(origin: [i32; 3], dirty_flags: &[bool]) -> Self {
+        let mut next_slot = 0u16;
+        let slot_for_chunk: Vec<Option<u16>> = dirty_flags
+            .iter()
+            .map(|&is_dirty| {
+                if is_dirty {
+                    let s = next_slot;
+                    next_slot += 1;
+                    Some(s)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let total = usize::from(next_slot) * Self::VOXELS_PER_CHUNK;
         Self {
             origin,
-            chunk_slot,
-            planes: [vec![0; n], vec![0; n], vec![0; n]],
+            slot_for_chunk,
+            voxels: vec![[0u8; 3]; total],
         }
     }
 
     #[inline]
-    fn add_slot(&mut self, slot: usize, v: [usize; 3], val: [i32; 3]) {
-        let i = slot * Self::CHUNK_VOXELS + (v[1] * CHUNK[2] + v[2]) * CHUNK[0] + v[0];
-        for k in 0..3 {
-            let s = self.planes[k][i] as i32 + val[k];
-            self.planes[k][i] = s.clamp(0, 255) as u8;
+    fn chunk_index(cx: usize, cy: usize, cz: usize) -> usize {
+        let c = mech::LIGHTGRID_CHUNKS;
+        (cy * c[2] + cz) * c[0] + cx
+    }
+
+    #[inline]
+    fn slot_slice(&self, slot: u16) -> &[[u8; 3]] {
+        let start = usize::from(slot) * Self::VOXELS_PER_CHUNK;
+        &self.voxels[start..start + Self::VOXELS_PER_CHUNK]
+    }
+
+    #[inline]
+    fn accumulate(&mut self, slot: u16, local: [usize; 3], delta: [i32; 3]) {
+        let idx = usize::from(slot) * Self::VOXELS_PER_CHUNK
+            + (local[1] * CHUNK[2] + local[2]) * CHUNK[0]
+            + local[0];
+        let cell = &mut self.voxels[idx];
+        for axis in 0..3 {
+            cell[axis] = (cell[axis] as i32 + delta[axis]).clamp(0, 255) as u8;
         }
     }
 
-    fn add_prim_boxes(&mut self, p: &Prim, boxes: Option<&[(Vec3, Vec3)]>, lo: [usize; 3], hi: [usize; 3]) {
-        if p.transparency >= 1.0 {
+    fn rasterize_prim(
+        &mut self,
+        prim: &Prim,
+        boxes: Option<&[(Vec3, Vec3)]>,
+        lo: [usize; 3],
+        hi: [usize; 3],
+    ) {
+        if prim.transparency >= 1.0 {
             return;
         }
-        let c = mech::LIGHTGRID_CHUNKS;
+        let opacity_scale = (1.0 - prim.transparency.clamp(0.0, 1.0)) * 255.5;
         for cy in lo[1]..=hi[1] {
             for cz in lo[2]..=hi[2] {
                 for cx in lo[0]..=hi[0] {
-                    let slot = self.chunk_slot[(cy * c[2] + cz) * c[0] + cx];
-                    if slot == u16::MAX {
+                    let Some(slot) = self.slot_for_chunk[Self::chunk_index(cx, cy, cz)] else {
                         continue;
-                    }
-                    let slot = slot as usize;
-                    let cmin = [
-                        (self.origin[0] as f32 + cx as f32 * 32.0) * 4.0,
-                        (self.origin[1] as f32 + cy as f32 * 16.0) * 4.0,
-                        (self.origin[2] as f32 + cz as f32 * 32.0) * 4.0,
+                    };
+                    let world_min = [
+                        (self.origin[0] + (cx * CHUNK[0]) as i32) as f32 * 4.0,
+                        (self.origin[1] + (cy * CHUNK[1]) as i32) as f32 * 4.0,
+                        (self.origin[2] + (cz * CHUNK[2]) as i32) as f32 * 4.0,
                     ];
-                    let mut out = |v, val| self.add_slot(slot, v, val);
-                    if let Some(boxes) = boxes {
-                        mesh_blob(p, boxes, cmin, (1.0 - p.transparency.clamp(0.0, 1.0)) * 255.5, &mut out);
-                    } else {
-                        voxelize(p, cmin, &mut out);
+                    let mut sink = |v, val| self.accumulate(slot, v, val);
+                    match boxes {
+                        Some(b) => mesh_blob(prim, b, world_min, opacity_scale, &mut sink),
+                        None => voxelize(prim, world_min, &mut sink),
                     }
                 }
+            }
+        }
+    }
+}
+
+fn chunk_terrain_differs(
+    prev: Option<&[u8]>,
+    curr: Option<&[u8]>,
+    cx: usize,
+    cy: usize,
+    cz: usize,
+    [nx, _, nz]: [usize; 3],
+) -> bool {
+    let x_start = cx * CHUNK[0];
+    let x_end = x_start + CHUNK[0];
+    for y in cy * CHUNK[1]..(cy + 1) * CHUNK[1] {
+        for z in cz * CHUNK[2]..(cz + 1) * CHUNK[2] {
+            let base = (y * nz + z) * nx;
+            let row_range = base + x_start..base + x_end;
+            let changed = match (prev, curr) {
+                (Some(a), Some(b)) => a[row_range.clone()] != b[row_range],
+                (None, Some(b)) => b[row_range].iter().any(|&v| v != 0),
+                (Some(a), None) => a[row_range].iter().any(|&v| v != 0),
+                (None, None) => false,
+            };
+            if changed {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn mark_terrain_dirty_chunks(
+    prev: Option<&[u8]>,
+    curr: Option<&[u8]>,
+    grid_dims: [usize; 3],
+    dirty: &mut [bool],
+) {
+    let c = mech::LIGHTGRID_CHUNKS;
+    for cy in 0..c[1] {
+        for cz in 0..c[2] {
+            for cx in 0..c[0] {
+                let ci = SparseChunkBuffer::chunk_index(cx, cy, cz);
+                if !dirty[ci] && chunk_terrain_differs(prev, curr, cx, cy, cz, grid_dims) {
+                    dirty[ci] = true;
+                }
+            }
+        }
+    }
+}
+
+fn clear_voxel_dirty_regions(
+    mask: &mut [bool],
+    regions: &[([usize; 3], [usize; 3])],
+    nx: usize,
+    nz: usize,
+) {
+    for &(lo, hi) in regions {
+        for y in lo[1]..=hi[1] {
+            for z in lo[2]..=hi[2] {
+                let row = (y * nz + z) * nx;
+                mask[row + lo[0]..=row + hi[0]].fill(false);
             }
         }
     }
@@ -1114,9 +1198,8 @@ pub struct GridState {
     sky_leave: Vec<u8>,
     sun_leave: Vec<u8>,
     data: Vec<u8>,
-    /// Reusable all-false voxel mask for incremental updates (avoids a 4.2 MB
-    /// heap allocation + zero-fill every time a character or part moves).
-    changed_voxel: Vec<bool>,
+    /// Recycled all-false voxel mask reused across incremental rebuilds.
+    voxel_dirty_buf: Vec<bool>,
 }
 
 /// A full light grid build's result: the grid (with the whole local channel
@@ -1190,95 +1273,76 @@ pub fn build_grid(
                 mark(*r);
             }
         }
-        let [nx, ny, nz] = dims();
+        let grid_dims @ [nx, ny, nz] = dims();
         if !same_terrain(&state.terrain) {
-            let old_t = state.terrain.as_deref();
-            let new_t = terrain.as_deref();
-            for cy in 0..c[1] {
-                for cz in 0..c[2] {
-                    for cx in 0..c[0] {
-                        let ci = (cy * c[2] + cz) * c[0] + cx;
-                        if dirty[ci] {
-                            continue;
-                        }
-                        let x0 = cx * 32;
-                        let x1 = x0 + 32;
-                        'chunk: for y in cy * 16..cy * 16 + 16 {
-                            for z in cz * 32..cz * 32 + 32 {
-                                let row = (y * nz + z) * nx;
-                                let differs = match (old_t, new_t) {
-                                    (Some(a), Some(b)) => a[row + x0..row + x1] != b[row + x0..row + x1],
-                                    (None, Some(b)) => b[row + x0..row + x1].iter().any(|&v| v != 0),
-                                    (Some(a), None) => a[row + x0..row + x1].iter().any(|&v| v != 0),
-                                    (None, None) => false,
-                                };
-                                if differs {
-                                    dirty[ci] = true;
-                                    break 'chunk;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            mark_terrain_dirty_chunks(
+                state.terrain.as_deref().map(Vec::as_slice),
+                terrain.as_deref().map(Vec::as_slice),
+                grid_dims,
+                &mut dirty,
+            );
         }
         let mut occ = std::sync::Arc::try_unwrap(occ).unwrap_or_else(|a| Occupancy { origin: a.origin, planes: a.planes.clone() });
-        let mut changed_voxel = std::mem::take(&mut state.changed_voxel);
-        if changed_voxel.len() != nx * ny * nz {
-            changed_voxel = vec![false; nx * ny * nz];
+        let mut voxel_mask = std::mem::take(&mut state.voxel_dirty_buf);
+        if voxel_mask.len() != nx * ny * nz {
+            voxel_mask.resize(nx * ny * nz, false);
         }
-        let mut changed = Changed { voxel: changed_voxel, layers: vec![None; ny] };
+        let mut changed = Changed { voxel: voxel_mask, layers: vec![None; ny] };
         let mut changed_boxes: Vec<([usize; 3], [usize; 3])> = Vec::new();
-        if dirty.iter().any(|d| *d) {
-            // Each dirty chunk again: every part that touches it added to a
-            // compact per-dirty-chunk scratch buffer (48 KB/chunk instead of
-            // 12.6 MB whole-grid allocation), then terrain; compared with occ.
-            let mut fresh = DirtyChunkScratch::new(origin, &dirty);
+        if dirty.iter().any(|&d| d) {
+            let mut sparse = SparseChunkBuffer::allocate(origin, &dirty);
             for (p, boxes) in prims {
                 let Some((lo, hi)) = prim_chunks(origin, p) else { continue };
-                let touches = (lo[1]..=hi[1]).any(|cy| (lo[2]..=hi[2]).any(|cz| (lo[0]..=hi[0]).any(|cx| dirty[(cy * c[2] + cz) * c[0] + cx])));
-                if touches {
-                    fresh.add_prim_boxes(p, boxes.as_deref(), lo, hi);
+                let overlaps_dirty = (lo[1]..=hi[1]).any(|cy| {
+                    (lo[2]..=hi[2]).any(|cz| {
+                        (lo[0]..=hi[0]).any(|cx| dirty[SparseChunkBuffer::chunk_index(cx, cy, cz)])
+                    })
+                });
+                if overlaps_dirty {
+                    sparse.rasterize_prim(p, boxes.as_deref(), lo, hi);
                 }
             }
             for cy in 0..c[1] {
                 for cz in 0..c[2] {
                     for cx in 0..c[0] {
-                        let slot = fresh.chunk_slot[(cy * c[2] + cz) * c[0] + cx];
-                        if slot == u16::MAX {
+                        let Some(slot) = sparse.slot_for_chunk[SparseChunkBuffer::chunk_index(cx, cy, cz)] else {
                             continue;
-                        }
-                        let slot_base = slot as usize * DirtyChunkScratch::CHUNK_VOXELS;
-                        let mut vlo = [usize::MAX; 3];
-                        let mut vhi = [0usize; 3];
-                        for ly in 0..16 {
-                            let y = cy * 16 + ly;
-                            for lz in 0..32 {
-                                let z = cz * 32 + lz;
-                                let row = (y * nz + z) * nx;
-                                let srow = slot_base + (ly * 32 + lz) * 32;
-                                for lx in 0..32 {
-                                    let x = cx * 32 + lx;
-                                    let i = row + x;
-                                    let si = srow + lx;
-                                    let mut v = [fresh.planes[0][si], fresh.planes[1][si], fresh.planes[2][si]];
+                        };
+                        let chunk_data = sparse.slot_slice(slot);
+                        let mut box_lo = [usize::MAX; 3];
+                        let mut box_hi = [0usize; 3];
+                        for ly in 0..CHUNK[1] {
+                            let y = cy * CHUNK[1] + ly;
+                            for lz in 0..CHUNK[2] {
+                                let z = cz * CHUNK[2] + lz;
+                                let grid_row = (y * nz + z) * nx;
+                                let local_row = (ly * CHUNK[2] + lz) * CHUNK[0];
+                                for lx in 0..CHUNK[0] {
+                                    let x = cx * CHUNK[0] + lx;
+                                    let gi = grid_row + x;
+                                    let mut next_occ = chunk_data[local_row + lx];
                                     if let Some(t) = &terrain {
-                                        v = v.map(|b| b.saturating_add(t[i]));
+                                        let tv = t[gi];
+                                        next_occ = [
+                                            next_occ[0].saturating_add(tv),
+                                            next_occ[1].saturating_add(tv),
+                                            next_occ[2].saturating_add(tv),
+                                        ];
                                     }
-                                    if v != [occ.planes[0][i], occ.planes[1][i], occ.planes[2][i]] {
-                                        for k in 0..3 {
-                                            occ.planes[k][i] = v[k];
-                                        }
-                                        changed.voxel[i] = true;
+                                    if next_occ != [occ.planes[0][gi], occ.planes[1][gi], occ.planes[2][gi]] {
+                                        occ.planes[0][gi] = next_occ[0];
+                                        occ.planes[1][gi] = next_occ[1];
+                                        occ.planes[2][gi] = next_occ[2];
+                                        changed.voxel[gi] = true;
                                         box_add(&mut changed.layers[y], x, z);
-                                        vlo = [vlo[0].min(x), vlo[1].min(y), vlo[2].min(z)];
-                                        vhi = [vhi[0].max(x), vhi[1].max(y), vhi[2].max(z)];
+                                        box_lo = [box_lo[0].min(x), box_lo[1].min(y), box_lo[2].min(z)];
+                                        box_hi = [box_hi[0].max(x), box_hi[1].max(y), box_hi[2].max(z)];
                                     }
                                 }
                             }
                         }
-                        if vlo[0] != usize::MAX {
-                            changed_boxes.push((vlo, vhi));
+                        if box_lo[0] != usize::MAX {
+                            changed_boxes.push((box_lo, box_hi));
                         }
                     }
                 }
@@ -1291,17 +1355,8 @@ pub fn build_grid(
         if shadows {
             sunlight_update(&occ, &changed, sun, &mut state.data, &mut state.sun_leave, &mut touched);
         }
-        // Reset only the voxels we marked true so `state.changed_voxel` stays
-        // all-false for the next incremental update without re-allocating 4.2 MB.
-        for &(vlo, vhi) in &changed_boxes {
-            for y in vlo[1]..=vhi[1] {
-                for z in vlo[2]..=vhi[2] {
-                    let row = (y * nz + z) * nx;
-                    changed.voxel[row + vlo[0]..=row + vhi[0]].fill(false);
-                }
-            }
-        }
-        state.changed_voxel = changed.voxel;
+        clear_voxel_dirty_regions(&mut changed.voxel, &changed_boxes, nx, nz);
+        state.voxel_dirty_buf = changed.voxel;
         let patches = locals.refresh_occupancy(&occ, &changed_boxes);
         let grid = LightGrid { origin, data: state.data.clone(), local: Vec::new() };
         return GridBuild { grid, patches, occ: std::sync::Arc::new(occ), locals, state, incremental: true, changed: touched };
@@ -1321,7 +1376,7 @@ pub fn build_grid(
         sunlight_leaving(&occ, &mut grid, sun, Some(&mut sun_leave));
     }
     let (locals, local) = LocalLights::build(&occ, lights);
-    let state = GridState { origin, shadows, sun: sun_bits, terrain, prims: table, sky_leave, sun_leave, data: grid.data.clone(), changed_voxel: vec![false; nx * ny * nz] };
+    let state = GridState { origin, shadows, sun: sun_bits, terrain, prims: table, sky_leave, sun_leave, data: grid.data.clone(), voxel_dirty_buf: vec![false; nx * ny * nz] };
     grid.local = local;
     GridBuild { grid, patches: Vec::new(), occ: std::sync::Arc::new(occ), locals, state, incremental: false, changed: None }
 }
@@ -1573,69 +1628,70 @@ mod tests {
     fn incremental_terrain_edit_equals_full_build() {
         let origin = [-128, -32, -128];
         let [nx, ny, nz] = dims();
-        let sun = Vec3::new(0.4, 0.8, -0.3).normalize();
-        let xf = Xform { pos: Vec3::new(16.0, 24.0, 16.0), rot: Mat3::IDENTITY };
-        let prims: Vec<GridPrim> = vec![(Prim::new(Kind::Block, Vec3::new(20.0, 12.0, 20.0), &xf, 0.0), None)];
-        let first = build_grid(origin, &prims, None, true, sun, &[], None);
-        assert!(!first.incremental);
-        let mut kept = Some((first.state, first.occ, first.locals));
-        let mut shown = first.grid.data.clone();
+        let sun = Vec3::new(-0.35, 0.85, 0.25).normalize();
+        let roof_xf = Xform { pos: Vec3::new(-12.0, 28.0, 12.0), rot: Mat3::IDENTITY };
+        let prims: Vec<GridPrim> = vec![(
+            Prim::new(Kind::Block, Vec3::new(16.0, 8.0, 24.0), &roof_xf, 0.0),
+            None,
+        )];
 
-        // Step 1: None -> Some terrain brush stroke
-        let mut t1 = vec![0u8; nx * ny * nz];
-        for y in 4..10 {
-            for z in 120..136 {
-                for x in 120..136 {
-                    t1[(y * nz + z) * nx + x] = 255;
+        let verify_step = |prev_data: &[u8],
+                           inc: &GridBuild,
+                           terrain: Option<std::sync::Arc<Vec<u8>>>| {
+            assert!(inc.incremental, "terrain mutation should use incremental path");
+            let reference = build_grid(origin, &prims, terrain, true, sun, &[], None);
+            assert_eq!(inc.occ.planes, reference.occ.planes);
+            assert_eq!(inc.grid.data, reference.grid.data);
+            for voxel in 0..nx * ny * nz {
+                let off = voxel * 2;
+                if prev_data[off..off + 2] != inc.grid.data[off..off + 2] {
+                    let (lo, hi) = inc.changed.expect("dirty bounding box must be reported");
+                    let coord = [voxel % nx, voxel / (nx * nz), (voxel / nx) % nz];
+                    assert!(
+                        (0..3).all(|axis| coord[axis] >= lo[axis] && coord[axis] <= hi[axis]),
+                        "changed voxel {coord:?} outside reported bounds {lo:?}..={hi:?}"
+                    );
+                }
+            }
+        };
+
+        let base = build_grid(origin, &prims, None, true, sun, &[], None);
+        assert!(!base.incremental);
+        let mut prev_data = base.grid.data.clone();
+        let mut carried = Some((base.state, base.occ, base.locals));
+
+        // 1. Paint a solid terrain mound where none existed (None -> Some).
+        let mut voxels = vec![0u8; nx * ny * nz];
+        for y in 6..14 {
+            for z in 112..130 {
+                for x in 114..132 {
+                    voxels[(y * nz + z) * nx + x] = 255;
                 }
             }
         }
-        let t1_arc = Some(std::sync::Arc::new(t1.clone()));
-        let inc1 = build_grid(origin, &prims, t1_arc.clone(), true, sun, &[], kept.take());
-        assert!(inc1.incremental);
-        let full1 = build_grid(origin, &prims, t1_arc, true, sun, &[], None);
-        assert_eq!(inc1.occ.planes, full1.occ.planes);
-        assert_eq!(inc1.grid.data, full1.grid.data);
-        for i in 0..nx * ny * nz {
-            if shown[2 * i..2 * i + 2] != inc1.grid.data[2 * i..2 * i + 2] {
-                let p = [i % nx, i / (nx * nz), (i / nx) % nz];
-                let (lo, hi) = inc1.changed.expect("changed box");
-                assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]));
-            }
-        }
-        shown = inc1.grid.data.clone();
-        kept = Some((inc1.state, inc1.occ, inc1.locals));
+        let mound = Some(std::sync::Arc::new(voxels.clone()));
+        let after_add = build_grid(origin, &prims, mound.clone(), true, sun, &[], carried.take());
+        verify_step(&prev_data, &after_add, mound);
+        prev_data = after_add.grid.data.clone();
+        carried = Some((after_add.state, after_add.occ, after_add.locals));
 
-        // Step 2: Modify a small region (sculpt/erase)
-        let mut t2 = t1;
-        for y in 6..10 {
-            for z in 124..132 {
-                for x in 124..132 {
-                    t2[(y * nz + z) * nx + x] = 0;
+        // 2. Carve a pocket out of the mound (Some -> Some).
+        for y in 8..13 {
+            for z in 118..126 {
+                for x in 118..126 {
+                    voxels[(y * nz + z) * nx + x] = 0;
                 }
             }
         }
-        let t2_arc = Some(std::sync::Arc::new(t2));
-        let inc2 = build_grid(origin, &prims, t2_arc.clone(), true, sun, &[], kept.take());
-        assert!(inc2.incremental);
-        let full2 = build_grid(origin, &prims, t2_arc, true, sun, &[], None);
-        assert_eq!(inc2.occ.planes, full2.occ.planes);
-        assert_eq!(inc2.grid.data, full2.grid.data);
-        for i in 0..nx * ny * nz {
-            if shown[2 * i..2 * i + 2] != inc2.grid.data[2 * i..2 * i + 2] {
-                let p = [i % nx, i / (nx * nz), (i / nx) % nz];
-                let (lo, hi) = inc2.changed.expect("changed box");
-                assert!((0..3).all(|k| lo[k] <= p[k] && p[k] <= hi[k]));
-            }
-        }
-        kept = Some((inc2.state, inc2.occ, inc2.locals));
+        let carved = Some(std::sync::Arc::new(voxels));
+        let after_carve = build_grid(origin, &prims, carved.clone(), true, sun, &[], carried.take());
+        verify_step(&prev_data, &after_carve, carved);
+        prev_data = after_carve.grid.data.clone();
+        carried = Some((after_carve.state, after_carve.occ, after_carve.locals));
 
-        // Step 3: Clear terrain (Some -> None)
-        let inc3 = build_grid(origin, &prims, None, true, sun, &[], kept.take());
-        assert!(inc3.incremental);
-        let full3 = build_grid(origin, &prims, None, true, sun, &[], None);
-        assert_eq!(inc3.occ.planes, full3.occ.planes);
-        assert_eq!(inc3.grid.data, full3.grid.data);
+        // 3. Remove all terrain (Some -> None).
+        let after_clear = build_grid(origin, &prims, None, true, sun, &[], carried.take());
+        verify_step(&prev_data, &after_clear, None);
     }
 
     #[test]

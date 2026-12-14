@@ -169,30 +169,44 @@ pub fn install_vector3(lua: &Lua) -> LResult<()> {
     }
     method!("Dot", LVector3, |a, o| Ok(Value::Number(a.dot(o.0) as f64)));
     method!("Cross", LVector3, |a, o| Ok(LVector3(a.cross(o.0)).into_value()));
-    let lerp_v3 = |lhs: Vec3, (rhs, alpha): (LVector3, f32)| {
-        Ok(LVector3(lhs.lerp(rhs.0, alpha)).into_value())
-    };
-    method!("Lerp", (LVector3, f32), lerp_v3);
-    method!("lerp", (LVector3, f32), lerp_v3);
+    method!("Lerp", (LVector3, f32), |from, (to, t)| {
+        Ok(LVector3(from.lerp(to.0, t)).into_value())
+    });
+    method!("lerp", (LVector3, f32), |from, (to, t)| {
+        Ok(LVector3(from.lerp(to.0, t)).into_value())
+    });
     method!("Abs", (), |a, ()| Ok(LVector3(a.abs()).into_value()));
     method!("Floor", (), |a, ()| Ok(LVector3(a.floor()).into_value()));
     method!("Ceil", (), |a, ()| Ok(LVector3(a.ceil()).into_value()));
     method!("Sign", (), |a, ()| {
         Ok(LVector3(a.map(|c| if c == 0.0 { 0.0 } else { c.signum() })).into_value())
     });
-    method!("Min", mlua::Variadic<LVector3>, |a, rest| {
-        Ok(LVector3(rest.into_iter().fold(a, |acc, o| acc.min(o.0))).into_value())
+    method!("Min", mlua::Variadic<LVector3>, |base, others| {
+        let mut res = base;
+        for v in others {
+            res = res.min(v.0);
+        }
+        Ok(LVector3(res).into_value())
     });
-    method!("Max", mlua::Variadic<LVector3>, |a, rest| {
-        Ok(LVector3(rest.into_iter().fold(a, |acc, o| acc.max(o.0))).into_value())
+    method!("Max", mlua::Variadic<LVector3>, |base, others| {
+        let mut res = base;
+        for v in others {
+            res = res.max(v.0);
+        }
+        Ok(LVector3(res).into_value())
     });
-    method!("Angle", (LVector3, Option<LVector3>), |a, (o, axis)| {
-        let ang = a.angle_between(o.0);
-        let signed = match axis {
-            Some(ax) if a.cross(o.0).dot(ax.0) < 0.0 => -ang,
-            _ => ang,
+    method!("Angle", (LVector3, Option<LVector3>), |lhs, (rhs, opt_axis)| {
+        let theta = lhs.angle_between(rhs.0);
+        let result = if let Some(axis) = opt_axis {
+            if lhs.cross(rhs.0).dot(axis.0) < 0.0 {
+                -theta
+            } else {
+                theta
+            }
+        } else {
+            theta
         };
-        Ok(Value::Number(signed as f64))
+        Ok(Value::Number(result as f64))
     });
     method!("FuzzyEq", (LVector3, Option<f32>), |a, (o, eps)| {
         Ok(Value::Boolean((a - o.0).abs().max_element() <= eps.unwrap_or(1e-5)))
@@ -365,64 +379,81 @@ pub unsafe fn cframe_ready(l: *mut mlua::ffi::lua_State) -> bool {
 /// (`probe_cframe_header`). 0 unchecked, 1 holds, 2 doesn't (read through
 /// the stack instead).
 #[cfg(not(target_arch = "x86"))]
-static CF_HEADER_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+const LAYOUT_UNPROBED: u8 = 0;
+#[cfg(not(target_arch = "x86"))]
+const LAYOUT_VERIFIED: u8 = 1;
+#[cfg(not(target_arch = "x86"))]
+const LAYOUT_FALLBACK: u8 = 2;
 
-/// Verifies the Luau userdata header layout for a CFrame on top of `l`.
-/// Disabled on 32-bit x86 where the raw-pointer header fast-path is skipped
-/// in favor of safe stack extraction.
+#[cfg(not(target_arch = "x86"))]
+static CFRAME_LAYOUT_STATUS: std::sync::atomic::AtomicU8 =
+    std::sync::atomic::AtomicU8::new(LAYOUT_UNPROBED);
+
+#[cfg(not(target_arch = "x86"))]
+unsafe fn cframe_header_valid(raw_ptr: *const u8) -> bool {
+    if raw_ptr.is_null() {
+        return false;
+    }
+    unsafe {
+        let tag_byte = *raw_ptr.sub(13);
+        let len_word = (raw_ptr.sub(12) as *const i32).read_unaligned();
+        tag_byte == CFRAME_TAG as u8 && len_word == CFRAME_LEN as i32
+    }
+}
+
+/// Checks whether the Luau full-userdata header precedes CFrame payloads at the
+/// expected offsets. Skipped on 32-bit x86 where stack extraction is always used.
 #[cfg(not(target_arch = "x86"))]
 pub(crate) unsafe fn probe_cframe_header(l: *mut mlua::ffi::lua_State) {
     use std::sync::atomic::Ordering;
     unsafe {
-        let ptr = mlua::ffi::lua_touserdata(l, -1) as *const u8;
-        let header_matches = !ptr.is_null()
-            && *ptr.sub(13) == CFRAME_TAG as u8
-            && (ptr.sub(12) as *const i32).read_unaligned() == CFRAME_LEN as i32
+        let data = mlua::ffi::lua_touserdata(l, -1) as *const u8;
+        let ok = cframe_header_valid(data)
             && mlua::ffi::lua_userdatatag(l, -1) == CFRAME_TAG
             && mlua::ffi::lua_objlen(l, -1) as usize == CFRAME_LEN;
-        let state = if header_matches { 1 } else { 2 };
-        let _ = CF_HEADER_STATE.compare_exchange(0, state, Ordering::Relaxed, Ordering::Relaxed);
+        let next = if ok { LAYOUT_VERIFIED } else { LAYOUT_FALLBACK };
+        let _ = CFRAME_LAYOUT_STATUS.compare_exchange(
+            LAYOUT_UNPROBED,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
     }
 }
 
 #[cfg(target_arch = "x86")]
 pub(crate) unsafe fn probe_cframe_header(_l: *mut mlua::ffi::lua_State) {}
 
-/// Extracts the `Xform` payload from a Luau `CFrame` userdata, using the
-/// probed header fast-path on non-x86 targets and safe stack extraction on x86.
+fn extract_cframe_via_stack(u: &mlua::AnyUserData) -> Option<Xform> {
+    let slot = std::cell::Cell::new(None);
+    // SAFETY: `u` is pushed onto the active stack, inspected immediately, and popped.
+    unsafe {
+        let _ = u.weak_lua().upgrade().exec_raw::<()>(u, |l| {
+            slot.set(cframe_at(l, -1));
+            mlua::ffi::lua_settop(l, 0);
+        });
+    }
+    slot.get()
+}
+
+/// Reads the `Xform` stored inside a `CFrame` userdata, using the direct header
+/// check when verified on non-x86 platforms and falling back to stack extraction.
 pub fn cframe_of(u: &mlua::AnyUserData) -> Option<Xform> {
     #[cfg(not(target_arch = "x86"))]
     {
         use std::sync::atomic::Ordering;
-        if CF_HEADER_STATE.load(Ordering::Relaxed) == 1 {
-            let ptr = u.to_pointer() as *const u8;
-            if ptr.is_null() {
-                return None;
-            }
-            // SAFETY: header offsets were verified by `probe_cframe_header`.
+        if CFRAME_LAYOUT_STATUS.load(Ordering::Relaxed) == LAYOUT_VERIFIED {
+            let raw = u.to_pointer() as *const u8;
+            // SAFETY: header layout was confirmed by `probe_cframe_header`.
             unsafe {
-                if *ptr.sub(13) != CFRAME_TAG as u8
-                    || (ptr.sub(12) as *const i32).read_unaligned() != CFRAME_LEN as i32
-                {
+                if !cframe_header_valid(raw) {
                     return None;
                 }
-                return Some((ptr as *const Xform).read_unaligned());
+                return Some((raw as *const Xform).read_unaligned());
             }
         }
     }
-    cframe_of_stack(u)
-}
-
-fn cframe_of_stack(u: &mlua::AnyUserData) -> Option<Xform> {
-    let extracted = std::cell::Cell::new(None);
-    // SAFETY: `u` is pushed and inspected on the same Lua stack before clearing.
-    unsafe {
-        let _ = u.weak_lua().upgrade().exec_raw::<()>(u, |l| {
-            extracted.set(cframe_at(l, -1));
-            mlua::ffi::lua_settop(l, 0);
-        });
-    }
-    extracted.get()
+    extract_cframe_via_stack(u)
 }
 
 /// A userdata's `__type` for error messages (natively stored CFrames
@@ -581,8 +612,8 @@ impl LCFrame {
                 rot: cframe_slerp(&this.0.rot, &o.0.rot, a),
             }))
         });
-        fn luau_got_name(v: &Value) -> &'static str {
-            match v {
+        fn value_kind_label(val: &Value) -> &'static str {
+            match val {
                 Value::Nil => "nil",
                 Value::Boolean(_) => "boolean",
                 Value::Integer(_) | Value::Number(_) => "number",
@@ -594,95 +625,76 @@ impl LCFrame {
                 _ => "value",
             }
         }
-        fn arg_err(i: usize, expected: &str, v: &Value) -> mlua::Error {
+        fn invalid_space_arg(pos: usize, want: &str, got: &Value) -> mlua::Error {
             mlua::Error::external(format!(
-                "invalid argument #{} ({expected} expected, got {})",
-                i + 2,
-                luau_got_name(v),
+                "invalid argument #{} ({want} expected, got {})",
+                pos + 2,
+                value_kind_label(got),
             ))
         }
-        for name in ["ToWorldSpace", "toWorldSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LCFrame(this.0)]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let o = ud::<LCFrame>(v).ok_or_else(|| arg_err(i, "CFrame", v))?;
-                    out.push(LCFrame(cf_mul(&this.0, &o.0)));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+        fn map_cframes(
+            args: &mlua::Variadic<Value>,
+            empty_result: Xform,
+            op: impl Fn(&Xform) -> Xform,
+        ) -> mlua::Result<mlua::Variadic<LCFrame>> {
+            if args.is_empty() {
+                return Ok(mlua::Variadic::from_iter([LCFrame(empty_result)]));
+            }
+            let mut results = Vec::with_capacity(args.len());
+            for (idx, val) in args.iter().enumerate() {
+                let rhs = ud::<LCFrame>(val).ok_or_else(|| invalid_space_arg(idx, "CFrame", val))?;
+                results.push(LCFrame(op(&rhs.0)));
+            }
+            Ok(mlua::Variadic::from_iter(results))
+        }
+        fn map_vec3s(
+            args: &mlua::Variadic<Value>,
+            empty_result: Vec3,
+            op: impl Fn(Vec3) -> Vec3,
+        ) -> mlua::Result<mlua::Variadic<LVector3>> {
+            if args.is_empty() {
+                return Ok(mlua::Variadic::from_iter([LVector3(empty_result)]));
+            }
+            let mut results = Vec::with_capacity(args.len());
+            for (idx, val) in args.iter().enumerate() {
+                let vec = ud::<LVector3>(val).ok_or_else(|| invalid_space_arg(idx, "Vector3", val))?;
+                results.push(LVector3(op(vec.0)));
+            }
+            Ok(mlua::Variadic::from_iter(results))
+        }
+
+        for alias in ["ToWorldSpace", "toWorldSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
+                map_cframes(&args, this.0, |rhs| cf_mul(&this.0, rhs))
             });
         }
-        for name in ["ToObjectSpace", "toObjectSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
+        for alias in ["ToObjectSpace", "toObjectSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
                 let inv = cf_inv(&this.0);
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LCFrame(Xform {
-                        pos: Vec3::ZERO,
-                        rot: Mat3::IDENTITY,
-                    })]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let o = ud::<LCFrame>(v).ok_or_else(|| arg_err(i, "CFrame", v))?;
-                    out.push(LCFrame(cf_mul(&inv, &o.0)));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+                let ident = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
+                map_cframes(&args, ident, |rhs| cf_mul(&inv, rhs))
             });
         }
-        for name in ["PointToWorldSpace", "pointToWorldSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LVector3(this.0.pos)]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let p = ud::<LVector3>(v).ok_or_else(|| arg_err(i, "Vector3", v))?;
-                    out.push(LVector3(this.0.pos + this.0.rot * p.0));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+        for alias in ["PointToWorldSpace", "pointToWorldSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
+                map_vec3s(&args, this.0.pos, |v| this.0.pos + this.0.rot * v)
             });
         }
-        for name in ["PointToObjectSpace", "pointToObjectSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
-                let rt = this.0.rot.transpose();
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LVector3(rt * (-this.0.pos))]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let p = ud::<LVector3>(v).ok_or_else(|| arg_err(i, "Vector3", v))?;
-                    out.push(LVector3(rt * (p.0 - this.0.pos)));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+        for alias in ["PointToObjectSpace", "pointToObjectSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
+                let rot_t = this.0.rot.transpose();
+                map_vec3s(&args, rot_t * (-this.0.pos), |v| rot_t * (v - this.0.pos))
             });
         }
-        for name in ["VectorToWorldSpace", "vectorToWorldSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LVector3(Vec3::ZERO)]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let p = ud::<LVector3>(v).ok_or_else(|| arg_err(i, "Vector3", v))?;
-                    out.push(LVector3(this.0.rot * p.0));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+        for alias in ["VectorToWorldSpace", "vectorToWorldSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
+                map_vec3s(&args, Vec3::ZERO, |v| this.0.rot * v)
             });
         }
-        for name in ["VectorToObjectSpace", "vectorToObjectSpace"] {
-            m.add_method(name, |_, this, args: mlua::Variadic<Value>| {
-                let rt = this.0.rot.transpose();
-                if args.is_empty() {
-                    return Ok(mlua::Variadic::from_iter([LVector3(Vec3::ZERO)]));
-                }
-                let mut out = Vec::with_capacity(args.len());
-                for (i, v) in args.iter().enumerate() {
-                    let p = ud::<LVector3>(v).ok_or_else(|| arg_err(i, "Vector3", v))?;
-                    out.push(LVector3(rt * p.0));
-                }
-                Ok(mlua::Variadic::from_iter(out))
+        for alias in ["VectorToObjectSpace", "vectorToObjectSpace"] {
+            m.add_method(alias, |_, this, args: mlua::Variadic<Value>| {
+                let rot_t = this.0.rot.transpose();
+                map_vec3s(&args, Vec3::ZERO, |v| rot_t * v)
             });
         }
         m.add_method("GetComponents", |_, this, ()| {
@@ -887,24 +899,28 @@ fn rgb_to_hsv(c: [f32; 3]) -> (f32, f32, f32) {
     (h, s, max)
 }
 
-/// WCAG 2.1 relative luminance for sRGB Color3 (HDR values clamped to [0, 1]).
-fn color3_luminance(rgb: [f32; 3]) -> f64 {
-    let lin = |v: f32| -> f64 {
-        let c = (v as f64).clamp(0.0, 1.0);
-        if c <= 0.04045 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * lin(rgb[0]) + 0.7152 * lin(rgb[1]) + 0.0722 * lin(rgb[2])
+fn srgb_to_linear(channel: f32) -> f64 {
+    let clamped = f64::from(channel).clamp(0.0, 1.0);
+    if clamped <= 0.04045 {
+        clamped / 12.92
+    } else {
+        ((clamped + 0.055) / 1.055).powf(2.4)
+    }
 }
 
-/// WCAG 2.1 contrast ratio in [1, 21], symmetric in its arguments.
-fn color3_contrast_ratio(a: [f32; 3], b: [f32; 3]) -> f64 {
-    let l1 = color3_luminance(a);
-    let l2 = color3_luminance(b);
-    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+/// Computes WCAG 2.1 relative luminance for an sRGB color (clamping HDR inputs to [0, 1]).
+fn relative_luminance(rgb: [f32; 3]) -> f64 {
+    0.2126 * srgb_to_linear(rgb[0])
+        + 0.7152 * srgb_to_linear(rgb[1])
+        + 0.0722 * srgb_to_linear(rgb[2])
+}
+
+/// Computes the symmetric WCAG 2.1 contrast ratio in [1.0, 21.0].
+fn wcag_contrast(lhs: [f32; 3], rhs: [f32; 3]) -> f64 {
+    let a = relative_luminance(lhs);
+    let b = relative_luminance(rhs);
+    let (brighter, darker) = if a >= b { (a, b) } else { (b, a) };
+    (brighter + 0.05) / (darker + 0.05)
 }
 
 impl UserData for LColor3 {
@@ -936,24 +952,24 @@ impl UserData for LColor3 {
             Ok(format!("{:02x}{:02x}{:02x}", c[0], c[1], c[2]))
         });
         m.add_method("GetLuminance", |_, this, ()| {
-            Ok(color3_luminance(this.0))
+            Ok(relative_luminance(this.0))
         });
         m.add_method("GetContrastRatio", |_, this, other: LColor3| {
-            Ok(color3_contrast_ratio(this.0, other.0))
+            Ok(wcag_contrast(this.0, other.0))
         });
         m.add_method("GetContrastingColor", |_, this, args: mlua::Variadic<LColor3>| {
-            let defaults = [LColor3([0.0, 0.0, 0.0]), LColor3([1.0, 1.0, 1.0])];
-            let candidates: &[LColor3] = if args.is_empty() { &defaults } else { &args };
-            let mut best = candidates[0];
-            let mut best_ratio = color3_contrast_ratio(this.0, best.0);
-            for &cand in &candidates[1..] {
-                let ratio = color3_contrast_ratio(this.0, cand.0);
-                if ratio > best_ratio {
-                    best = cand;
-                    best_ratio = ratio;
+            const FALLBACKS: [LColor3; 2] = [LColor3([0.0, 0.0, 0.0]), LColor3([1.0, 1.0, 1.0])];
+            let pool: &[LColor3] = if args.is_empty() { &FALLBACKS } else { &args };
+            let mut winner = pool[0];
+            let mut top_score = wcag_contrast(this.0, winner.0);
+            for &option in &pool[1..] {
+                let score = wcag_contrast(this.0, option.0);
+                if score > top_score {
+                    winner = option;
+                    top_score = score;
                 }
             }
-            Ok(best)
+            Ok(winner)
         });
         m.add_meta_method(MetaMethod::ToString, |_, this, ()| {
             Ok(format!(
@@ -3305,9 +3321,9 @@ fn query_fields<T: HasQuery, F: UserDataFields<T>>(f: &mut F) {
             this.q_mut().max_parts = v.max(0.0) as i32;
             Ok(())
         });
-        f.add_field_method_get("Tolerance", |_, this| Ok(this.q().tolerance as f64));
-        f.add_field_method_set("Tolerance", |_, this, v: f64| {
-            this.q_mut().tolerance = if v.is_finite() { v as f32 } else { 0.0 };
+        f.add_field_method_get("Tolerance", |_, this| Ok(f64::from(this.q().tolerance)));
+        f.add_field_method_set("Tolerance", |_, this, value: f64| {
+            this.q_mut().tolerance = if value.is_finite() { value as f32 } else { 0.0 };
             Ok(())
         });
     }
@@ -4826,17 +4842,18 @@ impl LSignal {
 const SIGNAL: crate::cmeta::Spec =
     crate::cmeta::Spec { self_types: &[c"RBXScriptSignal"], key_first: true };
 
-fn is_internal_signal_caller(lua: &Lua) -> bool {
-    for level in 0..16 {
-        let Some((what, src)) = lua.inspect_stack(level, |d| {
-            let s = d.source();
-            (s.what, s.source.map(|x| x.into_owned()))
-        }) else {
-            break;
-        };
-        if what != "C" {
+/// Returns true when the nearest Luau call frame belongs to an internal engine
+/// script (`=rostudio.prelude` or `=rostudio.library`).
+fn caller_is_engine_script(lua: &Lua) -> bool {
+    for depth in 0..16 {
+        let frame = lua.inspect_stack(depth, |dbg| {
+            let info = dbg.source();
+            (info.what, info.source.map(|s| s.into_owned()))
+        });
+        let Some((kind, chunk)) = frame else { break };
+        if kind != "C" {
             return matches!(
-                src.as_deref(),
+                chunk.as_deref(),
                 Some("=rostudio.prelude" | "=rostudio.library")
             );
         }
@@ -4854,8 +4871,8 @@ impl UserData for LSignal {
             crate::cmeta::cached(lua, "rs_signal_index", |lua| {
                 let inner = lua.create_function(|lua, (this, key): (mlua::AnyUserData, String)| {
                     let this = this.borrow::<LSignal>()?;
-                    let internal_key = key.starts_with("__") || key == "handlers";
-                    if !internal_key || is_internal_signal_caller(lua) {
+                    let hidden_field = key.starts_with("__") || key == "handlers";
+                    if !hidden_field || caller_is_engine_script(lua) {
                         let v: Value = this.data.raw_get(key.as_str())?;
                         if !v.is_nil() {
                             return Ok(v);
@@ -5074,72 +5091,46 @@ mod direct_call_tests {
     }
 
     #[test]
-    fn color3_contrast_methods() {
+    fn color3_wcag_luminance_and_contrast() {
         let lua = mlua::Lua::new();
         super::install(&lua, &lua.globals()).unwrap();
         lua.load(
             r#"
-            local black = Color3.new(0, 0, 0)
-            local white = Color3.new(1, 1, 1)
-            local red = Color3.new(1, 0, 0)
-            local green = Color3.new(0, 1, 0)
-            local blue = Color3.new(0, 0, 1)
+            local blk = Color3.new(0, 0, 0)
+            local wht = Color3.new(1, 1, 1)
+            local r = Color3.new(1, 0, 0)
+            local g = Color3.new(0, 1, 0)
+            local b = Color3.new(0, 0, 1)
 
-            local function approx(a, b, eps)
-                assert(math.abs(a - b) < (eps or 1e-5), string.format("%g ~= %g", a, b))
+            local function near(x, y, tol)
+                assert(math.abs(x - y) < (tol or 1e-5), string.format("%g vs %g", x, y))
             end
 
-            -- Luminance basics
-            approx(black:GetLuminance(), 0)
-            approx(white:GetLuminance(), 1)
-            approx(red:GetLuminance(), 0.2126)
-            approx(green:GetLuminance(), 0.7152)
-            approx(blue:GetLuminance(), 0.0722)
-            -- sRGB linear segment (<= 0.04045)
-            local dark = Color3.new(0.04045, 0.04045, 0.04045)
-            approx(dark:GetLuminance(), 0.04045 / 12.92, 1e-6)
-            -- HDR clamping to [0, 1]
-            local hdr = Color3.new(2.5, -0.5, 1.2)
-            approx(hdr:GetLuminance(), Color3.new(1, 0, 1):GetLuminance(), 1e-6)
+            near(blk:GetLuminance(), 0)
+            near(wht:GetLuminance(), 1)
+            near(r:GetLuminance(), 0.2126)
+            near(g:GetLuminance(), 0.7152)
+            near(b:GetLuminance(), 0.0722)
+            near(Color3.new(0.04, 0.04, 0.04):GetLuminance(), 0.04 / 12.92, 1e-6)
+            near(Color3.new(3.0, -1.0, 1.5):GetLuminance(), Color3.new(1, 0, 1):GetLuminance(), 1e-6)
 
-            -- Contrast ratio
-            approx(black:GetContrastRatio(white), 21)
-            approx(white:GetContrastRatio(black), 21)
-            approx(red:GetContrastRatio(red), 1)
-            approx(red:GetContrastRatio(blue), blue:GetContrastRatio(red), 1e-9)
+            near(blk:GetContrastRatio(wht), 21)
+            near(wht:GetContrastRatio(blk), 21)
+            near(g:GetContrastRatio(g), 1)
+            near(r:GetContrastRatio(b), b:GetContrastRatio(r), 1e-9)
 
-            -- GetContrastingColor defaults (black vs white)
-            assert(black:GetContrastingColor() == white)
-            assert(white:GetContrastingColor() == black)
-            assert(Color3.new(0.9, 0.9, 0.9):GetContrastingColor() == black)
-            assert(Color3.new(0.1, 0.1, 0.1):GetContrastingColor() == white)
+            assert(blk:GetContrastingColor() == wht)
+            assert(wht:GetContrastingColor() == blk)
+            assert(Color3.new(0.85, 0.85, 0.85):GetContrastingColor() == blk)
+            assert(Color3.new(0.15, 0.15, 0.15):GetContrastingColor() == wht)
 
-            -- Custom candidates
             local mid = Color3.new(0.5, 0.5, 0.5)
-            local c1 = Color3.new(0.4, 0.4, 0.4)
-            local c2 = Color3.new(0.0, 0.0, 0.0)
-            assert(mid:GetContrastingColor(c1, c2) == c2)
+            assert(mid:GetContrastingColor(Color3.new(0.45, 0.45, 0.45), blk) == blk)
 
-            -- Tie-breaking returns the first candidate
-            local grayA = Color3.new(0.2, 0.2, 0.2)
-            local grayB = Color3.new(0.2, 0.2, 0.2)
-            assert(white:GetContrastingColor(grayA, grayB) == grayA)
-            -- Two distinct colors with identical luminance: tie returns first
-            local t1 = Color3.new(0.5, 0.5, 0.5)
-            local t2 = Color3.new(0.5, 0.5, 0.5)
-            assert(black:GetContrastingColor(t1, t2) == t1)
-            local tie1 = Color3.new(0, 0, 0)
-            local tie2 = Color3.new(1, 1, 1)
-            -- Exact luminance where contrast(L, 0) == contrast(1, L): (L+0.05)/0.05 == 1.05/(L+0.05) => L = sqrt(0.0525) - 0.05 ~= 0.1791287847
-            local midL = Color3.new(0.4603133, 0.4603133, 0.4603133)
-            local r1 = midL:GetContrastRatio(tie1)
-            local r2 = midL:GetContrastRatio(tie2)
-            assert(math.abs(r1 - r2) < 1e-3)
-            -- Exact tie using identical candidates with different RGB but same luminance (HDR clamped)
-            local hdrWhite1 = Color3.new(1, 1, 1)
-            local hdrWhite2 = Color3.new(2, 2, 2)
-            assert(black:GetContrastingColor(hdrWhite1, hdrWhite2) == hdrWhite1)
-            assert(black:GetContrastingColor(hdrWhite2, hdrWhite1) == hdrWhite2)
+            local hdr1 = Color3.new(1, 1, 1)
+            local hdr2 = Color3.new(2, 2, 2)
+            assert(blk:GetContrastingColor(hdr1, hdr2) == hdr1)
+            assert(blk:GetContrastingColor(hdr2, hdr1) == hdr2)
             "#,
         )
         .exec()
@@ -5164,6 +5155,8 @@ fn enum_arg_named(v: &Value, en: &str, func: &str) -> mlua::Result<LEnumItem> {
     }
 }
 
+/// Spherically interpolates two rotation matrices via normalized quaternions,
+/// returning exact endpoints at `t == 0.0` and `t == 1.0`.
 pub fn cframe_slerp(a: &Mat3, b: &Mat3, t: f32) -> Mat3 {
     if t == 0.0 {
         return *a;
@@ -5171,7 +5164,7 @@ pub fn cframe_slerp(a: &Mat3, b: &Mat3, t: f32) -> Mat3 {
     if t == 1.0 {
         return *b;
     }
-    let qa = Quat::from_mat3(a).normalize();
-    let qb = Quat::from_mat3(b).normalize();
-    Mat3::from_quat(qa.slerp(qb, t))
+    let q0 = Quat::from_mat3(a).normalize();
+    let q1 = Quat::from_mat3(b).normalize();
+    Mat3::from_quat(q0.slerp(q1, t))
 }

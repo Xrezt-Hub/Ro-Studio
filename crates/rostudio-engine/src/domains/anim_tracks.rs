@@ -30,7 +30,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, RwLock};
 use rustc_hash::FxHashSet;
 use rostudio_core::doc::{Mark, Marks, Reader};
 
@@ -114,16 +114,29 @@ const _: fn() = || {
     assert_send_sync::<Seq>();
 };
 
-/// Process-wide cache of natively decoded KeyframeSequence assets by asset id,
-/// populated by background `PreloadAsync` workers (`predecode_kfs`) or on first
-/// load (`load`) without inserting temporary Models into the live World DOM.
-static SEQ_CACHE: LazyLock<Mutex<HashMap<u64, Arc<Seq>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+/// Shared decoded-sequence store keyed by numeric Roblox asset id.
+static DECODED_KFS_CACHE: LazyLock<RwLock<HashMap<u64, Arc<Seq>>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+fn lookup_decoded_kfs(asset_id: u64) -> Option<Arc<Seq>> {
+    DECODED_KFS_CACHE
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&asset_id)
+        .cloned()
+}
+
+fn store_decoded_kfs(asset_id: u64, seq: Arc<Seq>) -> Arc<Seq> {
+    let mut guard = DECODED_KFS_CACHE
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
+    guard.entry(asset_id).or_insert(seq).clone()
+}
 
 pub fn clear_cache() {
-    if let Ok(mut g) = SEQ_CACHE.lock() {
-        g.clear();
-        g.shrink_to_fit();
+    if let Ok(mut guard) = DECODED_KFS_CACHE.write() {
+        guard.clear();
+        guard.shrink_to_fit();
     }
 }
 
@@ -218,115 +231,117 @@ fn priority_value(lua: &Lua, val: u32) -> mlua::Result<Value> {
     }
 }
 
-/// Decodes `.rbxm`/`.rbxmx` `KeyframeSequence` bytes directly from a scratch
-/// `WeakDom` without inserting a temporary `Model` into the live `World` DOM.
-/// Returns `None` for non-`KeyframeSequence` clips (e.g. `CurveAnimation`) so
-/// `load()` falls back to the Lua curve loader.
-pub fn decode_kfs_bytes(bytes: &[u8]) -> Option<Seq> {
-    let doc = rbx_dom_weak::with_scratch_refs(|| {
-        let dom = rostudio_core::doc::Document::decode(bytes).ok()?;
-        Some(rostudio_core::doc::Document::from_play_dom(dom, String::new()))
-    })?;
-    // Find the first KeyframeSequence descendant (breadth-first, matching FindFirstChildWhichIsA).
-    let mut queue = VecDeque::from([doc.dom.root_ref()]);
-    let mut kfs_ref = None;
-    while let Some(r) = queue.pop_front() {
-        let Some(inst) = doc.dom.get_by_ref(r) else { continue };
-        if r != doc.dom.root_ref() && rostudio_core::doc::is_a(&inst.class, "KeyframeSequence") {
-            kfs_ref = Some(r);
-            break;
-        }
-        queue.extend(inst.children().iter().copied());
+fn read_number_prop(doc: &rostudio_core::doc::Document, r: Ref, key: &str, default: f64) -> f64 {
+    match doc.prop(r, key) {
+        Some(Variant::Float32(v)) => v as f64,
+        Some(Variant::Float64(v)) => v,
+        Some(Variant::Int32(v)) => v as f64,
+        _ => default,
     }
-    let kfs_ref = kfs_ref?;
+}
 
-    let enum_name = |v: Option<Variant>, e: &str, dflt: &str| match v {
-        Some(Variant::Enum(x)) => LEnumItem::from_value(e, x.to_u32())
-            .map(|i| i.name)
-            .unwrap_or_else(|| dflt.to_string()),
-        _ => dflt.to_string(),
-    };
-    let num = |v: Option<Variant>, dflt: f64| match v {
-        Some(Variant::Float32(f)) => f as f64,
-        Some(Variant::Float64(f)) => f,
-        Some(Variant::Int32(i)) => i as f64,
-        _ => dflt,
-    };
+fn read_enum_label(doc: &rostudio_core::doc::Document, r: Ref, key: &str, enum_ty: &str, default: &str) -> String {
+    match doc.prop(r, key) {
+        Some(Variant::Enum(e)) => LEnumItem::from_value(enum_ty, e.to_u32())
+            .map(|item| item.name)
+            .unwrap_or_else(|| default.to_string()),
+        _ => default.to_string(),
+    }
+}
 
-    fn walk_poses(
-        d: &rostudio_core::doc::Document,
-        parent: Ref,
-        parent_name: &str,
-        t: f64,
-        keys: &mut KeyframeJoints,
-        enum_name: &dyn Fn(Option<Variant>, &str, &str) -> String,
-        num: &dyn Fn(Option<Variant>, f64) -> f64,
-    ) {
-        let Some(i) = d.dom.get_by_ref(parent) else { return };
-        for &c in i.children() {
-            let Some(ci) = d.dom.get_by_ref(c) else { continue };
-            if !rostudio_core::doc::is_a(&ci.class, "Pose") {
+fn collect_pose_tree(
+    doc: &rostudio_core::doc::Document,
+    keyframe_ref: Ref,
+    time: f64,
+    out_keys: &mut KeyframeJoints,
+) {
+    let mut stack: Vec<(Ref, Ustr)> = vec![(keyframe_ref, ustr(""))];
+    while let Some((node_ref, parent_name)) = stack.pop() {
+        let Some(node) = doc.dom.get_by_ref(node_ref) else { continue };
+        for &child_ref in node.children().iter().rev() {
+            let Some(child) = doc.dom.get_by_ref(child_ref) else { continue };
+            if !rostudio_core::doc::is_a(&child.class, "Pose") {
                 continue;
             }
-            if num(d.prop(c, "Weight"), 1.0) > 0.0 {
-                let cf = match d.prop(c, "CFrame") {
-                    Some(Variant::CFrame(cf)) => Xform::from_cframe(&cf),
+            let child_name = ustr(&child.name);
+            if read_number_prop(doc, child_ref, "Weight", 1.0) > 0.0 {
+                let cf = match doc.prop(child_ref, "CFrame") {
+                    Some(Variant::CFrame(raw)) => Xform::from_cframe(&raw),
                     _ => super::anim_ik::ident(),
                 };
-                let style = enum_name(d.prop(c, "EasingStyle"), "PoseEasingStyle", "Linear");
-                let dir = enum_name(d.prop(c, "EasingDirection"), "PoseEasingDirection", "In");
-                keys.entry((ustr(parent_name), ustr(&ci.name)))
-                    .or_default()
-                    .push(Key {
-                        t,
-                        cf,
-                        rotation: Quat::from_mat3(&cf.rot),
-                        style,
-                        dir,
-                    });
+                out_keys.entry((parent_name, child_name)).or_default().push(Key {
+                    t: time,
+                    cf,
+                    rotation: Quat::from_mat3(&cf.rot),
+                    style: read_enum_label(doc, child_ref, "EasingStyle", "PoseEasingStyle", "Linear"),
+                    dir: read_enum_label(doc, child_ref, "EasingDirection", "PoseEasingDirection", "In"),
+                });
             }
-            walk_poses(d, c, &ci.name, t, keys, enum_name, num);
+            stack.push((child_ref, child_name));
         }
     }
+}
+
+/// Parses raw `.rbxm`/`.rbxmx` bytes into a native `Seq` inside a temporary
+/// scratch DOM without mutating the active World. Returns `None` for
+/// non-`KeyframeSequence` assets (such as `CurveAnimation`).
+pub fn decode_kfs_bytes(bytes: &[u8]) -> Option<Seq> {
+    let doc = rbx_dom_weak::with_scratch_refs(|| {
+        let raw_dom = rostudio_core::doc::Document::decode(bytes).ok()?;
+        Some(rostudio_core::doc::Document::from_play_dom(raw_dom, String::new()))
+    })?;
+
+    let root = doc.dom.root_ref();
+    let mut bfs = VecDeque::from([root]);
+    let mut kfs_ref = None;
+    while let Some(curr) = bfs.pop_front() {
+        let Some(inst) = doc.dom.get_by_ref(curr) else { continue };
+        if curr != root && rostudio_core::doc::is_a(&inst.class, "KeyframeSequence") {
+            kfs_ref = Some(curr);
+            break;
+        }
+        bfs.extend(inst.children().iter().copied());
+    }
+    let kfs_ref = kfs_ref?;
 
     let mut keys = KeyframeJoints::default();
     let mut frames = Vec::new();
     let mut length = 0.0f64;
+    let mut rig_data_ref = None;
 
-    if let Some(ki) = doc.dom.get_by_ref(kfs_ref) {
-        for &k in ki.children() {
-            let Some(kk) = doc.dom.get_by_ref(k) else { continue };
-            if !rostudio_core::doc::is_a(&kk.class, "Keyframe") {
+    if let Some(kfs_inst) = doc.dom.get_by_ref(kfs_ref) {
+        for &child_ref in kfs_inst.children() {
+            let Some(child) = doc.dom.get_by_ref(child_ref) else { continue };
+            if rig_data_ref.is_none() && child.class.as_str() == "AnimationRigData" {
+                rig_data_ref = Some(child_ref);
+            }
+            if !rostudio_core::doc::is_a(&child.class, "Keyframe") {
                 continue;
             }
-            let t = num(doc.prop(k, "Time"), 0.0);
-            if t > length {
-                length = t;
-            }
-            walk_poses(&doc, k, "", t, &mut keys, &enum_name, &num);
-            let markers = kk
-                .children()
-                .iter()
-                .filter_map(|m| doc.dom.get_by_ref(*m))
-                .filter(|m| rostudio_core::doc::is_a(&m.class, "KeyframeMarker"))
-                .map(|m| {
-                    let v = match doc.prop(m.referent(), "Value") {
+            let time = read_number_prop(&doc, child_ref, "Time", 0.0);
+            length = length.max(time);
+            collect_pose_tree(&doc, child_ref, time, &mut keys);
+            let mut markers = Vec::new();
+            for &m_ref in child.children() {
+                let Some(marker) = doc.dom.get_by_ref(m_ref) else { continue };
+                if rostudio_core::doc::is_a(&marker.class, "KeyframeMarker") {
+                    let val = match doc.prop(m_ref, "Value") {
                         Some(Variant::String(s)) => s,
                         _ => String::new(),
                     };
-                    (m.name.clone(), v)
-                })
-                .collect();
+                    markers.push((marker.name.clone(), val));
+                }
+            }
             frames.push(Frame {
-                t,
-                name: kk.name.clone(),
+                t: time,
+                name: child.name.clone(),
                 markers,
             });
         }
     }
 
-    for list in keys.values_mut() {
-        list.sort_by(|a, b| a.t.total_cmp(&b.t));
+    for track in keys.values_mut() {
+        track.sort_by(|a, b| a.t.total_cmp(&b.t));
     }
     frames.sort_by(|a, b| a.t.total_cmp(&b.t));
 
@@ -335,19 +350,10 @@ pub fn decode_kfs_bytes(bytes: &[u8]) -> Option<Seq> {
         _ => true,
     };
     let priority = match doc.prop(kfs_ref, "Priority") {
-        Some(Variant::Enum(x)) => x.to_u32(),
+        Some(Variant::Enum(e)) => e.to_u32(),
         _ => 1000,
     };
-    let rig = doc
-        .dom
-        .get_by_ref(kfs_ref)
-        .and_then(|ki| {
-            ki.children().iter().copied().find(|&c| {
-                doc.dom
-                    .get_by_ref(c)
-                    .is_some_and(|ci| ci.class.as_str() == "AnimationRigData")
-            })
-        })
+    let rig = rig_data_ref
         .and_then(|r| super::anim_retarget::clip_rig(&doc, r))
         .map(Arc::new);
 
@@ -363,22 +369,13 @@ pub fn decode_kfs_bytes(bytes: &[u8]) -> Option<Seq> {
     })
 }
 
-/// Pre-decodes a `KeyframeSequence` asset into `SEQ_CACHE` on a background
-/// worker thread so `LoadAnimation` serves it immediately without DOM leaks.
+/// Decodes and caches a `KeyframeSequence` off the main thread during preload.
 pub fn predecode_kfs(asset_id: u64, bytes: &[u8]) {
-    if SEQ_CACHE
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(&asset_id)
-    {
+    if lookup_decoded_kfs(asset_id).is_some() {
         return;
     }
     if let Some(seq) = decode_kfs_bytes(bytes) {
-        SEQ_CACHE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(asset_id)
-            .or_insert_with(|| Arc::new(seq));
+        store_decoded_kfs(asset_id, Arc::new(seq));
     }
 }
 
@@ -474,51 +471,38 @@ fn load(lua: &Lua, id: &str) -> mlua::Result<(Option<Arc<Seq>>, bool)> {
     if let Some(s) = tracks(lua).seqs.get(id) {
         return Ok((Some(s.clone()), false));
     }
-    let is_registered = lua
+    let registered_locally = lua
         .globals()
         .get::<Function>("__rs_anim_registered")
         .ok()
         .and_then(|f| f.call::<Value>(id).ok())
         .is_some_and(|v| !matches!(v, Value::Nil));
-    if !is_registered && !id.contains("rbxtemp") {
-        if let Some(a) = rostudio_core::assets::asset_ref(id) {
-            if let Some(s) = SEQ_CACHE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(&a.id)
-                .cloned()
-            {
-                tracks(lua).seqs.insert(id.to_string(), s.clone());
-                return Ok((Some(s), false));
+    if !registered_locally && !id.contains("rbxtemp") {
+        if let Some(asset) = rostudio_core::assets::asset_ref(id) {
+            if let Some(cached) = lookup_decoded_kfs(asset.id) {
+                tracks(lua).seqs.insert(id.to_string(), cached.clone());
+                return Ok((Some(cached), false));
             }
-            let mut fetch = rostudio_core::assets::public_prefetch(a.id);
+            let mut status = rostudio_core::assets::public_prefetch(asset.id);
             if rbx_dom_weak::deterministic() {
-                let t0 = std::time::Instant::now();
-                while matches!(fetch, rostudio_core::assets::Fetch::Pending)
-                    && t0.elapsed() < std::time::Duration::from_secs(20)
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                while matches!(status, rostudio_core::assets::Fetch::Pending)
+                    && std::time::Instant::now() < deadline
                 {
                     std::thread::sleep(std::time::Duration::from_millis(10));
-                    fetch = rostudio_core::assets::public_prefetch(a.id);
+                    status = rostudio_core::assets::public_prefetch(asset.id);
                 }
             }
-            match fetch {
+            match status {
                 rostudio_core::assets::Fetch::Ready(bytes) => {
-                    if let Some(seq) = decode_kfs_bytes(&bytes) {
-                        let s = Arc::new(seq);
-                        SEQ_CACHE
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .entry(a.id)
-                            .or_insert_with(|| s.clone());
-                        tracks(lua).seqs.insert(id.to_string(), s.clone());
-                        return Ok((Some(s), false));
+                    if let Some(decoded) = decode_kfs_bytes(&bytes) {
+                        let shared = store_decoded_kfs(asset.id, Arc::new(decoded));
+                        tracks(lua).seqs.insert(id.to_string(), shared.clone());
+                        return Ok((Some(shared), false));
                     }
-                    // Not a KeyframeSequence (e.g. CurveAnimation): fall through to Lua.
                 }
                 rostudio_core::assets::Fetch::Pending => return Ok((None, true)),
-                rostudio_core::assets::Fetch::Unavailable(_) => {
-                    // Fall through to `__rs_anim_load` for Roblox-parity warning.
-                }
+                rostudio_core::assets::Fetch::Unavailable(_) => {}
             }
         }
     }

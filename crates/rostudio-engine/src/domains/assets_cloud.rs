@@ -284,149 +284,151 @@ pub fn install(lua: &Lua) -> mlua::Result<()> {
         "__rs_asset_begin",
         lua.create_function(|lua, (provider, ids, anim_ids): (Value, mlua::Table, Option<mlua::Table>)| {
             let r = opt_inst(&provider).ok_or_else(|| rt_err("Instance expected"))?;
-            let anim_set: std::collections::HashSet<String> = anim_ids
-                .map(|t| {
-                    t.pairs::<String, bool>()
-                        .filter_map(|p| p.ok().filter(|(_, v)| *v).map(|(k, _)| k))
-                        .collect()
-                })
-                .unwrap_or_default();
-            for id in ids.sequence_values::<String>() {
-                let id = id?;
+            let mut anim_targets = std::collections::HashSet::new();
+            if let Some(tbl) = anim_ids {
+                for entry in tbl.pairs::<String, bool>() {
+                    if let Ok((key, true)) = entry {
+                        anim_targets.insert(key);
+                    }
+                }
+            }
+            for raw_id in ids.sequence_values::<String>() {
+                let id = raw_id?;
                 if id.is_empty() {
                     continue;
                 }
-                let is_anim = anim_set.contains(&id);
-                // Fast-path already-cached assets: mark Success immediately
-                // without resetting to Loading or pushing onto SCHEDULER.
                 if rostudio_core::assets::is_content_cached(&id) {
-                    let prev = rostudio_core::assets::content_fetch_status(&id);
+                    let prior = rostudio_core::assets::content_fetch_status(&id);
                     rostudio_core::assets::content_track(&id, 2);
                     {
-                        let mut s = lua.app_data_mut::<State>().unwrap();
-                        s.statuses.insert(id.clone(), "Success".into());
-                        s.watched.insert(id.clone(), (r, 2));
-                        s.status_gen = 0;
+                        let mut st = lua.app_data_mut::<State>().unwrap();
+                        st.statuses.insert(id.clone(), "Success".into());
+                        st.watched.insert(id.clone(), (r, 2));
+                        st.status_gen = 0;
                     }
-                    if prev != 2 {
-                        let v = Value::UserData(lua.create_userdata(
+                    if prior != 2 {
+                        let status_val = Value::UserData(lua.create_userdata(
                             LEnumItem::from_name("AssetFetchStatus", "Success").unwrap(),
                         )?);
-                        world(lua)?.fire(r, &format!("AssetFetchStatus:{id}"), vec![v]);
+                        world(lua)?.fire(r, &format!("AssetFetchStatus:{id}"), vec![status_val]);
                         signal_timing::flush_immediate(lua);
                     }
                     continue;
                 }
-                let already_fetching = {
-                    let s = lua.app_data_ref::<State>().unwrap();
-                    s.fetches.contains_key(&id)
-                };
-                if already_fetching {
+                let in_flight = lua
+                    .app_data_ref::<State>()
+                    .is_some_and(|st| st.fetches.contains_key(&id));
+                if in_flight {
                     continue;
                 }
-                let result = Arc::new(Mutex::new(None));
+                let slot = Arc::new(Mutex::new(None));
                 {
-                    let mut s = lua.app_data_mut::<State>().unwrap();
-                    s.fetches.insert(id.clone(), result.clone());
+                    let mut st = lua.app_data_mut::<State>().unwrap();
+                    st.fetches.insert(id.clone(), slot.clone());
                     rostudio_core::assets::content_track(&id, 1);
-                    s.statuses.insert(id.clone(), "Loading".into());
-                    s.providers.insert(id.clone(), r);
-                    s.watched.insert(id.clone(), (r, 1));
-                    s.status_gen = 0;
+                    st.statuses.insert(id.clone(), "Loading".into());
+                    st.providers.insert(id.clone(), r);
+                    st.watched.insert(id.clone(), (r, 1));
+                    st.status_gen = 0;
                 }
-                let v = Value::UserData(lua.create_userdata(
+                let loading_val = Value::UserData(lua.create_userdata(
                     LEnumItem::from_name("AssetFetchStatus", "Loading").unwrap(),
                 )?);
-                world(lua)?.fire(r, &format!("AssetFetchStatus:{id}"), vec![v]);
-                // Queued behind what the scene and the scripts need now, a
-                // few at a time (core assets.rs `Priority::Preload`): a
-                // thread per id put a place's 2000-asset preload lists on
-                // 2000 threads, all contending for the download slots with
-                // the map's own meshes and textures.
-                let hook: Option<Box<dyn FnOnce(Arc<Vec<u8>>) + Send + 'static>> = if is_anim {
-                    rostudio_core::assets::asset_ref(&id).map(|a| {
-                        let asset_id = a.id;
-                        Box::new(move |bytes: Arc<Vec<u8>>| {
-                            super::anim::anim_tracks::predecode_kfs(asset_id, &bytes);
-                        }) as Box<dyn FnOnce(Arc<Vec<u8>>) + Send + 'static>
-                    })
-                } else {
-                    None
-                };
-                rostudio_core::assets::preload_content_with_hook(&id, result, hook);
+                world(lua)?.fire(r, &format!("AssetFetchStatus:{id}"), vec![loading_val]);
+                let on_ready: Option<Box<dyn FnOnce(Arc<Vec<u8>>) + Send + 'static>> =
+                    if anim_targets.contains(&id) {
+                        rostudio_core::assets::asset_ref(&id).map(|aref| {
+                            let numeric_id = aref.id;
+                            Box::new(move |payload: Arc<Vec<u8>>| {
+                                super::anim::anim_tracks::predecode_kfs(numeric_id, &payload);
+                            }) as Box<dyn FnOnce(Arc<Vec<u8>>) + Send + 'static>
+                        })
+                    } else {
+                        None
+                    };
+                rostudio_core::assets::preload_content_with_hook(&id, slot, on_ready);
             }
             Ok(())
         })?,
     )?;
     lua.globals().set("__ac_content_ids", lua.create_function(|lua, assets: mlua::Table| {
-        let mut out = Vec::<String>::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut anim_set = std::collections::HashSet::new();
-        let mut add = |id: String, from_anim: bool| {
-            let id = id.trim().to_string();
-            if id.is_empty() {
+        const COMMON_CONTENT_KEYS: [&str; 6] = [
+            "AnimationId",
+            "AnimationContent",
+            "SoundId",
+            "TextureId",
+            "MeshId",
+            "Image",
+        ];
+        let mut ordered = Vec::<String>::new();
+        let mut dedup = std::collections::HashSet::new();
+        let mut anim_urls = std::collections::HashSet::new();
+        let mut record = |raw: String, is_anim_prop: bool| {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
                 return;
             }
-            if from_anim {
-                anim_set.insert(id.clone());
+            let owned = trimmed.to_string();
+            if is_anim_prop {
+                anim_urls.insert(owned.clone());
             }
-            if seen.insert(id.clone()) {
-                out.push(id);
+            if dedup.insert(owned.clone()) {
+                ordered.push(owned);
             }
         };
         {
             let mut w = world(lua)?;
-            let d = w.dm();
+            let doc = w.dm();
             let db = rostudio_core::doc::db();
-            for value in assets.sequence_values::<Value>() {
-                let value = value?;
-                if let Value::String(s) = &value {
-                    add(s.to_string_lossy(), false);
+            for entry in assets.sequence_values::<Value>() {
+                let entry = entry?;
+                if let Value::String(s) = &entry {
+                    record(s.to_string_lossy(), false);
                     continue;
                 }
-                let Some(root) = opt_inst(&value) else { continue };
-                let mut pending = vec![root];
-                while let Some(r) = pending.pop() {
-                    let Some(i) = d.dom.get_by_ref(r) else { continue };
-                    pending.extend_from_slice(i.children());
-                    let is_anim = rostudio_core::doc::is_a(&i.class, "Animation");
-                    if let Some(class) = db.classes.get(i.class.as_str()) {
-                        for c in db.superclasses_iter(class) {
-                            for (key, prop) in &c.properties {
-                                let is_content = matches!(
-                                    prop.data_type,
+                let Some(root) = opt_inst(&entry) else { continue };
+                let mut stack = vec![root];
+                while let Some(node_ref) = stack.pop() {
+                    let Some(inst) = doc.dom.get_by_ref(node_ref) else { continue };
+                    stack.extend_from_slice(inst.children());
+                    let is_anim_inst = rostudio_core::doc::is_a(&inst.class, "Animation");
+                    if let Some(desc) = db.classes.get(inst.class.as_str()) {
+                        for cls in db.superclasses_iter(desc) {
+                            for (prop_name, prop_desc) in &cls.properties {
+                                let carries_content = matches!(
+                                    prop_desc.data_type,
                                     rbx_reflection::DataType::Value(
                                         rbx_dom_weak::types::VariantType::ContentId
                                             | rbx_dom_weak::types::VariantType::Content
                                     )
-                                ) || rostudio_core::doc::content_twin(key).is_some();
-                                if !is_content {
+                                ) || rostudio_core::doc::content_twin(prop_name).is_some();
+                                if !carries_content {
                                     continue;
                                 }
-                                if let Some(id) = rostudio_core::doc::content_string(d.prop(r, key)) {
-                                    let from_anim = is_anim
-                                        && matches!(key.as_ref(), "AnimationId" | "AnimationContent");
-                                    add(id, from_anim);
+                                if let Some(uri) = rostudio_core::doc::content_string(doc.prop(node_ref, prop_name)) {
+                                    let is_anim_prop = is_anim_inst
+                                        && matches!(prop_name.as_ref(), "AnimationId" | "AnimationContent");
+                                    record(uri, is_anim_prop);
                                 }
                             }
                         }
                     }
-                    for key in ["AnimationId", "AnimationContent", "SoundId", "TextureId", "MeshId", "Image"] {
-                        if let Some(v) = i.properties.get(&ustr(key)).cloned() {
-                            if let Some(id) = rostudio_core::doc::content_string(Some(v)) {
-                                let from_anim = is_anim
-                                    && matches!(key, "AnimationId" | "AnimationContent");
-                                add(id, from_anim);
+                    for prop_name in COMMON_CONTENT_KEYS {
+                        if let Some(val) = inst.properties.get(&ustr(prop_name)).cloned() {
+                            if let Some(uri) = rostudio_core::doc::content_string(Some(val)) {
+                                let is_anim_prop = is_anim_inst
+                                    && matches!(prop_name, "AnimationId" | "AnimationContent");
+                                record(uri, is_anim_prop);
                             }
                         }
                     }
                 }
             }
         }
-        let ids_tbl = lua.create_sequence_from(out)?;
+        let ids_tbl = lua.create_sequence_from(ordered)?;
         let anim_tbl = lua.create_table()?;
-        for id in anim_set {
-            anim_tbl.set(id, true)?;
+        for uri in anim_urls {
+            anim_tbl.set(uri, true)?;
         }
         Ok((ids_tbl, anim_tbl))
     })?)?;

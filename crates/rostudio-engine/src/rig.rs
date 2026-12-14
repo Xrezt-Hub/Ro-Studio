@@ -29,10 +29,10 @@ pub fn studio_collides(name: &str, rig: RigType) -> bool {
     }
 }
 
-/// Whether `name` is a part of Studio's R15 or R6 rig (a custom rig's other
-/// parts keep the collisions they were saved with).
+/// Returns true when `name` matches a built-in R15 or R6 character limb.
 pub fn is_standard_part(name: &str) -> bool {
-    R15_PARTS.iter().chain(R6_PARTS).any(|p| p.name == name)
+    R15_PARTS.iter().any(|part| part.name == name)
+        || R6_PARTS.iter().any(|part| part.name == name)
 }
 
 /// Body colours (Roblox BodyColors), as RGB.
@@ -46,9 +46,14 @@ pub struct BodyColors {
     pub right_leg: [u8; 3],
 }
 
-/// A body colour as the Color3 BodyColors' *Color3 properties hold.
-fn body_color3(c: [u8; 3]) -> rbx_dom_weak::types::Color3 {
-    rbx_dom_weak::types::Color3::new(c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0)
+/// Converts an 8-bit RGB triple into the floating-point `Color3` used by `BodyColors`.
+fn body_color3(rgb: [u8; 3]) -> rbx_dom_weak::types::Color3 {
+    const INV_255: f32 = 1.0 / 255.0;
+    rbx_dom_weak::types::Color3::new(
+        f32::from(rgb[0]) * INV_255,
+        f32::from(rgb[1]) * INV_255,
+        f32::from(rgb[2]) * INV_255,
+    )
 }
 
 impl Default for BodyColors {
@@ -1169,6 +1174,68 @@ fn cf_prop(doc: &Document, r: Ref, name: &str) -> Xform {
     }
 }
 
+/// Selects the rig's anchor part by priority:
+/// HumanoidRootPart -> Model.PrimaryPart -> unparented Motor6D/AnimationConstraint Part0 -> Bone host part.
+fn resolve_rig_root(doc: &Document, model: Ref, joints: &[Joint]) -> Ref {
+    if let Some(hrp) = doc.find_named(model, "HumanoidRootPart") {
+        return hrp;
+    }
+    if let Some(Variant::Ref(primary)) = doc.prop(model, "PrimaryPart") {
+        if primary.is_some() && doc.exists(primary) {
+            return primary;
+        }
+    }
+    let is_anim_joint = |j: &&Joint| {
+        matches!(
+            doc.class_of(j.motor).as_deref(),
+            Some("Motor6D" | "AnimationConstraint")
+        )
+    };
+    let children_parts: std::collections::HashSet<Ref> = joints
+        .iter()
+        .filter(is_anim_joint)
+        .map(|j| j.part1)
+        .collect();
+    if let Some(top_joint) = joints.iter().filter(is_anim_joint).find(|j| {
+        j.part0.is_some() && doc.exists(j.part0) && !children_parts.contains(&j.part0)
+    }) {
+        return top_joint.part0;
+    }
+    for inst in doc.dom.descendants_of(model) {
+        if inst.class != "Bone" {
+            continue;
+        }
+        let mut cursor = inst.parent();
+        while cursor.is_some() && cursor != model {
+            if doc.class_of(cursor).is_some_and(|c| doc::is_a(&c, "BasePart")) {
+                return cursor;
+            }
+            cursor = doc.dom.get_by_ref(cursor).map_or(Ref::none(), |n| n.parent());
+        }
+    }
+    Ref::none()
+}
+
+fn attachment_local_xform(doc: &Document, att: Ref) -> Xform {
+    rostudio_core::attachment::in_part(doc, att, true)
+        .map(|(_, xf)| xf)
+        .unwrap_or_else(|| cf_prop(doc, att, "CFrame"))
+}
+
+fn resolve_rigid_attachments(doc: &Document, joint: Ref) -> Option<(Ref, Ref, Xform, Xform, bool)> {
+    let get_ref = |prop: &str| match doc.prop(joint, prop) {
+        Some(Variant::Ref(r)) if r.is_some() => Some(r),
+        _ => None,
+    };
+    let a0 = get_ref("Attachment0")?;
+    let a1 = get_ref("Attachment1")?;
+    let xf0 = attachment_local_xform(doc, a0);
+    let xf1 = attachment_local_xform(doc, a1);
+    let animated_by_bone = rostudio_core::attachment::has_bone_in_chain(doc, a0)
+        || rostudio_core::attachment::has_bone_in_chain(doc, a1);
+    Some((a0, a1, xf0, xf1, animated_by_bone))
+}
+
 impl Rig {
     /// Reads the Motor6Ds of a character, ordered from the root outward,
     /// and attaches accessories by matching attachment names.
@@ -1186,53 +1253,7 @@ impl Rig {
                 Some(Joint { motor: r, name: i.name.clone(), part0, part1, c0, c1 })
             })
             .collect();
-        // Resolve root part in priority order:
-        // 1. HumanoidRootPart
-        // 2. Model.PrimaryPart
-        // 3. Topological root of Motor6D/AnimationConstraint graph (a Part0 that is never a Part1)
-        // 4. First BasePart hosting Bones
-        let root = doc
-            .find_named(model, "HumanoidRootPart")
-            .or_else(|| match doc.prop(model, "PrimaryPart") {
-                Some(Variant::Ref(r)) if r.is_some() && doc.exists(r) => Some(r),
-                _ => None,
-            })
-            .or_else(|| {
-                let anim_joints: Vec<&Joint> = motors
-                    .iter()
-                    .filter(|j| {
-                        matches!(
-                            doc.class_of(j.motor).as_deref(),
-                            Some("Motor6D" | "AnimationConstraint")
-                        )
-                    })
-                    .collect();
-                let part1s: std::collections::HashSet<Ref> =
-                    anim_joints.iter().map(|j| j.part1).collect();
-                anim_joints
-                    .iter()
-                    .find(|j| j.part0.is_some() && doc.exists(j.part0) && !part1s.contains(&j.part0))
-                    .map(|j| j.part0)
-            })
-            .or_else(|| {
-                doc.dom
-                    .descendants_of(model)
-                    .filter(|i| i.class == "Bone")
-                    .find_map(|bone| {
-                        let mut cur = bone.parent();
-                        while cur.is_some() && cur != model {
-                            if doc
-                                .class_of(cur)
-                                .is_some_and(|c| doc::is_a(&c, "BasePart"))
-                            {
-                                return Some(cur);
-                            }
-                            cur = doc.dom.get_by_ref(cur).map(|i| i.parent()).unwrap_or(Ref::none());
-                        }
-                        None
-                    })
-            })
-            .unwrap_or_else(Ref::none);
+        let root = resolve_rig_root(doc, model, &motors);
         // Order so every joint's Part0 is placed before it is used.
         let mut placed = vec![root];
         let mut ordered = Vec::new();
@@ -1398,21 +1419,9 @@ impl Rig {
                 let held = match i.class.as_str() {
                     "WeldConstraint" => crate::runtime::weld_offset(doc, j),
                     "RigidConstraint" => {
-                        let att_ref = |k: &str| match doc.prop(j, k) {
-                            Some(Variant::Ref(x)) if x.is_some() => Some(x),
-                            _ => None,
-                        };
-                        if let (Some(r0), Some(r1)) = (att_ref("Attachment0"), att_ref("Attachment1")) {
-                            let xf0 = rostudio_core::attachment::in_part(doc, r0, true)
-                                .map(|(_, xf)| xf)
-                                .unwrap_or_else(|| cf_prop(doc, r0, "CFrame"));
-                            let xf1 = rostudio_core::attachment::in_part(doc, r1, true)
-                                .map(|(_, xf)| xf)
-                                .unwrap_or_else(|| cf_prop(doc, r1, "CFrame"));
-                            if rostudio_core::attachment::has_bone_in_chain(doc, r0)
-                                || rostudio_core::attachment::has_bone_in_chain(doc, r1)
-                            {
-                                bone_pair = Some((r0, r1));
+                        if let Some((a0, a1, xf0, xf1, has_bone)) = resolve_rigid_attachments(doc, j) {
+                            if has_bone {
+                                bone_pair = Some((a0, a1));
                             }
                             Some(cf_mul(&xf0, &cf_inv(&xf1)))
                         } else {
@@ -1559,31 +1568,17 @@ impl Rig {
                 }
                 let jclass = doc.class_of(jw).unwrap_or_default();
                 let resolved = if jclass == "RigidConstraint" {
-                    let att_ref = |k: &str| match doc.prop(jw, k) {
-                        Some(Variant::Ref(x)) if x.is_some() => Some(x),
-                        _ => None,
-                    };
-                    if let (Some(a0), Some(a1)) = (att_ref("Attachment0"), att_ref("Attachment1")) {
+                    resolve_rigid_attachments(doc, jw).and_then(|(a0, a1, xf0, xf1, has_bone)| {
                         let p0 = rostudio_core::body::attachment_part(doc, a0);
                         let p1 = rostudio_core::body::attachment_part(doc, a1);
-                        let xf0 = rostudio_core::attachment::in_part(doc, a0, true)
-                            .map(|(_, x)| x)
-                            .unwrap_or_else(|| cf_prop(doc, a0, "CFrame"));
-                        let xf1 = rostudio_core::attachment::in_part(doc, a1, true)
-                            .map(|(_, x)| x)
-                            .unwrap_or_else(|| cf_prop(doc, a1, "CFrame"));
-                        let bones = rostudio_core::attachment::has_bone_in_chain(doc, a0)
-                            || rostudio_core::attachment::has_bone_in_chain(doc, a1);
                         if p0 == Some(handle) && p1.is_some_and(|p| placed.contains(&p)) {
-                            p1.map(|p| (p, cf_mul(&xf1, &cf_inv(&xf0)), bones.then_some((a1, a0))))
+                            p1.map(|p| (p, cf_mul(&xf1, &cf_inv(&xf0)), has_bone.then_some((a1, a0))))
                         } else if p1 == Some(handle) && p0.is_some_and(|p| placed.contains(&p)) {
-                            p0.map(|p| (p, cf_mul(&xf0, &cf_inv(&xf1)), bones.then_some((a0, a1))))
+                            p0.map(|p| (p, cf_mul(&xf0, &cf_inv(&xf1)), has_bone.then_some((a0, a1))))
                         } else {
                             None
                         }
-                    } else {
-                        None
-                    }
+                    })
                 } else if let Some((p0, p1, c0, c1)) = joint_frames(doc, jw) {
                     if p0 == handle && placed.contains(&p1) {
                         Some((p1, cf_mul(&c1, &cf_inv(&c0)), None))
@@ -1685,16 +1680,20 @@ impl Rig {
         out
     }
 
+    /// Recomputes relative transforms for attached parts whose attachments are
+    /// driven by animated `Bone` chains.
     pub fn refresh_bone_attachments(&mut self, doc: &Document) {
-        for a in &mut self.attached {
-            if let Some((r0, r1)) = a.bone_atts {
-                if let (Some((_, xf0)), Some((_, xf1))) = (
-                    rostudio_core::attachment::in_part(doc, r0, true),
-                    rostudio_core::attachment::in_part(doc, r1, true),
-                ) {
-                    a.offset = cf_mul(&xf0, &cf_inv(&xf1));
-                }
-            }
+        for item in &mut self.attached {
+            let Some((body_att, handle_att)) = item.bone_atts else {
+                continue;
+            };
+            let Some((_, body_xf)) = rostudio_core::attachment::in_part(doc, body_att, true) else {
+                continue;
+            };
+            let Some((_, handle_xf)) = rostudio_core::attachment::in_part(doc, handle_att, true) else {
+                continue;
+            };
+            item.offset = cf_mul(&body_xf, &cf_inv(&handle_xf));
         }
     }
 }
@@ -1868,45 +1867,66 @@ mod tests {
     /// posed only its Motor6D parts, and the stains stayed where it spawned.
 
     #[test]
-    fn accessory_attached_to_bone_moves_with_bone_transform() {
-        let (mut d, m) = spawn(RigType::R6);
-        let head = d.find_named(m, "Head").unwrap();
-        let at = |x: f32, y: f32, z: f32| {
-            Variant::CFrame(CFrame::new(Vector3::new(x, y, z), rbx_dom_weak::types::Matrix3::identity()))
+    fn bone_hosted_accessory_tracks_bone_motion() {
+        let (mut doc, model) = spawn(RigType::R6);
+        let head = doc.find_named(model, "Head").unwrap();
+        let translate = |x: f32, y: f32, z: f32| {
+            Variant::CFrame(CFrame::new(
+                Vector3::new(x, y, z),
+                rbx_dom_weak::types::Matrix3::identity(),
+            ))
         };
-        let bone = d.dom.insert(
+        let bone = doc.dom.insert(
             head,
             InstanceBuilder::new("Bone")
-                .with_name("HairBone")
-                .with_property("CFrame", at(0.0, 0.5, 0.0))
-                .with_property("Transform", at(0.0, 0.0, 0.0)),
+                .with_name("CrownBone")
+                .with_property("CFrame", translate(0.0, 0.4, 0.0))
+                .with_property("Transform", translate(0.0, 0.0, 0.0)),
         );
-        let _body_att = d.dom.insert(
+        doc.dom.insert(
             bone,
             InstanceBuilder::new("Attachment")
-                .with_name("BoneHatAttachment")
-                .with_property("CFrame", at(0.0, 0.25, 0.0)),
+                .with_name("CrownAttach")
+                .with_property("CFrame", translate(0.0, 0.2, 0.0)),
         );
-        let acc = d.dom.insert(m, InstanceBuilder::new("Accessory").with_name("BoneHat"));
-        let handle = d.dom.insert(acc, InstanceBuilder::new("Part").with_name("Handle"));
-        let _h_att = d.dom.insert(
+        let accessory = doc.dom.insert(model, InstanceBuilder::new("Accessory").with_name("Crown"));
+        let handle = doc.dom.insert(accessory, InstanceBuilder::new("Part").with_name("Handle"));
+        doc.dom.insert(
             handle,
             InstanceBuilder::new("Attachment")
-                .with_name("BoneHatAttachment")
-                .with_property("CFrame", at(0.0, 0.0, 0.0)),
+                .with_name("CrownAttach")
+                .with_property("CFrame", translate(0.0, 0.0, 0.0)),
         );
-        let mut rig = Rig::read(&d, m);
-        rig.refresh_attached(&d, m);
-        let root = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
-        let empty: HashMap<Ref, Xform> = HashMap::new();
-        let pose0: HashMap<Ref, Xform> = rig.solve(root, &empty).into_iter().collect();
-        let h0 = pose0[&handle].pos;
 
-        d.dom.get_by_ref_mut(bone).unwrap().properties.insert(ustr("Transform"), at(2.0, 0.0, 0.0));
-        rig.refresh_bone_attachments(&d);
-        let pose1: HashMap<Ref, Xform> = rig.solve(root, &empty).into_iter().collect();
-        let h1 = pose1[&handle].pos;
-        assert!((h1 - h0 - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-4, "before={h0:?} after={h1:?}");
+        let mut rig = Rig::read(&doc, model);
+        rig.refresh_attached(&doc, model);
+        let origin = Xform { pos: Vec3::ZERO, rot: Mat3::IDENTITY };
+        let no_motors = HashMap::new();
+        let start_pos = rig
+            .solve(origin, &no_motors)
+            .into_iter()
+            .find(|(r, _)| *r == handle)
+            .unwrap()
+            .1
+            .pos;
+
+        doc.dom
+            .get_by_ref_mut(bone)
+            .unwrap()
+            .properties
+            .insert(ustr("Transform"), translate(1.5, 0.0, 0.0));
+        rig.refresh_bone_attachments(&doc);
+        let moved_pos = rig
+            .solve(origin, &no_motors)
+            .into_iter()
+            .find(|(r, _)| *r == handle)
+            .unwrap()
+            .1
+            .pos;
+        assert!(
+            ((moved_pos - start_pos) - Vec3::new(1.5, 0.0, 0.0)).length() < 1e-4,
+            "start={start_pos:?} moved={moved_pos:?}"
+        );
     }
 
     #[test]
