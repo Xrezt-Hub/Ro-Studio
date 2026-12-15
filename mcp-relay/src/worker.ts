@@ -77,12 +77,21 @@ function extractJsonRpcId(rawText?: string): string | number | null {
 
 function parseRpcRequest(
   rawText?: string
-): { method?: string; params?: Record<string, unknown> } | null {
+): { id?: string | number | null; method?: string; params?: Record<string, unknown> } | null {
   if (!rawText) return null;
   try {
-    const parsed = JSON.parse(rawText) as { method?: unknown; params?: unknown };
+    const parsed = JSON.parse(rawText) as {
+      id?: unknown;
+      method?: unknown;
+      params?: unknown;
+    };
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const id =
+      typeof parsed.id === "string" || typeof parsed.id === "number"
+        ? parsed.id
+        : undefined;
     return {
+      id,
       method: typeof parsed.method === "string" ? parsed.method : undefined,
       params:
         parsed.params && typeof parsed.params === "object"
@@ -92,6 +101,117 @@ function parseRpcRequest(
   } catch {
     return null;
   }
+}
+
+async function handleOfflineMcpFallback(
+  request: Request,
+  env: Env,
+  key: string,
+  rpcReq: { id?: string | number | null; method?: string; params?: Record<string, unknown> } | null,
+  rpcId: string | number | null,
+  offlineReason: string
+): Promise<Response> {
+  if (request.method === "DELETE") {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
+  // Per MCP Streamable HTTP spec, returning 405 on GET tells clients that
+  // server-initiated SSE streams are unavailable while keeping POST active.
+  if (request.method === "GET") {
+    return jsonResponse(
+      {
+        jsonrpc: "2.0",
+        id: null,
+        error: { code: -32000, message: "SSE stream unavailable while Ro-Studio is offline." },
+      },
+      405,
+      { Allow: "POST, DELETE, OPTIONS" }
+    );
+  }
+
+  const method = rpcReq?.method;
+
+  // Notifications have no id and expect 202 Accepted.
+  if (method && method.startsWith("notifications/")) {
+    return new Response(null, { status: 202, headers: CORS_HEADERS });
+  }
+
+  if (method === "initialize") {
+    const requestedVersion =
+      typeof rpcReq?.params?.protocolVersion === "string"
+        ? rpcReq.params.protocolVersion
+        : "2025-03-26";
+    return jsonResponse(
+      {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: {
+          protocolVersion: requestedVersion,
+          capabilities: {
+            tools: { listChanged: true },
+          },
+          serverInfo: {
+            name: "rostudio-forgegui-relay",
+            version: "2.0.0",
+          },
+          instructions:
+            "Ro-Studio Android is currently offline. ForgeGUI tools (forge_*) are available now; open Ro-Studio Android and toggle MCP ON to unlock live Studio tools.",
+        },
+      },
+      200,
+      {
+        "Mcp-Session-Id": `offline-${key.slice(0, 16)}`,
+        "MCP-Protocol-Version": requestedVersion,
+      }
+    );
+  }
+
+  if (method === "ping") {
+    return jsonResponse({ jsonrpc: "2.0", id: rpcId, result: {} }, 200);
+  }
+
+  if (method === "tools/list") {
+    const forgeTools = forgeEnabled(env) ? await listForgeTools(env) : [];
+    return jsonResponse(
+      {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: { tools: forgeTools },
+      },
+      200
+    );
+  }
+
+  if (method === "resources/list") {
+    return jsonResponse({ jsonrpc: "2.0", id: rpcId, result: { resources: [] } }, 200);
+  }
+
+  if (method === "prompts/list") {
+    return jsonResponse({ jsonrpc: "2.0", id: rpcId, result: { prompts: [] } }, 200);
+  }
+
+  if (method === "tools/call") {
+    return jsonResponse(
+      {
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: offlineReason }],
+        },
+      },
+      200
+    );
+  }
+
+  return jsonResponse(
+    {
+      jsonrpc: "2.0",
+      id: rpcId,
+      error: { code: -32001, message: offlineReason },
+    },
+    503
+  );
 }
 
 async function handleHealth(request: Request, env: Env): Promise<Response> {
@@ -233,7 +353,11 @@ function buildUpstreamHeaders(request: Request, record: TunnelRecord): Headers {
 
   for (const name of forwardHeaderNames) {
     const val = request.headers.get(name);
-    if (val) upstreamHeaders.set(name, val);
+    if (val) {
+      // Do not forward synthetic offline session IDs to a live Ro-Studio instance.
+      if (name === "mcp-session-id" && val.startsWith("offline-")) continue;
+      upstreamHeaders.set(name, val);
+    }
   }
 
   const incomingAuth = request.headers.get("authorization");
@@ -284,13 +408,15 @@ async function handleMcpProxy(
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
   const rawBodyText = hasBody ? await request.text() : undefined;
   const rpcId = extractJsonRpcId(rawBodyText);
+  const rpcReq = request.method === "POST" ? parseRpcRequest(rawBodyText) : null;
 
-  // ForgeGUI merge: handled here so ForgeGUI tools work even if RoStudio is offline.
-  const rpcReq =
-    forgeEnabled(env) && request.method === "POST" ? parseRpcRequest(rawBodyText) : null;
+  // ForgeGUI merge: handled here so ForgeGUI tools work even if Ro-Studio is offline.
   const forgeToolName = rpcReq?.params?.name;
-
-  if (rpcReq?.method === "tools/call" && isForgeToolName(forgeToolName)) {
+  if (
+    forgeEnabled(env) &&
+    rpcReq?.method === "tools/call" &&
+    isForgeToolName(forgeToolName)
+  ) {
     try {
       const result = await callForgeTool(env, forgeToolName, rpcReq.params?.arguments);
       return jsonResponse({ jsonrpc: "2.0", id: rpcId, result }, 200);
@@ -310,7 +436,7 @@ async function handleMcpProxy(
     }
   }
 
-  const shouldMergeForgeTools = rpcReq?.method === "tools/list";
+  const shouldMergeForgeTools = forgeEnabled(env) && rpcReq?.method === "tools/list";
 
   let record: TunnelRecord | null;
   try {
@@ -328,17 +454,13 @@ async function handleMcpProxy(
   }
 
   if (!record) {
-    return jsonResponse(
-      {
-        jsonrpc: "2.0",
-        id: rpcId,
-        error: {
-          code: -32001,
-          message:
-            "Rustudio is offline. Open Rustudio on your Android device and toggle MCP ON to reconnect.",
-        },
-      },
-      503
+    return handleOfflineMcpFallback(
+      request,
+      env,
+      keyCheck.key,
+      rpcReq,
+      rpcId,
+      "Ro-Studio is offline. Open Ro-Studio on your Android device and toggle MCP ON to use Studio tools."
     );
   }
 
@@ -383,7 +505,15 @@ async function handleMcpProxy(
     }
 
     if (!upstream) {
-      throw firstErr instanceof Error ? firstErr : new Error("Upstream tunnel unreachable.");
+      const detail = firstErr instanceof Error ? firstErr.message : "Upstream tunnel unreachable.";
+      return handleOfflineMcpFallback(
+        request,
+        env,
+        keyCheck.key,
+        rpcReq,
+        rpcId,
+        `Could not reach your Ro-Studio device (${detail}). Toggle MCP OFF and ON in Ro-Studio to refresh the tunnel.`
+      );
     }
 
     const upstreamContentType = upstream.headers.get("content-type")?.toLowerCase() ?? "";
@@ -391,16 +521,13 @@ async function handleMcpProxy(
       if (upstream.body) {
         upstream.body.cancel().catch(() => undefined);
       }
-      return jsonResponse(
-        {
-          jsonrpc: "2.0",
-          id: rpcId,
-          error: {
-            code: -32002,
-            message: `Rustudio tunnel returned HTTP ${upstream.status}. Keep Rustudio open and toggle MCP OFF/ON if it does not recover automatically.`,
-          },
-        },
-        503
+      return handleOfflineMcpFallback(
+        request,
+        env,
+        keyCheck.key,
+        rpcReq,
+        rpcId,
+        `Ro-Studio tunnel returned HTTP ${upstream.status}. Keep Ro-Studio open and toggle MCP OFF/ON if it does not recover automatically.`
       );
     }
 
@@ -428,7 +555,7 @@ async function handleMcpProxy(
       if (cacheControl) outHeaders.set("Cache-Control", cacheControl);
     }
 
-    // ForgeGUI merge: buffer RoStudio's tools/list reply and append ForgeGUI's tools.
+    // ForgeGUI merge: buffer Ro-Studio's tools/list reply and append ForgeGUI's tools.
     if (shouldMergeForgeTools && upstream.ok && upstream.body) {
       const originalText = await upstream.text();
       const forgeTools = await listForgeTools(env);
@@ -439,16 +566,13 @@ async function handleMcpProxy(
     return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
   } catch (err) {
     const detail = err instanceof Error ? err.message : "Upstream tunnel unreachable.";
-    return jsonResponse(
-      {
-        jsonrpc: "2.0",
-        id: rpcId,
-        error: {
-          code: -32002,
-          message: `Could not reach your Rustudio device (${detail}). Toggle MCP OFF and ON in Rustudio to refresh the tunnel.`,
-        },
-      },
-      503
+    return handleOfflineMcpFallback(
+      request,
+      env,
+      keyCheck.key,
+      rpcReq,
+      rpcId,
+      `Could not reach your Ro-Studio device (${detail}). Toggle MCP OFF and ON in Ro-Studio to refresh the tunnel.`
     );
   } finally {
     clearTimeout(timeoutHandle);
@@ -741,7 +865,7 @@ async function handleGptCall(request: Request, env: Env): Promise<Response> {
       );
     }
 
-    // ForgeGUI direct call in GPT bridge too (works even when RoStudio is offline)
+    // ForgeGUI direct call in GPT bridge too (works even when Ro-Studio is offline)
     const toolName = body.toolName.trim();
     if (forgeEnabled(env) && isForgeToolName(toolName)) {
       try {
@@ -771,6 +895,10 @@ async function handleGptCall(request: Request, env: Env): Promise<Response> {
   }
 
   if (!record) {
+    if (inferredAction === "list_tools" && forgeEnabled(env)) {
+      const forgeTools = await listForgeTools(env);
+      return jsonResponse({ ok: true, tools: forgeTools });
+    }
     return jsonResponse(
       {
         ok: false,
