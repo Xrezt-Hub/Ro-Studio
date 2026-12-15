@@ -6,6 +6,13 @@ import {
   setCorsHeaders,
   validateKey,
 } from "../../lib/store";
+import {
+  callForgeTool,
+  forgeEnabled,
+  isForgeToolName,
+  listForgeTools,
+  mergeToolsIntoBody,
+} from "../../lib/forge";
 
 export const config = {
   api: {
@@ -52,6 +59,28 @@ function extractJsonRpcId(rawBody?: Buffer): string | number | null {
     // Ignore non-JSON bodies
   }
   return null;
+}
+
+function parseRpcRequest(
+  rawBody?: Buffer
+): { method?: string; params?: Record<string, unknown> } | null {
+  if (!rawBody || rawBody.length === 0) return null;
+  try {
+    const parsed = JSON.parse(rawBody.toString("utf8")) as {
+      method?: unknown;
+      params?: unknown;
+    };
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return {
+      method: typeof parsed.method === "string" ? parsed.method : undefined,
+      params:
+        parsed.params && typeof parsed.params === "object"
+          ? (parsed.params as Record<string, unknown>)
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
 }
 
 function getHeaderValue(
@@ -150,6 +179,30 @@ export default async function handler(
 
   const rawBody = await readRawBody(req);
   const rpcId = extractJsonRpcId(rawBody);
+
+  // ForgeGUI merge: handled here so it works even if RoStudio is offline.
+  const rpcReq = forgeEnabled() && req.method === "POST" ? parseRpcRequest(rawBody) : null;
+  const forgeToolName = rpcReq?.params?.name;
+
+  if (rpcReq?.method === "tools/call" && isForgeToolName(forgeToolName)) {
+    try {
+      const result = await callForgeTool(forgeToolName, rpcReq.params?.arguments);
+      res.status(200).json({ jsonrpc: "2.0", id: rpcId, result });
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : "ForgeGUI call failed.";
+      res.status(200).json({
+        jsonrpc: "2.0",
+        id: rpcId,
+        result: {
+          isError: true,
+          content: [{ type: "text", text: `ForgeGUI error: ${detail}` }],
+        },
+      });
+    }
+    return;
+  }
+
+  const shouldMergeForgeTools = rpcReq?.method === "tools/list";
 
   let record: TunnelRecord | null;
   try {
@@ -278,6 +331,17 @@ export default async function handler(
       res.setHeader("X-Accel-Buffering", "no");
     } else if (cacheControl) {
       res.setHeader("Cache-Control", cacheControl);
+    }
+
+    // ForgeGUI merge: buffer RoStudio's tools/list reply and add ForgeGUI's tools to it.
+    if (shouldMergeForgeTools && upstream.ok && upstream.body) {
+      const originalText = await upstream.text();
+      const forgeTools = await listForgeTools();
+      const merged =
+        mergeToolsIntoBody(originalText, contentType ?? "", forgeTools) ?? originalText;
+      res.status(upstream.status);
+      res.send(merged);
+      return;
     }
 
     res.status(upstream.status);
