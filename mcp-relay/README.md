@@ -1,41 +1,39 @@
-# RoStudio + ForgeGUI MCP Relay (Cloudflare Workers)
+# Ro-Studio + ForgeGUI MCP Relay (Cloudflare Workers)
 
-Unified **Cloudflare Workers** MCP relay for **RoStudio Android** that merges **ForgeGUI MCP** tools (`forge_*`) into the same MCP URL so Claude only needs **one** MCP connection.
+Unified **Cloudflare Workers** MCP relay for **Ro-Studio Android** + **ForgeGUI MCP** so Claude only needs a single MCP URL.
+
+## What It Does
+- **Single MCP Endpoint for Claude:** `https://<your-worker>.workers.dev/api/mcp/<your-connect-code>` (or `/mcp/<your-connect-code>`).
+- **Unified Tools (`Ro-Studio` + `ForgeGUI`):** Automatically merges ForgeGUI's tools (prefixed `forge_`) into `tools/list` and routes `forge_*` `tools/call` requests directly to ForgeGUI—even when Ro-Studio is offline.
+- **ChatGPT Custom GPT Bridge:** `/api/gpt/openapi.json`, `/api/gpt/tools`, and `/api/gpt/call` also include ForgeGUI tools.
+- **Persistent Tunnel Storage:** Supports **Cloudflare KV** (`TUNNELS` binding, recommended), **Turso SQLite**, **Upstash Redis**, or in-memory fallback.
 
 ---
 
-## Deploy on Cloudflare Workers (Free Tier)
+## Deploy to Cloudflare Workers
 
-### Option A: Cloudflare Dashboard (GitHub Auto-Deploy — No CLI Needed)
+### Option A: Cloudflare Dashboard (GitHub Auto-Deploy)
 1. Open **Cloudflare Dashboard → Workers & Pages → Create → Workers → Connect to Git**.
 2. Select `Xrezt-Hub/Ro-Studio`.
 3. Set **Root directory** to `mcp-relay` and **Deploy command** to `npx wrangler deploy`.
-4. Click **Deploy**.
+4. *(Recommended)* Go to **Storage & Databases → KV → Create namespace** (e.g. `rostudio-tunnels`), then in your Worker's **Settings → Bindings → Add → KV Namespace**, bind it with Variable name **`TUNNELS`**.
+5. In your Worker's **Settings → Variables and Secrets**, add:
+   - `FORGE_MCP_URL` — your ForgeGUI MCP endpoint URL
+   - `FORGE_MCP_TOKEN` *(Secret)* — your ForgeGUI MCP API key
 
 ### Option B: CLI (`wrangler`)
 ```bash
 cd mcp-relay
 npm install
+npx wrangler kv namespace create TUNNELS   # paste the returned id into wrangler.toml
+npx wrangler secret put FORGE_MCP_URL
+npx wrangler secret put FORGE_MCP_TOKEN
 npx wrangler deploy
 ```
 
 ---
 
-## Configure Storage & ForgeGUI Merge
-
-1. **Storage (recommended — Cloudflare KV, free tier):**
-   - Go to **Workers & Pages → KV → Create a namespace** named `TUNNELS`.
-   - Open your `rostudio-mcp-relay` Worker → **Settings → Bindings → Add → KV Namespace**:
-     - Variable name: `TUNNELS`
-     - KV namespace: `TUNNELS`
-   - *(Optional fallback: if `TUNNELS` isn't bound, it falls back to `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN`, then `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`, then in-memory.)*
-
-2. **Wire ForgeGUI MCP:**
-   In your Worker → **Settings → Variables and Secrets**, add:
-   - `FORGE_MCP_URL` = your ForgeGUI MCP Streamable HTTP URL
-   - `FORGE_MCP_TOKEN` = *(optional)* Bearer token if your ForgeGUI MCP requires auth
-
-3. **Connect RoStudio & Claude:**
-   - **RoStudio Android → MCP Settings → Relay URL:** `https://rostudio-mcp-relay.<your-subdomain>.workers.dev`
-   - **Claude MCP URL (single unified endpoint):** `https://rostudio-mcp-relay.<your-subdomain>.workers.dev/api/mcp/<your-connect-code>`
-   - **Health check:** `GET /api/health?probe=1` (confirms `storage: "kv"` and `forgeEnabled: true`)
+## Connect Ro-Studio & Claude
+1. Verify health: `GET https://<your-worker>.workers.dev/api/health?probe=1` — check `storage: "kv"` and `forgeConfigured: true`.
+2. In **Ro-Studio Android → MCP Settings → Relay URL**, paste `https://<your-worker>.workers.dev`.
+3. In **Claude**, add the single permanent MCP URL: `https://<your-worker>.workers.dev/api/mcp/<your-connect-code>`.

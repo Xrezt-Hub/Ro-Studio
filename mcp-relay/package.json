@@ -2,7 +2,7 @@
   "name": "rostudio-mcp-relay",
   "version": "2.0.0",
   "private": true,
-  "description": "Cloudflare Workers unified MCP Relay (RoStudio + ForgeGUI merge) and ChatGPT Connect Code bridge",
+  "description": "Cloudflare Workers MCP Relay (RoStudio + ForgeGUI unified MCP) & ChatGPT Connect Code bridge for Ro-Studio Android",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
@@ -11,7 +11,7 @@
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260101.0",
-    "typescript": "^5.7.2",
+    "typescript": "^5.4.5",
     "wrangler": "^4.0.0"
   }
 }

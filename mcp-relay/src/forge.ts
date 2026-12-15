@@ -64,8 +64,7 @@ function parseRpcText(text: string, contentType: string): RpcMessage | null {
   return JSON.parse(trimmed) as RpcMessage;
 }
 
-// Stateless-friendly: runs initialize -> initialized -> request on every call,
-// because Workers isolates don't guarantee shared session state across requests.
+// Stateless-friendly: runs initialize -> initialized -> request on every call.
 async function forgeRpc(
   env: Env,
   method: string,

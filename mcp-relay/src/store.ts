@@ -13,8 +13,8 @@ export interface Env {
   TURSO_TOKEN?: string;
   LIBSQL_AUTH_TOKEN?: string;
   UPSTASH_REDIS_REST_URL?: string;
-  KV_REST_API_URL?: string;
   UPSTASH_REDIS_REST_TOKEN?: string;
+  KV_REST_API_URL?: string;
   KV_REST_API_TOKEN?: string;
   FORGE_MCP_URL?: string;
   FORGE_MCP_TOKEN?: string;
@@ -42,6 +42,30 @@ interface CachedTunnel {
 const memoryStore = new Map<string, TunnelRecord>();
 const readCache = new Map<string, CachedTunnel>();
 let tursoSchemaReady = false;
+
+export const CORS_HEADERS: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, Accept, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version",
+  "Access-Control-Expose-Headers":
+    "Mcp-Session-Id, Content-Type, MCP-Protocol-Version",
+};
+
+export function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders?: Record<string, string>
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      ...CORS_HEADERS,
+      "Content-Type": "application/json; charset=utf-8",
+      ...extraHeaders,
+    },
+  });
+}
 
 function isRecordExpired(record: TunnelRecord, now = Date.now()): boolean {
   return now - record.updatedAt > TTL_SECONDS * 1000;
@@ -123,12 +147,20 @@ interface TursoExecuteResult {
   affected_row_count?: number;
 }
 
+interface TursoPipelineStepResult {
+  type: "ok" | "error";
+  response?: {
+    type: string;
+    result?: TursoExecuteResult;
+  };
+  error?: {
+    message?: string;
+    code?: string;
+  };
+}
+
 interface TursoPipelineResponse {
-  results?: Array<{
-    type: "ok" | "error";
-    response?: { type: string; result?: TursoExecuteResult };
-    error?: { message?: string; code?: string };
-  }>;
+  results?: TursoPipelineStepResult[];
 }
 
 const CREATE_TUNNELS_TABLE_SQL = `
@@ -147,12 +179,17 @@ async function tursoExecute(
   ensureSchema = true
 ): Promise<TursoExecuteResult> {
   const cfg = getTursoConfig(env);
-  if (!cfg) throw new Error("Turso environment variables are not configured");
+  if (!cfg) {
+    throw new Error("Turso environment variables are not configured");
+  }
 
   const includeSchema = ensureSchema && !tursoSchemaReady;
   const requests: Array<Record<string, unknown>> = [];
   if (includeSchema) {
-    requests.push({ type: "execute", stmt: { sql: CREATE_TUNNELS_TABLE_SQL } });
+    requests.push({
+      type: "execute",
+      stmt: { sql: CREATE_TUNNELS_TABLE_SQL },
+    });
   }
   requests.push({
     type: "execute",
@@ -176,6 +213,7 @@ async function tursoExecute(
 
   const data = (await response.json()) as TursoPipelineResponse;
   const results = data.results ?? [];
+
   for (const step of results) {
     if (step.type === "error") {
       throw new Error(
@@ -183,7 +221,10 @@ async function tursoExecute(
       );
     }
   }
-  if (includeSchema) tursoSchemaReady = true;
+
+  if (includeSchema) {
+    tursoSchemaReady = true;
+  }
 
   const targetStep = results[includeSchema ? 1 : 0];
   return targetStep?.response?.result ?? {};
@@ -194,7 +235,9 @@ async function upstashCommand<T = unknown>(
   command: (string | number)[]
 ): Promise<T> {
   const cfg = getUpstashConfig(env);
-  if (!cfg) throw new Error("Upstash Redis environment variables are not configured");
+  if (!cfg) {
+    throw new Error("Upstash Redis environment variables are not configured");
+  }
 
   const response = await fetch(cfg.url, {
     method: "POST",
@@ -211,7 +254,9 @@ async function upstashCommand<T = unknown>(
   }
 
   const data = (await response.json()) as { result?: T; error?: string };
-  if (data.error) throw new Error(`Upstash command failed: ${data.error}`);
+  if (data.error) {
+    throw new Error(`Upstash command failed: ${data.error}`);
+  }
   return data.result as T;
 }
 
@@ -223,7 +268,7 @@ export async function checkStorageHealth(env: Env): Promise<{
   const backend = getStorageBackend(env);
   try {
     if (backend === "kv" && env.TUNNELS) {
-      await env.TUNNELS.get(`${KEY_PREFIX}__health_probe__`);
+      await env.TUNNELS.get("__health_probe__");
       return { backend, ok: true };
     }
     if (backend === "turso") {
@@ -279,6 +324,7 @@ function isPrivateOrReservedIpv4(octets: number[]): boolean {
 function isBlockedHost(hostname: string): boolean {
   const normalized = hostname.toLowerCase().replace(/\.$/, "");
   if (!normalized) return true;
+
   if (
     normalized === "localhost" ||
     normalized.endsWith(".localhost") ||
@@ -344,9 +390,11 @@ export function validateTunnelUrl(
   if (parsed.protocol !== "https:") {
     return { ok: false, error: "tunnelUrl must use the https:// protocol." };
   }
+
   if (parsed.username || parsed.password) {
     return { ok: false, error: "tunnelUrl must not include embedded credentials." };
   }
+
   if (isBlockedHost(parsed.hostname)) {
     return {
       ok: false,
@@ -424,6 +472,7 @@ export async function getTunnel(
       const cached = getCachedTunnel(key);
       if (cached) return cached;
     }
+
     const raw = await env.TUNNELS.get(`${KEY_PREFIX}${key}`);
     if (!raw) return null;
     try {
@@ -443,6 +492,7 @@ export async function getTunnel(
       const cached = getCachedTunnel(key);
       if (cached) return cached;
     }
+
     const now = Date.now();
     const result = await tursoExecute(
       env,
@@ -471,7 +521,9 @@ export async function getTunnel(
       token,
       updatedAt: Number.isFinite(updatedAt) ? updatedAt : now,
     };
+
     if (isRecordExpired(record, now)) return null;
+
     setCachedTunnel(key, record);
     return record;
   }
@@ -481,6 +533,7 @@ export async function getTunnel(
       const cached = getCachedTunnel(key);
       if (cached) return cached;
     }
+
     const raw = await upstashCommand<string | null>(env, ["GET", `${KEY_PREFIX}${key}`]);
     if (!raw) return null;
     try {

@@ -2,16 +2,19 @@ name = "rostudio-mcp-relay"
 main = "src/worker.ts"
 compatibility_date = "2026-12-15"
 
-# Recommended storage (free tier, no external DB needed):
+# Persistent tunnel storage (recommended on Cloudflare):
 # 1. Run: npx wrangler kv namespace create TUNNELS
-# 2. Uncomment below and paste your namespace id (or bind TUNNELS in the Cloudflare dashboard).
+#    (or create a KV namespace in Cloudflare Dashboard -> Storage & Databases -> KV)
+# 2. Uncomment the block below and paste your KV namespace id,
+#    OR bind a KV namespace named "TUNNELS" in Workers -> Settings -> Bindings.
 #
 # [[kv_namespaces]]
 # binding = "TUNNELS"
-# id = "REPLACE_WITH_KV_NAMESPACE_ID"
+# id = "YOUR_KV_NAMESPACE_ID"
 
-# Secrets to set via `npx wrangler secret put <NAME>` (or Cloudflare Dashboard -> Variables and Secrets):
-# - FORGE_MCP_URL    (your ForgeGUI MCP endpoint URL, enables RoStudio + ForgeGUI tool merge)
-# - FORGE_MCP_TOKEN  (optional Bearer token for ForgeGUI MCP)
-# - TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (optional fallback if not using Cloudflare KV)
-# - UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (optional fallback if not using Cloudflare KV)
+# ForgeGUI MCP merge (set FORGE_MCP_URL as a variable or secret, and FORGE_MCP_TOKEN as a secret):
+#   npx wrangler secret put FORGE_MCP_URL
+#   npx wrangler secret put FORGE_MCP_TOKEN
+#
+# [vars]
+# FORGE_MCP_URL = "https://..."

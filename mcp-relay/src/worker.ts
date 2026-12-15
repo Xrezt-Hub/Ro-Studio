@@ -1,4 +1,5 @@
 import {
+  CORS_HEADERS,
   type Env,
   TTL_SECONDS,
   type TunnelRecord,
@@ -10,6 +11,7 @@ import {
   isUsingKv,
   isUsingTurso,
   isUsingUpstash,
+  jsonResponse,
   saveTunnel,
   validateKey,
   validateTunnelUrl,
@@ -24,59 +26,61 @@ import {
 
 const UPSTREAM_TIMEOUT_MS = 55_000;
 
-const CORS_HEADERS: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers":
-    "Content-Type, Authorization, Accept, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version",
-  "Access-Control-Expose-Headers":
-    "Mcp-Session-Id, Content-Type, MCP-Protocol-Version",
-};
+const INDEX_HTML = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ro-Studio MCP Relay</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0f1117; color: #e6edf3; display: grid; place-items: center; min-height: 100vh; margin: 0; }
+    .card { max-width: 480px; padding: 28px; border-radius: 14px; background: #161b22; border: 1px solid #30363d; }
+    .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #133929; color: #48c774; margin-bottom: 12px; }
+    h1 { margin: 0 0 8px; font-size: 20px; }
+    p { margin: 0 0 12px; color: #9aa4b2; line-height: 1.5; font-size: 14px; }
+    code { background: #0d1117; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: #79c0ff; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <span class="pill">CLOUDFLARE WORKERS · ONLINE</span>
+    <h1>Ro-Studio + ForgeGUI MCP Relay</h1>
+    <p>Unified HTTPS relay for connecting Claude and ChatGPT to Ro-Studio Android and ForgeGUI MCP through a single endpoint.</p>
+    <p>Claude MCP URL: <code>/api/mcp/&lt;your-connect-code&gt;</code><br/>ChatGPT OpenAPI: <code>/api/gpt/openapi.json</code></p>
+  </div>
+</body>
+</html>`;
 
-function applyCors(headers: Headers): Headers {
-  for (const [k, v] of Object.entries(CORS_HEADERS)) {
-    headers.set(k, v);
-  }
-  return headers;
-}
-
-function jsonResponse(
-  data: unknown,
-  status = 200,
-  extraHeaders?: Record<string, string>
-): Response {
-  const headers = applyCors(
-    new Headers({
-      "Content-Type": "application/json; charset=utf-8",
-      ...extraHeaders,
-    })
-  );
-  return new Response(JSON.stringify(data), { status, headers });
+interface JsonRpcResponse {
+  jsonrpc?: string;
+  id?: string | number | null;
+  result?: Record<string, unknown>;
+  error?: { code?: number; message?: string; data?: unknown };
 }
 
 function isGatewayError(status: number): boolean {
   return status === 502 || status === 503 || status === 504;
 }
 
-function extractJsonRpcId(rawBody?: string): string | number | null {
-  if (!rawBody) return null;
+function extractJsonRpcId(rawText?: string): string | number | null {
+  if (!rawText) return null;
   try {
-    const parsed = JSON.parse(rawBody) as { id?: unknown };
+    const parsed = JSON.parse(rawText) as { id?: unknown };
     if (typeof parsed?.id === "string" || typeof parsed?.id === "number") {
       return parsed.id;
     }
   } catch {
-    // Ignore non-JSON bodies
+    // ignore non-JSON bodies
   }
   return null;
 }
 
 function parseRpcRequest(
-  rawBody?: string
+  rawText?: string
 ): { method?: string; params?: Record<string, unknown> } | null {
-  if (!rawBody) return null;
+  if (!rawText) return null;
   try {
-    const parsed = JSON.parse(rawBody) as { method?: unknown; params?: unknown };
+    const parsed = JSON.parse(rawText) as { method?: unknown; params?: unknown };
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     return {
       method: typeof parsed.method === "string" ? parsed.method : undefined,
@@ -90,58 +94,11 @@ function parseRpcRequest(
   }
 }
 
-async function parseJsonObject(request: Request): Promise<Record<string, unknown>> {
-  try {
-    const text = await request.text();
-    if (!text.trim()) return {};
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-      ? (parsed as Record<string, unknown>)
-      : {};
-  } catch {
-    return {};
-  }
-}
-
-function handleHome(env: Env): Response {
-  const forgeBadge = forgeEnabled(env)
-    ? '<span class="pill forge">FORGEGUI MERGED</span>'
-    : "";
-  const html = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>RoStudio MCP Relay</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; background: #0f1117; color: #e6edf3; display: grid; place-items: center; min-height: 100vh; margin: 0; }
-    .card { max-width: 480px; padding: 28px; border-radius: 14px; background: #161b22; border: 1px solid #30363d; }
-    .pill { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #133929; color: #48c774; margin-bottom: 12px; margin-right: 6px; }
-    .pill.forge { background: #1f2a4a; color: #79c0ff; }
-    h1 { margin: 0 0 8px; font-size: 20px; }
-    p { margin: 0 0 12px; color: #9aa4b2; line-height: 1.5; font-size: 14px; }
-    code { background: #0d1117; padding: 2px 6px; border-radius: 6px; font-size: 12px; color: #79c0ff; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <span class="pill">CLOUDFLARE WORKERS</span>${forgeBadge}
-    <h1>RoStudio MCP Relay</h1>
-    <p>Unified HTTPS MCP relay for connecting Claude and ChatGPT to RoStudio Android (with optional ForgeGUI tool merging).</p>
-    <p>Claude MCP URL: <code>/api/mcp/&lt;your-connect-code&gt;</code><br/>ChatGPT OpenAPI: <code>/api/gpt/openapi.json</code></p>
-  </div>
-</body>
-</html>`;
-  return new Response(html, {
-    status: 200,
-    headers: { "Content-Type": "text/html; charset=utf-8" },
-  });
-}
-
-async function handleHealth(request: Request, url: URL, env: Env): Promise<Response> {
+async function handleHealth(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return jsonResponse({ ok: false, error: "Method not allowed. Use GET." }, 405);
   }
+  const url = new URL(request.url);
   const probe = url.searchParams.get("probe") === "1" || url.searchParams.get("probe") === "true";
   const storage = getStorageBackend(env);
 
@@ -153,7 +110,7 @@ async function handleHealth(request: Request, url: URL, env: Env): Promise<Respo
       kvConfigured: isUsingKv(env),
       tursoConfigured: isUsingTurso(env),
       upstashConfigured: isUsingUpstash(env),
-      forgeEnabled: forgeEnabled(env),
+      forgeConfigured: forgeEnabled(env),
     });
   }
 
@@ -166,16 +123,24 @@ async function handleHealth(request: Request, url: URL, env: Env): Promise<Respo
       kvConfigured: isUsingKv(env),
       tursoConfigured: isUsingTurso(env),
       upstashConfigured: isUsingUpstash(env),
-      forgeEnabled: forgeEnabled(env),
+      forgeConfigured: forgeEnabled(env),
       ...(health.error ? { error: health.error } : {}),
     },
     health.ok ? 200 : 503
   );
 }
 
-async function handleRegister(request: Request, url: URL, env: Env): Promise<Response> {
+async function handleRegister(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
+  const baseUrl = url.origin;
+
   if (request.method === "POST") {
-    const body = await parseJsonObject(request);
+    let body: { key?: unknown; tunnelUrl?: unknown; token?: unknown } = {};
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      body = {};
+    }
 
     const keyCheck = validateKey(body.key);
     if (!keyCheck.ok) {
@@ -209,7 +174,6 @@ async function handleRegister(request: Request, url: URL, env: Env): Promise<Res
       return jsonResponse({ ok: false, error: message }, 500);
     }
 
-    const baseUrl = url.origin;
     return jsonResponse({
       ok: true,
       permanentMcpUrl: `${baseUrl}/api/mcp/${keyCheck.key}`,
@@ -221,8 +185,13 @@ async function handleRegister(request: Request, url: URL, env: Env): Promise<Res
   }
 
   if (request.method === "DELETE") {
-    const body = await parseJsonObject(request);
-    const rawKey = body.key ?? url.searchParams.get("key");
+    let body: { key?: unknown } = {};
+    try {
+      body = (await request.json()) as typeof body;
+    } catch {
+      body = {};
+    }
+    const rawKey = body.key ?? url.searchParams.get("key") ?? undefined;
     const keyCheck = validateKey(rawKey);
     if (!keyCheck.ok) {
       return jsonResponse({ ok: false, error: keyCheck.error }, 400);
@@ -279,11 +248,14 @@ function buildUpstreamHeaders(request: Request, record: TunnelRecord): Headers {
 
 async function handleMcpProxy(
   request: Request,
-  url: URL,
   env: Env,
   rawKey: string
 ): Promise<Response> {
-  if (request.method !== "POST" && request.method !== "GET" && request.method !== "DELETE") {
+  if (
+    request.method !== "POST" &&
+    request.method !== "GET" &&
+    request.method !== "DELETE"
+  ) {
     return jsonResponse(
       {
         jsonrpc: "2.0",
@@ -303,24 +275,19 @@ async function handleMcpProxy(
       {
         jsonrpc: "2.0",
         id: null,
-        error: {
-          code: -32602,
-          message: `Invalid MCP key: ${keyCheck.error}`,
-        },
+        error: { code: -32602, message: `Invalid MCP key: ${keyCheck.error}` },
       },
       400
     );
   }
 
-  const rawBody =
-    request.method === "GET" || request.method === "HEAD"
-      ? undefined
-      : await request.text();
-  const rpcId = extractJsonRpcId(rawBody);
+  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  const rawBodyText = hasBody ? await request.text() : undefined;
+  const rpcId = extractJsonRpcId(rawBodyText);
 
-  // ForgeGUI merge: handled here so it works even if RoStudio is offline.
+  // ForgeGUI merge: handled here so ForgeGUI tools work even if RoStudio is offline.
   const rpcReq =
-    forgeEnabled(env) && request.method === "POST" ? parseRpcRequest(rawBody) : null;
+    forgeEnabled(env) && request.method === "POST" ? parseRpcRequest(rawBodyText) : null;
   const forgeToolName = rpcReq?.params?.name;
 
   if (rpcReq?.method === "tools/call" && isForgeToolName(forgeToolName)) {
@@ -354,10 +321,7 @@ async function handleMcpProxy(
       {
         jsonrpc: "2.0",
         id: rpcId,
-        error: {
-          code: -32603,
-          message: `MCP relay storage error: ${message}`,
-        },
+        error: { code: -32603, message: `MCP relay storage error: ${message}` },
       },
       500
     );
@@ -378,19 +342,18 @@ async function handleMcpProxy(
     );
   }
 
+  const incomingUrl = new URL(request.url);
   const controller = new AbortController();
   const timeoutHandle = setTimeout(() => controller.abort(), UPSTREAM_TIMEOUT_MS);
 
-  const callUpstream = async (rec: TunnelRecord): Promise<Response> => {
-    const targetUrl = buildUpstreamUrl(rec.tunnelUrl, url);
-    return fetch(targetUrl, {
+  const callUpstream = (rec: TunnelRecord): Promise<Response> =>
+    fetch(buildUpstreamUrl(rec.tunnelUrl, incomingUrl), {
       method: request.method,
       headers: buildUpstreamHeaders(request, rec),
-      body: rawBody,
+      body: rawBodyText,
       redirect: "follow",
       signal: controller.signal,
     });
-  };
 
   try {
     let upstream: Response | null = null;
@@ -441,42 +404,39 @@ async function handleMcpProxy(
       );
     }
 
-    const respHeaders = applyCors(new Headers());
-    const passthroughHeaders = [
+    const outHeaders = new Headers(CORS_HEADERS);
+    const copyHeaders = [
       "content-type",
       "mcp-session-id",
       "mcp-protocol-version",
       "allow",
       "www-authenticate",
     ] as const;
-    for (const h of passthroughHeaders) {
+
+    for (const h of copyHeaders) {
       const val = upstream.headers.get(h);
-      if (val) respHeaders.set(h, val);
+      if (val) outHeaders.set(h, val);
     }
 
-    const contentType = upstream.headers.get("content-type");
-    const isSse = contentType?.toLowerCase().includes("text/event-stream") ?? false;
+    const contentType = upstream.headers.get("content-type") ?? "";
+    const isSse = contentType.toLowerCase().includes("text/event-stream");
     if (isSse) {
-      respHeaders.set("Cache-Control", "no-cache, no-transform");
-      respHeaders.set("X-Accel-Buffering", "no");
+      outHeaders.set("Cache-Control", "no-cache, no-transform");
+      outHeaders.set("X-Accel-Buffering", "no");
     } else {
       const cacheControl = upstream.headers.get("cache-control");
-      if (cacheControl) respHeaders.set("Cache-Control", cacheControl);
+      if (cacheControl) outHeaders.set("Cache-Control", cacheControl);
     }
 
-    // ForgeGUI merge: buffer RoStudio's tools/list reply and add ForgeGUI's tools to it.
+    // ForgeGUI merge: buffer RoStudio's tools/list reply and append ForgeGUI's tools.
     if (shouldMergeForgeTools && upstream.ok && upstream.body) {
       const originalText = await upstream.text();
       const forgeTools = await listForgeTools(env);
-      const merged =
-        mergeToolsIntoBody(originalText, contentType ?? "", forgeTools) ?? originalText;
-      return new Response(merged, { status: upstream.status, headers: respHeaders });
+      const merged = mergeToolsIntoBody(originalText, contentType, forgeTools) ?? originalText;
+      return new Response(merged, { status: upstream.status, headers: outHeaders });
     }
 
-    return new Response(upstream.body, {
-      status: upstream.status,
-      headers: respHeaders,
-    });
+    return new Response(upstream.body, { status: upstream.status, headers: outHeaders });
   } catch (err) {
     const detail = err instanceof Error ? err.message : "Upstream tunnel unreachable.";
     return jsonResponse(
@@ -495,11 +455,156 @@ async function handleMcpProxy(
   }
 }
 
-interface JsonRpcResponse {
-  jsonrpc?: string;
-  id?: string | number | null;
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string; data?: unknown };
+function handleOpenApi(request: Request): Response {
+  if (request.method !== "GET") {
+    return jsonResponse({ ok: false, error: "Method not allowed. Use GET." }, 405);
+  }
+
+  const baseUrl = new URL(request.url).origin;
+  const schema = {
+    openapi: "3.1.0",
+    info: {
+      title: "Ro-Studio Companion",
+      version: "2.0.0",
+      description:
+        "Bridge between ChatGPT Custom GPT Actions and a live Ro-Studio Android + ForgeGUI MCP server using a user's Connect Code.",
+    },
+    servers: [{ url: baseUrl, description: "Ro-Studio MCP Relay (Cloudflare Workers)" }],
+    paths: {
+      "/api/gpt/tools": {
+        post: {
+          operationId: "listTools",
+          summary: "List available Ro-Studio & ForgeGUI MCP tools",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ListToolsRequest" },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "List of available MCP tools",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/ListToolsResponse" },
+                },
+              },
+            },
+            "503": {
+              description: "Ro-Studio is offline or unreachable",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/ErrorResponse" },
+                },
+              },
+            },
+          },
+        },
+      },
+      "/api/gpt/call": {
+        post: {
+          operationId: "callTool",
+          summary: "Call a Ro-Studio or ForgeGUI MCP tool",
+          requestBody: {
+            required: true,
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/CallToolRequest" },
+              },
+            },
+          },
+          responses: {
+            "200": {
+              description: "Tool execution result",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/CallToolResponse" },
+                },
+              },
+            },
+            "503": {
+              description: "Ro-Studio is offline or unreachable",
+              content: {
+                "application/json": {
+                  schema: { $ref: "#/components/schemas/ErrorResponse" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    components: {
+      schemas: {
+        ListToolsRequest: {
+          type: "object",
+          required: ["connectCode", "action"],
+          properties: {
+            connectCode: {
+              type: "string",
+              description: "The user's 32-128 character Ro-Studio Connect Code.",
+            },
+            action: {
+              type: "string",
+              enum: ["list_tools"],
+              default: "list_tools",
+            },
+          },
+        },
+        CallToolRequest: {
+          type: "object",
+          required: ["connectCode", "action", "toolName"],
+          properties: {
+            connectCode: {
+              type: "string",
+              description: "The user's 32-128 character Ro-Studio Connect Code.",
+            },
+            action: {
+              type: "string",
+              enum: ["call_tool"],
+              default: "call_tool",
+            },
+            toolName: {
+              type: "string",
+              description: "Exact name of the MCP tool returned by listTools.",
+            },
+            arguments: {
+              type: "object",
+              additionalProperties: true,
+            },
+          },
+        },
+        ListToolsResponse: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            tools: { type: "array", items: { type: "object", additionalProperties: true } },
+          },
+        },
+        CallToolResponse: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            toolName: { type: "string" },
+            isError: { type: "boolean" },
+            content: { type: "array", items: { type: "object", additionalProperties: true } },
+            structuredContent: { type: "object", additionalProperties: true },
+          },
+        },
+        ErrorResponse: {
+          type: "object",
+          properties: {
+            ok: { type: "boolean" },
+            error: { type: "string" },
+          },
+        },
+      },
+    },
+  };
+
+  return jsonResponse(schema, 200, { "Cache-Control": "public, max-age=60" });
 }
 
 function parseSseJsonRpc(sseText: string, expectedId: number): JsonRpcResponse | null {
@@ -517,7 +622,7 @@ function parseSseJsonRpc(sseText: string, expectedId: number): JsonRpcResponse |
       lastParsed = parsed;
       if (parsed.id === expectedId) return parsed;
     } catch {
-      // ignore non-JSON SSE lines
+      // ignore non-JSON frames
     }
     return null;
   };
@@ -543,7 +648,6 @@ async function sendMcpJsonRpc(
   status: number;
   sessionId?: string;
   rpc: JsonRpcResponse | null;
-  rawText?: string;
 }> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -568,40 +672,48 @@ async function sendMcpJsonRpc(
     return { status: response.status, sessionId: nextSessionId, rpc: null };
   }
   if (contentType.includes("text/event-stream")) {
-    const rpc = parseSseJsonRpc(text, expectedId ?? 0);
     return {
       status: response.status,
       sessionId: nextSessionId,
-      rpc,
-      rawText: rpc ? undefined : text.slice(0, 500),
+      rpc: parseSseJsonRpc(text, expectedId ?? 0),
     };
   }
   try {
-    const rpc = JSON.parse(text) as JsonRpcResponse;
-    return { status: response.status, sessionId: nextSessionId, rpc };
-  } catch {
     return {
       status: response.status,
       sessionId: nextSessionId,
-      rpc: null,
-      rawText: text.slice(0, 500),
+      rpc: JSON.parse(text) as JsonRpcResponse,
     };
+  } catch {
+    return { status: response.status, sessionId: nextSessionId, rpc: null };
   }
 }
 
-async function handleGptCall(request: Request, url: URL, env: Env): Promise<Response> {
+async function handleGptCall(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") {
     return jsonResponse({ ok: false, error: "Method not allowed. Use POST." }, 405);
   }
 
-  const body = await parseJsonObject(request);
+  let body: {
+    connectCode?: unknown;
+    action?: unknown;
+    toolName?: unknown;
+    arguments?: unknown;
+  } = {};
+  try {
+    body = (await request.json()) as typeof body;
+  } catch {
+    body = {};
+  }
+
   const keyCheck = validateKey(body.connectCode);
   if (!keyCheck.ok) {
     return jsonResponse({ ok: false, error: `Invalid connectCode: ${keyCheck.error}` }, 400);
   }
 
+  const pathname = new URL(request.url).pathname;
   const inferredAction =
-    body.action ?? (url.pathname.includes("/api/gpt/tools") ? "list_tools" : undefined);
+    body.action ?? (pathname === "/api/gpt/tools" ? "list_tools" : undefined);
 
   if (inferredAction !== "list_tools" && inferredAction !== "call_tool") {
     return jsonResponse(
@@ -629,6 +741,7 @@ async function handleGptCall(request: Request, url: URL, env: Env): Promise<Resp
       );
     }
 
+    // ForgeGUI direct call in GPT bridge too (works even when RoStudio is offline)
     const toolName = body.toolName.trim();
     if (forgeEnabled(env) && isForgeToolName(toolName)) {
       try {
@@ -706,6 +819,7 @@ async function handleGptCall(request: Request, url: URL, env: Env): Promise<Resp
     if (!initResp) {
       throw firstErr instanceof Error ? firstErr : new Error("Upstream request failed.");
     }
+
     if (initResp.status >= 400 && !initResp.rpc?.result) {
       return jsonResponse(
         {
@@ -732,32 +846,32 @@ async function handleGptCall(request: Request, url: URL, env: Env): Promise<Resp
         { jsonrpc: "2.0", id: 2, method: "tools/list", params: {} },
         2
       );
+
       if (listResp.rpc?.error) {
         return jsonResponse(
-          { ok: false, error: listResp.rpc.error.message ?? "MCP tools/list returned an error." },
+          { ok: false, error: listResp.rpc.error.message ?? "MCP tools/list error." },
           502
         );
       }
       if (!listResp.rpc?.result) {
         return jsonResponse(
-          {
-            ok: false,
-            error: `Unexpected response from Rustudio MCP (HTTP ${listResp.status}).`,
-          },
+          { ok: false, error: `Unexpected response from Rustudio MCP (HTTP ${listResp.status}).` },
           502
         );
       }
-      const tools = Array.isArray(listResp.rpc.result.tools)
+
+      const studioTools = Array.isArray(listResp.rpc.result.tools)
         ? [...(listResp.rpc.result.tools as Array<Record<string, unknown>>)]
         : [];
       if (forgeEnabled(env)) {
         const forgeTools = await listForgeTools(env);
-        const have = new Set(tools.map((t) => t.name));
+        const existing = new Set(studioTools.map((t) => t.name));
         for (const ft of forgeTools) {
-          if (!have.has(ft.name)) tools.push(ft);
+          if (!existing.has(ft.name)) studioTools.push(ft);
         }
       }
-      return jsonResponse({ ok: true, tools });
+
+      return jsonResponse({ ok: true, tools: studioTools });
     }
 
     const toolName = (body.toolName as string).trim();
@@ -766,22 +880,13 @@ async function handleGptCall(request: Request, url: URL, env: Env): Promise<Resp
       record.tunnelUrl,
       record.token,
       sessionId,
-      {
-        jsonrpc: "2.0",
-        id: 2,
-        method: "tools/call",
-        params: { name: toolName, arguments: toolArgs },
-      },
+      { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: toolName, arguments: toolArgs } },
       2
     );
 
     if (callResp.rpc?.error) {
       return jsonResponse(
-        {
-          ok: false,
-          toolName,
-          error: callResp.rpc.error.message ?? "MCP tools/call returned an error.",
-        },
+        { ok: false, toolName, error: callResp.rpc.error.message ?? "MCP tools/call error." },
         502
       );
     }
@@ -817,172 +922,43 @@ async function handleGptCall(request: Request, url: URL, env: Env): Promise<Resp
   }
 }
 
-function handleOpenApi(request: Request, url: URL): Response {
-  if (request.method !== "GET") {
-    return jsonResponse({ ok: false, error: "Method not allowed. Use GET." }, 405);
-  }
-
-  const schema = {
-    openapi: "3.1.0",
-    info: {
-      title: "RoStudio Companion",
-      version: "2.0.0",
-      description:
-        "Bridge between ChatGPT Custom GPT Actions and a live RoStudio Android MCP server (with optional ForgeGUI tools) using a Connect Code.",
-    },
-    servers: [{ url: url.origin, description: "RoStudio MCP Relay (Cloudflare Workers)" }],
-    paths: {
-      "/api/gpt/tools": {
-        post: {
-          operationId: "listTools",
-          summary: "List available RoStudio + ForgeGUI MCP tools",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/ListToolsRequest" },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "List of available MCP tools",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ListToolsResponse" },
-                },
-              },
-            },
-            "503": {
-              description: "RoStudio is offline or unreachable",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ErrorResponse" },
-                },
-              },
-            },
-          },
-        },
-      },
-      "/api/gpt/call": {
-        post: {
-          operationId: "callTool",
-          summary: "Call a RoStudio or ForgeGUI MCP tool",
-          requestBody: {
-            required: true,
-            content: {
-              "application/json": {
-                schema: { $ref: "#/components/schemas/CallToolRequest" },
-              },
-            },
-          },
-          responses: {
-            "200": {
-              description: "Tool execution result",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/CallToolResponse" },
-                },
-              },
-            },
-            "503": {
-              description: "RoStudio is offline or unreachable",
-              content: {
-                "application/json": {
-                  schema: { $ref: "#/components/schemas/ErrorResponse" },
-                },
-              },
-            },
-          },
-        },
-      },
-    },
-    components: {
-      schemas: {
-        ListToolsRequest: {
-          type: "object",
-          required: ["connectCode", "action"],
-          properties: {
-            connectCode: { type: "string" },
-            action: { type: "string", enum: ["list_tools"], default: "list_tools" },
-          },
-        },
-        CallToolRequest: {
-          type: "object",
-          required: ["connectCode", "action", "toolName"],
-          properties: {
-            connectCode: { type: "string" },
-            action: { type: "string", enum: ["call_tool"], default: "call_tool" },
-            toolName: { type: "string" },
-            arguments: { type: "object", additionalProperties: true },
-          },
-        },
-        ListToolsResponse: {
-          type: "object",
-          properties: {
-            ok: { type: "boolean" },
-            tools: { type: "array", items: { type: "object", additionalProperties: true } },
-          },
-        },
-        CallToolResponse: {
-          type: "object",
-          properties: {
-            ok: { type: "boolean" },
-            toolName: { type: "string" },
-            isError: { type: "boolean" },
-            content: { type: "array", items: { type: "object", additionalProperties: true } },
-            structuredContent: { type: "object", additionalProperties: true },
-          },
-        },
-        ErrorResponse: {
-          type: "object",
-          properties: {
-            ok: { type: "boolean" },
-            error: { type: "string" },
-          },
-        },
-      },
-    },
-  };
-
-  return jsonResponse(schema, 200, { "Cache-Control": "public, max-age=60" });
-}
-
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: applyCors(new Headers()) });
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const url = new URL(request.url);
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
     if (pathname === "/") {
-      return handleHome(env);
+      return new Response(INDEX_HTML, {
+        status: 200,
+        headers: { ...CORS_HEADERS, "Content-Type": "text/html; charset=utf-8" },
+      });
     }
 
-    if (pathname === "/api/health" || pathname === "/health") {
-      return handleHealth(request, url, env);
+    if (pathname === "/api/health") {
+      return handleHealth(request, env);
     }
 
     if (pathname === "/api/register") {
-      return handleRegister(request, url, env);
+      return handleRegister(request, env);
     }
 
     if (pathname === "/api/gpt/openapi.json" || pathname === "/openapi.json") {
-      return handleOpenApi(request, url);
+      return handleOpenApi(request);
     }
 
     if (pathname === "/api/gpt/call" || pathname === "/api/gpt/tools") {
-      return handleGptCall(request, url, env);
+      return handleGptCall(request, env);
     }
 
     const mcpMatch = pathname.match(/^\/(?:api\/)?mcp\/([^/]+)$/);
     if (mcpMatch) {
-      const key = decodeURIComponent(mcpMatch[1]);
-      return handleMcpProxy(request, url, env, key);
+      return handleMcpProxy(request, env, decodeURIComponent(mcpMatch[1]));
     }
 
-    return jsonResponse({ ok: false, error: "Not found." }, 404);
+    return jsonResponse({ ok: false, error: `Not found: ${pathname}` }, 404);
   },
 };
