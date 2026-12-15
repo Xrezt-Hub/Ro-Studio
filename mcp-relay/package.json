@@ -1,18 +1,17 @@
 {
   "name": "rostudio-mcp-relay",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
-  "description": "Zero-credit-card Vercel Serverless MCP Relay & ChatGPT Connect Code bridge for RoStudio Android",
+  "description": "Cloudflare Workers unified MCP Relay (RoStudio + ForgeGUI merge) and ChatGPT Connect Code bridge",
   "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
     "typecheck": "tsc --noEmit",
     "build": "tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "^20.11.0",
-    "@vercel/node": "^3.2.0",
-    "typescript": "^5.4.5"
-  },
-  "engines": {
-    "node": ">=18.0.0"
+    "@cloudflare/workers-types": "^4.20260101.0",
+    "typescript": "^5.7.2",
+    "wrangler": "^4.0.0"
   }
 }
