@@ -4,15 +4,15 @@
 
 # Ro-Studio
 
-**A native, high-performance Roblox Studio engine built in Rust for Android.**
+**A native, high-performance Luau & `.rbxl` 3D creation engine built in Rust for Android.**
 
-[![Version](https://img.shields.io/badge/version-0.0.1-111218?style=for-the-badge&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
-[![Platform](https://img.shields.io/badge/platform-Android%2010--15-161820?style=for-the-badge&logo=android&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
-[![Engine](https://img.shields.io/badge/built%20with-Rust%20%2B%20wgpu%20%2B%20Luau-161820?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/ro-stud/Ro-Studio)
+[![Version](https://img.shields.io/badge/version-0.0.1-111218?style=for-the-badge&logoColor=white)](https://github.com/Xrezt-Hub/Ro-Studio)
+[![Platform](https://img.shields.io/badge/platform-Android%2010--15-161820?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Xrezt-Hub/Ro-Studio)
+[![Engine](https://img.shields.io/badge/built%20with-Rust%20%2B%20wgpu%20%2B%20Luau-161820?style=for-the-badge&logo=rust&logoColor=white)](https://github.com/Xrezt-Hub/Ro-Studio)
 [![License](https://img.shields.io/badge/license-Source--Available-F4F5F8?style=for-the-badge&labelColor=111218)](LICENSE)
 [![Discord](https://img.shields.io/badge/Discord-Join%20Community-5865F2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/WpWHUzXDsR)
 
-*Build, script, playtest, and publish Roblox experiences natively on your Android phone or tablet — no cloud streaming, no emulator lag.*
+*Build, script, playtest, and edit `.rbxl` / `.rbxlx` experiences natively on your Android phone or tablet — no cloud streaming, no emulator lag.*
 
 </div>
 
@@ -20,10 +20,10 @@
 
 ## Overview
 
-**Ro-Studio** is an **Android-only** native 3D creation environment and Luau runtime written from the ground up in Rust. Instead of streaming a remote PC or wrapping a slow web view, Ro-Studio renders directly on your Android device's GPU via **Vulkan** and **OpenGL ES 3** (`wgpu`), runs real **Luau** scripts with **Rapier3D** physics, and delivers a sleek **Obsidian AMOLED** landscape workspace crafted for both touchscreens and external USB/Bluetooth mouse & keyboard setups.
+**Ro-Studio** is an independent, **Android-only** native 3D creation environment and Luau runtime written in Rust. Instead of streaming a remote PC or wrapping a slow web view, Ro-Studio renders directly on your Android device's GPU via **Vulkan** and **OpenGL ES 3** (`wgpu`), runs real **Luau** scripts with **Rapier3D** physics, and delivers a sleek **Obsidian AMOLED** landscape workspace crafted for both touchscreens and external USB/Bluetooth mouse & keyboard setups.
 
 > [!IMPORTANT]
-> **Official Downloads Only:** Always download Ro-Studio directly from the official GitHub repository (`https://github.com/ro-stud/Ro-Studio`). Never download APKs from third-party mirrors, Telegram channels, or ad-gated redirect links (Linkvertise, LootLabs, AdFly, etc.).
+> **Official Downloads Only:** Always download Ro-Studio directly from the official GitHub repository (`https://github.com/Xrezt-Hub/Ro-Studio`). Never download APKs from third-party mirrors, Telegram channels, or ad-gated redirect links (Linkvertise, LootLabs, AdFly, etc.).
 
 ---
 
@@ -45,10 +45,10 @@
 | :--- | :--- |
 | **Native 3D Viewport** | Hardware-accelerated Vulkan & OpenGL ES 3 rendering (`wgpu`), PBR materials, dynamic lighting, skyboxes, terrain voxels, and smooth 60 FPS frame pacing tuned for mobile GPUs (including ARM Mali & Adreno). |
 | **Full Studio Workspace** | Unified Obsidian AMOLED landscape interface with Explorer, Properties, Toolbox, Output, Asset Manager, Animation Editor, Terrain Tools, and customizable docked or floating panels. |
-| **Real Luau Runtime & Physics** | Embedded Luau VM with live Play / Run testing, client-server simulation, **Rapier3D** rigid-body & joint physics, humanoid characters, and built-in Studio plugins. |
+| **Real Luau Runtime & Physics** | Embedded Luau VM with live Play / Run testing, client-server simulation, **Rapier3D** rigid-body & joint physics, humanoid characters, and 17 clean-room built-in Luau plugins. |
 | **Built-In Script Editor** | Monospace syntax-highlighted Luau editor with full-screen portrait/landscape coding mode, quick-symbol bar, find/replace, and live Output diagnostics. |
 | **Touch + Hardware Peripherals** | Full multi-touch controls, on-screen virtual mouse/joystick, plus native Android **Pointer Capture** for raw USB/Bluetooth mouse input, scroll wheel, and physical keyboards. |
-| **Cloud & Offline Ready** | Sign in with your Roblox account via quick browser code or session cookie to open cloud experiences, Team Create places, and Toolbox assets — or work 100% offline with local `.rbxl` / `.rbxlx` files and Rojo `.project.json` folders. |
+| **Cloud & Offline Ready** | Work 100% offline with local `.rbxl` / `.rbxlx` files and Rojo `.project.json` folders, or sign in to access your own cloud places and authorized Team Create workflows. |
 
 ---
 
@@ -68,10 +68,10 @@
 
 ## Installation
 
-1. Visit the official **Releases** page on [`github.com/ro-stud/Ro-Studio`](https://github.com/ro-stud/Ro-Studio/releases).
+1. Visit the official **Releases** page on [`github.com/Xrezt-Hub/Ro-Studio`](https://github.com/Xrezt-Hub/Ro-Studio/releases).
 2. Download the APK matching your device architecture (choose `arm64-v8a` for almost all modern Android phones, or `universal` if unsure).
 3. Install the APK on your Android device (enable *Install unknown apps* if prompted).
-4. On first launch, Ro-Studio automatically downloads and caches its built-in Studio assets so you can edit offline afterward.
+4. On first launch, Ro-Studio fetches standard runtime assets directly into your local app cache so you can edit offline afterward.
 
 ---
 
@@ -80,7 +80,7 @@
 Ro-Studio is built with Cargo and the Android NDK (r27+). Make sure `ANDROID_HOME` and `ANDROID_NDK_HOME` are configured and `cargo-ndk` + `aarch64-linux-android` are installed:
 
 ```bash
-git clone https://github.com/ro-stud/Ro-Studio.git
+git clone https://github.com/Xrezt-Hub/Ro-Studio.git
 cd Ro-Studio
 rustup target add aarch64-linux-android
 cargo ndk -t arm64-v8a -p 26 -o android/jniLibs build --release -p rostudio-android
@@ -93,18 +93,18 @@ See [`docs/ANDROID.md`](docs/ANDROID.md) for the complete DEX compilation, resou
 ## Community & Contributing
 
 - **Discord:** Join our official community server at [`discord.gg/WpWHUzXDsR`](https://discord.gg/WpWHUzXDsR) for dev updates, test builds, and support.
-- **GitHub:** Bug reports, performance profiles, and Pull Requests are welcome at [`github.com/ro-stud/Ro-Studio`](https://github.com/ro-stud/Ro-Studio). Every accepted contributor is credited in the repository / release notes and receives the **Contributor** role in our Discord server. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
+- **GitHub:** Bug reports, performance profiles, and Pull Requests are welcome at [`github.com/Xrezt-Hub/Ro-Studio`](https://github.com/Xrezt-Hub/Ro-Studio). Every accepted contributor is credited in the repository / release notes and receives the **Contributor** role in our Discord server. Please read [`CONTRIBUTING.md`](CONTRIBUTING.md) before submitting a PR.
 
 ---
 
 ## License & Legal
 
-Ro-Studio is owned by **Ro-Studio / LogosForge Studios** (`https://github.com/ro-stud/Ro-Studio`) and licensed under the **[Ro-Studio Source-Available License (v1.1)](LICENSE)**.
+Ro-Studio is owned by **Ro-Studio / LogosForge Studios** (`https://github.com/Xrezt-Hub/Ro-Studio`) and licensed under the **[Ro-Studio Source-Available License (v1.1)](LICENSE)**.
 
 - **Allowed:** Studying the source code, building for personal non-commercial use, and submitting Pull Requests back to the official repository.
-- **Not Allowed:** Closing source and releasing forks, re-hosting or mirroring APKs, publishing renamed/rebranded forks, claiming ownership of Ro-Studio or any fork, removing primary credit to `https://github.com/ro-stud/Ro-Studio`, commercial redistribution, or placing Ro-Studio links behind ad-gated shorteners / paywalls.
-- **Governance:** By contributing, contributors grant the project owner broad rights under Section 5 of [`LICENSE`](LICENSE), and the owner retains sole unilateral authority over all legal, licensing, and repository decisions.
+- **Not Allowed:** Closing source and releasing forks, re-hosting or mirroring APKs, publishing renamed/rebranded forks, claiming ownership of Ro-Studio or any fork, removing primary credit to `https://github.com/Xrezt-Hub/Ro-Studio`, commercial redistribution, or placing Ro-Studio links behind ad-gated shorteners / paywalls.
+- **Automated License Compliance:** [`deny.toml`](deny.toml) enforces zero GPL/LGPL/AGPL dependencies in `Cargo.lock` while preserving all required third-party notices.
 
-Third-party open-source libraries, fonts (`Plus Jakarta Sans`, `Great Vibes`), and icons (`Tabler Icons`) retain their respective permissive licenses as listed in [`CREDITS.md`](CREDITS.md).
+Third-party open-source libraries, fonts (`Plus Jakarta Sans`, `Great Vibes`), icons (`Tabler Icons`), and unmodified MPL-2.0 crates (`symphonia`, `option-ext`) retain their respective licenses as listed in [`CREDITS.md`](CREDITS.md) and [`LICENSE-MIT`](LICENSE-MIT).
 
-*Ro-Studio is an independent project by LogosForge Studios and is not affiliated with, endorsed by, or sponsored by Roblox Corporation. "Roblox" and "Roblox Studio" are registered trademarks of Roblox Corporation.*
+*Ro-Studio is an independent project by LogosForge Studios and is not affiliated with, endorsed by, or sponsored by Roblox Corporation. No Roblox Studio binaries or proprietary Roblox assets are redistributed in this repository. "Roblox" and "Roblox Studio" are registered trademarks of Roblox Corporation.*
