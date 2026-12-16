@@ -1,9 +1,12 @@
 import type { Env } from "./store";
 
 export const FORGE_PREFIX = "forge_";
+export const DEFAULT_FORGE_MCP_URL =
+  "https://azyjlkhpdgafuobyxoax.supabase.co/functions/v1/forgegui-mcp";
 
 const FORGE_TIMEOUT_MS = 25_000;
 const TOOLS_CACHE_MS = 60_000;
+const TOOLS_CACHE_MAX_ENTRIES = 100;
 
 type RpcMessage = {
   jsonrpc?: string;
@@ -16,24 +19,34 @@ type RpcMessage = {
 
 export type ForgeTool = Record<string, unknown> & { name: string };
 
-let toolsCache: { url: string; at: number; tools: ForgeTool[] } | null = null;
+const toolsCache = new Map<string, { at: number; tools: ForgeTool[] }>();
 
-export function forgeEnabled(env: Env): boolean {
-  return Boolean(env.FORGE_MCP_URL?.trim());
+export function getForgeUrl(env: Env): string {
+  return env.FORGE_MCP_URL?.trim() || DEFAULT_FORGE_MCP_URL;
+}
+
+export function resolveForgeToken(env: Env, userToken?: string | null): string | null {
+  const candidate = userToken?.trim() || env.FORGE_MCP_TOKEN?.trim();
+  return candidate ? candidate : null;
+}
+
+export function forgeEnabled(env: Env, userToken?: string | null): boolean {
+  return Boolean(getForgeUrl(env) && resolveForgeToken(env, userToken));
 }
 
 export function isForgeToolName(name: unknown): name is string {
   return typeof name === "string" && name.startsWith(FORGE_PREFIX);
 }
 
-function forgeHeaders(env: Env, sessionId?: string | null): Record<string, string> {
+function forgeHeaders(token: string, sessionId?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
+    Authorization: `Bearer ${token}`,
     "bypass-tunnel-reminder": "true",
+    "X-ForgeGUI-Plugin-Version": "1.9.7",
+    "X-ForgeGUI-Plugin-Client": "claude-code",
   };
-  const token = env.FORGE_MCP_TOKEN?.trim();
-  if (token) headers.Authorization = `Bearer ${token}`;
   if (sessionId) headers["Mcp-Session-Id"] = sessionId;
   return headers;
 }
@@ -67,11 +80,11 @@ function parseRpcText(text: string, contentType: string): RpcMessage | null {
 // Stateless-friendly: runs initialize -> initialized -> request on every call.
 async function forgeRpc(
   env: Env,
+  token: string,
   method: string,
   params: Record<string, unknown>
 ): Promise<Record<string, unknown>> {
-  const url = env.FORGE_MCP_URL?.trim();
-  if (!url) throw new Error("FORGE_MCP_URL is not set.");
+  const url = getForgeUrl(env);
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FORGE_TIMEOUT_MS);
@@ -79,7 +92,7 @@ async function forgeRpc(
   const post = (body: object, sessionId?: string | null) =>
     fetch(url, {
       method: "POST",
-      headers: forgeHeaders(env, sessionId),
+      headers: forgeHeaders(token, sessionId),
       body: JSON.stringify(body),
       signal: controller.signal,
     });
@@ -93,7 +106,7 @@ async function forgeRpc(
       params: {
         protocolVersion: "2025-03-26",
         capabilities: {},
-        clientInfo: { name: "rostudio-relay", version: "2.0.0" },
+        clientInfo: { name: "rostudio-relay", version: "2.1.0" },
       },
     });
     if (!initRes.ok) {
@@ -125,23 +138,47 @@ async function forgeRpc(
   } finally {
     clearTimeout(timer);
     if (sessionId) {
-      fetch(url, { method: "DELETE", headers: forgeHeaders(env, sessionId) }).catch(
+      fetch(url, { method: "DELETE", headers: forgeHeaders(token, sessionId) }).catch(
         () => undefined
       );
     }
   }
 }
 
-export async function listForgeTools(env: Env): Promise<ForgeTool[]> {
-  const url = env.FORGE_MCP_URL?.trim();
-  if (!url) return [];
-
-  const now = Date.now();
-  if (toolsCache && toolsCache.url === url && now - toolsCache.at < TOOLS_CACHE_MS) {
-    return toolsCache.tools;
+export async function verifyForgeKey(
+  env: Env,
+  apiKey: string
+): Promise<{ ok: true; toolCount: number } | { ok: false; error: string }> {
+  const token = apiKey.trim();
+  if (!token) {
+    return { ok: false, error: "Please paste a valid ForgeGUI MCP API key." };
   }
   try {
-    const result = await forgeRpc(env, "tools/list", {});
+    const result = await forgeRpc(env, token, "tools/list", {});
+    const raw = Array.isArray(result.tools) ? (result.tools as ForgeTool[]) : [];
+    return { ok: true, toolCount: raw.length };
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : "Authentication failed.";
+    return { ok: false, error: detail };
+  }
+}
+
+export async function listForgeTools(
+  env: Env,
+  userToken?: string | null
+): Promise<ForgeTool[]> {
+  const token = resolveForgeToken(env, userToken);
+  if (!token) return [];
+
+  const cacheKey = `${getForgeUrl(env)}::${token.slice(0, 12)}::${token.length}`;
+  const now = Date.now();
+  const cached = toolsCache.get(cacheKey);
+  if (cached && now - cached.at < TOOLS_CACHE_MS) {
+    return cached.tools;
+  }
+
+  try {
+    const result = await forgeRpc(env, token, "tools/list", {});
     const raw = Array.isArray(result.tools) ? (result.tools as ForgeTool[]) : [];
     const tools = raw
       .filter((t) => t && typeof t.name === "string")
@@ -152,20 +189,32 @@ export async function listForgeTools(env: Env): Promise<ForgeTool[]> {
           typeof t.description === "string" ? t.description : ""
         }`.trim(),
       }));
-    toolsCache = { url, at: now, tools };
+
+    if (toolsCache.size >= TOOLS_CACHE_MAX_ENTRIES) {
+      const oldest = toolsCache.keys().next().value;
+      if (oldest !== undefined) toolsCache.delete(oldest);
+    }
+    toolsCache.set(cacheKey, { at: now, tools });
     return tools;
   } catch (err) {
     console.error("ForgeGUI tools/list failed:", err);
-    return toolsCache?.url === url ? toolsCache.tools : [];
+    return cached?.tools ?? [];
   }
 }
 
 export async function callForgeTool(
   env: Env,
   prefixedName: string,
-  args: unknown
+  args: unknown,
+  userToken?: string | null
 ): Promise<Record<string, unknown>> {
-  return forgeRpc(env, "tools/call", {
+  const token = resolveForgeToken(env, userToken);
+  if (!token) {
+    throw new Error(
+      "No ForgeGUI account linked. Reconnect this MCP connector in Claude and enter your ForgeGUI MCP API key."
+    );
+  }
+  return forgeRpc(env, token, "tools/call", {
     name: prefixedName.slice(FORGE_PREFIX.length),
     arguments: args && typeof args === "object" ? args : {},
   });

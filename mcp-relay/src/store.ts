@@ -39,7 +39,13 @@ interface CachedTunnel {
   cachedAt: number;
 }
 
+interface MemoryKvEntry {
+  value: string;
+  expiresAt: number | null;
+}
+
 const memoryStore = new Map<string, TunnelRecord>();
+const memoryKvStore = new Map<string, MemoryKvEntry>();
 const readCache = new Map<string, CachedTunnel>();
 let tursoSchemaReady = false;
 
@@ -49,7 +55,7 @@ export const CORS_HEADERS: Record<string, string> = {
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, Accept, Mcp-Session-Id, Last-Event-ID, MCP-Protocol-Version",
   "Access-Control-Expose-Headers":
-    "Mcp-Session-Id, Content-Type, MCP-Protocol-Version",
+    "Mcp-Session-Id, Content-Type, MCP-Protocol-Version, WWW-Authenticate",
 };
 
 export function jsonResponse(
@@ -65,6 +71,58 @@ export function jsonResponse(
       ...extraHeaders,
     },
   });
+}
+
+export async function kvPutJson(
+  env: Env,
+  key: string,
+  value: unknown,
+  ttlSeconds?: number
+): Promise<void> {
+  const serialized = JSON.stringify(value);
+  if (env.TUNNELS) {
+    await env.TUNNELS.put(
+      key,
+      serialized,
+      ttlSeconds ? { expirationTtl: Math.max(60, Math.trunc(ttlSeconds)) } : undefined
+    );
+    return;
+  }
+  memoryKvStore.set(key, {
+    value: serialized,
+    expiresAt: ttlSeconds ? Date.now() + ttlSeconds * 1000 : null,
+  });
+}
+
+export async function kvGetJson<T>(env: Env, key: string): Promise<T | null> {
+  if (env.TUNNELS) {
+    const raw = await env.TUNNELS.get(key);
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return null;
+    }
+  }
+  const entry = memoryKvStore.get(key);
+  if (!entry) return null;
+  if (entry.expiresAt !== null && Date.now() > entry.expiresAt) {
+    memoryKvStore.delete(key);
+    return null;
+  }
+  try {
+    return JSON.parse(entry.value) as T;
+  } catch {
+    return null;
+  }
+}
+
+export async function kvDelete(env: Env, key: string): Promise<void> {
+  if (env.TUNNELS) {
+    await env.TUNNELS.delete(key);
+    return;
+  }
+  memoryKvStore.delete(key);
 }
 
 function isRecordExpired(record: TunnelRecord, now = Date.now()): boolean {

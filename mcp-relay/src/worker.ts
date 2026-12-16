@@ -19,10 +19,21 @@ import {
 import {
   callForgeTool,
   forgeEnabled,
+  getForgeUrl,
   isForgeToolName,
   listForgeTools,
   mergeToolsIntoBody,
 } from "./forge";
+import {
+  OAUTH_ACCESS_PREFIX,
+  handleAuthServerMetadata,
+  handleOAuthAuthorize,
+  handleOAuthRegister,
+  handleOAuthToken,
+  handleProtectedResourceMetadata,
+  unauthorizedMcpResponse,
+  verifyOAuthRequest,
+} from "./oauth";
 
 const UPSTREAM_TIMEOUT_MS = 55_000;
 
@@ -31,7 +42,7 @@ const INDEX_HTML = `<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Ro-Studio MCP Relay</title>
+  <title>Ro-Studio + ForgeGUI MCP Relay</title>
   <style>
     body { font-family: system-ui, -apple-system, sans-serif; background: #0f1117; color: #e6edf3; display: grid; place-items: center; min-height: 100vh; margin: 0; }
     .card { max-width: 480px; padding: 28px; border-radius: 14px; background: #161b22; border: 1px solid #30363d; }
@@ -43,9 +54,9 @@ const INDEX_HTML = `<!doctype html>
 </head>
 <body>
   <div class="card">
-    <span class="pill">CLOUDFLARE WORKERS · ONLINE</span>
+    <span class="pill">CLOUDFLARE WORKERS · OAUTH READY</span>
     <h1>Ro-Studio + ForgeGUI MCP Relay</h1>
-    <p>Unified HTTPS relay for connecting Claude and ChatGPT to Ro-Studio Android and ForgeGUI MCP through a single endpoint.</p>
+    <p>Unified HTTPS relay for connecting Claude and ChatGPT to Ro-Studio Android with per-user ForgeGUI account linking via MCP OAuth.</p>
     <p>Claude MCP URL: <code>/api/mcp/&lt;your-connect-code&gt;</code><br/>ChatGPT OpenAPI: <code>/api/gpt/openapi.json</code></p>
   </div>
 </body>
@@ -107,6 +118,7 @@ async function handleOfflineMcpFallback(
   request: Request,
   env: Env,
   key: string,
+  userForgeToken: string | null,
   rpcReq: { id?: string | number | null; method?: string; params?: Record<string, unknown> } | null,
   rpcId: string | number | null,
   offlineReason: string
@@ -115,8 +127,6 @@ async function handleOfflineMcpFallback(
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
-  // Per MCP Streamable HTTP spec, returning 405 on GET tells clients that
-  // server-initiated SSE streams are unavailable while keeping POST active.
   if (request.method === "GET") {
     return jsonResponse(
       {
@@ -131,7 +141,6 @@ async function handleOfflineMcpFallback(
 
   const method = rpcReq?.method;
 
-  // Notifications have no id and expect 202 Accepted.
   if (method && method.startsWith("notifications/")) {
     return new Response(null, { status: 202, headers: CORS_HEADERS });
   }
@@ -152,10 +161,11 @@ async function handleOfflineMcpFallback(
           },
           serverInfo: {
             name: "rostudio-forgegui-relay",
-            version: "2.0.0",
+            version: "2.1.0",
           },
-          instructions:
-            "Ro-Studio Android is currently offline. ForgeGUI tools (forge_*) are available now; open Ro-Studio Android and toggle MCP ON to unlock live Studio tools.",
+          instructions: forgeEnabled(env, userForgeToken)
+            ? "Ro-Studio Android is currently offline. Your linked ForgeGUI tools (forge_*) are available now; open Ro-Studio Android and toggle MCP ON to unlock live Studio tools."
+            : "Ro-Studio Android is currently offline. Open Ro-Studio Android and toggle MCP ON to use Studio tools.",
         },
       },
       200,
@@ -171,7 +181,9 @@ async function handleOfflineMcpFallback(
   }
 
   if (method === "tools/list") {
-    const forgeTools = forgeEnabled(env) ? await listForgeTools(env) : [];
+    const forgeTools = forgeEnabled(env, userForgeToken)
+      ? await listForgeTools(env, userForgeToken)
+      : [];
     return jsonResponse(
       {
         jsonrpc: "2.0",
@@ -226,11 +238,13 @@ async function handleHealth(request: Request, env: Env): Promise<Response> {
     return jsonResponse({
       ok: true,
       runtime: "cloudflare-workers",
+      oauthEnabled: true,
       storage,
       kvConfigured: isUsingKv(env),
       tursoConfigured: isUsingTurso(env),
       upstashConfigured: isUsingUpstash(env),
-      forgeConfigured: forgeEnabled(env),
+      forgeUrl: getForgeUrl(env),
+      forgeGlobalTokenConfigured: Boolean(env.FORGE_MCP_TOKEN?.trim()),
     });
   }
 
@@ -239,11 +253,13 @@ async function handleHealth(request: Request, env: Env): Promise<Response> {
     {
       ok: health.ok,
       runtime: "cloudflare-workers",
+      oauthEnabled: true,
       storage: health.backend,
       kvConfigured: isUsingKv(env),
       tursoConfigured: isUsingTurso(env),
       upstashConfigured: isUsingUpstash(env),
-      forgeConfigured: forgeEnabled(env),
+      forgeUrl: getForgeUrl(env),
+      forgeGlobalTokenConfigured: Boolean(env.FORGE_MCP_TOKEN?.trim()),
       ...(health.error ? { error: health.error } : {}),
     },
     health.ok ? 200 : 503
@@ -354,14 +370,18 @@ function buildUpstreamHeaders(request: Request, record: TunnelRecord): Headers {
   for (const name of forwardHeaderNames) {
     const val = request.headers.get(name);
     if (val) {
-      // Do not forward synthetic offline session IDs to a live Ro-Studio instance.
       if (name === "mcp-session-id" && val.startsWith("offline-")) continue;
       upstreamHeaders.set(name, val);
     }
   }
 
+  // Never leak relay OAuth tokens to the local Ro-Studio phone tunnel; use the tunnel's own token.
   const incomingAuth = request.headers.get("authorization");
-  if (incomingAuth) {
+  const isRelayOAuth =
+    incomingAuth !== null &&
+    incomingAuth.toLowerCase().startsWith(`bearer ${OAUTH_ACCESS_PREFIX}`);
+
+  if (incomingAuth && !isRelayOAuth) {
     upstreamHeaders.set("authorization", incomingAuth);
   } else if (record.token) {
     upstreamHeaders.set("authorization", `Bearer ${record.token}`);
@@ -405,6 +425,13 @@ async function handleMcpProxy(
     );
   }
 
+  // Require MCP OAuth login so each user links their own ForgeGUI account via Claude's Connect flow.
+  const oauthSession = await verifyOAuthRequest(request, env);
+  if (!oauthSession) {
+    return unauthorizedMcpResponse(request);
+  }
+  const userForgeToken = oauthSession.forgeToken;
+
   const hasBody = request.method !== "GET";
   const rawBodyText = hasBody ? await request.text() : undefined;
   const rpcId = extractJsonRpcId(rawBodyText);
@@ -413,12 +440,17 @@ async function handleMcpProxy(
   // ForgeGUI merge: handled here so ForgeGUI tools work even if Ro-Studio is offline.
   const forgeToolName = rpcReq?.params?.name;
   if (
-    forgeEnabled(env) &&
+    forgeEnabled(env, userForgeToken) &&
     rpcReq?.method === "tools/call" &&
     isForgeToolName(forgeToolName)
   ) {
     try {
-      const result = await callForgeTool(env, forgeToolName, rpcReq.params?.arguments);
+      const result = await callForgeTool(
+        env,
+        forgeToolName,
+        rpcReq.params?.arguments,
+        userForgeToken
+      );
       return jsonResponse({ jsonrpc: "2.0", id: rpcId, result }, 200);
     } catch (err) {
       const detail = err instanceof Error ? err.message : "ForgeGUI call failed.";
@@ -436,7 +468,8 @@ async function handleMcpProxy(
     }
   }
 
-  const shouldMergeForgeTools = forgeEnabled(env) && rpcReq?.method === "tools/list";
+  const shouldMergeForgeTools =
+    forgeEnabled(env, userForgeToken) && rpcReq?.method === "tools/list";
 
   let record: TunnelRecord | null;
   try {
@@ -458,6 +491,7 @@ async function handleMcpProxy(
       request,
       env,
       keyCheck.key,
+      userForgeToken,
       rpcReq,
       rpcId,
       "Ro-Studio is offline. Open Ro-Studio on your Android device and toggle MCP ON to use Studio tools."
@@ -510,6 +544,7 @@ async function handleMcpProxy(
         request,
         env,
         keyCheck.key,
+        userForgeToken,
         rpcReq,
         rpcId,
         `Could not reach your Ro-Studio device (${detail}). Toggle MCP OFF and ON in Ro-Studio to refresh the tunnel.`
@@ -525,6 +560,7 @@ async function handleMcpProxy(
         request,
         env,
         keyCheck.key,
+        userForgeToken,
         rpcReq,
         rpcId,
         `Ro-Studio tunnel returned HTTP ${upstream.status}. Keep Ro-Studio open and toggle MCP OFF/ON if it does not recover automatically.`
@@ -555,10 +591,10 @@ async function handleMcpProxy(
       if (cacheControl) outHeaders.set("Cache-Control", cacheControl);
     }
 
-    // ForgeGUI merge: buffer Ro-Studio's tools/list reply and append ForgeGUI's tools.
+    // ForgeGUI merge: buffer Ro-Studio's tools/list reply and append the user's ForgeGUI tools.
     if (shouldMergeForgeTools && upstream.ok && upstream.body) {
       const originalText = await upstream.text();
-      const forgeTools = await listForgeTools(env);
+      const forgeTools = await listForgeTools(env, userForgeToken);
       const merged = mergeToolsIntoBody(originalText, contentType, forgeTools) ?? originalText;
       return new Response(merged, { status: upstream.status, headers: outHeaders });
     }
@@ -570,6 +606,7 @@ async function handleMcpProxy(
       request,
       env,
       keyCheck.key,
+      userForgeToken,
       rpcReq,
       rpcId,
       `Could not reach your Ro-Studio device (${detail}). Toggle MCP OFF and ON in Ro-Studio to refresh the tunnel.`
@@ -589,7 +626,7 @@ function handleOpenApi(request: Request): Response {
     openapi: "3.1.0",
     info: {
       title: "Ro-Studio Companion",
-      version: "2.0.0",
+      version: "2.1.0",
       description:
         "Bridge between ChatGPT Custom GPT Actions and a live Ro-Studio Android + ForgeGUI MCP server using a user's Connect Code.",
     },
@@ -865,7 +902,6 @@ async function handleGptCall(request: Request, env: Env): Promise<Response> {
       );
     }
 
-    // ForgeGUI direct call in GPT bridge too (works even when Ro-Studio is offline)
     const toolName = body.toolName.trim();
     if (forgeEnabled(env) && isForgeToolName(toolName)) {
       try {
@@ -916,7 +952,7 @@ async function handleGptCall(request: Request, env: Env): Promise<Response> {
     params: {
       protocolVersion: "2025-03-26",
       capabilities: {},
-      clientInfo: { name: "rustudio-gpt-bridge", version: "2.0.0" },
+      clientInfo: { name: "rustudio-gpt-bridge", version: "2.1.0" },
     },
   };
 
@@ -1064,6 +1100,33 @@ export default {
         status: 200,
         headers: { ...CORS_HEADERS, "Content-Type": "text/html; charset=utf-8" },
       });
+    }
+
+    // MCP OAuth 2.1 discovery & login endpoints
+    if (
+      pathname === "/.well-known/oauth-protected-resource" ||
+      pathname.startsWith("/.well-known/oauth-protected-resource/")
+    ) {
+      return handleProtectedResourceMetadata(request);
+    }
+
+    if (
+      pathname === "/.well-known/oauth-authorization-server" ||
+      pathname === "/.well-known/openid-configuration"
+    ) {
+      return handleAuthServerMetadata(request);
+    }
+
+    if (pathname === "/oauth/register") {
+      return handleOAuthRegister(request, env);
+    }
+
+    if (pathname === "/oauth/authorize") {
+      return handleOAuthAuthorize(request, env);
+    }
+
+    if (pathname === "/oauth/token") {
+      return handleOAuthToken(request, env);
     }
 
     if (pathname === "/api/health") {

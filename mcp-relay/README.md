@@ -1,39 +1,20 @@
 # Ro-Studio + ForgeGUI MCP Relay (Cloudflare Workers)
 
-Unified **Cloudflare Workers** MCP relay for **Ro-Studio Android** + **ForgeGUI MCP** so Claude only needs a single MCP URL.
+Unified **Cloudflare Workers** MCP relay for **Ro-Studio Android** + **ForgeGUI MCP** with **per-user MCP OAuth 2.1 login** so every user links their own ForgeGUI account and uses their own credits through a single Claude MCP URL.
 
-## What It Does
-- **Single MCP Endpoint for Claude:** `https://<your-worker>.workers.dev/api/mcp/<your-connect-code>` (or `/mcp/<your-connect-code>`).
-- **Unified Tools (`Ro-Studio` + `ForgeGUI`):** Automatically merges ForgeGUI's tools (prefixed `forge_`) into `tools/list` and routes `forge_*` `tools/call` requests directly to ForgeGUI—even when Ro-Studio is offline.
-- **ChatGPT Custom GPT Bridge:** `/api/gpt/openapi.json`, `/api/gpt/tools`, and `/api/gpt/call` also include ForgeGUI tools.
-- **Persistent Tunnel Storage:** Supports **Cloudflare KV** (`TUNNELS` binding, recommended), **Turso SQLite**, **Upstash Redis**, or in-memory fallback.
+## How It Works
+- **Single MCP URL for Claude:** `https://<your-worker>.workers.dev/api/mcp/<your-connect-code>`
+- **Per-User ForgeGUI Account Linking (MCP OAuth 2.1):** When a user taps **Connect** in Claude, the Worker triggers a native login popup (`/oauth/authorize`) where the user pastes their own ForgeGUI MCP API key (verified live against ForgeGUI and stored per-session in Cloudflare KV), or chooses **Continue with Ro-Studio only**.
+- **Unified Tool Merge:** Automatically merges that user's ForgeGUI tools (prefixed `forge_`) into `tools/list` and routes `forge_*` `tools/call` requests directly to ForgeGUI—even when Ro-Studio Android is offline.
+- **Persistent Storage:** Uses **Cloudflare KV** (`TUNNELS` binding) for both Ro-Studio tunnels and OAuth sessions.
 
----
+## OAuth Endpoints
+- `GET /.well-known/oauth-protected-resource` (and `/.well-known/oauth-protected-resource/*`)
+- `GET /.well-known/oauth-authorization-server`
+- `POST /oauth/register` (Dynamic Client Registration)
+- `GET / POST /oauth/authorize` (Link ForgeGUI Account UI + live key check)
+- `POST /oauth/token` (PKCE S256 `authorization_code` + `refresh_token`)
 
-## Deploy to Cloudflare Workers
-
-### Option A: Cloudflare Dashboard (GitHub Auto-Deploy)
-1. Open **Cloudflare Dashboard → Workers & Pages → Create → Workers → Connect to Git**.
-2. Select `Xrezt-Hub/Ro-Studio`.
-3. Set **Root directory** to `mcp-relay` and **Deploy command** to `npx wrangler deploy`.
-4. *(Recommended)* Go to **Storage & Databases → KV → Create namespace** (e.g. `rostudio-tunnels`), then in your Worker's **Settings → Bindings → Add → KV Namespace**, bind it with Variable name **`TUNNELS`**.
-5. In your Worker's **Settings → Variables and Secrets**, add:
-   - `FORGE_MCP_URL` — your ForgeGUI MCP endpoint URL
-   - `FORGE_MCP_TOKEN` *(Secret)* — your ForgeGUI MCP API key
-
-### Option B: CLI (`wrangler`)
-```bash
-cd mcp-relay
-npm install
-npx wrangler kv namespace create TUNNELS   # paste the returned id into wrangler.toml
-npx wrangler secret put FORGE_MCP_URL
-npx wrangler secret put FORGE_MCP_TOKEN
-npx wrangler deploy
-```
-
----
-
-## Connect Ro-Studio & Claude
-1. Verify health: `GET https://<your-worker>.workers.dev/api/health?probe=1` — check `storage: "kv"` and `forgeConfigured: true`.
-2. In **Ro-Studio Android → MCP Settings → Relay URL**, paste `https://<your-worker>.workers.dev`.
-3. In **Claude**, add the single permanent MCP URL: `https://<your-worker>.workers.dev/api/mcp/<your-connect-code>`.
+## Environment Variables (Optional)
+- `FORGE_MCP_URL` — defaults to ForgeGUI's production endpoint (`https://azyjlkhpdgafuobyxoax.supabase.co/functions/v1/forgegui-mcp`).
+- `FORGE_MCP_TOKEN` — optional fallback key; leave unset when using per-user OAuth linking so each user uses their own ForgeGUI account.
