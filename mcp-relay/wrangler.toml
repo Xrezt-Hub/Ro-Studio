@@ -1,17 +1,14 @@
 name = "ro-studio"
 main = "src/worker.ts"
 compatibility_date = "2026-12-15"
+workers_dev = true
+preview_urls = false
+keep_vars = true
 
-# Recommended storage (free tier, no external DB needed):
-# 1. Run: npx wrangler kv namespace create TUNNELS
-# 2. Uncomment below and paste your namespace id (or bind TUNNELS in the Cloudflare dashboard).
-#
-# [[kv_namespaces]]
-# binding = "TUNNELS"
-# id = "REPLACE_WITH_KV_NAMESPACE_ID"
+[[kv_namespaces]]
+binding = "TUNNELS"
+id = "d9531fe396a6485ca4020a9d0f0044af"
 
-# Secrets to set via `npx wrangler secret put <NAME>` (or Cloudflare Dashboard -> Variables and Secrets):
-# - FORGE_MCP_URL    (your ForgeGUI MCP endpoint URL, enables RoStudio + ForgeGUI tool merge)
-# - FORGE_MCP_TOKEN  (optional Bearer token for ForgeGUI MCP)
-# - TURSO_DATABASE_URL / TURSO_AUTH_TOKEN (optional fallback if not using Cloudflare KV)
-# - UPSTASH_REDIS_REST_URL / UPSTASH_REDIS_REST_TOKEN (optional fallback if not using Cloudflare KV)
+# Dashboard variables/secrets preserved via `keep_vars = true`:
+# - FORGE_MCP_URL    (ForgeGUI Streamable HTTP MCP URL, e.g. https://forgegui.com/mcp)
+# - FORGE_MCP_TOKEN  (optional Bearer token / API key for ForgeGUI MCP)
