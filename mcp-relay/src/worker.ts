@@ -405,7 +405,7 @@ async function handleMcpProxy(
     );
   }
 
-  const hasBody = request.method !== "GET" && request.method !== "HEAD";
+  const hasBody = request.method !== "GET";
   const rawBodyText = hasBody ? await request.text() : undefined;
   const rpcId = extractJsonRpcId(rawBodyText);
   const rpcReq = request.method === "POST" ? parseRpcRequest(rawBodyText) : null;
